@@ -262,13 +262,20 @@ function projectRunFlowStates(
 /** One press uses the mini-map's authored flow and full history with the opened worker/result evidence. */
 export async function readSessionManagedWorkflowRunFlow(
     runId: string, lifetime: ServerAccountScopeLifetime, signal: AbortSignal,
-): Promise<SessionManagedWorkflowRunFlow & Readonly<{ evidence: ReadonlyMap<string, WorkflowInvocationOpenedEvidence> }>> {
+): Promise<SessionManagedWorkflowRunFlow & Readonly<{
+    runState: WorkflowRunSummaryV1['state'];
+    evidence: ReadonlyMap<string, WorkflowInvocationOpenedEvidence>;
+}>> {
     const [definition] = await Promise.all([
         readFlowRunDefinitionOnce(lifetime, runId, signal),
         refreshWorkflowRunInvocationHistory({ runId, accountLifetime: lifetime, signal, includeContent: true }),
     ]);
     if (!definition || signal.aborted || !lifetime.isCurrent()) throw new Error('Workflow Run content unavailable');
-    const history = getStorage().getState().workflowRunInvocationsByRunId[workflowRunStoreKey(runId, lifetime.scope)];
+    const key = workflowRunStoreKey(runId, lifetime.scope);
+    const state = getStorage().getState();
+    const runState = state.workflowRunsById[key]?.summary?.state;
+    if (runState === undefined) throw new Error('Workflow Run content unavailable');
+    const history = state.workflowRunInvocationsByRunId[key];
     const invocations = selectWorkflowRunWindowInvocations(history, 'history');
     const evidence = new Map<string, WorkflowInvocationOpenedEvidence>();
     for (const invocation of invocations) {
@@ -276,7 +283,7 @@ export async function readSessionManagedWorkflowRunFlow(
         if (!opened || !readCurrentWorkflowInvocationProgress(invocation, opened)) throw new Error('Workflow Run history unavailable');
         evidence.set(invocation.id, opened);
     }
-    return { projection: projectRunFlowDefinition(definition), runStates: projectRunFlowStates(definition, invocations, evidence), evidence };
+    return { projection: projectRunFlowDefinition(definition), runStates: projectRunFlowStates(definition, invocations, evidence), runState, evidence };
 }
 
 /**

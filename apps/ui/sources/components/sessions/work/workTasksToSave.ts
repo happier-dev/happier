@@ -23,7 +23,7 @@ export type WorkTaskSavePart = Readonly<{
     key: string; workerKey?: string; title: string; group: PieceGroup;
     about?: PlanTask['about']; blockedBy?: PlanTask['blockedBy']; work?: Work; endedAttempt?: Attempt;
 }>;
-export type WorkTaskSaveRun = Readonly<{ runId: string; succeeded: boolean }>;
+export type WorkTaskSaveRun = Readonly<{ runId: string }>;
 export type WorkTasksToSave = Readonly<{ sourceId: string | null; parts: readonly WorkTaskSavePart[] }>;
 
 export type WorkTasksToSaveInput = Readonly<{
@@ -78,9 +78,7 @@ function* readOwnManagedRuns({ projection, sessionId }: Pick<WorkTasksToSaveInpu
 }
 
 export function readWorkTaskSaveRuns(input: Pick<WorkTasksToSaveInput, 'projection' | 'sessionId'>): readonly WorkTaskSaveRun[] {
-    return Array.from(readOwnManagedRuns(input), ({ item, runId }) => ({
-        runId, succeeded: item.managedWorkflowState === 'succeeded',
-    }));
+    return Array.from(readOwnManagedRuns(input), ({ runId }) => ({ runId }));
 }
 
 function* readCandidates(input: WorkTasksToSaveInput, includeRepresented = false) {

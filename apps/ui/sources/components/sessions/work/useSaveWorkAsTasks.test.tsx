@@ -235,13 +235,13 @@ it('says what a job offers in the menu only when several helpers would become Ta
 
 function mountWorkflowWork(options: {
     repeat?: boolean; otherWork?: boolean; startedBy?: 'agent' | 'user'; originSessionId?: string; fourthStep?: boolean; stepSession?: boolean;
-    withoutStepCount?: boolean; skipped?: number;
+    withoutStepCount?: boolean; skipped?: number; stopped?: boolean; extraSteps?: number;
 } = {}) {
     const startedBy = options.startedBy ?? 'agent';
     const origin = { kind: 'direct' as const, originSessionId: options.originSessionId ?? 'lead' };
     const run = createWorkflowRunSummaryFixture({
         ownerAccountId: 'owner', origin, startedBy,
-        ...(options.withoutStepCount ? {} : { stepProgress: { completed: 1, total: options.fourthStep ? 4 : 3, skipped: options.skipped } }),
+        ...(options.withoutStepCount ? {} : { stepProgress: { completed: 1, total: 3 + Number(options.fourthStep === true) + (options.extraSteps ?? 0), skipped: options.skipped } }),
     });
     const step = (id: string, name: string) => ({
         kind: 'step', id, name, document: { text: name, references: [], attachments: [] },
@@ -258,9 +258,10 @@ function mountWorkflowWork(options: {
             body: [step('revise', 'Revise the draft')],
         } : step('step-2', 'Verify the draft'),
         ...(options.fourthStep ? [step('step-3', 'Send the draft')] : []),
+        ...Array.from({ length: options.extraSteps ?? 0 }, (_, offset) => step(`step-${offset + 3 + Number(options.fourthStep === true)}`, `Step ${offset + 4 + Number(options.fourthStep === true)}`)),
     ] });
     getRun.mockReturnValue({ ok: true, result: WorkflowRunGetResultV1Schema.parse({
-        run, definition, authoredDefinition: definition, callerAccess: { canEdit: true }, checkpoint: null,
+        run: options.stopped ? { ...run, state: 'cancelled', revision: 2 } : run, definition, authoredDefinition: definition, callerAccess: { canEdit: true }, checkpoint: null,
         acceptedContext: {
             startedBy, source: { kind: 'inline' }, inputs: {},
             machineId: 'machine-1', executionTarget: { kind: 'session' }, materializedLeaves: [], frozenChildren: {},
@@ -268,7 +269,7 @@ function mountWorkflowWork(options: {
             origin,
         },
     }) });
-    const invocation = (position: number, lifecycle: 'running' | 'completed', parentRevision: number) => {
+    const invocation = (position: number, lifecycle: 'running' | 'completed' | 'cancelled' | 'skipped', parentRevision: number) => {
         const root = position < 0;
         const index = createWorkflowInvocationIndexFixture({
             id: root ? 'root' : `invocation-${position}`, runId: run.id, parentRecordId: root ? null : 'root',
@@ -279,18 +280,19 @@ function mountWorkflowWork(options: {
             progress: {
                 kind: 'happier.workflow-progress.v1', invocationPath: { blockId: root ? '$root' : `step-${position}`, scope: [] },
                 blockKind: root ? 'root' : 'step', logicalInvocationRecordId: index.id, attempt: index.attempt,
-                ...(root ? {} : { execution: { kind: 'session_ready', sessionId: `worker-${position}` } }),
+                ...(root || lifecycle === 'skipped' ? {} : { execution: { kind: 'session_ready', sessionId: `worker-${position}` } }),
                 ...(lifecycle === 'completed' ? { result: 'The brief is ready.' } : {}),
             },
         });
     };
-    const setHistory = (lastStepStarted: boolean) => {
-        const parentRevision = lastStepStarted ? 2 : 1;
-        const invocationDetails = [invocation(-1, 'running', parentRevision), invocation(0, 'completed', parentRevision),
-            invocation(1, 'running', parentRevision), ...(lastStepStarted ? [invocation(2, 'running', parentRevision)] : [])];
+    const setHistory = (lastStep?: 'running' | 'completed' | 'skipped') => {
+        const parentRevision = options.stopped || lastStep !== undefined ? 2 : 1;
+        const lifecycle = options.stopped ? 'cancelled' : 'running';
+        const invocationDetails = [invocation(-1, lifecycle, parentRevision), invocation(0, 'completed', parentRevision),
+            invocation(1, lifecycle, parentRevision), ...(lastStep ? [invocation(2, lastStep, parentRevision)] : [])];
         history.mockReturnValue({ ok: true, result: { invocations: invocationDetails.map(({ index }) => index), invocationDetails, parentRevision } });
     };
-    setHistory(false);
+    setHistory();
     return { setHistory, run, projection: work('lead', {
         reportSessions: [
             ...(options.otherWork ? [report('helper', 'Check the release', 'in_progress', 1)] : []),
@@ -344,12 +346,13 @@ it.each(['agent', 'user'] as const)('saves the same four workflow Tasks once whe
     expect(tasks).toMatchObject([
         { title: 'Read the brief', state: 'ready_for_review', settledClaim: { attempt: { sessionId: 'worker-0' } }, report: 'The brief is ready.' },
         { title: 'Draft the change', state: 'started', attemptBinding: { sessionId: 'worker-1' }, blockedBy: [tasks[0]!.id] },
-        { title: 'Verify the draft', state: 'unstarted', blockedBy: [tasks[1]!.id] },
-        { title: 'Send the draft', state: 'unstarted', blockedBy: [tasks[2]!.id] },
+        { title: 'Verify the draft', state: 'started', attemptBinding: { sessionId: 'lead', runId: run.id }, blockedBy: [tasks[1]!.id] },
+        { title: 'Send the draft', state: 'started', attemptBinding: { sessionId: 'lead', runId: run.id }, blockedBy: [tasks[2]!.id] },
     ]);
-    expect(tasks[2]!.attemptBinding).toBeUndefined();
+    const upcomingKey = `todo.${tasks[2]!.id}`;
+    const originalUpcoming = rows.get(upcomingKey);
 
-    setHistory(true);
+    setHistory('completed');
     await screen.pressByTestIdAsync(CHECK);
     await vi.waitFor(() => expect(screen.findHostByTestId(CLOSE)).toBeTruthy());
     expect(history).toHaveBeenCalledTimes(1);
@@ -358,6 +361,10 @@ it.each(['agent', 'user'] as const)('saves the same four workflow Tasks once whe
     await screen.save();
     await vi.waitFor(() => expect(screen.lineText()).toContain(t('session.planOutput.workAlreadySaved')));
     expect(replies[1]).toMatchObject({ jobTaskId: first.jobTaskId, tasks: first.tasks });
+    expect(InternalTaskPlanCreateInputSchema.parse(write.mock.calls[1]?.[0]).plan.tasks[2]).toMatchObject({
+        work: { state: 'returned', attempt: { sessionId: 'worker-2' }, report: 'The brief is ready.' },
+    });
+    expect(rows.get(upcomingKey)).toEqual(originalUpcoming);
     expect(getRun).toHaveBeenCalledTimes(1);
     expect(history).toHaveBeenCalledTimes(2);
 });
@@ -389,6 +396,116 @@ it('does not save a foreign Workflow or its step Session even when both are show
     expect(history).not.toHaveBeenCalled();
 });
 
+it('starts an upcoming saved Task only once while its Workflow is still running', async () => {
+    const { createTestWorkflowCoordinator, createInMemoryWorkflowCoordinatorStore } =
+        await import('../../../../../cli/src/daemon/workflows/workflowCoordinator.testkit');
+    const { mount, home, next } = await setup();
+    const run = createWorkflowRunSummaryFixture({
+        id: 'release-run', ownerAccountId: 'owner', origin: { kind: 'direct', originSessionId: 'lead' }, startedBy: 'agent',
+    });
+    const definition = createWorkflowDefinitionFixture({
+        defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } },
+        blocks: [['draft', 'Draft the change'], ['verify', 'Verify the draft']].map(([id, name]) => ({
+            kind: 'step', id: id!, name: name!, document: { text: name!, references: [], attachments: [] },
+            input: [], result: { kind: 'text' },
+        })),
+    });
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const firstStarted = createDeferred<void>();
+    const finishFirst = createDeferred<void>();
+    const starts: string[] = [];
+    const coordinator = createTestWorkflowCoordinator({
+        store,
+        resolveWorkspace: async () => ({ ok: true, workspace: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } }),
+        executeStep: async ({ step, beforeInputAdmission, onInputAccepted }) => {
+            await beforeInputAdmission(step.name);
+            await onInputAccepted({ kind: 'session', sessionId: 'workflow-draft', localInputId: step.id });
+            starts.push(`workflow:${step.id}`);
+            if (step.id === 'draft') {
+                firstStarted.resolve();
+                await finishFirst.promise;
+            }
+            return { kind: 'completed', result: 'Done' };
+        },
+    });
+    getRun.mockReturnValue({ ok: true, result: WorkflowRunGetResultV1Schema.parse({
+        run, definition, authoredDefinition: definition, callerAccess: { canEdit: true }, checkpoint: null,
+        acceptedContext: {
+            startedBy: 'agent', source: { kind: 'inline' }, inputs: {},
+            machineId: 'machine-1', executionTarget: { kind: 'session' }, materializedLeaves: [], frozenChildren: {},
+            workspaceTarget: { project: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } },
+            origin: run.origin,
+        },
+    }) });
+    history.mockImplementation(async () => {
+        const rows = await Promise.all(store.list().map(row => store.readInvocationBindingRow(row.recordId)));
+        const parentRevision = 1;
+        const root = rows.find(row => row?.index.parentRecordId)?.index.parentRecordId;
+        if (root && !rows.some(row => row?.index.id === root)) rows.unshift(await store.readInvocationBindingRow(root));
+        const invocationDetails = rows.flatMap(row => row ? [WorkflowInvocationDetailV1Schema.parse({ ...row, parentRevision })] : []);
+        return { ok: true, result: { invocations: invocationDetails.map(({ index }) => index), invocationDetails, parentRevision } };
+    });
+
+    const rows = new Map<string, { key: string; value: unknown; version: number }>();
+    const port: AccountJsonKvCollectionPort = {
+        read: async key => rows.get(key) ?? { value: null, version: -1 },
+        list: async () => [...rows.values()],
+        mutate: async mutations => {
+            const results = mutations.map(row => ({ ...row, version: row.version + 1 }));
+            for (const row of results) rows.set(row.key, row);
+            return { success: true, results };
+        },
+    };
+    const scope = { serverId: home.homes.home!.id, accountId: 'owner' };
+    const execute = (actionId: 'tasks.internal.create' | 'tasks.internal.transition', input: unknown) =>
+        executeInternalTaskAction({ actionId, input, scope, port, requireCurrent() {}, createId: () => 'unused',
+            acceptanceAuthor: { kind: 'person', accountId: scope.accountId } });
+    write.mockImplementation(async input => ({ ok: true, result: InternalTaskPlanCreateAppliedSchema.parse(
+        await execute('tasks.internal.create', input),
+    ) }));
+    const running = coordinator.run({ runId: run.id, definition, inputs: {}, originSessionId: 'lead',
+        executionTarget: { kind: 'session' }, authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+    });
+    let outcome;
+    try {
+        await Promise.race([firstStarted.promise, running.then(result => { throw new Error(JSON.stringify(result)); })]);
+        const screen = await mount(work('lead', {
+            managedRuns: [{ run, title: 'Release', word: 'Running' }],
+            reportSessions: [report(next.id, 'Unrelated work', 'in_progress', 1, 'other-lead')],
+        }));
+        await screen.save();
+        await vi.waitFor(() => expect(screen.findHostByTestId(CLOSE)).toBeTruthy());
+        const tasks = [...rows.values()].flatMap(({ value, version }) => {
+            const parsed = TodoItemV1Schema.safeParse(value);
+            return parsed.success && !parsed.data.group ? [{ ...parsed.data, version }] : [];
+        });
+        expect(tasks.map(task => task.title).sort()).toEqual(['Draft the change', 'Verify the draft']);
+        const active = tasks.find(task => task.title === 'Draft the change')!;
+        const upcoming = tasks.find(task => task.title === 'Verify the draft')!;
+        expect(active).toMatchObject({ state: 'started', attemptBinding: { sessionId: 'workflow-draft' } });
+        expect(upcoming.blockedBy).toEqual([active.id]);
+        expect(starts).toEqual(['workflow:draft']);
+        const take = () => execute('tasks.internal.transition', {
+            taskId: upcoming.id, expectedVersion: upcoming.version, state: 'started',
+            claim: { kind: 'take', takeKey: 'take-verify', attemptBinding: { sessionId: 'task-verify' } },
+        });
+        expect(await take()).toMatchObject({ status: 'refused', reason: 'task_not_ready' });
+
+        // A person can mark the saved Task complete while its Workflow step still has the floor.
+        expect(await execute('tasks.internal.transition', { taskId: active.id, expectedVersion: active.version, state: 'completed' }))
+            .toMatchObject({ status: 'applied', todo: { state: 'completed' } });
+        const taken = await take();
+        if (taken.status === 'applied' && taken.todo.attemptBinding?.sessionId === 'task-verify') starts.push('task:verify');
+        expect.soft(taken).toMatchObject({ status: 'refused', reason: 'task_claimed' });
+        expect(store.list().find(row => row.blockId === 'draft')).toMatchObject({ lifecycle: 'running' });
+    } finally {
+        finishFirst.resolve();
+        outcome = await running;
+    }
+    expect(outcome).toMatchObject({ state: 'succeeded' });
+    expect(starts.filter(start => start.endsWith(':verify'))).toHaveLength(1);
+});
+
 it('leaves all Work unsaved if the Run history cannot be read and reads again on retry', async () => {
     const { mount } = await setup();
     const { projection } = mountWorkflowWork({ otherWork: true });
@@ -398,23 +515,68 @@ it('leaves all Work unsaved if the Run history cannot be read and reads again on
     await vi.waitFor(() => expect(screen.lineText()).toContain(t('session.planOutput.nothingAdded')));
     expect(write).not.toHaveBeenCalled();
     await screen.pressByTestIdAsync(AGAIN);
-    await vi.waitFor(() => expect(screen.lineText()).toContain(savedText({ count: 4, working: 2, review: 1, open: 1, needsYou: 0 })));
+    await vi.waitFor(() => expect(screen.lineText()).toContain(savedText({ count: 4, working: 2, review: 1, open: 0, waiting: 1, needsYou: 0 })));
     expect(history).toHaveBeenCalledTimes(2);
     expect(write).toHaveBeenCalledTimes(1);
 });
 
-it('saves an unevaluated repeat as one authored open part', async () => {
+it('saves an unevaluated repeat as one authored waiting part', async () => {
     const { mount } = await setup();
-    const { projection } = mountWorkflowWork({ repeat: true });
+    const { projection, run } = mountWorkflowWork({ repeat: true });
     const screen = await mount(projection);
     await screen.save();
-    await vi.waitFor(() => expect(screen.lineText()).toContain(savedText({ count: 3, working: 1, review: 1, open: 1, needsYou: 0 })));
+    await vi.waitFor(() => expect(screen.lineText()).toContain(savedText({ count: 3, working: 1, review: 1, open: 0, waiting: 1, needsYou: 0 })));
     const { plan } = InternalTaskPlanCreateInputSchema.parse(write.mock.calls[0]?.[0]);
     expect(plan.tasks).toHaveLength(3);
     const repeat = plan.tasks[2]!;
     expect(repeat).toMatchObject({ title: 'Refine until ready', blockedBy: [plan.tasks[1]!.id] });
-    expect(repeat.work).toBeUndefined();
+    expect(repeat.work).toEqual({ state: 'working', attempt: { sessionId: 'lead', runId: run.id } });
     expect(repeat.endedAttempt).toBeUndefined();
+});
+
+it('leaves a coming step open when the Run stopped before the save read', async () => {
+    const { mount } = await setup();
+    const { projection } = mountWorkflowWork({ stopped: true });
+    const screen = await mount(projection);
+    await screen.save();
+    await vi.waitFor(() => expect(screen.findHostByTestId(CLOSE)).toBeTruthy());
+    const { plan } = InternalTaskPlanCreateInputSchema.parse(write.mock.calls[0]?.[0]);
+    const [finished, stopped, upcoming] = plan.tasks;
+    expect(finished?.work?.state).toBe('returned');
+    expect(stopped?.endedAttempt).toEqual({ sessionId: 'worker-1' });
+    expect(upcoming).toMatchObject({ title: 'Verify the draft', blockedBy: [stopped!.id] });
+    expect(upcoming?.work).toBeUndefined();
+});
+
+it('omits a skipped step while the Run still holds later work', async () => {
+    const { mount } = await setup();
+    const { projection, run, setHistory } = mountWorkflowWork({ extraSteps: 1 });
+    setHistory('skipped');
+    const screen = await mount(projection);
+    await screen.save();
+    await vi.waitFor(() => expect(screen.findHostByTestId(CLOSE)).toBeTruthy());
+    const { plan } = InternalTaskPlanCreateInputSchema.parse(write.mock.calls[0]?.[0]);
+    expect(plan.tasks.map(({ title }) => title)).toEqual(['Read the brief', 'Draft the change', 'Step 4']);
+    expect(plan.tasks[2]).toMatchObject({
+        blockedBy: [plan.tasks[1]!.id], work: { state: 'working', attempt: { sessionId: 'lead', runId: run.id } },
+    });
+});
+
+it('writes all twenty Workflow Tasks in one save', async () => {
+    const { mount } = await setup();
+    const { projection, run } = mountWorkflowWork({ extraSteps: 17 });
+    const screen = await mount(projection);
+    await screen.save();
+    await vi.waitFor(() => expect(screen.findHostByTestId(CLOSE)).toBeTruthy());
+    expect(write).toHaveBeenCalledTimes(1);
+    const { plan } = InternalTaskPlanCreateInputSchema.parse(write.mock.calls[0]?.[0]);
+    expect(plan.tasks).toHaveLength(20);
+    const [finished, running, ...upcoming] = plan.tasks;
+    expect(finished?.work?.state).toBe('returned');
+    expect(running?.work?.attempt).toEqual({ sessionId: 'worker-1' });
+    expect(upcoming.map(({ work }) => work)).toEqual(Array.from({ length: 18 }, () => ({
+        state: 'working', attempt: { sessionId: 'lead', runId: run.id },
+    })));
 });
 
 it('checks a lost reply using the original offer without writing a second time', async () => {

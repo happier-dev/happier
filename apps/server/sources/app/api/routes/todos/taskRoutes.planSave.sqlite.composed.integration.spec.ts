@@ -1289,6 +1289,58 @@ describe('Saved plan through the Home', () => {
         }, { authentication: 'real' });
     });
 
+    it.each(['owner', 'editor'] as const)('lets the %s release and Take a Run-held Task using Home alone', async who => {
+        const owner = await signedInAccount('plain');
+        const peer = await signedInAccount('plain');
+        await makeShareEligibleForTest(owner.id, peer.id);
+        await withAuthenticatedTestApp(app => { kvRoutes(app); taskRoutes(app); }, async app => {
+            const baseUrl = await app.listen({ port: 0, host: '127.0.0.1' });
+            const author = device(baseUrl, owner);
+            const editor = device(baseUrl, peer);
+            const actor = who === 'owner' ? author : editor;
+            const holder = { sessionId: 'offline-lead', runId: 'workflow-run' };
+            const saved = await author.save({
+                source: { kind: 'session_work', id: holder.runId }, sessionId: holder.sessionId,
+                tasks: [{ id: 'later', title: 'Verify the draft', work: { state: 'working', attempt: holder } }],
+            });
+            if (saved.status !== 'plan_applied') throw new Error(JSON.stringify(saved));
+            const address = { ownerAccountId: owner.id, taskId: saved.tasks[0]!.taskId };
+            const grant = await app.inject({ method: 'PUT', url: `/v1/tasks/${owner.id}/${address.taskId}/grants`,
+                headers: owner.headers, payload: { principal: { kind: 'account', accountId: peer.id }, accessLevel: 'edit' } });
+            expect(grant.statusCode, grant.body).toBe(200);
+
+            const read = () => actor.run('tasks.internal.read', address).then(InternalTaskReadOutputSchema.parse);
+            const before = await read();
+            if (before.status !== 'applied') throw new Error(JSON.stringify(before));
+            expect(before.todo.attemptBinding).toEqual(holder);
+            const take = (expectedVersion: number | undefined) => actor.run('tasks.internal.transition', {
+                ...address, expectedVersion, state: 'started', claim: { kind: 'take', takeKey: 'verify',
+                    attemptBinding: { sessionId: 'new-worker' } },
+            });
+            const ready = () => actor.run('tasks.internal.list', { ready: true });
+            const automationInventory = () => author.run('tasks.internal.list', { includeAutomationReadiness: true });
+            expect(await ready()).toMatchObject({ status: 'ok', todos: [] });
+            expect(await automationInventory()).toMatchObject({ status: 'ok', todos: expect.arrayContaining([
+                expect.objectContaining({ id: address.taskId, readiness: { ready: false, reason: 'task_claimed' } }),
+            ]) });
+            expect(await take(before.todo.version)).toMatchObject({ status: 'refused', reason: 'task_claimed' });
+
+            expect(await actor.run('tasks.internal.transition', { ...address, expectedVersion: before.todo.version,
+                state: 'unstarted', claim: { kind: 'release', attemptBinding: holder } })).toMatchObject({ status: 'applied' });
+            const released = await read();
+            if (released.status !== 'applied') throw new Error(JSON.stringify(released));
+            expect(released.todo).toMatchObject({ state: 'unstarted' });
+            expect(released.todo.attemptBinding).toBeUndefined();
+            expect(await ready()).toMatchObject({ status: 'ok', todos: [{ id: address.taskId }] });
+            expect(await automationInventory()).toMatchObject({ status: 'ok', todos: expect.arrayContaining([
+                expect.objectContaining({ id: address.taskId, readiness: { ready: true } }),
+            ]) });
+            expect(await take(released.todo.version)).toMatchObject({ status: 'applied', todo: {
+                attemptBinding: { sessionId: 'new-worker' },
+            } });
+        }, { authentication: 'real' });
+    });
+
     it('lets an editor release a shared Task worker while preserving its Responsible person and explicit Session link', async () => {
         const owner = await signedInAccount('plain');
         const peer = await signedInAccount('plain');
