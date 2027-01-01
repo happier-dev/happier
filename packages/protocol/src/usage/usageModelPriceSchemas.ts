@@ -61,6 +61,38 @@ export function retainUsageModelPriceCatalog(catalog: UsageModelPriceCatalog): U
     return catalog;
 }
 
+/**
+ * Build an immutable retained catalog whose `models` record decodes and deep-freezes on first read,
+ * so importing a bundled snapshot pays zero expansion time or memory until a price is looked up.
+ */
+export function createLazyRetainedUsageModelPriceCatalog(
+    v: UsageModelPriceCatalog['v'],
+    provenance: UsageModelPriceProvenance,
+    loadModels: () => UsageModelPriceCatalog['models'],
+): UsageModelPriceCatalog {
+    let decoded: UsageModelPriceCatalog['models'] | null = null;
+    const frozenProvenance = Object.freeze({ ...provenance });
+    const catalog = Object.freeze(Object.defineProperties(
+        { v, provenance: frozenProvenance },
+        {
+            models: {
+                enumerable: true,
+                configurable: false,
+                get(): UsageModelPriceCatalog['models'] {
+                    if (decoded === null) {
+                        const loaded = loadModels();
+                        for (const tariff of Object.values(loaded)) Object.freeze(tariff);
+                        decoded = Object.freeze(loaded);
+                    }
+                    return decoded;
+                },
+            },
+        },
+    ) as UsageModelPriceCatalog);
+    retainedCatalogs.add(catalog);
+    return catalog;
+}
+
 export function isRetainedUsageModelPriceCatalog(catalog: UsageModelPriceCatalog): boolean {
   return retainedCatalogs.has(catalog);
 }
