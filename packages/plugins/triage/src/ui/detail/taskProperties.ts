@@ -13,6 +13,7 @@ import {
   projectTriageDisplayTextV1,
   triageTaskStatusCategoryV1,
   type TriageEntryRefV1,
+  type TriageRowFactV1,
   type TriageTaskFieldChoicesV1,
   type TriageTaskFieldV1,
   type TriageTaskFieldsV1,
@@ -227,8 +228,8 @@ export type TriageTaskPropertyInputV1 = Readonly<{
   fields: readonly TriageTaskFieldV1[];
   /** The exact current values; a field without a value here is not offered (unknown is not empty). */
   values: Readonly<Partial<TriageTaskFieldsV1>>;
-  /** The source projection owns the provider priority label; edits retain the native value. */
-  priorityLabel?: string;
+  /** Source-projected names for native values. Editors keep the native values. */
+  facts?: readonly TriageRowFactV1[];
   /** The task itself, never offered as its own parent or blocker; absent for a draft. */
   self?: TriageEntryRefV1;
   /**
@@ -284,6 +285,23 @@ export function projectTriageTaskPropertiesV1(
   const accountOf = (ids: readonly string[] | undefined) => happier && ids?.length === 1 ? ids[0] : undefined;
   const agentMark = input.assignedAgent === undefined || input.assignedAgentMark === undefined ? {} : { valueLeading: input.assignedAgentMark };
   const unassigned = () => text('plugins.triage.tasks.unassigned', 'Unassigned');
+  const labelDirectory = input.labelTones === undefined ? input.fieldChoices?.labelIds : undefined;
+  const unknownLabel = labelDirectory === undefined ? '' : text('plugins.triage.sessionLinks.fact.unknown', 'Unknown');
+  const labelFact = input.facts?.find(fact => fact.id === 'labels');
+  const labelNames = (ids: readonly string[]) => {
+    if (ids.length === 0) return null;
+    if (labelDirectory !== undefined) {
+      const indexed = choiceIndex(labelDirectory);
+      return ids.map(id => indexed.get(id)?.label ?? unknownLabel).join(', ');
+    }
+    // A provider with opaque label IDs projects their names separately. Other providers use the names as IDs.
+    return labelFact === undefined ? ids.join(', ') : labelFact.value.kind === 'text' ? labelFact.value.value : null;
+  };
+  const factName = (id: string, value: string | number | null) => {
+    if (value === null || input.facts === undefined) return value === null ? null : String(value);
+    const fact = input.facts.find(fact => fact.id === id)?.value;
+    return fact?.kind === 'text' ? fact.value : null;
+  };
   for (const field of TRIAGE_TASK_PROPERTY_FIELDS_V1) {
     if (!input.fields.includes(field) || !Object.hasOwn(values, field)) {
       // What the source says but offers no edit for here (a view-only task, a pull request): read-only, in the same
@@ -293,7 +311,7 @@ export function projectTriageTaskPropertiesV1(
           ...(input.assigneeLabel == null ? agentMark : input.assigneeFace !== undefined
             ? { valueLeading: input.assigneeFace(input.assigneeLabel, accountOf(values.assigneeIds)) } : {}) });
       } else if (field === 'labelIds' && values.labelIds !== undefined) {
-        items.push({ id: field, label: label(field), value: values.labelIds.length === 0 ? null : values.labelIds.join(', '), icon: 'tag' });
+        items.push({ id: field, label: label(field), value: labelNames(values.labelIds), icon: 'tag' });
       }
       continue;
     }
@@ -338,27 +356,26 @@ export function projectTriageTaskPropertiesV1(
       });
     } else if (field === 'labelIds') {
       const current = values.labelIds ?? [];
-      const directory = input.fieldChoices?.labelIds;
       items.push({
         id: field,
         label: label(field),
-        value: current.length === 0 ? null : current.join(', '),
+        value: labelNames(current),
         icon: 'tag',
         ...busy,
         // A label's colour is kept on the name, so personal task labels stay typed names with their colours.
-        editor: directory !== undefined && input.labelTones === undefined ? {
+        editor: labelDirectory !== undefined ? {
           kind: 'choices',
           searchable: true,
           value: current,
           // A label the directory no longer lists can still be removed from this task. The closed chips name only the
           // chosen labels, through the directory's id lookup; the whole list is read when the picker opens (round-9 P2 #1).
-          choices: cachedChoiceList(directory, current.join('\u0000'),
+          choices: cachedChoiceList(labelDirectory, [unknownLabel, ...current].join('\u0000'),
             () => {
-              const indexed = choiceIndex(directory);
-              return [...directory, ...current.filter(id => !indexed.has(id))
-                .map(id => ({ id, label: id }))];
+              const indexed = choiceIndex(labelDirectory);
+              return [...labelDirectory, ...current.filter(id => !indexed.has(id))
+                .map(id => ({ id, label: unknownLabel }))];
             },
-            id => choiceIndex(directory).get(id) ?? (current.includes(id) ? { id, label: id } : undefined)),
+            id => choiceIndex(labelDirectory).get(id) ?? (current.includes(id) ? { id, label: unknownLabel } : undefined)),
           chips: true,
           ...fieldCommit(input, (next: readonly string[]) => ({ labelIds: [...next] })),
         } : {
@@ -388,7 +405,7 @@ export function projectTriageTaskPropertiesV1(
       items.push({
         id: field,
         label: label(field),
-        value: current,
+        value: factName('project', current),
         ...busy,
         editor: {
           kind: 'text',
@@ -401,7 +418,7 @@ export function projectTriageTaskPropertiesV1(
       items.push({
         id: field,
         label: label(field),
-        value: current === null ? null : input.priorityLabel ?? String(current),
+        value: factName('priority', current),
         ...busy,
         editor:
           typeof current === 'string'

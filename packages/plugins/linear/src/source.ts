@@ -126,7 +126,9 @@ export async function listLinearInstances(input: unknown, context: LinearSourceC
   });
 }
 
-export function projectLinearIssue(issue: LinearIssue, currentViewer: string): Extract<TriageGetResultV1, { kind: 'present' }> {
+export function projectLinearIssue(issue: LinearIssue, currentViewer: string,
+  labels?: readonly Readonly<{ title: string }>[],
+): Extract<TriageGetResultV1, { kind: 'present' }> {
   let truncated = false;
   const text = (value: string, max = MAX_TRIAGE_TEXT_UTF8_BYTES_V1) => {
     const projection = projectTriageDisplayTextV1(value, max);
@@ -146,6 +148,12 @@ export function projectLinearIssue(issue: LinearIssue, currentViewer: string): E
   add('parent', 'Parent issue', issue.parent?.identifier);
   add('due', 'Due date', issue.dueDate);
   if (issue.estimate !== null) add('estimate', 'Estimate', String(issue.estimate));
+  if (labels !== undefined && labels.length > 0) {
+    const names = labels.map(({ title }) => title.trim()).filter(Boolean);
+    const value = text(names.join(', '), MAX_TRIAGE_ROW_FACT_VALUE_UTF8_BYTES_V1);
+    facts.push({ id: 'labels', label: 'Labels', importance: 'supplementary',
+      value: value ? { kind: 'text', value } : { kind: 'detailOnly' } });
+  }
   const involvement: ('author' | 'assignee' | 'subscribed')[] = [];
   if (issue.creator?.id === currentViewer) involvement.push('author');
   if (issue.assignee?.id === currentViewer) involvement.push('assignee');
@@ -270,13 +278,13 @@ export async function getLinearEntry(input: unknown, context: LinearSourceContex
   const parsed = TriageGetInputV1Schema.parse(input);
   try {
     const read = await readLinearIssue(parsed, context, { includeDescription: true, exactRead: true });
-    const observation = projectLinearIssue(read.issue, read.viewer);
     const [children, blockedBy, states, labels] = await Promise.all([
       collectLinearDetail(parsed, 'children', context).catch(() => undefined),
       collectLinearDetail(parsed, 'blockedBy', context).catch(() => undefined),
       collectLinearDetail(parsed, 'transitions', context).catch(() => undefined),
       collectLinearDetail(parsed, 'labels', context).catch(() => undefined),
     ]);
+    const observation = projectLinearIssue(read.issue, read.viewer, labels);
     const taskFields = {
       title: read.issue.title,
       ...(read.issue.description === undefined ? {} : { body: read.issue.description ?? '' }),

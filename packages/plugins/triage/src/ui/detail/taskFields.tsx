@@ -1419,7 +1419,7 @@ export function TriageEditTaskScope(props: Readonly<{
     // assignee and labels its source read, in the same pills, read-only (lab polish-1130 §2, delta check 30 R2a).
     const known = kind === undefined || isTask || snapshot === undefined ? [] : [
       ...statePill,
-      ...projectTriageTaskPropertiesV1({ fields: [], values: props.taskFields ?? {}, candidates, text, locale: context.locale,
+      ...projectTriageTaskPropertiesV1({ fields: [], values: props.taskFields ?? {}, facts: snapshot.facts, candidates, text, locale: context.locale,
         assigneeFace: renderTriageAssigneeFace,
         ...(snapshot.assigneeLabel === undefined ? {} : { assigneeLabel: snapshot.assigneeLabel }),
         // No field is editable here, so nothing commits.
@@ -1572,9 +1572,8 @@ export function TriageEditTaskScope(props: Readonly<{
       },
     };
   const propertyValues = values ?? {};
-  const priorityFact = snapshot.facts.find((fact) => fact.id === 'priority');
   const properties = editing ? [] : projectTriageTaskPropertiesV1({
-    ...(priorityFact?.value.kind === 'text' ? { priorityLabel: priorityFact.value.value } : {}), fields: editable, values: propertyValues, self: props.row.entryRef, candidates, assigneeLabels: propertyAssigneeLabels, assigneeFace: renderTriageAssigneeFace,
+    facts: snapshot.facts, fields: editable, values: propertyValues, self: props.row.entryRef, candidates, assigneeLabels: propertyAssigneeLabels, assigneeFace: renderTriageAssigneeFace,
     ...(props.taskFieldChoices === undefined ? {} : { fieldChoices: props.taskFieldChoices }),
     ...(assigneeDirectory === undefined ? {} : { assigneeDirectory: giveCurrentAssignee === undefined ? assigneeDirectory : {
       ...assigneeDirectory,

@@ -73,7 +73,7 @@ export function projectJiraIssue(issue: JiraIssue, origin: string, viewerId: str
     const facts: TriageRowFactV1[] = [];
     for (const [id, label, raw] of [
         ['jira/type', 'Issue type', object(fields.issuetype).name],
-        ['jira/priority', 'Priority', object(fields.priority).name],
+        ['priority', 'Priority', object(fields.priority).name],
         ['jira/assignee', 'Assignee', object(fields.assignee).displayName],
     ]) {
         if (typeof raw === 'string' && raw.length > 0) facts.push({ id: String(id), label: String(label), importance: 'secondary',

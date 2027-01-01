@@ -7,6 +7,8 @@ import { InternalTaskEditInputSchema } from '@happier-dev/protocol/actions';
 import { executeInternalTaskAction, type AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
+import { getLinearEntry } from '../../../../linear/src/source.js';
+import { host as linearHost, instance as linearInstance, issue as linearIssue, localRef as linearRef, page as linearPage } from '../../../../linear/src/fixtures.test-support.js';
 import { getJiraEntry } from '../../../../jira/src/source/operations.js';
 import { transitionJiraIssue } from '../../../../jira/src/source/writes.js';
 import { host as jiraHost, instance as jiraInstance, issue as jiraIssue, ref as jiraRef } from '../../../../jira/src/source/jiraHttp.test-support.js';
@@ -1445,7 +1447,7 @@ type NativeTaskTest = Readonly<{
   instance: typeof jiraInstance;
   opening: Extract<Awaited<ReturnType<typeof getJiraEntry>>, { kind: 'present' }>;
   read: () => ReturnType<typeof getJiraEntry>;
-  transition: (input: unknown) => ReturnType<typeof transitionJiraIssue>;
+  transition?: (input: unknown) => ReturnType<typeof transitionJiraIssue>;
 }>;
 
 function withTaskEditorData(dataClient: PluginUiDataClient | undefined, surface: ReturnType<typeof defineUiSurface>): typeof surface {
@@ -1631,7 +1633,7 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
           }
           if (action === 'tasks/transition-v1') {
             transitioned.push(input);
-            if (options.native) return options.native.transition(input);
+            if (options.native?.transition !== undefined) return options.native.transition(input);
             if (options.transitionOffline) return FAILED_HOME_TRANSITION;
           }
           else {
@@ -2832,7 +2834,7 @@ it('keeps labels read-only when the source omits the edit and writes directory I
     snapshotCapabilities: { editFields: ['labelIds'], fieldChoices: true },
     taskFieldChoices: { labelIds: [{ id: 'label-0', label: 'Docs' }, { id: 'label-1', label: 'Fix' }] } });
   const { fixture, saved } = withDirectory;
-  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Labels, label-0' })); });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Labels, Docs' })); });
   await act(async () => { await fixture.press(await fixture.getByRole('menuitemcheckbox', { name: 'Fix' })); });
   expect(saved.map(write => write.fields)).toEqual([{ labelIds: ['label-0', 'label-1'] }]);
 });
@@ -3032,6 +3034,39 @@ it('gathers a native transition’s required input before one write, and Cancel 
   expect(transitioned[0]).toMatchObject({ transitionId: 'finish',
     fieldValues: [{ fieldId: 'resolution', value: 'Verified with the reporter' }] });
   expect(fixture.rawTaskWrites).toEqual([]);
+});
+
+it.each([['Highest', 'Highest'], [undefined, 'None']] as const)('presents the Jira priority name (%s) in the issue header', async (name, shown) => {
+  const h = jiraHost(url => {
+    if (url.pathname.endsWith('/myself')) return { body: { accountId: 'person-1' } };
+    if (url.pathname.endsWith('/editmeta')) return { body: { fields: { priority: { operations: ['set'] } } } };
+    if (url.pathname.endsWith('/transitions')) return { body: { transitions: [] } };
+    return { body: { ...jiraIssue, fields: { ...jiraIssue.fields, priority: { id: '1', name } } } };
+  });
+  const entryRef = { source: jiraInstance.instance.source, ...jiraRef };
+  const read = () => getJiraEntry({ v: 1, instance: jiraInstance, localRef: jiraRef }, h.context);
+  const opening = await read();
+  if (opening.kind !== 'present') throw new Error(JSON.stringify(opening));
+  await mountEditor({ fields: ['priority'], native: { entryRef, instance: jiraInstance, opening, read } });
+  expect(document.querySelector('[aria-label^="Priority,"]')?.getAttribute('aria-label')).toBe(`Priority, ${shown}`);
+});
+
+it('presents the Linear project and label names in the issue header', async () => {
+  const h = linearHost(({ operationName, query }) => {
+    if (operationName === 'LinearViewer') return { viewer: { id: 'viewer-1' } };
+    if (operationName === 'LinearIssue') return { issue: { ...linearIssue, description: '' } };
+    if (query.includes('labels(')) return {
+      issue: { ...linearIssue, labels: linearPage([{ id: 'label-1', name: 'Fix' }, { id: 'unnamed-label', name: '' }]) },
+    };
+    return { issue: linearIssue };
+  });
+  const entryRef = { source: linearInstance.instance.source, ...linearRef };
+  const read = () => getLinearEntry({ v: 1, instance: linearInstance, localRef: linearRef }, h.context);
+  const opening = await read();
+  if (opening.kind !== 'present') throw new Error(JSON.stringify(opening));
+  await mountEditor({ fields: ['projectId'], native: { entryRef, instance: linearInstance, opening, read } });
+  expect.soft(document.querySelector('[data-testid="triage-task-properties.labelIds.value"]')?.textContent).toBe('Fix');
+  expect(document.querySelector('[aria-label^="Project,"]')?.getAttribute('aria-label')).toBe('Project, Autumn');
 });
 
 it('reopens Jira status controls after observing the move with unresolved required input', async () => {
