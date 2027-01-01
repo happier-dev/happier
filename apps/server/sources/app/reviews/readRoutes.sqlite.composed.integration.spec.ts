@@ -495,25 +495,10 @@ describe('Review read Actions through authenticated HTTP', () => {
             executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: machineId }),
         });
         const reviewersFor = (accountId: string) => [{ kind: 'person' as const, principal: { kind: 'account' as const, accountId }, required: true }];
-        const { buildProjectRouteHref } = await import('../../../../ui/sources/components/projects/detail/projectRouteState');
-        const { parseSessionPaneUrlState } = await import('../../../../ui/sources/components/sessions/panes/url/sessionPaneUrlState');
-        const { createComparisonReviewExecutionRunDraftDetailsTab } = await import('../../../../ui/sources/components/sessions/runs/launcher/executionRunLauncherModel');
-        const { ComparisonReviewDraftInputSchema } = await import('../../../../ui/sources/components/sessions/runs/launcher/useExecutionRunLauncherDraft');
-        const start = (executor: ReturnType<typeof executorFor>, accountId: string, headOid: string, originRunId?: string) => {
-            const comparison = { kind: 'revisionRange', baseOid, headOid } as const;
-            const href = buildProjectRouteHref({ workspaceRefId: 'experiment-project', serverId: origin, segment: 'changes',
-                activeRootPath: harness.baseDir, defaultRootPath: harness.baseDir,
-                details: { kind: 'scmReview', comparison, view: 'files', ...(originRunId === undefined ? {} : { originRunId }) } });
-            const page = parseSessionPaneUrlState(Object.fromEntries(new URL(href, origin).searchParams))?.details;
-            if (page?.kind !== 'scmReview' || page.comparison?.kind !== 'revisionRange') throw new Error('Expected the experiment comparison page');
-            const tab = createComparisonReviewExecutionRunDraftDetailsTab({ cwd: harness.baseDir,
-                comparison: page.comparison, originRunId: page.originRunId, scopeLabel: 'Changes', defaultWalkthrough: false },
-                { machineId, cwd: harness.baseDir });
-            const draft = ComparisonReviewDraftInputSchema.parse(JSON.parse(JSON.stringify(tab.resource)).comparisonReview);
-            return executor.execute('review.start', { target: { kind: 'detached' }, cwd: draft.cwd,
-                source: draft.comparison, instructions: 'Review the experiment.', reviewers: reviewersFor(accountId),
-                ...(draft.originRunId === undefined ? {} : { originRunId: draft.originRunId }) }, { ...context, externalActionTarget: target });
-        };
+        const start = (executor: ReturnType<typeof executorFor>, accountId: string, headOid: string, originRunId?: string) =>
+            executor.execute('review.start', { target: { kind: 'detached' }, cwd: harness.baseDir,
+                source: { kind: 'revisionRange', baseOid, headOid }, instructions: 'Review the experiment.', reviewers: reviewersFor(accountId),
+                ...(originRunId === undefined ? {} : { originRunId }) }, { ...context, externalActionTarget: target });
         const list = async (token: string, limit = 10, cursor?: string) => {
             const response = await app.inject({ method: 'POST', url: '/v1/reviews/list', headers: { authorization: `Bearer ${token}` },
                 payload: { originRunId: run.id, limit, ...(cursor === undefined ? {} : { cursor }) } });
