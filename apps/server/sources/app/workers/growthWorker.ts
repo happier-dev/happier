@@ -331,23 +331,22 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                     return;
                 }
                 const tellAfterOwnerNotice = async (
-                    outcome: CloudAutomationRunOutcome,
-                    notice: { occurredAtMs: number; kind: 'noticed' | 'recovered' },
-                ): Promise<CloudAutomationRunOutcome> => {
-                    if (outcome.kind !== 'succeeded' || outcome.deliveryOutcome !== 'delivered'
-                        || !outcome.alertObservation || signal.aborted) return outcome;
+                    notice: { occurrenceId: string; occurredAtMs: number; kind: 'noticed' | 'recovered' },
+                ): Promise<boolean> => {
+                    if (signal.aborted) return false;
                     try {
                         if (await readActiveCloudDataViewLeaseInTx(db, { claim, workerId, now: new Date() })) {
                             await tellSharedChartCheckRecipients({
-                                automationId: claim.automationId, triggerId: claim.triggerId, occurrenceId: claim.runId,
+                                automationId: claim.automationId, triggerId: claim.triggerId,
                                 ...notice, expectedChartArtifactId: view.viewArtifactId,
                             });
+                            return true;
                         }
-                        return outcome;
+                        return false;
                     } catch {
                         warn({ module: 'growth-worker', runId: claim.runId, code: AUTOMATION_SHARED_CHART_CHECK_NOTICE_FAILED },
                             'Shared Chart Check notice failed');
-                        return { ...outcome, errorCode: outcome.errorCode ?? AUTOMATION_SHARED_CHART_CHECK_NOTICE_FAILED };
+                        return false;
                     }
                 };
                 if (delivery.kind === 'broker') {
@@ -381,6 +380,7 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                     let inboxRefused = false;
                     let phoneFailed = false;
                     let delivered = false;
+                    let sharedNoticeFailed = false;
                     const toldByRunId = new Map<string, true | WorkflowCheckToldNoticeV1>();
                     let numericDelivered = result.privateAlertChannelDelivered === true;
                     for (const effect of notices) {
@@ -402,6 +402,12 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                             numericDelivered ||= effect.kind !== 'missingUpdates';
                             phoneFailed ||= notice.kind === 'phone_failed';
                             if (!toldByRunId.has(effect.originRunId)) toldByRunId.set(effect.originRunId, notice.told);
+                            if (effect.kind !== 'missingUpdates' && !await tellAfterOwnerNotice({
+                                occurrenceId: effect.originRunId, occurredAtMs: effect.time,
+                                kind: effect.kind === 'deliverRecovery' ? 'recovered' : 'noticed',
+                            })) {
+                                sharedNoticeFailed = true;
+                            }
                         }
                     }
                     const told = toldByRunId.get(claim.runId) ?? false;
@@ -418,14 +424,9 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                             outcome = { ...outcome,
                                 deliveryOutcome: delivered ? 'delivered' : outcome.deliveryOutcome,
                                 errorCode: inboxRefused ? inboxErrorCode : outcome.errorCode
-                                    ?? (phoneFailed ? 'hosted_data_view_alert_phone_not_delivered' : undefined) };
+                                    ?? (phoneFailed ? 'hosted_data_view_alert_phone_not_delivered' : undefined)
+                                    ?? (sharedNoticeFailed ? AUTOMATION_SHARED_CHART_CHECK_NOTICE_FAILED : undefined) };
                         }
-                    }
-                    if (currentNotice) {
-                        outcome = await tellAfterOwnerNotice(outcome, {
-                            occurredAtMs: currentNotice.time,
-                            kind: currentNotice.kind === 'deliverRecovery' ? 'recovered' : 'noticed',
-                        });
                     }
                     if (!signal.aborted) await settleCloudAutomationRun({ runId: claim.runId, workerId, attempt: claim.attempt,
                         outcome, projection: result.projection,
@@ -440,7 +441,7 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                     return;
                 }
                 if (delivery.kind === 'ready' && delivery.retry) {
-                    let outcome;
+                    let outcome: CloudAutomationRunOutcome;
                     if (delivery.intent === 'alert') {
                         const { runArmedHostedDataViewAlert } = await import('./hostedWorkerExecution');
                         outcome = await runArmedHostedDataViewAlert({ claim, workerId, alert: delivery, signal });
@@ -453,11 +454,15 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                         outcome = report ? await runArmedHostedDataViewDigest({ claim, workerId, digest: delivery, report, signal })
                             : { kind: 'failed' as const, errorCode: 'data_view_result_unavailable' };
                     }
+                    if (outcome.kind === 'succeeded' && outcome.deliveryOutcome === 'delivered' && outcome.alertObservation
+                        && !await tellAfterOwnerNotice({
+                            occurrenceId: claim.runId, occurredAtMs: claim.causeScheduledFor,
+                            kind: outcome.alertObservation.signal === 'recovered' ? 'recovered' : 'noticed',
+                        })) {
+                        outcome = { ...outcome, errorCode: outcome.errorCode ?? AUTOMATION_SHARED_CHART_CHECK_NOTICE_FAILED };
+                    }
                     if (!signal.aborted) await settleCloudAutomationRun({
-                        runId: claim.runId, workerId, attempt: claim.attempt, outcome: await tellAfterOwnerNotice(outcome, {
-                            occurredAtMs: claim.causeScheduledFor,
-                            kind: outcome.alertObservation?.signal === 'recovered' ? 'recovered' : 'noticed',
-                        }),
+                        runId: claim.runId, workerId, attempt: claim.attempt, outcome,
                     });
                     return;
                 }

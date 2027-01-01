@@ -145,6 +145,7 @@ it.each([
     ['runs Show the result with an E2EE Account and no Channel', 'e2ee', false, false, undefined],
     ['runs Show the result and reopens it after deleting the schedule', 'e2ee', false, false, undefined],
     ['runs reviewed reports and private checks for an E2EE Account', 'e2ee', false, false, undefined],
+    ['keeps private and shared notices when the optional Telegram Channel fails', 'plain', false, false, undefined],
     ['runs reviewed reports and private checks for a plain Account', 'plain', false, false, undefined],
     ['refuses cross-Account Analytics without an address (read)', 'e2ee', false, false, undefined],
     ['refuses cross-Account Analytics without an address (digest)', 'e2ee', false, false, undefined],
@@ -153,7 +154,7 @@ it.each([
     ['refuses unpinned Analytics on a worker shared by multiple Homes', 'plain', true, false, undefined],
     ['tells a plain Account about a crossing and recovery without a chat', 'plain', false, true, undefined],
     ['tells an E2EE Account about a crossing and recovery without a chat', 'e2ee', false, true, undefined],
-    ['settles a full Inbox without a Channel and retries on a later look', 'plain', false, true, 'inboxOnly'],
+    ['tells the shared viewer about the earlier crossing after the private Inbox fills', 'plain', false, true, 'inboxOnly'],
     ['drops plain crossing facts and curve from an owed notice after encryption turns on', 'plain', false, true, 'encryptionSwitch'],
     ['settles a full Inbox when the Channel delivered the alert', 'plain', false, false, 'withChannel'],
     ['pauses a private Home check until tomorrow and resumes with the same approval', 'e2ee', false, true, undefined, true],
@@ -1381,7 +1382,7 @@ it.each([
             }
             expect(registered.statusCode, registered.body).toBe(201);
             const viewTitle = 'Orders per day';
-            const sharedChart = encryptionMode === 'plain' && fullInbox === undefined
+            const sharedChart = encryptionMode === 'plain' && (fullInbox === undefined || fullInbox === 'inboxOnly')
                 ? encodeAnalyticsViewArtifact({
                     title: viewTitle, hostedDataViewId: analyticsView.id,
                     source: { kind: 'product-analytics', query: analyticsQuery },
@@ -1689,10 +1690,12 @@ it.each([
             }
             if (fullInbox === 'inboxOnly') {
                 const freeBudget = await fillInboxBudget();
+                const sharedBefore = (await inbox(installedAccount.id)).map(notice => notice.id);
                 const refused = await runDue(analyticsAutomation, fellAt, 'failed');
                 expect(refused.errorCode).toBe('hosted_data_view_alert_inbox_not_delivered');
                 expect(await readSettledReading(analyticsTrigger, refused.id)).toHaveProperty('told', false);
                 expect(await inbox()).toHaveLength(0);
+                expect((await inbox(installedAccount.id)).map(notice => notice.id)).toEqual(sharedBefore);
                 await freeBudget();
                 const retried = await runDue(analyticsAutomation, fellAt + analyticsCadence, 'succeeded');
                 expect(retried.errorCode).toBeNull();
@@ -1705,6 +1708,11 @@ it.each([
                     title: AccountNoticeArtifactHeaderV1Schema.parse(written.header).title, body, curve: metricCurve,
                 });
                 expect(await readSettledReading(analyticsTrigger, retried.id)).toHaveProperty('told', false);
+                const shared = (await inbox(installedAccount.id)).filter(notice => !sharedBefore.includes(notice.id));
+                expect(shared).toHaveLength(1);
+                expect(readNoticeBody((await openNotice(shared[0]!, 'plain', installedAccount.id)).body).source)
+                    .toMatchObject({ topic: 'shared_chart_check', event: 'noticed', occurredAtMs: fellAt,
+                        chartRef: { artifactId: armedAnalytics.viewArtifactId } });
                 await runDue(analyticsAutomation, fellAt + hourMs, 'succeeded');
                 expect(retainedJobs.get(approval.ref.permissionId)).toMatchObject({
                     ok: true, result: { decision: 'deliverRecovery', observation: { lastDeliveredAt: expect.any(Number) } },
@@ -2411,9 +2419,15 @@ it.each([
             const enrolledAlert = await post(HOME_BROKER_PERMISSIONS_PATH_V1, alertPermission.enrollment);
             expect(enrolledAlert.statusCode, enrolledAlert.body).toBe(201);
             const checkFirstBad = encryptionMode === 'plain' && !inboxOnly && !fullInbox && !historyOnly && !switchMode;
+            const shareFailedChannel = _title === 'keeps private and shared notices when the optional Telegram Channel fails';
+            const alertChart = shareFailedChannel ? encodeAnalyticsViewArtifact({
+                title: 'Orders', hostedDataViewId: alertOperand.view.id,
+                source: { kind: 'product-analytics', query: analyticsQuery },
+                presentation: { kind: 'chart', measure: 'events' },
+            }) : undefined;
             const armedAlert = await armDelivery(alertOperand.view, alertAutomationId, alertTriggerId, startsAt, hour, {
                 brokerId, permission: alertPermission.ref, input: alertInput,
-            }, undefined, undefined, checkFirstBad);
+            }, undefined, alertChart, checkFirstBad);
             const firstBadInvestigationId = checkFirstBad ? await linkInvestigation({
                 automationId: alertAutomationId, triggerId: alertTriggerId,
                 viewId: armedAlert.viewArtifactId, viewRevision: alertOperand.view.revision,
@@ -2491,6 +2505,37 @@ it.each([
                 } });
                 expect(outgoingAlerts).toHaveLength(1);
                 expect(await inbox()).toHaveLength(inboxBefore.length + 1);
+                return;
+            }
+            if (shareFailedChannel) {
+                await makeShareEligibleForTest(accountId, installedAccount.id);
+                expect(await inTx(tx => setArtifactAccessGrantInTx(tx, {
+                    actorAccountId: accountId, artifactId: armedAlert.viewArtifactId,
+                    principal: { kind: 'account', accountId: installedAccount.id }, accessLevel: 'view',
+                }))).toMatchObject({ ok: true });
+                const viewerToken = await createAccountTokenForTests(installedAccount.id, {
+                    kind: 'account', authority: 'present_user', signIn: 'new',
+                });
+                const url = sharedChartCheckConsentPathV1({ automationId: alertAutomationId, triggerId: alertTriggerId });
+                const response = await api.inject({
+                    method: 'POST', url, headers: { authorization: `Bearer ${viewerToken}` }, payload: { kind: 'ask' },
+                });
+                expect(response.statusCode, response.body).toBe(200);
+                const { consent } = SharedChartCheckConsentSuccessV1Schema.parse(response.json());
+                if (consent.kind !== 'viewer' || !consent.myConsent) throw new Error('Expected the Chart viewer to ask');
+                expect((await post(url, { kind: 'answer', decision: 'accept', requestId: consent.myConsent.requestId })).statusCode).toBe(200);
+                const before = (await inbox(installedAccount.id)).map(notice => notice.id);
+                const privateBefore = (await inbox()).length;
+                refuseChannel = true;
+                const delivered = await runDue(alertAutomationId, startsAt, 'failed');
+                expect(delivered.errorCode).toBe('hosted_data_view_alert_not_delivered');
+                expect(await inbox()).toHaveLength(privateBefore + 1);
+                const shared = (await inbox(installedAccount.id)).filter(notice => !before.includes(notice.id));
+                expect(shared).toHaveLength(1);
+                expect(readNoticeBody((await openNotice(shared[0]!, 'plain', installedAccount.id)).body).source)
+                    .toMatchObject({ topic: 'shared_chart_check', event: 'noticed', occurredAtMs: startsAt });
+                await runDue(alertAutomationId, startsAt + hour, 'succeeded');
+                expect(outgoingAlerts).toHaveLength(1);
                 return;
             }
             const phoneBeforeTelegram = phoneAlerts().length;
