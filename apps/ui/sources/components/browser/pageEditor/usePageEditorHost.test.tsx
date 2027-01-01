@@ -341,12 +341,15 @@ it('gives the unpublished changes back when the person returns to the page, and 
         }),
     });
     let browserOpens = 0;
+    let shownView: PageEditorHostInput['view'] = view;
+    const openedAddresses: string[] = [];
     const rules: Array<{ opened: number; rules: unknown }> = [];
     // Each visit of the page has its own reader of the Account.
     const visit = () => { const reader = { ...lifetime, accountLifetime: lifetime };
-        return renderHook(() => usePageEditorHost({ lifetime: reader, view, record: binding })); };
-    const open = (address: OpenPageEditorRequest) => act(async () => { await openPageEditor(address, { lifetime, open: async (_target, { onOpened }) => {
+        return renderHook(() => usePageEditorHost({ lifetime: reader, view: shownView, record: binding })); };
+    const open = (address: OpenPageEditorRequest) => act(async () => { await openPageEditor(address, { lifetime, open: async (target, { onOpened }) => {
         const opened = ++browserOpens;
+        if (target.kind === 'externalUrl') openedAddresses.push(target.url);
         onOpened({ ...view, setLiveRequestRules: async next => { rules.push({ opened, rules: next }); return { ok: true, changed: true }; }, reload: async () => null });
         return { ok: true, result: { v: 1, commandId: 'open', status: 'dispatched', adapterKind: 'chromiumSidecar', events: [], outcome: 'workspaceTab' } };
     } }); });
@@ -363,8 +366,15 @@ it('gives the unpublished changes back when the person returns to the page, and 
 
         // Try again after the daemon lost its view. Even when the logical view is
         // the same, subsequent delivery must use the binding from the new launch.
+        // It comes back at the address the person had walked to, not at the one it was first opened with.
+        const walkedTo = new URL('/signup', request.address).href;
+        shownView = { ...view, currentUrl: walkedTo };
+        await hook.rerender();
         await act(async () => { expect(await hook.getCurrent().reopenPage()).toEqual({ kind: 'ok' }); });
         expect(browserOpens).toBe(3);
+        expect(openedAddresses.at(-1)).toBe(walkedTo);
+        shownView = view;
+        await hook.rerender();
         expect(hook.getCurrent().active?.editor.draft.entries).toMatchObject([{ id: 'headline' }]);
         expect(reopened).toBe(1);
 

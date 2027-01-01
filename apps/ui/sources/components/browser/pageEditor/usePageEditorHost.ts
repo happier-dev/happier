@@ -208,7 +208,7 @@ export function usePageEditorHost(input: PageEditorHostInput): PageEditorHost {
         }
     }
     const deliveryControl = active ? selection?.deliveryControl : undefined;
-    const reopenPage = useEventCallback(() => deliveryControl?.reopenPage());
+    const reopenPage = useEventCallback(() => deliveryControl?.reopenPage(address ?? undefined));
 
     const leave = useEventCallback(() => {
         setOpening(null);

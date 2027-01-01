@@ -43,7 +43,8 @@ export type OpenPageEditorRequest = Readonly<{
 }>;
 
 type PageEditorDeliveryControl = Pick<BrowserWorkspaceOpenedView, 'setLiveRequestRules' | 'reload' | 'capturePagePicture'> & Readonly<{
-    reopenPage: () => Promise<PageEditorOperationResult>;
+    /** Opens this page again at the address it was on, in the place it had. */
+    reopenPage: (address?: string) => Promise<PageEditorOperationResult>;
 }>;
 
 export type OpenedPageEditorRequest = OpenPageEditorRequest & { deliveryControl?: PageEditorDeliveryControl; reopened?: true };
@@ -93,12 +94,13 @@ function pageEditorTargetId({ projectSourceId, environmentId, address, key, from
 }
 
 export async function openPageEditor(request: OpenPageEditorRequest, opener: OpenPageEditorWorkspace,
-    { signal, reopened }: Readonly<{ signal?: AbortSignal; reopened?: true }> = {}): Promise<PageEditorOperationResult> {
-    const target = resolveExternalUrlTargetFromInput(request.address);
+    { signal, reopened, currentAddress }: Readonly<{ signal?: AbortSignal; reopened?: true; currentAddress?: string }> = {}): Promise<PageEditorOperationResult> {
+    const first = resolveExternalUrlTargetFromInput(request.address);
+    const target = currentAddress ? resolveExternalUrlTargetFromInput(currentAddress) : first;
     const { lifetime } = opener;
-    if (target?.kind !== 'externalUrl' || !lifetime.isCurrent()) return unavailable;
+    if (first?.kind !== 'externalUrl' || target?.kind !== 'externalUrl' || !lifetime.isCurrent()) return unavailable;
     const opened: { view?: BrowserWorkspaceOpenedView } = {};
-    const page = request.event ? target : { ...target, targetId: pageEditorTargetId(request) };
+    const page = { ...target, targetId: request.event ? first.targetId : pageEditorTargetId(request) };
     const response = await opener.open(page, {
         engineOverride: 'managed',
         ...(signal ? { signal } : {}),
@@ -118,7 +120,7 @@ export async function openPageEditor(request: OpenPageEditorRequest, opener: Ope
     const addressed = reload && setLiveRequestRules
         ? { ...request, reopened, deliveryControl: {
             reload, setLiveRequestRules, capturePagePicture,
-            reopenPage: () => openPageEditor(request, opener, { reopened: true }),
+            reopenPage: (currentAddress?: string) => openPageEditor(request, opener, { reopened: true, currentAddress }),
         } } : request;
     pendingRequests.set(key, { request: addressed, dispose: () => { retirement.dispose(); pendingRequests.delete(key); } });
     requestListeners.get(key)?.forEach(listener => listener());

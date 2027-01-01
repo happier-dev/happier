@@ -132,8 +132,10 @@ it('reopens an isolated managed draft after a restart and delivers new answers t
 
         const previous = views.pop()!;
         installed = makeRules();
-        await expect(delivered?.deliveryControl?.reopenPage?.()).resolves.toEqual({ kind: 'ok' });
+        // The person had walked on to another page of the site before the computer stopped.
+        await expect(delivered?.deliveryControl?.reopenPage?.('https://site.test/signup')).resolves.toEqual({ kind: 'ok' });
         expect(views).toHaveLength(1);
+        expect(views[0]!.target).toMatchObject({ url: 'https://site.test/signup' });
         expect(views[0]).toMatchObject({ browserSessionId: previous.browserSessionId, viewId: previous.viewId });
         const recovered = takePageEditorRequest(lifetime, views[0]!);
         await expect(recovered?.deliveryControl?.setLiveRequestRules?.(rulesFor(changes[1]!)))
