@@ -44,6 +44,7 @@ import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expr
 import { ArtifactBlobWriteV1Schema, type ArtifactBlobReadResponseV1 } from '@happier-dev/protocol';
 import { decryptWithDataKeyResult, decryptWithDataKey, encryptWithDataKey } from '@/api/encryption';
 import { createCliArtifactActions } from '@/session/actions/artifactActions';
+import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { createCliInboxReadAction } from '@/session/actions/inboxActions';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
@@ -4090,10 +4091,20 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
     expect(opened).toEqual(mode === 'plain' ? expected : { status: 'authenticated', value: expected });
   });
 
-  it('keeps a retained actor distinct from the new restore caller in private revision custody', async () => {
+  const onPage = { surface: 'plugin', authority: 'account_automation', mountedHostedUiEffect: true } as const;
+  it.each([
+    { caller: 'a person on a plugin’s own page', savedBy: 'person', context: { ...onPage, actionCaller: { kind: 'plugin', pluginId: 'office', originSurface: 'ui' } } },
+    { caller: 'an Agent', savedBy: 'agent', context: { ...onPage, actionCaller: { kind: 'plugin', pluginId: 'office', originSurface: 'agent' } } },
+    { caller: 'a Session behind a plugin’s own page', savedBy: 'agent', context: { ...onPage, actionCaller: { kind: 'plugin', pluginId: 'office', originSurface: 'ui',
+      initiatingCaller: { kind: 'session', sessionId: 'agent-session' } } } },
+    { caller: 'a plugin without somebody at its page', savedBy: 'agent', context: { surface: 'plugin', authority: 'account_automation',
+      actionCaller: { kind: 'plugin', pluginId: 'office', originSurface: 'ui' } } },
+    { caller: 'a person in History', savedBy: 'person', context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } },
+    { caller: 'the Agent whose restore a person approved', savedBy: 'agent', accountId: 'proposer', context: { surface: 'ui', authority: 'present_user', approvedActionReplay: {
+      artifactId: 'approval', origin: { surface: 'agent', accountId: 'proposer', caller: { kind: 'session', sessionId: 'agent-session' } } } } },
+  ] satisfies readonly { caller: string; savedBy: 'person' | 'agent'; accountId?: string; context: ActionExecutorContext }[])('names $caller as the one who restored a version, not the one who made it', async ({ context, savedBy, accountId = 'editor' }) => {
     const store = createAccountArtifactStore({ credentials: { token: 'token', encryption: null }, getAccountEncryptionMode: async () => 'plain' });
     const provenance = { savedBy: { kind: 'agent' as const, accountId: 'owner', sessionId: 'old-session' } };
-    const savedBy = { kind: 'person' as const, accountId: 'editor' };
     const retainedDetails = await sealArtifactPrivateRevisionMetadata({ mode: 'plain', artifactId: 'shared', bodyVersion: 2, provenance });
     mockGet.mockImplementation(async (url: string) => ({ status: 200, data: /\/revisions(?:\/\d+)?$/.test(url) ? artifactRevisionHttpData(url, { revisions: [{ bodyVersion: 2, body: encodePlainArtifactStoredContent({ body: 'prior' }),
         provenance: retainedDetails, createdAt: 1, sizeBytes: 20 }], retentionCount: 10 })
@@ -4102,11 +4113,13 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
         headerVersion: 3, bodyVersion: 4, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, seq: 1, createdAt: 1, updatedAt: 2 } }));
     await expect(store.revisions.list({ artifactId: 'shared' })).resolves.toMatchObject({ revisions: [{ body: 'prior', provenance }] });
     mockPost.mockResolvedValueOnce({ status: 200, data: { success: true, headerVersion: 4, bodyVersion: 5 } });
-    await expect(store.revisions.restore({ artifactId: 'shared', bodyVersion: 2, expectedRevision: { headerVersion: 3, bodyVersion: 4 }, savedBy }))
-      .resolves.toMatchObject({ ok: true });
+    const execute = createCliArtifactActions({ store, beforeDelete: fixtureArtifactDeletionGuard(store), resolvePublishCaller: async () => null });
+    await expect(execute({ actionId: 'artifact.revisions.restore', input: {
+      artifactId: 'shared', bodyVersion: 2, expectedRevision: { headerVersion: 3, bodyVersion: 4 },
+    }, context: { ...context, runtimeAccountId: 'editor' } })).resolves.toMatchObject({ revision: { bodyVersion: 5 } });
     expect(mockPost.mock.calls[0]![1]).not.toHaveProperty('body');
     expect(openPlainArtifactRevisionDetailsV1({ artifactId: 'shared', bodyVersion: 5, provenance: mockPost.mock.calls[0]![1].provenance }))
-      .toEqual({ savedBy, restoredFromBodyVersion: 2 });
+      .toEqual({ savedBy: { kind: savedBy, accountId }, restoredFromBodyVersion: 2 });
   });
 
   it.each(['plain', 'e2ee'] as const)('keeps %s paths and Session attribution in the managers’ details across create, update and restore', async mode => {

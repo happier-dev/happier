@@ -338,7 +338,7 @@ export function createCliArtifactActions(params: Readonly<{
         }
         case 'artifact.revisions.restore': {
           const input = ArtifactActionInputSchemasV1[args.actionId].parse(args.input);
-          const savedBy = artifactSavedByFromActionContextV1(args.context);
+          const { savedBy } = artifactWriteAttributionFromActionContextV1(args.context, true);
           const result = await params.store.revisions.restore({ ...input, savedBy }, signal);
           return result.ok ? { artifactId: input.artifactId, revision: result.revision } : result;
         }
