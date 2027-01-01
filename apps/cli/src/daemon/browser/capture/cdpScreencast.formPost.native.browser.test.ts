@@ -57,7 +57,8 @@ it.skipIf(!executable).each(['producer', 'relay'] as const)(
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('Missing fixture address');
     const child = spawn(executable!, ['--headless', '--remote-debugging-pipe', '--window-size=800,600', `--user-data-dir=${profile}`],
-        { stdio: ['ignore', 'ignore', 'inherit', 'pipe', 'pipe'] });
+        // A failed desktop portal on the test computer would hold the first picture for the bus's own 25 seconds.
+        { stdio: ['ignore', 'ignore', 'inherit', 'pipe', 'pipe'], env: { ...process.env, DBUS_SESSION_BUS_ADDRESS: 'disabled:' } });
     const closed = once(child, 'close');
     const methods = new Map<number, string>();
     const commands: Record<string, number> = {};
