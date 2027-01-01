@@ -162,6 +162,6 @@ it.each([true, false])('uses a kept subscription only when the scheduled compute
       happyHomeDir, installationXWingSeed,
       run: async (_opened, held) => held.heldWorkflowRun?.birth.signIns?.accounts,
     });
-    expect(accounts).toEqual(ownMachine ? [entry] : [{ account, content: { refusal: 'connected_account_own_machine_required' } }]);
+    expect(accounts).toEqual(ownMachine ? [entry] : [{ account, content: { refusal: 'connected_account_own_machine_required', label: 'kept-subscription' } }]);
   } finally { await rm(happyHomeDir, { recursive: true, force: true }); }
 });
