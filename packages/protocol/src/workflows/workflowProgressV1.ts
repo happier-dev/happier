@@ -946,6 +946,8 @@ export const WorkflowProgressEnvelopeV1Schema = lazyZodSchema(() => z.strictObje
   discussionReplyTo: z.optional(WorkflowDiscussionOriginV1Schema),
   validationIssues: z.optional(WorkflowResultValidationIssuesV1Schema),
   result: zMini.optional(StrictJsonValueSchema),
+  /** Display-only publication from a step that is still producing its result. */
+  provisionalResult: zMini.optional(StrictJsonValueSchema),
   /** Exact host settlement evidence, independent of authored or reviewed result JSON. */
   reading: z.optional(WorkflowAddressedReadingV1Schema),
   /** Original admitted Session input outcome; selected/reviewed result text stays independent. */
@@ -1346,8 +1348,10 @@ export function applyWorkflowInvocationFactV1(
       ? settlePublishedWorkflowStepImageReceipt(currentProgress.result, observedStepImageCount)
       : currentProgress.result;
   const { reason: _retiredReason, ...withoutReason } = currentProgress;
+  const retainedProgress = retiresReason ? withoutReason : currentProgress;
+  const { provisionalResult: _replacedProvisional, ...withoutProvisionalResult } = retainedProgress;
   return WorkflowProgressEnvelopeV1Schema.parse({
-    ...(retiresReason ? withoutReason : currentProgress), ...definedFields,
+    ...(committedResult === undefined ? retainedProgress : withoutProvisionalResult), ...definedFields,
     ...(hostLostDuringDetachedInput ? { uncertainPriorEffects: { activity: 'stopped' } } : {}),
     ...(observation && observation.lifecycle !== 'waiting_for_approval' && currentProgress.sessionPermissionPending
       ? { sessionPermissionPending: false } : {}),

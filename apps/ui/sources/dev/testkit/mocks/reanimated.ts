@@ -281,6 +281,7 @@ export function createReanimatedModuleMock(options: ReanimatedModuleMockOptions 
         // render scope by production code, so a mock without them is not a missing
         // assertion but an import-time crash.
         FadeIn: createLayoutAnimationBuilderMock('FadeIn'),
+        FadeInDown: createLayoutAnimationBuilderMock('FadeInDown'),
         FadeInUp: createLayoutAnimationBuilderMock('FadeInUp'),
         ZoomIn: createLayoutAnimationBuilderMock('ZoomIn'),
         FadeOut: createLayoutAnimationBuilderMock('FadeOut'),

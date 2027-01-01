@@ -97,6 +97,8 @@ function middle(values: readonly number[]): number | null {
     return sorted.length % 2 === 1 ? upper : (upper + sorted[sorted.length / 2 - 1]!) / 2;
 }
 
+const ideaKey = (name: string) => name.trim().toLowerCase();
+
 const NAMES = ['measure', 'unit', 'subject'] as const;
 
 function readValues(readings: readonly ExperimentReading[], primary: Condition | undefined): readonly number[] {
@@ -363,6 +365,8 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
     const tries: ExperimentTry[] = [];
     const open: ExperimentCurrentTry[] = [];
     let collectsIdeas = false;
+    // Plain names of an older list say neither why nor of what kind: that experiment has no board.
+    const ideas = run.visitors === undefined && run.ideas?.ideas.some((idea) => idea.group !== null) ? run.ideas : undefined;
     let asksAfterId: string | undefined;
 
     // Today is a reference unless it also has a kept decision or a new reading of its own.
@@ -374,6 +378,8 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
     const goesOn = !isTerminalAutomationRunStateV3(run.state) && (run.state !== 'interrupted' || labels.paused);
     const latestRound = attempts.at(-1)?.scope.roundIndex;
     for (const [position, attempt] of attempts.entries()) {
+        // Looking for ideas is no try, also where it ended before the first one.
+        if (attempt.collectsIdeas && ideas) { collectsIdeas = true; continue; }
         const id = readExperimentAttemptId(attempt);
         const order = position + 1;
         const admitted = read(ruleSchema, attempt.rule);
@@ -469,6 +475,11 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
         });
     }
 
+    const named = new Set([...tries, ...open].map((item) => ideaKey(item.name)));
+    // By their kind, as they stood before.
+    const kinds = [...new Set(ideas?.ideas.map((idea) => idea.group))];
+    const untried = (collectsIdeas ? ideas?.ideas : ideas?.remaining)?.filter((idea) => !named.has(ideaKey(idea.name)))
+        .sort((left, right) => kinds.indexOf(left.group) - kinds.indexOf(right.group)).map((idea) => idea.name) ?? [];
     const current = FOLLOWED.flatMap((stage) => open.filter((item) => item.stage === stage))[0] ?? null;
     const beside = open.filter((item) => item !== current);
 
@@ -490,7 +501,7 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
     const started = startedSchema.safeParse(asked).data;
     const targetAtStart = toNumber(started && findMainCondition(started.goodEnough, started.conditions)?.target);
     return {
-        title: objective === undefined ? labels.title : renameExperimentTarget(objective, measure, targetAtStart, measure.target), measure, before: { value: beforeValue, readings: beforeValues, ...(beforeProblem ? { problem: beforeProblem } : {}) }, tries, current, ...(beside.length ? { beside } : {}), ...(collectsIdeas ? { collectsIdeas } : {}), bestId,
+        title: objective === undefined ? labels.title : renameExperimentTarget(objective, measure, targetAtStart, measure.target), measure, before: { value: beforeValue, readings: beforeValues, ...(beforeProblem ? { problem: beforeProblem } : {}) }, tries, current, ...(beside.length ? { beside } : {}), ...(collectsIdeas ? { collectsIdeas } : {}), ...(ideas ? { ideas: { unfinished: ideas.unfinished, untried, found: ideas.ideas.map((idea) => ({ ...idea, goesFirst: idea.goesFirst && !ideas.unfinished })) } } : {}), bestId,
         ...(moved ? { moved } : {}), ...(compared ? { compared } : {}), ...(chosen ? { chosen } : {}), maxTries: labels.maxTries, reached, paused: labels.paused, end, ...(endReason ? { endReason } : {}), confirmed,
         ...(end === null && asksAfterId ? { asksAfterId } : {}),
         ...(end === null && run.endReason !== undefined ? { triesOver: true } : {}),

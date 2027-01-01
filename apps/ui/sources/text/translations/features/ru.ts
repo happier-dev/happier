@@ -28081,6 +28081,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         invalid_condition: 'Это условие невозможно сравнить.',
         invalid_repetition: 'Этот цикл не может повторяться с такой настройкой.',
         one_at_a_time_outside_parallel: "«По очереди» действует только внутри параллельной работы.",
+        provisional_result_with_review: "Шаг, который показывает результат заранее, не может ещё и ждать вашей проверки.",
         invalid_max_concurrent: 'Максимальная параллельность требует целого числа не меньше 1 и применяется только к параллельной работе.',
         unsupported_persisted_attachment: 'У прикреплённых файлов должна быть постоянная ссылка до сохранения.',
         conversation_workspace_mismatch: 'Эту беседу и эту рабочую область нельзя продолжить вместе.',

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { WorkflowGoalConditionV1Schema } from './workflowGoalConditionsV1.js';
 import { WorkflowAddressedReadingV1Schema } from './workflowReadingV1.js';
-import { executeWorkflowExperimentV1, WorkflowExperimentInputV1Schema } from './workflowExperimentV1.js';
+import { executeWorkflowExperimentV1, readWorkflowExperimentIdeasV1, WorkflowExperimentIdeaCollectionV1Schema, WorkflowExperimentInputV1Schema } from './workflowExperimentV1.js';
 
 const invocation = { runId: 'run', invocationRecordId: 'sample', invocationAttempt: '1' };
 const observation = { kind: 'value', measure: 'latency', subject: 'home', unit: 's',
@@ -66,6 +66,66 @@ function experiment(input: unknown) {
   return executeWorkflowExperimentV1(WorkflowExperimentInputV1Schema.parse(input),
     async () => undefined, async () => undefined);
 }
+
+describe('Experiment idea list', () => {
+  const ideas = [
+    { name: 'Defer the index', reason: 'Remove it from the first paint', group: 'Do it later' },
+    { name: 'Compress the list', reason: 'Carry fewer bytes', group: 'Send less' },
+    { name: 'Send a summary', reason: 'Skip the unused detail', group: 'Send less' },
+    { name: 'Cache the header', reason: 'Reuse repeated work', group: 'Reuse' },
+    { name: 'Wait for intent', reason: 'Avoid unused requests', group: 'Do it later' },
+  ];
+  const start = {
+    phase: 'rule', objective: 'Speed up the home page', conditions: [speed],
+    goodEnough: null, aimFor: '', measurement: './measure', confirmation: '', confirmationReset: '',
+    repeats: 1, misses: 0, strikes: 3, boldness: 'big_steps', mode: 'keep_trying', round: 0, versionLimit: 5,
+  } as const;
+
+  it('shows the first provisional idea and still requires three during planning with two versions left', async () => {
+    const rule = await experiment({ ...start, versionLimit: 2 });
+    const first = { ideas: ideas.slice(0, 1) };
+    expect(WorkflowExperimentIdeaCollectionV1Schema.parse(first)).toEqual(first);
+    expect(readWorkflowExperimentIdeasV1([{ rule, collection: { provisionalResult: first } }])).toEqual({
+      unfinished: true, ideas: [{ ...ideas[0], goesFirst: true }], remaining: [],
+    });
+    await expect(experiment({ phase: 'plan_versions', count: 2, rankedIdeas: first.ideas }))
+      .rejects.toThrow('The ranked ideas must describe three distinct changes.');
+    expect(readWorkflowExperimentIdeasV1([{ rule, collection: { provisionalResult: first, result: { ideas } } }]))
+      .toMatchObject({ unfinished: false, remaining: ideas.slice(2) });
+  });
+
+  it('opens historical lists of names and continues from a newer saved remainder, removing a struck name', async () => {
+    const oldNames = ideas.slice(0, 3).map(idea => idea.name);
+    const rule = await experiment(start);
+    expect(await experiment({ phase: 'plan_versions', count: 3, rankedIdeas: oldNames }))
+      .toEqual(oldNames.map(idea => ({ idea, displayLabel: idea })));
+    expect(readWorkflowExperimentIdeasV1([{ rule, collection: { result: { ideas: oldNames } } }])).toEqual({
+      unfinished: false, ideas: oldNames.map(name => ({ name, reason: null, group: null, goesFirst: true })), remaining: [],
+    });
+    const baseline = [{ results: { 'baseline-evidence': comparisonVersion(0, 3.4).readings[0] } }];
+    const evaluated = await experiment({ phase: 'evaluate', round: 0, rule, baseline, rankedIdeas: ideas,
+      plannedVersions: oldNames.map(idea => ({ idea })), candidates: [] });
+    expect(evaluated).toMatchObject({ remainingIdeas: ideas.slice(3) });
+    const reopened = await experiment({ phase: 'read_baseline', baseline, priorOutcomes: [
+      { blockId: 'evaluate', lifecycle: 'completed', result: evaluated },
+    ] });
+    expect(reopened).toMatchObject({ starting: { remainingIdeas: ideas.slice(3) } });
+    if (typeof reopened !== 'object' || reopened === null || !('starting' in reopened)) throw new Error('Expected a starting outcome');
+    const followUp = await experiment({ ...start, starting: reopened.starting,
+      updates: { dontTryAgain: [{ id: 'strike', tryName: ideas[3]!.name }] } });
+    expect(followUp).toMatchObject({ versionCount: 1, collectIdeas: false, previous: { remainingIdeas: ideas.slice(4) } });
+    expect(readWorkflowExperimentIdeasV1([{ rule, collection: { result: { ideas } }, evaluation: evaluated }, { rule: followUp }]))
+      .toMatchObject({ remaining: ideas.slice(4) });
+    const newBeginning = await experiment({ ...start, round: 1, misses: 3, previous: evaluated });
+    expect(newBeginning).toMatchObject({ collectIdeas: true });
+    expect(newBeginning).not.toHaveProperty('previous.remainingIdeas');
+    const fresh = [...ideas.slice(1), ideas[0]!];
+    expect(readWorkflowExperimentIdeasV1([{ rule, collection: { result: { ideas } }, evaluation: evaluated },
+      { rule: newBeginning, collection: { result: { ideas: fresh } } }]))
+      .toMatchObject({ ideas: [{ ...fresh[0], goesFirst: true }, { ...fresh[1], goesFirst: true },
+        { ...fresh[2], goesFirst: true }, { ...fresh[3], goesFirst: false }, { ...fresh[4], goesFirst: false }], remaining: fresh.slice(3) });
+  });
+});
 
 describe('Experiment choice', () => {
   it('restarts from the admitted base when the person leaves out a better try', async () => {

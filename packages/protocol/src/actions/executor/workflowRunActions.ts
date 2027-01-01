@@ -5499,7 +5499,11 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     if (completing && !held) throw workflowError('ineligible_state');
     if (!isWorkflowDraftPublicationLifecycleV1(prior.index.lifecycle)
       || (!held && structure.leaf.kind === 'wait')) throw workflowError('ineligible_state');
-    if (structure.leaf.kind !== 'wait' && !structure.leaf.pauseForReview) throw workflowError('ineligible_state');
+    const publishesProvisional = !completing
+      && agent?.showProvisionalResult === true && !agent.pauseForReview && prior.index.lifecycle === 'running';
+    if (structure.leaf.kind !== 'wait' && !structure.leaf.pauseForReview && !publishesProvisional) {
+      throw workflowError('ineligible_state');
+    }
     if (!held && prior.progress.previousAttemptRecordId) {
       const previous = await readPriorProgress(input.runId, prior.progress.previousAttemptRecordId, opened, signal);
       if (previous.progress.review?.decision?.kind === 'generate') throw workflowError('ineligible_state');
@@ -5507,8 +5511,12 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     let progress: WorkflowProgressEnvelopeV1;
     if (args.actionId === 'workflow.run.invocations.publish_draft') {
       requireValidValue(submittedValue);
-      progress = WorkflowProgressEnvelopeV1Schema.parse({ ...prior.progress, result: recordReviewAnswer(submittedValue),
-        review: { ...prior.progress.review, resultSource: { kind: 'published', by: suppliedResultSource.kind === 'human' ? 'user' : 'agent' } } });
+      progress = WorkflowProgressEnvelopeV1Schema.parse({ ...prior.progress,
+        ...(publishesProvisional ? { provisionalResult: submittedValue } : {
+          result: recordReviewAnswer(submittedValue),
+          review: { ...prior.progress.review, resultSource: { kind: 'published', by: suppliedResultSource.kind === 'human' ? 'user' : 'agent' } },
+        }),
+      });
     } else if (args.input.mode === 'use_result') {
       const value = submittedValue === undefined ? readReviewAnswer(prior.progress.result) : submittedValue;
       if (wait?.choices) {

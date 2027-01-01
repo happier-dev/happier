@@ -1,10 +1,13 @@
+import { z } from '../../zodRuntimePolicy.js';
 import type { JsonValue } from '../../json/strictJsonValue.js';
+import { PluginJsonSchemaV2Schema } from '../../plugins/contributions/jsonSchema.js';
 import { rewriteWorkflowBlockReferences } from '../workflowDefinitionEditV1.js';
 import { MACHINES_COMMAND_RUN_ACTION_ID_V1 } from '../../actions/actionIds.js';
 import { WORKFLOW_EXPERIMENT_EVALUATE_ACTION_ID_V1 } from '../workflowEffectActionIdsV1.js';
 import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN, WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1 } from '../workflowStarterOriginV1.js';
 import {
-  WORKFLOW_EXPERIMENT_CHECK_INSTRUCTIONS, WORKFLOW_EXPERIMENT_OPENING_VERSIONS_V1,
+  WORKFLOW_EXPERIMENT_CHECK_INSTRUCTIONS, WORKFLOW_EXPERIMENT_RANK_IDEAS_BLOCK_V1 as rankIdeas,
+  WorkflowExperimentIdeaCollectionV1Schema,
   workflowExperimentCandidateBlocks, workflowExperimentCheckBlocks,
 } from '../workflowExperimentV1.js';
 import type { WorkflowDefinitionV1, WorkflowActionLeafV1, WorkflowBlock } from '../workflowV1.js';
@@ -136,9 +139,9 @@ const candidateResult = {
 } satisfies Extract<WorkflowBlock, { kind: 'step' }>['result'];
 const reportInstructions = 'Commit the candidate in your assigned worktree. Record the idea, change and lesson. If you made a finished file or page, save it as an Artifact and include report with summary and deliverables. In deliverables, give each finished Artifact as kind: artifact, artifactId, and the exact bodyVersion. Do not run the measurement or confirmation suite. When you change the product, preserve the measuring, confirming and reset commands and every file listed in measurementFiles.';
 const useOnlyRankedIdea = 'When an idea is supplied, build that idea only. Leave ideas assigned to other versions to their own builders.';
-const multipleVersions: WorkflowCondition = {
-  kind: 'compare', operator: 'gt', left: result('what-counts-now', ['versionCount'], outer(1)), right: literal(1),
-};
+const roundRule = (path: (string | number)[]) => result('what-counts-now', path, outer(1));
+const { $schema: _ideasSchema, ...ideasSchema } = z.toJSONSchema(WorkflowExperimentIdeaCollectionV1Schema,
+  { io: 'input', target: 'draft-7' });
 const versionMeasurement = (id: string, name: string, leaf: string, producer: string) => ({
   ...repeatMeasure(id, name, admittedRound(['samples']),
     { ...measure(leaf, 'Measure the candidate', input('measurement'),
@@ -148,19 +151,18 @@ const versionMeasurement = (id: string, name: string, leaf: string, producer: st
 });
 const trialBlocks: WorkflowBlock[] = [
   {
-    kind: 'step', id: 'rank-ideas', name: 'Rank different ideas', onlyWhen: multipleVersions,
-    document: document('Rank three genuinely different changes, best first. Each must be able to stand alone on the assigned base. Use the goal, the admitted rule, the earlier lessons and what the person asked. Return three short, distinct descriptions as ideas. Inspect the worktree without editing or measuring it.'),
+    kind: 'step', id: rankIdeas, name: 'Rank different ideas',
+    onlyWhen: equals(roundRule(['collectIdeas']), true), showProvisionalResult: true,
+    document: document('Find as many genuinely different changes as you can, at least three. Each must stand alone on the assigned base. Use the goal, the admitted rule, the earlier lessons and what the person asked. Skip approaches the person marked not to try again. Give each idea a distinct name, one short reason and a group naming its kind of approach. Keep the list best first. Whenever you find a new idea, publish the entire list so far as {ideas}, including the new idea. At the end, hand in the complete list as {ideas}. Inspect the worktree without editing or measuring it.'),
     execution: { roleId: 'builder', permissionMode: 'read-only', conversation: { kind: 'fresh' },
       workspace: { ...original, baseRevision: optional(result('what-counts-now', ['baseRevision'], outer(1))) } },
     input: [result('what-counts-now', [], outer(1)), input('crossing')],
-    result: { kind: 'json', schema: { type: 'object', required: ['ideas'], additionalProperties: false,
-      properties: { ideas: { type: 'array', minItems: WORKFLOW_EXPERIMENT_OPENING_VERSIONS_V1,
-        maxItems: WORKFLOW_EXPERIMENT_OPENING_VERSIONS_V1, items: { type: 'string' } } } } },
+    result: { kind: 'json', schema: PluginJsonSchemaV2Schema.parse(ideasSchema) },
   },
   {
     kind: 'action', id: 'plan-versions', name: 'Read the ideas for this round', actionId,
-    input: { phase: literal('plan_versions'), count: result('what-counts-now', ['versionCount'], outer(1)),
-      rankedIdeas: optional(result('rank-ideas', ['ideas'])) },
+    input: { phase: literal('plan_versions'), count: roundRule(['versionCount']),
+      rankedIdeas: optional(result(rankIdeas, ['ideas'])), dontTryAgain: optional(roundRule(['dontTryAgain'])) },
   },
   {
     kind: 'loop', id: candidates, name: 'Try the ideas',
@@ -168,7 +170,7 @@ const trialBlocks: WorkflowBlock[] = [
     body: [
       {
         kind: 'step', id: build, name: 'Build the candidate',
-        document: document(`Build one isolated candidate. ${useOnlyRankedIdea} Use the admitted rule, the retained version and the lessons. If a confirmation status is supplied, use it when interpreting the lessons from earlier tries. Follow the person’s notes and avoid the approaches listed under tryName. For a different beginning, leave the best aside and take another approach from the original base. When at least two previous recent lessons are supplied, combine the older summary and all but the newest of those previous recent lessons into one short sentence. Return that sentence in olderLessons. ${reportInstructions}`),
+        document: document(`Build one isolated candidate. ${useOnlyRankedIdea} Use the admitted rule, the retained version and the lessons. If no idea is assigned, use one of the remaining ideas unless the lessons suggest something better. When you use an assigned or remaining idea, return its name unchanged. If a confirmation status is supplied, use it when interpreting the lessons from earlier tries. Follow the person’s notes and avoid the approaches listed under tryName. For a different beginning, leave the best aside and take another approach from the original base. When at least two previous recent lessons are supplied, combine the older summary and all but the newest of those previous recent lessons into one short sentence. Return that sentence in olderLessons. ${reportInstructions}`),
         execution: { roleId: 'builder', workspace: { ...original, baseRevision: optional(admittedRound(['baseRevision'])) },
           conversation: { kind: 'fresh' } },
         input: [
@@ -180,6 +182,7 @@ const trialBlocks: WorkflowBlock[] = [
           optional(admittedRound(['previous', 'incumbent', 'readings', 0, 'source', 'revision'])),
           optional(admittedRound(['previous', 'recentLessons'])), optional(admittedRound(['previous', 'olderLessons'])),
           optional(admittedRound(['previous', 'incumbent', 'confirmationStatus'])),
+          optional(admittedRound(['previous', 'remainingIdeas'])),
         ],
         onFailure: { then: 'continue' },
         result: candidateResult,
@@ -346,7 +349,8 @@ export const IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1: WorkflowDefinitionV1 = {
           kind: 'action', id: 'evaluate', name: 'Evaluate the versions', actionId,
           input: { phase: literal('evaluate'), rule: result('what-counts-now', [], outer(1)),
             round: { kind: 'iteration', field: 'index' }, baseline: result('baseline-repeats', [], outer(2)),
-            retained: optional(result('retained-repeats', [], outer(2))), candidates: result(candidates) },
+            retained: optional(result('retained-repeats', [], outer(2))), candidates: result(candidates),
+            rankedIdeas: optional(result(rankIdeas, ['ideas'])), plannedVersions: optional(result('plan-versions')) },
         }] },
         {
           kind: 'wait', id: 'ask-me', name: 'Ask me',

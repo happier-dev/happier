@@ -14,7 +14,7 @@ import {
     type WorkflowGoalVerdictV1,
 } from '@happier-dev/protocol/workflows/workflowGoalConditionsV1';
 import {
-    readWorkflowExperimentKeepDecisionV1, WORKFLOW_EXPERIMENT_OPENING_VERSIONS_V1,
+    readWorkflowExperimentIdeasV1, readWorkflowExperimentKeepDecisionV1, WORKFLOW_EXPERIMENT_OPENING_VERSIONS_V1, WORKFLOW_EXPERIMENT_RANK_IDEAS_BLOCK_V1,
     WORKFLOW_EXPERIMENT_VERSION_LIMIT_ARM_V1, workflowExperimentCandidateBlocks, workflowExperimentCheckBlocks, WorkflowExperimentConfirmationStatusV1Schema,
 } from '@happier-dev/protocol/workflows/workflowExperimentV1';
 import { WorkflowRevisionAddressedReadingV1Schema, type WorkflowAddressedReadingV1, type WorkflowRevisionAddressedReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
@@ -105,6 +105,8 @@ export type ExperimentRun = Readonly<{
     baselineReadings: readonly ExperimentReading[];
     retainedBaseline?: Readonly<{ step: ExperimentStep; readings: readonly ExperimentReading[]; confirmationStatus?: ExperimentConfirmation['status'] }>;
     attempts: readonly ExperimentAttempt[];
+    /** What the newest collection found, while it looks and afterwards. */
+    ideas?: NonNullable<ReturnType<typeof readWorkflowExperimentIdeasV1>>;
     keptVersion: { status: 'pending' } | { status: 'kept'; revision: string; confirmationStatus?: ExperimentConfirmation['status'] } | { status: 'none' };
     best?: ExperimentBest;
     confirmation?: ExperimentConfirmation;
@@ -395,7 +397,7 @@ export function projectExperimentRun(run: WorkflowRunSummaryV1, invocations: rea
             continue;
         }
         if (coordinate.blockId === 'trials' && scope.length === 1 && lifecycle !== 'skipped') {
-            if (blockId === 'rank-ideas') attempt.ideas = newest(attempt.ideas, row);
+            if (blockId === WORKFLOW_EXPERIMENT_RANK_IDEAS_BLOCK_V1) attempt.ideas = newest(attempt.ideas, row);
             if (blockId === 'plan-versions') attempt.plan = newest(attempt.plan, row);
         }
         if (coordinate.blockId === 'trials' && scope.length === 1 && blockId === workflowExperimentCandidateBlocks.loop) {
@@ -476,6 +478,11 @@ export function projectExperimentRun(run: WorkflowRunSummaryV1, invocations: rea
     }
     attempts.sort((left, right) => left.scope.blockId.localeCompare(right.scope.blockId) || left.scope.index - right.scope.index);
 
+    const collected = readWorkflowExperimentIdeasV1([...byScope.values()].filter(({ scope }) => scope.blockId === 'trials')
+        .sort((left, right) => left.scope.index - right.scope.index).map(({ steps, ideas }) => ({
+            rule: settledResult(steps['what-counts-now']), evaluation: settledResult(steps.evaluate),
+            ...(ideas ? { collection: { result: settledResult(ideas), provisionalResult: ideas.progress.provisionalResult } } : {}),
+        })));
     const baselineReadings = baselineRows.length > 0 ? orderedReports(baselineRows)
         : comparedVersions.get(0)?.readings ?? [];
     const decision = readWorkflowExperimentKeepDecisionV1(settledResult(finalResult), settledResult(confirmation));
@@ -500,6 +507,7 @@ export function projectExperimentRun(run: WorkflowRunSummaryV1, invocations: rea
         ...(retained ? { retainedBaseline: { step: retained, readings: orderedReports(retainedRows),
             ...(previousConfirmation === undefined ? {} : { confirmationStatus: previousConfirmation }) } } : {}),
         attempts,
+        ...(collected ? { ideas: collected } : {}),
         keptVersion: decision?.status === 'kept'
             ? { status: 'kept', revision: decision.revision,
                 ...(decision.confirmationStatus === undefined ? {} : { confirmationStatus: decision.confirmationStatus }) }

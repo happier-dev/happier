@@ -17,6 +17,30 @@ vi.mock('expo-router', async () => {
 });
 
 describe('the page of one experiment', () => {
+    it('shows the ideas by their kind, each new one after those that stand there, and marks the first ones', async () => {
+        const { ExperimentPageSpecimen, EXPERIMENT_SCENES } = await import('@/components/dev/experiments/ExperimentPageSpecimen');
+        const { ExperimentIdeaBoard } = await import('./ExperimentIdeaBoard');
+        const page = await renderScreen(<AppPaneProvider><ExperimentPageSpecimen scene="ideas_one" /></AppPaneProvider>);
+        expect(page.findByTestId('experiment-ideas')).not.toBeNull();
+        expect(page.getTextContent()).toContain('They are three times too wide');
+        expect(page.findByTestId('experiment-path')).toBeNull();
+
+        const all = EXPERIMENT_SCENES.ideas_all!.ideas!.found;
+        const names = (screen: { root: ReactTestInstance }) => [...new Set(screen.root.findAll(({ props }) => props.testID === 'experiment-idea').map(({ props }) => props.accessibilityLabel as string))];
+        const board = await renderScreen(<ExperimentIdeaBoard ideas={[all[0]!, all[4]!]} columns={4} />);
+        // The Agent ranks the new one first; what stood there keeps its place.
+        await board.update(<ExperimentIdeaBoard ideas={[all[8]!, all[4]!, all[0]!]} columns={4} />);
+        expect(names(board)).toEqual(['First, Smaller pictures, They are three times too wide', 'Only this page’s code, It loads the whole shop', 'Our own font, It comes from another company']);
+    });
+
+    it('lists the ideas nobody tried, in the words of a running and of an ended experiment', async () => {
+        const { ExperimentPageSpecimen } = await import('@/components/dev/experiments/ExperimentPageSpecimen');
+        const read = async (scene: string) => (await renderScreen(<AppPaneProvider><ExperimentPageSpecimen scene={scene} view="list" /></AppPaneProvider>)).getTextContent();
+        expect(await read('ideas_left')).toMatch(/Still on the list\s+Our own font, No animation library/);
+        expect(await read('ideas_never')).toMatch(/Never tried\s+Our own font, No animation library/);
+        expect(await read('three_ended')).not.toContain('Never tried');
+    });
+
     it('says that a faster try broke paying, and what still works', async () => {
         const { ExperimentPageSpecimen } = await import('@/components/dev/experiments/ExperimentPageSpecimen');
         const screen = await renderScreen(<AppPaneProvider><ExperimentPageSpecimen scene="ended" open="try-3" /></AppPaneProvider>);

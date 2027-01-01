@@ -27939,6 +27939,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         invalid_condition: '這個條件無法比較。',
         invalid_repetition: '以目前的設定，這個迴圈無法重複。',
         one_at_a_time_outside_parallel: "「逐一進行」只在平行工作中生效。",
+        provisional_result_with_review: "提前顯示結果的步驟不能同時等待你的審查。",
         invalid_max_concurrent: '最大並行數需要不小於 1 的整數，並且只適用於並行工作。',
         unsupported_persisted_attachment: '附加的媒體檔案在儲存前必須有持久參照。',
         conversation_workspace_mismatch: '這個對話和工作區無法一起繼續。',

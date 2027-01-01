@@ -94,7 +94,7 @@ function harness(options: Readonly<{
   const heldProgress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
     invocationPath: { blockId: leaf.id, scope: [] }, blockKind: leaf.kind, attempt: '0', logicalInvocationRecordId: heldId,
     ...(leaf.kind === 'step' ? { execution: { kind: 'session', sessionId: 'conversation', localInputId: 'initial-input' },
-      result: 'continue', review: { resultSource: { kind: 'execution_input' } } } : {}), ...options.progress });
+      ...(leaf.pauseForReview ? { result: 'continue', review: { resultSource: { kind: 'execution_input' } } } : {}) } : {}), ...options.progress });
   if (heldProgress.execution === undefined) delete heldProgress.execution;
   storeRow(heldId, '0', heldProgress, options.lifecycle ?? 'waiting_for_review');
   const snapshot = { run, keyCensus: { runId, ownerAccountId: 'owner', encryptionMode: crypto.mode, access: options.access ?? 'edit',
@@ -654,6 +654,40 @@ describe('Account review Actions', () => {
       principal: { kind: 'api', accountId: 'owner', principalId: 'api-user', credentialId: 'revocable-token' } } });
     await expect(use.owner.execute({ actionId: 'workflow.run.invocations.complete_review', input: { ...target, mode: 'use_result' },
       context: actor })).rejects.toMatchObject({ code: 'run_access_denied' });
+  });
+
+  it.each([true, false])('publishes separately only when a running step opts in (%s)', async showProvisionalResult => {
+    const definition = WorkflowDefinitionV1Schema.parse({ ...program, blocks: [{ ...program.blocks[0],
+      pauseForReview: false, ...(showProvisionalResult ? { showProvisionalResult } : {}),
+    }] });
+    const h = harness({ definition, lifecycle: 'running' });
+    const publish = (value: string, expectedContentRevision = '4') => h.owner.execute({
+      actionId: 'workflow.run.invocations.publish_draft', input: { ...target, value, expectedContentRevision },
+      context: { ...actor, surface: 'agent', authority: 'account_automation' },
+    });
+    if (!showProvisionalResult) {
+      await expect(publish('stop')).rejects.toMatchObject({ code: 'ineligible_state' });
+      return;
+    }
+    await expect(publish('invalid')).rejects.toMatchObject({ code: 'invalid_input' });
+    await expect(publish('stop')).resolves.toMatchObject({
+      invocation: { index: { lifecycle: 'running', contentRevision: '5' }, progress: { provisionalResult: 'stop' } },
+    });
+    await expect(publish('continue')).rejects.toMatchObject({ code: 'currentness_conflict' });
+    await expect(publish('continue', '5')).resolves.toMatchObject({
+      invocation: { index: { lifecycle: 'running', contentRevision: '6' }, progress: { provisionalResult: 'continue' } },
+    });
+    expect(h.progress().result).toBeUndefined();
+    expect(h.progress().review).toBeUndefined();
+  });
+
+  it('rejects combining provisional publication with a review hold', () => {
+    const definition = WorkflowDefinitionV1Schema.safeParse({ ...program, blocks: [{ ...program.blocks[0],
+      showProvisionalResult: true,
+    }] });
+    expect(definition.error?.issues).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: ['blocks', 0, 'showProvisionalResult'], code: 'custom' }),
+    ]));
   });
 
   it.each(['admitting', 'running', 'waiting_for_approval'] as const)('publishes the %s initial input without releasing it', async lifecycle => {

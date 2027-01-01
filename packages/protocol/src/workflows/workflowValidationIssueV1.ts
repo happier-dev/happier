@@ -21,6 +21,7 @@ export const WORKFLOW_VALIDATION_ISSUE_CODES = [
   'invalid_repetition',
   'invalid_max_concurrent',
   'one_at_a_time_outside_parallel',
+  'provisional_result_with_review',
   'unsupported_persisted_attachment',
   'conversation_workspace_mismatch',
   'target_unavailable',

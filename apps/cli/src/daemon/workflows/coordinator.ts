@@ -6789,8 +6789,10 @@ async function executeStepBlock(
       // Accepted input already contains the captured Discussion frontier. A
       // reconstructed literal is not an invitation to append today's history.
       runtime: persistedInput ? { ...inputRuntime, resolveDiscussionContext: undefined } : inputRuntime,
-      ...(step.pauseForReview && !isReviewGeneration ? { reviewContext: { runId: context.runId,
-        invocationRecordId: admitted.recordId } } : {}),
+      ...((step.pauseForReview || step.showProvisionalResult) && !isReviewGeneration ? { reviewContext: {
+        runId: context.runId, invocationRecordId: admitted.recordId,
+        ...(step.showProvisionalResult ? { publicationOnly: true as const } : {}),
+      } } : {}),
     });
     // Review verification renders against the comparison its Start opens in the resolved workspace.
     if (!rejoining && !step.reviewVerification && step.inputMode !== 'none'

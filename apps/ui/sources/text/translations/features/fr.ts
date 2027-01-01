@@ -28119,6 +28119,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         invalid_condition: 'Cette condition ne peut pas être comparée.',
         invalid_repetition: 'Cette boucle ne peut pas se répéter avec cette configuration.',
         one_at_a_time_outside_parallel: "« Un à la fois » ne s’applique que dans un travail en parallèle.",
+        provisional_result_with_review: "Une étape qui montre son résultat en avance ne peut pas aussi attendre votre relecture.",
         invalid_max_concurrent: 'La concurrence maximale demande un nombre entier d’au moins 1 et ne s’applique qu’au travail en parallèle.',
         unsupported_persisted_attachment: 'Les médias joints doivent avoir une référence durable avant l’enregistrement.',
         conversation_workspace_mismatch: 'Cette conversation et cet espace de travail ne peuvent pas être poursuivis ensemble.',

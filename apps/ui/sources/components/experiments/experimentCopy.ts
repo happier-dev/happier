@@ -144,6 +144,14 @@ export function describeExperimentConfirmation(confirmed: 'held' | 'did_not_hold
     return confirmed === 'held' ? ownCheck ? t('experiments.endHeldOwnCheck') : t('experiments.endHeld') : confirmed === 'did_not_hold' ? t('experiments.endDidNotHold') : t('experiments.endNotKnown');
 }
 
+/** Over the ideas: how many there are so far, and what comes of them. */
+export function describeExperimentIdeas(view: ExperimentView, ideas: NonNullable<ExperimentView['ideas']>): Readonly<{ sentence: string | null; tally: string }> {
+    const { sentence, tally } = describeExperimentHeadline(view);
+    const count = ideas.found.length;
+    return view.end === null ? { sentence: t('experiments.ideas.found', { count }), tally }
+        : { sentence, tally: t(ideas.unfinished ? 'experiments.ideas.unfinished' : 'experiments.ideas.noneTried', { count }) };
+}
+
 /** Where it stands in one sentence, and what it took. The sentence is missing while nothing was measured and nothing is. */
 export function describeExperimentHeadline(view: ExperimentView): Readonly<{ sentence: string | null; tally: string }> {
     const { measure } = view;
@@ -184,7 +192,7 @@ export function describeExperimentHeadline(view: ExperimentView): Readonly<{ sen
             // A try without a number of its own neither helped nor failed to.
             : view.tries.length > 0 && view.tries.every((item) => item.outcome === 'unmeasured') ? t('experiments.tallyNotMeasured')
             : view.tries.length > 0 && view.tries.every((item) => item.outcome === 'unmeasured' || item.outcome === 'unresolved') ? t('experiments.rounds.tallyUnresolved')
-            : view.collectsIdeas && view.tries.length === 0 ? t('experiments.sideBySide.soon', { count: Math.min(WORKFLOW_EXPERIMENT_OPENING_VERSIONS_V1, view.maxTries ?? Infinity) })
+            : view.collectsIdeas && view.tries.length === 0 ? view.end !== null ? t('experiments.tallyUnmeasured', { count: 0 }) : t('experiments.sideBySide.soon', { count: Math.min(WORKFLOW_EXPERIMENT_OPENING_VERSIONS_V1, view.maxTries ?? Infinity) })
             : t('experiments.tally', { count: view.tries.length, helped }),
     };
 }

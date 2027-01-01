@@ -27550,6 +27550,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         invalid_condition: 'Diese Bedingung lässt sich nicht vergleichen.',
         invalid_repetition: 'Diese Schleife kann sich mit dieser Konfiguration nicht wiederholen.',
         one_at_a_time_outside_parallel: "„Nacheinander“ gilt nur in paralleler Arbeit.",
+        provisional_result_with_review: "Ein Schritt, der sein Ergebnis schon vorher zeigt, kann nicht auch auf deine Prüfung warten.",
         invalid_max_concurrent: 'Maximale Gleichzeitigkeit braucht eine ganze Zahl von mindestens 1 und gilt nur für parallele Arbeit.',
         unsupported_persisted_attachment: 'Angehängte Medien brauchen vor dem Speichern eine dauerhafte Referenz.',
         conversation_workspace_mismatch: 'Diese Unterhaltung und dieser Arbeitsbereich können nicht gemeinsam fortgesetzt werden.',

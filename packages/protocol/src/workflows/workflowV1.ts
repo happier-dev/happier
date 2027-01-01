@@ -574,6 +574,7 @@ const workflowStepFields = lazyZodSchema(() => z.strictObject({
   result: zMini._default(WorkflowResultContractSchema, { kind: 'text' }),
   timeoutMs: z.optional(z.number().check(z.int(), z.positive(), z.int())),
   pauseForReview: z.optional(z.boolean()),
+  showProvisionalResult: z.optional(z.boolean()),
   onlyWhen: zMini.optional(WorkflowConditionSchema),
   runWhen: z.optional(WorkflowRunWhenV1Schema),
   ...canonicalFailureFields(),
@@ -589,7 +590,13 @@ export const WorkflowStepSchema = lazyZodSchema(() => workflowStepFields.check(z
 }), z.refine((step) => step.decisionMode === undefined || isWorkflowDecisionPromptStatic(step.document.text), {
   path: ['document', 'text'],
   message: 'decisionMode prompts cannot use raw {{...}} template interpolation; pass dynamic data via structured input references',
-}), z.overwrite(omitEmptyWorkflowBlockName)));
+}), z.superRefine(refineWorkflowStepPublication), z.overwrite(omitEmptyWorkflowBlockName)));
+function refineWorkflowStepPublication(step: { showProvisionalResult?: boolean; pauseForReview?: boolean }, ctx: z.core.$RefinementCtx) {
+  if (step.showProvisionalResult && step.pauseForReview) ctx.addIssue({
+    code: 'custom', path: ['showProvisionalResult'], message: 'A provisional result cannot be combined with a review hold',
+  });
+}
+
 export type WorkflowStep = z.infer<typeof WorkflowStepSchema>;
 
 export const WorkflowAgentLeafV1Schema = WorkflowStepSchema;
@@ -991,8 +998,9 @@ function createWorkflowBlockSchema<T extends WorkflowIngressBlock | WorkflowInse
   };
   const step = dialect === 'draft' ? replaceWorkflowChildFields(workflowStepFields, {
     ...draftNumericFields, decisionMode: z.optional(WorkflowDraftDecisionModeV1Schema),
-  })
-    : optionalIds ? workflowFieldsWithOptionalId(WorkflowStepSchema).check(z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowStepSchema;
+  }).check(z.superRefine(refineWorkflowStepPublication))
+    : optionalIds ? workflowFieldsWithOptionalId(WorkflowStepSchema).check(z.superRefine(refineWorkflowStepPublication),
+      z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowStepSchema;
   const action = dialect === 'draft' ? replaceWorkflowChildFields(WorkflowActionLeafV1Schema, draftNumericFields)
     : optionalIds ? workflowFieldsWithOptionalId(WorkflowActionLeafV1Schema).check(z.superRefine(refineWorkflowActionBindings), z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowActionLeafV1Schema;
   const workflow = optionalIds ? workflowFieldsWithOptionalId(WorkflowNestedLeafV1Schema).check(z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowNestedLeafV1Schema;

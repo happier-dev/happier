@@ -28070,6 +28070,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         invalid_condition: 'Tego warunku nie da się porównać.',
         invalid_repetition: 'Ta pętla nie może się powtarzać przy takiej konfiguracji.',
         one_at_a_time_outside_parallel: "„Po kolei” działa tylko w pracy równoległej.",
+        provisional_result_with_review: "Krok, który pokazuje wynik przed końcem, nie może też czekać na Twoją ocenę.",
         invalid_max_concurrent: 'Maksymalna współbieżność wymaga liczby całkowitej równej co najmniej 1 i dotyczy tylko pracy równoległej.',
         unsupported_persisted_attachment: 'Załączone multimedia muszą mieć trwałe odniesienie przed zapisaniem.',
         conversation_workspace_mismatch: 'Tej rozmowy i tego obszaru roboczego nie można kontynuować razem.',

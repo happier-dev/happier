@@ -11,9 +11,9 @@ import { createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture }
 import { projectExperimentRun, type ExperimentInvocation } from '@/sync/domains/workflows/experimentRun';
 import { t } from '@/text';
 
-import { describeExperimentEnd, describeExperimentHeadline, describeExperimentSideBySide, describeExperimentMeasurementChanged, describeExperimentOutcome, describeExperimentReason } from './experimentCopy';
+import { describeExperimentEnd, describeExperimentHeadline, describeExperimentIdeas, describeExperimentSideBySide, describeExperimentMeasurementChanged, describeExperimentOutcome, describeExperimentReason } from './experimentCopy';
 import { writeExperimentKeepInputs } from './experimentKeepInputs';
-import { listExperimentOpenIds, listExperimentOpenTries, readExperimentNextOrder, readExperimentTryBase, readExperimentTryMeasure } from './experimentView';
+import { listExperimentOpenIds, listExperimentOpenTries, readExperimentIdeaBoard, readExperimentNextOrder, readExperimentTryBase, readExperimentTryMeasure } from './experimentView';
 import { readExperimentView, readKeptExperimentVersion, type ExperimentViewLabels } from './experimentViewFromRun';
 
 type Phase = Parameters<typeof executeWorkflowExperimentV1>[0];
@@ -340,6 +340,84 @@ describe('experiment Run page evidence', () => {
         frame(0, 'completed');
         run.row('measure', [...version(1), at('repeat-measure', 0)], {}, 'running');
         expect(shown()).toMatchObject({ open: [['Prices, sooner', 'measured'], ['Pictures', 'measuring']], current: { id: 'trials:1' }, now: { title: 'Pictures', line: 'Measuring, 1 of 2' } });
+    });
+
+    async function collecting(versionLimit = 6) {
+        const run = occurrence();
+        const baseline = await run.measurements('baseline', [], revisions[0]!, samples(speed, 4), 'baseline-repeats');
+        const scope = [at('trials', 0)];
+        run.row('trials', scope, { blockKind: 'loop', frame: { ownerBlockId: 'trials', source: { kind: 'iteration', index: '0' } }, container: { kind: 'body', nextBlockOrdinal: '0' } }, 'running');
+        const rule = json(await run.execute({ phase: 'rule', ...recipe(speed, [], 1), boldness: 'big_steps', versionLimit, round: 0, misses: 0, strikes: 3 }));
+        run.row('what-counts-now', scope, { result: rule });
+        return { ...run, scope, baseline, rule };
+    }
+    const idea = (name: string, group = 'Send less') => ({ name, group, reason: `Why ${name}` });
+    const five = [idea('Pictures'), idea('Reviews later', 'Do it later'), idea('Code'), idea('Memory', 'Ask less often'), idea('Fonts')];
+
+    it('shows each published idea at once, marks the first three only on the final list, and leaves the rest for the list of tries', async () => {
+        const run = await collecting();
+        run.row('rank-ideas', run.scope, { blockKind: 'step', provisionalResult: { ideas: five.slice(0, 1) } }, 'running');
+        const one = run.view('running');
+        expect(readExperimentIdeaBoard(one)).toMatchObject({ unfinished: true, found: [{ ...five[0], goesFirst: false }] });
+        expect(describeExperimentIdeas(one, one.ideas!).sentence).toBe('One idea so far.');
+
+        run.row('rank-ideas', run.scope, { blockKind: 'step', provisionalResult: { ideas: five.slice(0, 1) }, result: { ideas: five } });
+        const all = run.view('running');
+        expect(readExperimentIdeaBoard(all)?.found.filter((item) => item.goesFirst).map((item) => item.name)).toEqual(['Pictures', 'Reviews later', 'Code']);
+        expect(describeExperimentIdeas(all, all.ideas!)).toEqual({ sentence: 'Five ideas, as different as I can.', tally: 'The first three are made at the same time.' });
+
+        // The first versions are being made: the page shows them, and the rest stays on the list.
+        run.row('plan-versions', run.scope, { result: json(await run.execute({ phase: 'plan_versions', count: 3, rankedIdeas: five })) });
+        const { loop } = workflowExperimentCandidateBlocks;
+        run.row(loop, run.scope, { blockKind: 'loop' }, 'running');
+        for (const index of [0, 1, 2]) run.row(loop, [...run.scope, at(loop, index)], { blockKind: 'loop', frame: { ownerBlockId: loop, source: { kind: 'item', index: String(index) } }, container: { kind: 'body', nextBlockOrdinal: '0' } }, 'running');
+        const making = run.view('running');
+        expect(readExperimentIdeaBoard(making)).toBeUndefined();
+        expect(listExperimentOpenTries(making).map((item) => item.name)).toEqual(['Pictures', 'Reviews later', 'Code']);
+        expect(making.ideas?.untried).toEqual(['Fonts', 'Memory']);
+    });
+
+    it('keeps the remaining ideas on the list in a later round that makes one version and collects nothing', async () => {
+        const run = await collecting(4);
+        const rule = run.rule;
+        run.row('rank-ideas', run.scope, { blockKind: 'step', result: { ideas: five } });
+        run.row('plan-versions', run.scope, { result: json(await run.execute({ phase: 'plan_versions', count: 3, rankedIdeas: five })) });
+        const { loop } = workflowExperimentCandidateBlocks;
+        for (const index of [0, 1, 2]) run.row(loop, [...run.scope, at(loop, index)], { blockKind: 'loop', frame: { ownerBlockId: loop, source: { kind: 'item', index: String(index) } }, container: { kind: 'body', nextBlockOrdinal: '0' } });
+        run.row(loop, run.scope, { blockKind: 'loop' });
+        const evaluated = json(await run.execute({ phase: 'evaluate', round: 0, rule, baseline: run.baseline, rankedIdeas: five,
+            plannedVersions: five.slice(0, 3).map((item) => ({ idea: item.name })), candidates: [] }));
+        run.row('evaluate', run.scope, { result: evaluated });
+        const later = [at('trials', 1)];
+        run.row('trials', later, { blockKind: 'loop', frame: { ownerBlockId: 'trials', source: { kind: 'iteration', index: '1' } }, container: { kind: 'body', nextBlockOrdinal: '0' } }, 'running');
+        const followUp = json(await run.execute({ phase: 'rule', ...recipe(speed, [], 1), boldness: 'big_steps', versionLimit: 4, round: 1, misses: 0, strikes: 3, previous: evaluated }));
+        expect(followUp).toMatchObject({ versionCount: 1, collectIdeas: false });
+        run.row('what-counts-now', later, { result: followUp });
+        run.row('rank-ideas', later, { blockKind: 'step' }, 'skipped');
+        run.row('build', later, { blockKind: 'step' }, 'running');
+        const view = run.view('running');
+        expect(readExperimentIdeaBoard(view)).toBeUndefined();
+        expect(view.ideas?.untried).toEqual(['Fonts', 'Memory']);
+    });
+
+    it.each([['cancelled', 'stopped'], ['failed', 'failed']] as const)('keeps the ideas found so far as an unfinished list when collecting is %s', async (lifecycle, end) => {
+        const run = await collecting();
+        run.row('rank-ideas', run.scope, { blockKind: 'step', provisionalResult: { ideas: five.slice(0, 4) } }, lifecycle);
+        const view = run.view(lifecycle);
+        expect(view).toMatchObject({ end, tries: [], ideas: { unfinished: true, untried: ['Pictures', 'Code', 'Reviews later', 'Memory'] } });
+        expect(readExperimentIdeaBoard(view)?.found.some((item) => item.goesFirst)).toBe(false);
+        expect(describeExperimentIdeas(view, view.ideas!).tally).toBe('Four ideas, and the list isn’t finished.');
+    });
+
+    it('has no board for plain names, nor where only one version is made', async () => {
+        const plain = await collecting();
+        plain.row('rank-ideas', plain.scope, { blockKind: 'step', result: { ideas: ['Prices', 'Pictures', 'Code'] } });
+        expect(plain.view('running')).toMatchObject({ collectsIdeas: true });
+        expect(plain.view('running').ideas).toBeUndefined();
+        const single = await collecting(1);
+        single.row('rank-ideas', single.scope, { blockKind: 'step' }, 'skipped');
+        expect(single.view('running').ideas).toBeUndefined();
+        expect(single.view('running').collectsIdeas).toBeUndefined();
     });
 
     it('opens each version in its round and names the measured winner as the base of the next round', async () => {

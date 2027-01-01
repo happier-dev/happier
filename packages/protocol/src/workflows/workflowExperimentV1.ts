@@ -108,6 +108,64 @@ export const workflowExperimentCandidateBlocks = {
 export const WORKFLOW_EXPERIMENT_VERSION_LIMIT_ARM_V1 = 4;
 export const WORKFLOW_EXPERIMENT_OPENING_VERSIONS_V1 = 3;
 
+export const WORKFLOW_EXPERIMENT_RANK_IDEAS_BLOCK_V1 = 'rank-ideas';
+const rankedIdea = z.strictObject({ name: z.string(), reason: z.string(), group: z.string() });
+// Older Agents handed in the names directly. Accept those alongside the detailed ideas.
+const storedIdeas = z.array(z.union([rankedIdea, z.string()]));
+export const WorkflowExperimentIdeaCollectionV1Schema = z.strictObject({ ideas: storedIdeas });
+const storedCollection = z.object({ ideas: storedIdeas });
+const remainingIdeaFields = { remainingIdeas: z.optional(storedIdeas) };
+const remainingIdeaResult = z.object(remainingIdeaFields);
+type StoredIdea = z.infer<typeof storedIdeas>[number];
+type StruckIdeas = z.infer<typeof personNotes.dontTryAgain>;
+const ideaName = (idea: StoredIdea) => typeof idea === 'string' ? idea.trim() : idea.name;
+const ideaKey = (name: string) => name.trim().toLowerCase();
+
+function withoutIdeas(ideas: StoredIdea[], names: readonly string[]) {
+  const keys = new Set(names.map(ideaKey));
+  return ideas.filter(idea => !keys.has(ideaKey(ideaName(idea))));
+}
+
+function openingIdeas(ideas: StoredIdea[], count: number, struck: StruckIdeas) {
+  return withoutIdeas(ideas, (struck ?? []).map(note => note.tryName)).slice(0, count);
+}
+
+/** Scope each row to its trials iteration. Supply rounds in the order they ran. */
+export function readWorkflowExperimentIdeasV1(rounds: readonly {
+  rule?: unknown;
+  collection?: { result?: unknown; provisionalResult?: unknown };
+  evaluation?: unknown;
+}[]) {
+  for (let index = rounds.length - 1; index >= 0; index--) {
+    const { collection, rule } = rounds[index]!;
+    if (!collection) continue;
+    const complete = storedCollection.safeParse(collection.result).data;
+    const draft = complete ? undefined : storedCollection.safeParse(collection.provisionalResult).data;
+    const ideas = complete?.ideas ?? draft?.ideas;
+    if (!ideas?.length) continue;
+    const admitted = admittedRuleSchema.safeParse(rule).data;
+    const first = new Set(openingIdeas(ideas, admitted?.versionCount ?? 0, admitted?.dontTryAgain).map(ideaName));
+    const present = (idea: StoredIdea) => typeof idea === 'string'
+      ? { name: ideaName(idea), reason: null, group: null } : idea;
+    let remaining = withoutIdeas(ideas, [...first, ...(admitted?.dontTryAgain ?? []).map(note => note.tryName)]);
+    if (complete) {
+      for (const later of rounds.slice(index)) {
+        const admittedRemaining = later === rounds[index] ? undefined
+          : admittedRuleSchema.safeParse(later.rule).data?.previous?.remainingIdeas;
+        const evaluatedRemaining = remainingIdeaResult.safeParse(later.evaluation).data?.remainingIdeas;
+        remaining = evaluatedRemaining ?? admittedRemaining ?? remaining;
+      }
+    }
+    return {
+      unfinished: complete === undefined,
+      ideas: ideas.map(idea => ({ ...present(idea), goesFirst: first.has(ideaName(idea)) })),
+      remaining: remaining.map(present),
+    };
+  }
+  return undefined;
+}
+
+
 const checkBlocks = {
   candidate: 'check-candidate', compared: 'check-compared', confirmation: 'check-confirmation',
 } as const;
@@ -219,11 +277,12 @@ const build = z.strictObject({
 });
 const lessonFields = { recentLessons: z.array(lesson), olderLessons: lesson };
 const leftOut = z.strictObject({ round: count, reason: z.string() });
-const lessonsSchema = z.object(lessonFields);
+const lessonsSchema = z.object({ ...lessonFields, ...remainingIdeaFields });
 const earlier = lazyZodSchema(() => z.optional(z.nullable(z.object({
   incumbent: z.optional(workspaceVersion),
   ...lessonFields,
   versionsTried: z.optional(count),
+  ...remainingIdeaFields,
 }))));
 const admittedRuleSchema = lazyZodSchema(() => z.strictObject({
   ...recipe(),
@@ -234,6 +293,7 @@ const admittedRuleSchema = lazyZodSchema(() => z.strictObject({
   differentBeginning: z.boolean(),
   versionsTriedBefore: z.optional(count),
   versionCount: z.optional(count),
+  collectIdeas: z.optional(z.boolean()),
   round: z.optional(count),
   previous: earlier,
   leftOut: z.optional(leftOut),
@@ -298,7 +358,7 @@ export const WorkflowExperimentInputV1Schema = lazyZodSchema(() => z.discriminat
     boldness: boldnessSchema, note: z.optional(z.string()), updates: z.optional(ruleUpdateSchema),
     versionLimit: z.optional(positive), mode: z.optional(z.enum(['try_one_change', 'keep_trying'])),
   }),
-  z.strictObject({ phase: z.literal('plan_versions'), count, rankedIdeas: z.optional(z.array(z.string())) }),
+  z.strictObject({ phase: z.literal('plan_versions'), count, rankedIdeas: z.optional(storedIdeas), dontTryAgain: personNotes.dontTryAgain }),
   z.strictObject({ phase: z.literal('first_reading'), idea: z.string(), build: z.optional(build), measurements: z.optional(rows) }),
   z.strictObject({ phase: z.literal('peer_lessons') }),
   z.strictObject({
@@ -312,7 +372,8 @@ export const WorkflowExperimentInputV1Schema = lazyZodSchema(() => z.discriminat
   z.strictObject({
     phase: z.literal('evaluate'), rule: admittedRuleSchema, round: count,
     baseline: rows, retained: z.optional(rows), measurements: z.optional(rows),
-    build: z.optional(build), candidates: z.optional(rows),
+    build: z.optional(build), candidates: z.optional(rows), rankedIdeas: z.optional(storedIdeas),
+    plannedVersions: z.optional(z.array(z.object({ idea: z.string() }))),
   }),
   z.strictObject({ phase: z.literal('replacement_basis'), revision: z.optional(WorkflowCommittedRevisionV1Schema) }),
   z.strictObject({ phase: z.literal('read_baseline'), baseline: rows, retained: z.optional(rows), priorOutcomes: z.optional(rows),
@@ -495,13 +556,16 @@ export async function executeWorkflowExperimentV1(
   }
   if (input.phase === 'plan_versions') {
     if (input.count === 0) return [];
-    if (input.count === 1) return [{ idea: '', displayLabel: 'One version' }];
-    const ideas = input.rankedIdeas?.map(idea => idea.trim()) ?? [];
-    if (ideas.length !== WORKFLOW_EXPERIMENT_OPENING_VERSIONS_V1 || ideas.some(idea => !idea)
-      || new Set(ideas.map(idea => idea.toLowerCase())).size !== ideas.length) {
+    const ranked = input.rankedIdeas;
+    const names = ranked?.map(idea => ideaKey(ideaName(idea))) ?? [];
+    if (ranked === undefined && input.count === 1) return [{ idea: '', displayLabel: 'One version' }];
+    if (!ranked || names.length < WORKFLOW_EXPERIMENT_OPENING_VERSIONS_V1 || names.includes('')
+      || new Set(names).size !== names.length) {
       throw new Error('The ranked ideas must describe three distinct changes.');
     }
-    return ideas.slice(0, input.count).map(idea => ({ idea, displayLabel: idea }));
+    const selected = openingIdeas(ranked, input.count, input.dontTryAgain);
+    if (selected.length === 0) return [{ idea: '', displayLabel: 'One version' }];
+    return selected.map(idea => ({ idea: ideaName(idea), displayLabel: ideaName(idea) }));
   }
   if (input.phase === 'first_reading') {
     const observed = readings(input.measurements ?? [], 'measure');
@@ -710,25 +774,34 @@ export async function executeWorkflowExperimentV1(
       reason: `The person looked at try ${priorRule.round + 1} and chose not to build on it, although it measured better.`,
     } : undefined;
     const latest = previous === undefined ? starting : previous;
+    const struck = (recipeUpdates.dontTryAgain ?? []).map(note => note.tryName);
+    const differentBeginning = boldness === 'big_steps' && misses >= strikes;
+    const versionsTriedBefore = previous?.versionsTried ?? round ?? 0;
+    const opening = boldness === 'big_steps' && (round === 0 && starting?.remainingIdeas === undefined || differentBeginning)
+      && mode !== 'try_one_change';
+    const versionCount = versionLimit === undefined ? undefined
+      : Math.max(0, Math.min(opening ? WORKFLOW_EXPERIMENT_OPENING_VERSIONS_V1 : 1, versionLimit - versionsTriedBefore));
+    const collectIdeas = versionCount !== undefined && versionCount > 1;
+    const { remainingIdeas: savedRemaining, ...priorOutcome } = latest ?? {};
+    const remaining = collectIdeas ? undefined : savedRemaining;
+    const available = remaining === undefined ? {}
+      : { remainingIdeas: withoutIdeas(remaining, struck) };
     const prior = leftOut ? {
       ...(priorRule?.previous?.incumbent ? { incumbent: priorRule.previous.incumbent } : {}),
       recentLessons: [...(latest?.recentLessons ?? []), leftOut.reason], olderLessons: latest?.olderLessons ?? '',
-    } : latest;
+      ...available,
+    } : latest && { ...priorOutcome, ...available };
     const admitted = { ...startingRecipe, ...recipeUpdates, ...admitEditedTarget(startingRecipe, recipeUpdates.goodEnough),
       ...(prior === undefined ? {} : { previous: prior }),
       ...(leftOut ? { leftOut } : {}),
       ...(round === undefined ? {} : { round }),
     };
-    const differentBeginning = boldness === 'big_steps' && misses >= strikes;
-    const versionsTriedBefore = previous?.versionsTried ?? round ?? 0;
-    const opening = boldness === 'big_steps' && (round === 0 || differentBeginning) && mode !== 'try_one_change';
-    const versionCount = versionLimit === undefined ? undefined
-      : Math.max(0, Math.min(opening ? WORKFLOW_EXPERIMENT_OPENING_VERSIONS_V1 : 1, versionLimit - versionsTriedBefore));
     const baseRevision = differentBeginning || boldness === 'from_scratch' && !admitted.previous
       ? undefined : primaryReading(admitted.conditions, admitted.previous?.incumbent?.readings ?? [])?.source.revision;
     return { ...admitted, samples: measurementSamples(admitted.conditions, admitted.repeats),
       beginning: differentBeginning ? 'from_scratch' : boldness, differentBeginning,
       ...(versionCount === undefined ? {} : { versionsTriedBefore, versionCount }),
+      collectIdeas,
       ...(baseRevision === undefined ? {} : { baseRevision }) };
   }
   if (input.phase === 'select') {
@@ -873,8 +946,20 @@ export async function executeWorkflowExperimentV1(
     ? summary || previousSummary || recent[recent.length - 3]
     : previousSummary;
   const olderLessons = olderSummary?.trim().split(/(?<=[.!?])\s/u, 1)[0] ?? '';
+  const ideas = input.rankedIdeas ?? rule.previous?.remainingIdeas;
+  const builtIdeas = (input.candidates ?? []).flatMap(item => {
+    if (!isObject(item) || !isObject(item.results)) return [];
+    const name = build.safeParse(item.results[workflowExperimentCandidateBlocks.build]).data?.idea;
+    return name === undefined ? [] : [name];
+  });
+  const removedIdeas = [
+    ...(input.plannedVersions ?? []).map(planned => planned.idea),
+    ...builtIdeas,
+    ...(rule.dontTryAgain ?? []).map(note => note.tryName),
+  ];
   return {
     outcome, strike, goodEnough, comparison, readings: tried.flatMap(record => record.readings),
+    ...(ideas === undefined ? {} : { remainingIdeas: withoutIdeas(ideas, removedIdeas) }),
     ...(rule.versionsTriedBefore === undefined ? {} : { versionsTried: rule.versionsTriedBefore + tried.length }),
     ...(input.candidates === undefined ? {} : {
       guardUnresolved: comparison.candidates.some(item => item.reason === 'guard_unresolved'),

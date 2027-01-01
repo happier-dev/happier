@@ -30,6 +30,13 @@ describe('Workflow Create Session validation', () => {
   });
 });
 
+describe('Workflow early result validation', () => {
+  it('names the step that shows its result early and also waits for a review', () => {
+    const checked = validateWorkflowDefinition({ version: 1, defaults: {}, blocks: [{ ...step('ideas'), showProvisionalResult: true, pauseForReview: true }] });
+    expect(checked.issues).toEqual([expect.objectContaining({ code: 'provisional_result_with_review', path: '/blocks/0/showProvisionalResult', severity: 'error' })]);
+  });
+});
+
 describe('Workflow handler exists validation', () => {
   it('round-trips an authored test and its setup Group through the repository document', async () => {
     const yaml = `kind: happier.workflow

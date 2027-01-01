@@ -27918,6 +27918,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         invalid_condition: '这个条件无法比较。',
         invalid_repetition: '按当前配置，这个循环无法重复。',
         one_at_a_time_outside_parallel: "“逐个进行”只在并行工作中生效。",
+        provisional_result_with_review: "提前显示结果的步骤不能同时等待你的审查。",
         invalid_max_concurrent: '最大并发数需要不小于 1 的整数，并且只适用于并行工作。',
         unsupported_persisted_attachment: '附加的媒体文件在保存前必须有持久引用。',
         conversation_workspace_mismatch: '此对话和工作区无法一起继续。',

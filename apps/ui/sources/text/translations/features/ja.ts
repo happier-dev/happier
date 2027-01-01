@@ -27978,6 +27978,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         invalid_condition: 'この条件は比較できません。',
         invalid_repetition: 'このループは、この設定では繰り返せません。',
         one_at_a_time_outside_parallel: "「1つずつ」は並列の作業の中でのみ有効です。",
+        provisional_result_with_review: "途中の結果を見せるステップで、レビューを待つことはできません。",
         invalid_max_concurrent: '同時実行数の上限には 1 以上の整数が必要で、並列の作業にだけ適用されます。',
         unsupported_persisted_attachment: '添付されたメディアには、保存前に永続的な参照が必要です。',
         conversation_workspace_mismatch: 'この会話とワークスペースを一緒に続けることはできません。',

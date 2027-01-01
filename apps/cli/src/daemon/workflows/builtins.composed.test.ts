@@ -3609,6 +3609,10 @@ describe('built-ins through accepted materialization and native leaf adapters', 
 
   it.each(['finish', 'restart', 'stop'] as const)('builds three different Big steps ideas in one round: %s', async scenario => {
     const ideas = ['Batch the requests', 'Stream the small result', 'Index published prices'];
+    const followUps = ['Delay the refresh', 'Reuse the last preview'];
+    const collection = [...ideas, ...followUps].map((name, index) => ({
+      name, reason: `Reason for ${name}`, group: index < 3 ? 'Send less' : 'Do it later',
+    }));
     const builds: string[] = [];
     const slow = Promise.withResolvers<void>();
     const measuringFirst = Promise.withResolvers<void>();
@@ -3636,9 +3640,9 @@ describe('built-ins through accepted materialization and native leaf adapters', 
         }),
       },
       session: async (id, input) => {
-        if (id === 'rank-ideas') return { ideas };
+        if (id === 'rank-ideas') return { ideas: scenario === 'finish' ? collection : collection.slice(0, 3) };
         if (id === 'refine') return { idea: ideas[1], change: 'A refined version', lesson: 'Use only published prices' };
-        const idea = ideas.find(value => input.text.includes(value) && !builds.includes(value)) ?? 'Small follow-up';
+        const idea = ideas.find(value => input.text.includes(value) && !builds.includes(value)) ?? (scenario === 'finish' && followUps.every(value => input.text.includes(value)) ? followUps[0] : 'Small follow-up');
         builds.push(idea);
         if (idea === ideas[1]) {
           waitingSlow = true;
@@ -3722,6 +3726,12 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     }
     const rounds = h.store.list().filter(row => row.blockId === 'evaluate' && row.lifecycle === 'completed');
     expect(rounds.map(row => row.result)).toMatchObject([{ versionsTried: 3 }, { versionsTried: 4 }]);
+    if (scenario === 'finish') {
+      expect(rounds.map(row => row.result)).toMatchObject([
+        { remainingIdeas: collection.slice(3) }, { remainingIdeas: collection.slice(4) },
+      ]);
+      expect(builds.at(-1)).toBe(followUps[0]);
+    }
     expect(builds).toEqual(expect.arrayContaining(ideas));
     expect(builds.filter(idea => idea === ideas[0] || idea === ideas[2])).toHaveLength(2);
     expect(new Set(builds)).toHaveProperty('size', 4);
@@ -3735,6 +3745,57 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(slowRefinement?.text).toContain('deadEnd');
     expect(h.sessionInputs.find(input => input.stepId === 'build' && input.sessionId === slowBuild?.sessionId)?.text)
       .not.toContain(ideas[0]);
+  }, 120_000);
+
+  it('offers the remaining Big steps ideas without ranking again when one version is left at a different beginning', async () => {
+    const ideas = ['Batch the requests', 'Stream the small result', 'Index published prices', 'Delay the refresh', 'Reuse the last preview']
+      .map(name => ({ name, reason: 'Reduce repeated work', group: 'Send less' }));
+    const built = new Set<string>();
+    let sample = 0;
+    const h = harness({
+      originalCommittedRevision: 'a'.repeat(40),
+      bypassCommandApprovals: true,
+      workspaceScm: {
+        verifyRecordedWorkspace: async () => 'available',
+        realizeWorktree: async ({ displayName }) => ({
+          directory: '/repo/worktrees/' + displayName, checkoutRootPath: '/repo/worktrees/' + displayName, branchName: displayName,
+        }),
+      },
+      session: async (id, input) => {
+        if (id === 'rank-ideas') return { ideas };
+        const idea = ideas.find(({ name }) => input.text.includes(name) && !built.has(name))?.name ?? 'Another change';
+        if (id === 'build') built.add(idea);
+        return { idea, change: 'Change the read path', lesson: 'The reading stayed the same' };
+      },
+      machineCommandRun: async () => ({
+        exitCode: 0, stdout: '', stderr: '', report: {
+          revision: (++sample).toString(16).repeat(40),
+          environment: 'browser', runner: workspace.machineId,
+          reading: { kind: 'value', measure: 'p95', subject: 'price', unit: 's',
+            period: { from: 0, to: 1 }, value: 10, coverage: 'complete' },
+        },
+      }),
+    });
+    const outcome = await h.run(builtin('improve-through-experiments'), {
+      objective: 'Reduce price page latency', measurement: './latency-suite',
+      conditions: [{ kind: 'measure', id: 'speed', name: 'Page latency', measure: 'p95', unit: 's',
+        subject: 'price', comparator: 'lt', target: '1', precision: 2, mustStay: false, proof: 'self' }],
+      mode: 'keep_trying', boldness: 'big_steps', strikes: 1, maxTries: 4, maxElapsedMs: 60_000,
+    });
+
+    expect(outcome).toMatchObject({ state: 'succeeded' });
+    const rules = h.store.list().filter(row => row.blockId === 'what-counts-now' && row.lifecycle === 'completed');
+    expect(rules.at(-1)?.result).toMatchObject({ differentBeginning: true, versionCount: 1 });
+    expect(h.sessionInputs.filter(input => input.stepId === 'rank-ideas')).toHaveLength(1);
+    const builds = h.sessionInputs.filter(input => input.stepId === 'build');
+    expect(builds).toHaveLength(4);
+    expect(builds.at(-1)?.text).toContain(ideas[3]!.name);
+    expect(builds.at(-1)?.text).toContain(ideas[4]!.name);
+    const rounds = h.store.list().filter(row => row.blockId === 'evaluate' && row.lifecycle === 'completed');
+    expect(rounds.map(row => row.result)).toMatchObject([
+      { versionsTried: 3, remainingIdeas: ideas.slice(3) },
+      { versionsTried: 4, remainingIdeas: ideas.slice(4) },
+    ]);
   }, 120_000);
 
   it('carries one consolidated older experiment lesson and the recent lessons in full', async () => {

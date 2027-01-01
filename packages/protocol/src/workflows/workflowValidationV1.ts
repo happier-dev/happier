@@ -275,6 +275,7 @@ function mapZodIssueCode(zodIssue: z.core.$ZodIssue): WorkflowValidationIssueCod
   if (path.includes('repetition')) return 'invalid_repetition';
   if (path.includes('onlyWhen') || path.includes('when') || path.includes('stopWhen')) return 'invalid_condition';
   if (path.includes('result')) return 'invalid_result_contract';
+  if (last === 'showProvisionalResult' && zodIssue.code === 'custom') return 'provisional_result_with_review';
   // The remaining structural failures are malformed authored values. The closed
   // Protocol union has no generic parse code, and `invalid_input` is its
   // "this authored value cannot be accepted" member.

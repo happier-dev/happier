@@ -28059,6 +28059,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         invalid_condition: 'Aquesta condició no es pot comparar.',
         invalid_repetition: 'Aquest bucle no es pot repetir amb aquesta configuració.',
         one_at_a_time_outside_parallel: "«D’un en un» només s’aplica dins del treball en paral·lel.",
+        provisional_result_with_review: "Un pas que mostra el resultat abans d’hora no pot esperar també la teva revisió.",
         invalid_max_concurrent: 'La concurrència màxima necessita un nombre enter d’almenys 1 i només s’aplica a la feina en paral·lel.',
         unsupported_persisted_attachment: 'Els fitxers adjunts han de tenir una referència duradora abans de desar.',
         conversation_workspace_mismatch: 'Aquesta conversa i aquest espai de treball no es poden continuar junts.',

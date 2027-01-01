@@ -133,6 +133,15 @@ export const experiments = {
     beingMade: "Being made",
     oneMeasured: "The versions would slow each other down, so only one is measured at a time.",
   },
+  /** What was found to try, before anything is changed. */
+  ideas: {
+    found: ({ count }: Count) => count === 1 ? "One idea so far." : `${word(count)} ideas, as different as I can.`,
+    unfinished: ({ count }: Count) => `${count === 1 ? "One idea" : `${word(count)} ideas`}, and the list isn’t finished.`,
+    noneTried: ({ count }: Count) => `${count === 1 ? "One idea" : `${word(count)} ideas`}, and none was tried.`,
+    first: "First",
+    stillOnList: "Still on the list",
+    neverTried: "Never tried",
+  },
   paused: "Paused",
   endReached: "Good enough",
   endTries: "All tries are used",

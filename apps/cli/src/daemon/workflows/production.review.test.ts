@@ -714,6 +714,128 @@ describe('durable review coordinator', () => {
     expect(storage.calls.slice(getIndex + 1).some((call) => call.operation === 'invocations.get' && call.invocationId === row.index.id)).toBe(true);
   });
 
+  it.each(['final', 'failure', 'stop', 'restart', 'race'] as const)(
+    'publishes a running result through the Account actions and settles it through the durable store (%s)', async scenario => {
+      const first = { ...step, pauseForReview: false, showProvisionalResult: true, onFailure: { then: 'continue' as const } };
+      const next = { ...step, id: 'next', pauseForReview: false, input: [
+        { kind: 'result' as const, producer: { blockId: first.id, scope: { kind: 'current' as const } }, path: [], optional: true },
+      ] };
+      const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: { agentTarget: generationAgentTarget },
+        blocks: [first, next] };
+      const authorization = { admittedPermissionCeiling: 'default' as const, principal: { kind: 'host' as const } };
+      const executionTarget = { kind: 'session' as const };
+      const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition, context: {
+        source: { kind: 'inline' }, inputs: {}, machineId: workspace.machineId, executionTarget,
+        workspaceTarget: { project: workspace }, authorization, origin: { kind: 'direct' },
+      }, admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true } });
+      if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+      const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: accepted.snapshot,
+      }));
+      const { storage, load } = await harness(acceptedEnvelope);
+      const owner = createWorkflowAccountRunActionOwner({
+        resolveAccountId: async () => accountId, resolveEncryption: async () => ({ kind: 'available', witness: encryption.witness }),
+        normalizeAbsolutePath: path => path, randomBytes: () => { throw new Error('Plain Account needs no keys'); },
+        definitions: { get: async () => { throw new Error('Accepted Run needs no definition lookup'); } },
+        storage: { execute: async operation => {
+          if (operation.operation !== 'invocations.publish_draft') return storage.execute(operation);
+          // Home stores the sealed Action bytes with its running-row revision CAS.
+          const index = await storage.execute({ ...operation, operation: 'invocations.fact', parentAttempt: 0,
+            expectedLifecycle: 'running', lifecycle: 'running' });
+          return { invocation: { index, contentEnvelope: operation.contentEnvelope }, parentRevision: storage.run().revision };
+        } },
+      });
+      const ui = { surface: 'ui', authority: 'present_user' } as const;
+      const agent = { surface: 'agent', authority: 'account_automation' } as const;
+      const page = async () => {
+        const output = await owner.execute({ actionId: 'workflow.run.invocations.list', input: { runId, includeContent: true }, context: ui });
+        const row = WorkflowActionOutputSchemasV1['workflow.run.invocations.list'].parse(output).invocationDetails
+          ?.find(entry => entry.progress.invocationPath.blockId === first.id);
+        if (!row) throw new Error('Missing published step');
+        return row;
+      };
+      const publish = async () => {
+        const row = await page();
+        expect(row.index.lifecycle).toBe('running');
+        const output = await owner.execute({ actionId: 'workflow.run.invocations.publish_draft', context: agent, input: {
+          runId, invocation: { recordId: row.index.id }, expectedContentRevision: row.index.contentRevision, value: 'One idea',
+        } });
+        expect(output).toMatchObject({ invocation: { progress: { provisionalResult: 'One idea' } } });
+        const draft = (await page()).progress;
+        expect(draft.provisionalResult).toBe('One idea');
+        expect(draft).not.toHaveProperty('result');
+        expect(draft).not.toHaveProperty('review');
+      };
+      const originalExecute = storage.execute;
+      let collided = false;
+      if (scenario === 'race') {
+        vi.spyOn(storage, 'execute').mockImplementation(async (operation, options) => {
+          if (!collided && operation.operation === 'invocations.fact' && operation.lifecycle === 'completed'
+            && operation.invocationId !== rootId) {
+            collided = true;
+            await publish();
+          }
+          return originalExecute(operation, options);
+        });
+      }
+      const interrupted = new AbortController();
+      const downstream: unknown[] = [];
+      const start = async (afterRestart = false) => createWorkflowCoordinator({
+        store: await load(), rootInvocationRecordId: rootId, resolveWorkspace: async () => ({ ok: true, workspace }),
+        executeStep: async params => {
+          if (params.step.id === next.id) {
+            downstream.push(params.input.values);
+            return { kind: 'completed', result: 'Seen' };
+          }
+          if (afterRestart) {
+            expect(params.invocation.execution).toMatchObject({ sessionId: 'session', localInputId: 'collecting' });
+            expect((await page()).progress.provisionalResult).toBe('One idea');
+          } else {
+            expect(params.input.text).toContain('take expectedContentRevision from invocation.index.contentRevision in the previous answer');
+            expect(params.input.text).toContain('Read the row again only after currentness_conflict');
+            expect(params.input.text).not.toMatch(/review|does not approve/);
+            await params.beforeInputAdmission();
+            await params.onInputAccepted({ kind: 'session', sessionId: 'session', localInputId: 'collecting' });
+            if (scenario !== 'race') await publish();
+            if (scenario === 'restart') {
+              interrupted.abort();
+              throw new Error('runtime_interrupted');
+            }
+            if (scenario === 'stop') {
+              storage.requestControl('cancel_requested');
+              return { kind: 'cancelled', code: 'workflow_origin_input_withdrawn' };
+            }
+            if (scenario === 'failure') return { kind: 'failed', code: 'agent_failed' };
+          }
+          return { kind: 'completed', result: 'All three ideas' };
+        },
+      }).run({ runId, definition, inputs: {}, authorization, executionTarget,
+        ...(scenario === 'restart' && !afterRestart ? { signal: interrupted.signal } : {}) });
+
+      if (scenario === 'restart') {
+        await expect(start()).rejects.toThrow('runtime_interrupted');
+        expect((await page()).index.lifecycle).toBe('running');
+        await expect(start(true)).resolves.toMatchObject({ state: 'succeeded' });
+      } else {
+        await expect(start()).resolves.toMatchObject({ state: scenario === 'stop' ? 'cancelled' : 'succeeded' });
+      }
+
+      const settled = await page();
+      if (scenario === 'failure' || scenario === 'stop') {
+        expect(settled.index.lifecycle).toBe(scenario === 'failure' ? 'failed' : 'cancelled');
+        expect(settled.progress.provisionalResult).toBe('One idea');
+        expect(settled.progress).not.toHaveProperty('result');
+        expect(downstream).toEqual(scenario === 'failure' ? [[]] : []);
+      } else {
+        expect(settled.index.lifecycle).toBe('completed');
+        expect(settled.progress.result).toBe('All three ideas');
+        expect(settled.progress).not.toHaveProperty('provisionalResult');
+        expect(downstream).toEqual([['All three ideas']]);
+      }
+      if (scenario === 'race') expect(collided).toBe(true);
+    },
+  );
+
   it('retains the person’s published draft when file keeping finishes and enters Review', async () => {
     const { store, storage } = await harness();
     const publishing = Promise.withResolvers<void>();

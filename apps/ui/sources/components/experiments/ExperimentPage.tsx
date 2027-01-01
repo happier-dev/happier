@@ -14,7 +14,8 @@ import { StoryDeckKeyboardShortcuts } from '@/components/ui/storyDeck/StoryDeckK
 import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
 
-import { capitalizeExperimentWords, describeExperimentHeadline } from './experimentCopy';
+import { capitalizeExperimentWords, describeExperimentHeadline, describeExperimentIdeas } from './experimentCopy';
+import { ExperimentIdeaBoard } from './ExperimentIdeaBoard';
 import { ExperimentLadder } from './ExperimentLadder';
 import { ExperimentNow } from './ExperimentNow';
 import { ExperimentPath } from './ExperimentPath';
@@ -29,7 +30,7 @@ import type { ExperimentReviewByTry, ExperimentReviewHref } from './useExperimen
 import type { ExperimentGoBack } from './experimentVisitorView';
 import type { ExperimentVisitorAnswering } from './ExperimentVisitorQuestion';
 import type { ExperimentTryEvidenceContext } from './useExperimentTryDetail';
-import { isExperimentStartUnmeasured, listExperimentOpenIds, readExperimentBestValue, resolveExperimentOpenId, type ExperimentEnd, type ExperimentView } from './experimentView';
+import { isExperimentStartUnmeasured, listExperimentOpenIds, readExperimentBestValue, readExperimentIdeaBoard, resolveExperimentOpenId, type ExperimentEnd, type ExperimentView } from './experimentView';
 
 /** A phone's page has its own bar: the route's bar above it would be a second Back. */
 const OWN_BAR = Object.freeze({ headerShown: false });
@@ -110,8 +111,9 @@ export function ExperimentPage(props: Readonly<{
     const [closed, setClosed] = React.useState(false);
     const open = React.useCallback((id: string) => { setChosenId(id); setClosed(false); }, []);
     const ids = listExperimentOpenIds(view);
+    const ideas = readExperimentIdeaBoard(view);
     const chosen = chosenId !== null && ids.includes(chosenId) ? chosenId : null;
-    const openId = chosen ?? (beside && !closed && (view.before.value !== null || view.visitors?.rounds.some((round) => round.shown.length > 0)) ? resolveExperimentOpenId(view) : null);
+    const openId = chosen ?? (beside && !closed && !ideas && (view.before.value !== null || view.visitors?.rounds.some((round) => round.shown.length > 0)) ? resolveExperimentOpenId(view) : null);
     const close = React.useCallback(() => { setChosenId(null); setClosed(true); }, []);
 
     const position = openId === null ? -1 : ids.indexOf(openId);
@@ -124,7 +126,8 @@ export function ExperimentPage(props: Readonly<{
         </View>
     );
 
-    const tabs = (
+    // While ideas are looked for they are all there is to see.
+    const tabs = ideas && view.end === null && pageView === 'path' ? null : (
         <SegmentedTabBar compact={beside && !roomy} segmentSizing="content" accessibilityLabel={t('experiments.viewLabel')} activeTabId={pageView} onSelectTab={setPageView}
             tabs={[{ id: 'path', label: t('experiments.viewPath') }, { id: 'list', label: t('experiments.viewList') }, { id: 'steps', label: t('experiments.viewSteps') }]} />
     );
@@ -215,7 +218,7 @@ export function ExperimentPage(props: Readonly<{
             <Headline view={view} phone />
             {props.note}
             {asking && !props.approval ? <ExperimentNow view={view} question={props.question} /> : <View style={styles.nowCard}><ExperimentNow view={view} approval={props.approval} visitorQuestion={props.visitorQuestion} goBack={props.goBack} onTryAgain={props.onTryAgain} />{ending ? <View style={styles.phoneEnding}>{ending}</View> : null}{limit}</View>}
-            <View style={styles.phoneTools}>{tabs}{controls}</View>
+            <View style={[styles.phoneTools, tabs ? null : styles.toolsAtEnd]}>{tabs}{controls}</View>
         </>;
         const askedAfter = asking ? view.tries.find((item) => item.id === view.asksAfterId) : undefined;
         const visitorsNow = view.end === null && view.hold === undefined ? view.visitors?.now : undefined;
@@ -228,7 +231,7 @@ export function ExperimentPage(props: Readonly<{
                 {pageView === 'steps' ? <View style={styles.fill}>{props.steps(<View style={styles.phoneLead}>{lead}</View>, asks)}</View> : (
                     <ScrollView contentContainerStyle={styles.phoneBody}>
                         {lead}
-                        {pageView === 'path' ? <ExperimentLadder view={view} onOpen={open} />
+                        {pageView === 'path' ? ideas ? <ExperimentIdeaBoard ideas={ideas.found} columns={1} /> : <ExperimentLadder view={view} onOpen={open} />
                             : <ExperimentTryList view={view} openId={null} compact onOpen={open} />}
                     </ScrollView>
                 )}
@@ -244,7 +247,9 @@ export function ExperimentPage(props: Readonly<{
                 toolbar={<View style={[styles.toolbar, roomy ? null : styles.toolbarTight]}>{tabs}{spending}{controls}{session}</View>} />
             {props.note ? <View style={styles.note}>{props.note}</View> : null}
             <View style={styles.body}>
-                {pageView === 'steps' ? props.steps() : pageView === 'list' ? <ExperimentTryList view={view} openId={openId} compact={false} onOpen={open} /> : (
+                {pageView === 'steps' ? props.steps() : pageView === 'list' ? <ExperimentTryList view={view} openId={openId} compact={false} onOpen={open} /> : ideas ? (
+                    <ScrollView style={styles.ideasScroll} contentContainerStyle={styles.ideas}><Headline view={view} /><ExperimentIdeaBoard ideas={ideas.found} columns={roomy ? 4 : 2} /></ScrollView>
+                ) : (
                     <ExperimentPath testID="experiment-path" view={view} openId={openId} onOpen={open} header={<Headline view={view} />} />
                 )}
             </View>
@@ -271,7 +276,8 @@ export function ExperimentPage(props: Readonly<{
 /** One sentence with the numbers: where it stands, and what it took. */
 function Headline(props: Readonly<{ view: ExperimentView; phone?: boolean }>) {
     const { view } = props;
-    const { sentence, tally } = describeExperimentHeadline(view);
+    const ideas = readExperimentIdeaBoard(view);
+    const { sentence, tally } = ideas ? describeExperimentIdeas(view, ideas) : describeExperimentHeadline(view);
     return (
         <View accessibilityRole="header">
             {sentence === null ? null : <Text variant={props.phone ? 'title' : 'display'}>{sentence}</Text>}
@@ -291,6 +297,9 @@ const styles = StyleSheet.create((theme) => ({
     controls: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
     note: { paddingHorizontal: theme.space.s32, paddingBottom: theme.space.s8 },
     body: { flex: 1, minHeight: 0, paddingHorizontal: theme.space.s32, paddingTop: theme.space.s12, gap: theme.space.s8 },
+    /** Room for the ring around a card at the edge. */
+    ideasScroll: { marginHorizontal: -2 },
+    ideas: { paddingHorizontal: 2, gap: 29, paddingBottom: theme.space.s32 },
     quiet: { color: theme.colors.text.secondary, fontVariant: ['tabular-nums'] },
     dockLine: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s24 },
     /** What is online stands under the words of a failed round; its button stays beside those words. */
@@ -312,6 +321,7 @@ const styles = StyleSheet.create((theme) => ({
     phoneLead: { paddingHorizontal: theme.space.s16, paddingTop: theme.space.s12, gap: theme.space.s16 },
     phoneBody: { paddingHorizontal: theme.space.s16, paddingTop: theme.space.s12, paddingBottom: theme.space.s32, gap: theme.space.s16 },
     phoneTools: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: theme.space.s8, flexWrap: 'wrap' },
+    toolsAtEnd: { justifyContent: 'flex-end' },
     phoneTold: { alignItems: 'center', paddingHorizontal: theme.space.s8, paddingBottom: theme.space.s8 },
     phoneField: { paddingHorizontal: theme.space.s8, paddingBottom: theme.space.s8 },
     nowCard: { padding: theme.space.s12, borderRadius: 12, borderWidth: 1, borderColor: theme.colors.border.default },

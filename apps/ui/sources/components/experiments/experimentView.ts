@@ -89,6 +89,8 @@ export type ExperimentMeasure = Readonly<{
     formatTarget: (value: number) => string;
 }>;
 
+export type ExperimentIdea = Readonly<{ name: string; reason: string | null; group: string | null; /** One of the first that are made, once the list is final. */ goesFirst: boolean }>;
+
 export type ExperimentView = Readonly<{
     /** Versions that stand side by side, each measured against today, instead of a path of tries that build on each other. */
     compared?: boolean;
@@ -107,6 +109,8 @@ export type ExperimentView = Readonly<{
     beside?: readonly ExperimentCurrentTry[];
     /** Really different ideas are looked for; no version has begun. */
     collectsIdeas?: boolean;
+    /** What was found to try: the newest list, whether it is still being written, and the names nobody has tried. */
+    ideas?: Readonly<{ unfinished: boolean; found: readonly ExperimentIdea[]; untried: readonly string[] }>;
     bestId: string | null;
     maxTries: number | null;
     /** The evaluator's word on the best version, never a comparison made on screen. */
@@ -143,6 +147,11 @@ export function readExperimentTryMeasure(measure: ExperimentMeasure, order: numb
 /** What is tried now, in the order of its versions. */
 export function listExperimentOpenTries({ current, beside }: Pick<ExperimentView, 'current' | 'beside'>): readonly ExperimentCurrentTry[] {
     return current === null ? [] : beside ? [...beside, current].sort((left, right) => left.order - right.order) : [current];
+}
+
+/** The ideas stand where the path will be, until the first versions are being made. */
+export function readExperimentIdeaBoard(view: ExperimentView): ExperimentView['ideas'] {
+    return view.collectsIdeas && view.tries.length === 0 && view.current === null ? view.ideas : undefined;
 }
 
 /** The order of the try that comes next, or null where none does. */

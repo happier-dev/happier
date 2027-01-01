@@ -28027,6 +28027,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         invalid_condition: 'Esta condição não pode ser comparada.',
         invalid_repetition: 'Este laço não pode se repetir com essa configuração.',
         one_at_a_time_outside_parallel: "“Um de cada vez” só vale dentro de trabalho em paralelo.",
+        provisional_result_with_review: "Uma etapa que mostra o resultado antes do fim não pode também esperar sua revisão.",
         invalid_max_concurrent: 'A concorrência máxima precisa de um número inteiro de pelo menos 1 e vale apenas para trabalho em paralelo.',
         unsupported_persisted_attachment: 'As mídias anexadas precisam de uma referência durável antes de salvar.',
         conversation_workspace_mismatch: 'Esta conversa e este espaço de trabalho não podem continuar juntos.',

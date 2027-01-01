@@ -16,6 +16,7 @@ export const ExperimentTryList = React.memo(function ExperimentTryList(props: Re
     const { view, compact } = props;
     const { theme } = useUnistyles();
     const { measure } = view;
+    const untried = view.ideas?.untried ?? [];
     const against = (from: number | null, value: number | null) => value === null || from === null ? '' : value === from ? measure.formatBare(0) : measure.formatChange(from, value);
     const tries = view.tries.map((item): Row => ({ id: item.id, name: item.name, result: item.value === null ? '' : measure.format(item.value),
             against: against(readExperimentTryBase(view, item), item.value), verdict: describeExperimentReason(item, view), kept: item.outcome === 'kept', gain: item.outcome === 'kept' && isExperimentGain(view, readExperimentTryBase(view, item), item.value), broken: isExperimentTryBroken(item) }));
@@ -59,6 +60,11 @@ export const ExperimentTryList = React.memo(function ExperimentTryList(props: Re
                     </HappierPressable>
                 ))}
             </View>
+            {untried.length === 0 ? null : (
+                <Text testID="experiment-ideas-left" variant="body" style={styles.left}>
+                    <Text variant="body" emphasis="medium" style={styles.leftTitle}>{t(view.end === null ? 'experiments.ideas.stillOnList' : 'experiments.ideas.neverTried')}</Text>{`  ${untried.join(', ')}`}
+                </Text>
+            )}
         </ScrollView>
     );
 });
@@ -74,6 +80,8 @@ const styles = StyleSheet.create((theme) => ({
     resultEnd: { alignItems: 'flex-end' },
     against: { width: 112 },
     verdict: { width: '30%' },
+    left: { marginTop: theme.space.s16, paddingHorizontal: theme.space.s8, color: theme.colors.text.secondary },
+    leftTitle: { color: theme.colors.text.primary },
     quiet: { color: theme.colors.text.secondary },
     number: { fontVariant: ['tabular-nums'] },
 }));

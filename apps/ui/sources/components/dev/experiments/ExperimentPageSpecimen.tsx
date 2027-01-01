@@ -55,11 +55,29 @@ const sideScript = { ...script, id: 'try-3', order: 3, baseId: null };
 const sideCode = { ...code, id: 'try-3', order: 3, baseId: null, outcome: 'worse' as const, improved: true, value: 2.4, readings: [around(3.4, 'before'), around(2.4, 'with')] };
 
 const base = { title: 'Product page under 2 seconds', measure, before: { value: 3.4, readings: [3.3, 3.4, 3.5, 3.4, 3.6] }, maxTries: 12, reached: false, paused: false, end: null, confirmed: null } as const;
+/** The ideas of the lab, in the order they are found. */
+const IDEAS = [
+    ['Send less', 'Smaller pictures', 'They are three times too wide'], ['Do it later', 'Reviews later', 'Nobody sees them at first'], ['Ask less often', 'Keep pictures longer', 'They load again on every visit'], ['Build it differently', 'Pages made in advance', 'Each is put together while they wait'],
+    ['Send less', 'Only this page’s code', 'It loads the whole shop'], ['Do it later', 'Page before the prices', 'The prices can follow'], ['Ask less often', 'The shop’s own memory', 'The same answer, kept close by'], ['Build it differently', 'No chat button', 'It loads 300 KB for everybody'],
+    ['Send less', 'Our own font', 'It comes from another company'], ['Do it later', 'Top of the page first', 'That’s what people look at first'], ['Ask less often', 'All prices at once', 'It asks twelve times'], ['Send less', 'No animation library', 'One small movement needs all of it'],
+] as const;
+const FIRST_IDEAS: readonly string[] = ['Smaller pictures', 'Reviews later', 'Page before the prices'];
+const found = (count: number, unfinished = true): NonNullable<ExperimentView['ideas']> => ({ unfinished, untried: IDEAS.slice(0, count).map(([, name]) => name),
+    found: IDEAS.slice(0, count).map(([group, name, reason]) => ({ group, name, reason, goesFirst: !unfinished && FIRST_IDEAS.includes(name) })) });
+const left = { ...found(12, false), untried: ['Our own font', 'No animation library', 'Reviews later', 'Page before the prices', 'Top of the page first', 'The shop’s own memory', 'All prices at once', 'No chat button'] };
 const SCENES: Readonly<Record<string, ExperimentView>> = {
     running: { ...base, tries: [pictures, reviews, prices, cache, memory], bestId: reviews.id, spending: '€2.04 of €6',
         current: { id: 'try-6', order: 6, name: ready.name, change: ready.change, baseId: null, begunDifferently: true, stage: 'measuring', readingsDone: 2, readingsTotal: 5, readings: [around(2.8, 'before'), { label: 'with', value: 2, values: [2, 2.1] }] } },
     ended: { ...base, tries: [pictures, reviews, prices, cache, memory, ready, script, code], bestId: code.id, current: null, reached: true, end: 'reached', confirmed: 'held', spending: '€3.61 of €6' },
     three_ideas: { ...base, tries: [], bestId: null, current: null, collectsIdeas: true, spending: '€0.05 of €6' },
+    /** `ideas_*`: the board of ideas while they are looked for, final, stopped and failed, and the list with what nobody tried. */
+    get ideas_one() { return { ...this.three_ideas!, ideas: found(1) }; },
+    get ideas_some() { return { ...this.three_ideas!, ideas: found(6) }; },
+    get ideas_all() { return { ...this.three_ideas!, ideas: found(12, false) }; },
+    get ideas_stopped() { return { ...this.three_ideas!, ideas: found(6), end: 'stopped' as const }; },
+    get ideas_failed() { return { ...this.three_ideas!, ideas: found(6), end: 'failed' as const }; },
+    get ideas_left() { return { ...this.three_done!, ideas: left }; },
+    get ideas_never() { return { ...this.three_ended!, ideas: left }; },
     three_making: { ...base, tries: [], bestId: null, spending: '€0.10 of €6', current: open(1, pictures, 'making'), beside: [open(2, ready, 'making'), open(3, code, 'making')] },
     three_measuring: { ...base, tries: [], bestId: null, spending: '€0.90 of €6', current: open(1, pictures, 'measuring', [3, 3.1]), beside: [open(2, ready, 'waiting'), open(3, code, 'waiting')] },
     three_measured: { ...base, tries: [], bestId: null, spending: '€1.10 of €6', current: open(2, ready, 'measuring', [2, 2.1]), beside: [open(1, pictures, 'measured', [3, 3.1, 3, 2.9, 3]), open(3, code, 'waiting')] },
