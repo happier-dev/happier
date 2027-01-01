@@ -386,7 +386,8 @@ export function WorkflowRunSteps(props: Readonly<{
                             {blockReused === 'failed' && <WorkflowLifecycleStatus lifecycle="failed" chrome="plain" />}
                             <Text style={styles.provenance}>{t('workflows.map.reused')}</Text>
                         </>
-                        : props.notStartedLabel === undefined ? null : <Text style={styles.provenance}>{props.notStartedLabel}</Text>
+                        : occurrences.length === 0 && props.notStartedLabel !== undefined
+                            ? <Text style={styles.provenance}>{props.notStartedLabel}</Text> : null
                     : <>
                     {elapsed === null ? null : <Text style={styles.provenance}>{elapsed}</Text>}
                     <WorkflowLifecycleStatus lifecycle={displayedOccurrence.lifecycle} blockKind={block?.kind ?? null} context={props.invocationStatusContext}

@@ -936,6 +936,39 @@ it('reads admitted engines for participant steps from the exact executed Session
     expect(screen.findByTestId('participant-steps-step-continued-prompt')!.findByType(harness.AgentInput).props.engineLabel).toBe('Release reviewer');
 });
 
+it('shows repeated completed steps as occurrences while an unvisited step is skipped', async () => {
+    await loadHarness();
+    const { createWorkflowDefinitionFixture, createWorkflowInvocationIndexFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+    const { WorkflowProgressEnvelopeV1Schema } = await import('@happier-dev/protocol/workflows/workflowProgressV1');
+    const { projectWorkflowInvocationStructure } = await import('../run/workflowInvocationStructure');
+    const { WorkflowRunSteps } = await import('../run/WorkflowRunSteps');
+    const step = (id: string, text: string) => ({
+        kind: 'step' as const, id, document: { text, references: [], attachments: [] }, input: [], result: { kind: 'text' as const },
+    });
+    const definition = createWorkflowDefinitionFixture({ blocks: [
+        { kind: 'loop', id: 'repeat', repetition: { kind: 'items', items: { kind: 'input', name: 'items' }, execution: 'parallel', failurePolicy: 'collect_outcomes' },
+            body: [step('completed', 'Check the item')] },
+        step('unvisited', 'Unvisited step'),
+    ], inputs: [{ name: 'items', valueType: 'json', required: true }] });
+    const invocations = [0, 1].map(index => createWorkflowInvocationIndexFixture({ id: `check-${index}`, lifecycle: 'completed' }));
+    const progressById = new Map(invocations.map((invocation, index) => [invocation.id, WorkflowProgressEnvelopeV1Schema.parse({
+        kind: 'happier.workflow-progress.v1', attempt: '0', logicalInvocationRecordId: invocation.id, blockKind: 'step',
+        invocationPath: { blockId: 'completed', scope: [{ kind: 'iteration', blockId: 'repeat', index }] },
+        execution: { kind: 'session', sessionId: `session-${index}`, localInputId: `input-${index}` },
+    })]));
+    const structure = projectWorkflowInvocationStructure({ definition, invocations, progressByInvocationId: progressById });
+    const screen = await renderScreen(<WorkflowRunSteps runId="repeat-run" machineId="machine-1" serverId={MACHINE_COMPOSER_SCOPE.serverId}
+        definition={definition} invocations={invocations} progressById={progressById} structure={structure} selectedInvocationId={null}
+        onSelectInvocation={() => {}} occurrenceLabel={() => null} notStartedLabel="Skipped" testIDPrefix="repeat-steps" />);
+    expect(screen.findByTestId('repeat-steps-completed-select-occurrence')).toBeTruthy();
+    expect(screen.findByTestId('repeat-steps-step-completed')).toBeTruthy();
+    expect(screen.findByTestId('repeat-steps-step-unvisited')).toBeTruthy();
+    const skipped = (blockId: string) => screen.findByTestId(`repeat-steps-step-${blockId}`)!
+        .findAll(node => node.children.includes('Skipped'));
+    expect(skipped('unvisited')).not.toHaveLength(0);
+    expect(skipped('completed')).toHaveLength(0);
+});
+
 it('keeps an If row options control with the heading actions, so a wrapping sentence cannot orphan it', async () => {
     const harness = await loadHarness();
     const screen = await renderList(harness, {
