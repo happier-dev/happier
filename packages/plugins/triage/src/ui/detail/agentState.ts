@@ -141,5 +141,7 @@ export function readTriageEntryAgentStateV1<T extends TriageAgentStateV1>(states
     const match = states.find((state) => state.workStatus.bucket === bucket);
     if (match !== undefined && describeTriageAgentStatusV1(match) !== null) return match;
   }
-  return states.find(state => describeTriageAgentStatusV1(state) !== null);
+  // An archived Session is history: it speaks for the row only when nothing else can.
+  return states.find(state => state.lifecycle !== 'archived' && describeTriageAgentStatusV1(state) !== null)
+    ?? states.find(state => describeTriageAgentStatusV1(state) !== null);
 }

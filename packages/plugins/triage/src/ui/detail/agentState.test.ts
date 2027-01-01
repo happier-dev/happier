@@ -57,6 +57,13 @@ describe('the live agent status on the story rail', () => {
 });
 
 describe('the one agent state a list row shows for its linked Sessions', () => {
+  it('shows the finished Session that holds the issue, not an older archived one', () => {
+    const archived = state({ sessionId: 'old', operational: 'none', runtime: 'idle', lifecycle: 'archived', workStatus: { state: 'archived', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Archived' } });
+    const finished = state({ sessionId: 'new', operational: 'ready', runtime: 'idle', workStatus: { state: 'ready', bucket: 'finished', tone: 'neutral', attentionType: null, word: 'Ready' } });
+    expect(readTriageEntryAgentStatusV1([archived, finished])).toMatchObject({ kind: 'ready' });
+    expect(readTriageEntryAgentStatusV1([archived])).toMatchObject({ kind: 'archived' });
+  });
+
   const working = state({});
   const permission = state({ sessionId: 'session-b', operational: 'permission_required', runtime: 'waiting',
     workStatus: { state: 'permission_required', bucket: 'needs_you', tone: 'attention', attentionType: 'approval', word: 'Permission required' } });
