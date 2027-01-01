@@ -54,7 +54,7 @@ import {
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { createIsolatedFakeClaudeControlShim } from '../../src/testkit/fakeClaude';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
-import { startConnectedAccountTlsRecordingProxy, writeConnectedAccountTlsProxyPreload } from '../../src/testkit/providers/connectedAccountTlsRecordingProxy';
+import { startConnectedAccountTlsRecordingProxy, writeConnectedAccountTlsProxyPreload, type ConnectedAccountTlsResponse } from '../../src/testkit/providers/connectedAccountTlsRecordingProxy';
 import { fetchJson } from '../../src/testkit/http';
 import { repoRootDir } from '../../src/testkit/paths';
 import { createRunDirs } from '../../src/testkit/runDir';
@@ -201,7 +201,7 @@ async function startForge(testDir: string, forge: Forge) {
   const siblingRepo = { ...GITHUB_REPOSITORY_RESPONSE, id: 8815, full_name: sibling, name: 'example-tools',
     html_url: `${origin}/${sibling}`, clone_url: `${origin}/${sibling}.git` };
   const githubRepo = { ...GITHUB_REPOSITORY_RESPONSE, private: true, default_branch: 'main', html_url: `${origin}/${repository}`, clone_url: cloneUrl };
-  function githubPullRequest(prNumber: number, head: string, repo = githubRepo, source = repo) {
+  function githubPullRequest(prNumber: number, head: string, repo: typeof githubRepo | typeof siblingRepo = githubRepo, source = repo) {
     return { ...GITHUB_PULL_REQUEST_RESPONSE, id: 12000 + prNumber, number: prNumber, user: account, changed_files: 1,
       author_association: source === repo ? 'MEMBER' : 'CONTRIBUTOR', html_url: `${repo.html_url}/pull/${prNumber}`,
       head: { ...GITHUB_PULL_REQUEST_RESPONSE.head, ref: prNumber === newerNumber ? 'newer' : prNumber === movedNumber ? 'rewritten' : 'topic', sha: head, repo: source },
@@ -225,7 +225,7 @@ async function startForge(testDir: string, forge: Forge) {
   const refusedAuthentication: string[] = [];
   const proxy = await startConnectedAccountTlsRecordingProxy({
     additionalDnsNames: hosts,
-    async responseForRequest(request, { rawBody }) {
+    async responseForRequest(request, { rawBody }): Promise<ConnectedAccountTlsResponse> {
       const url = new URL(request.path, origin);
       const path = url.pathname;
       const gitPath = `/${repository}.git`;
@@ -336,7 +336,7 @@ async function startForge(testDir: string, forge: Forge) {
   };
 }
 
-function signedDelivery(forge: Forge, deliveryId: string, secret: string, raw: string) {
+function signedDelivery(forge: Forge, deliveryId: string, secret: string, raw: string): Record<string, string> {
   return forge === 'github'
     ? { 'x-github-delivery': deliveryId, 'x-github-event': 'pull_request',
       'x-hub-signature-256': `sha256=${createHmac('sha256', secret).update(raw).digest('hex')}` }

@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { openReviewHandoverNoteContentV1, projectReviewHandoverFactV1, ReviewHandoverSetInputV1Schema } from '@happier-dev/protocol/reviews/reviewHumanV1';
+import { openReviewHandoverNoteContentV1, projectReviewHandoverFactV1, ReviewHandoverSetInputV1Schema, type ReviewHandoverNoteContentV1 } from '@happier-dev/protocol/reviews/reviewHumanV1';
 
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
 
@@ -20,7 +20,7 @@ it('sends the message of an encrypted Review sealed with the Review’s own key,
     const dispose = vi.fn();
     seam.account = {
         assertCurrent: () => undefined, dispose,
-        resolveReviewResourceContext: async () => ({ mode: 'e2ee', seal: async (value: unknown) => ({ t: 'encrypted', c: await review.encryptHeader(value) }) }),
+        resolveReviewResourceContext: async () => ({ mode: 'e2ee', seal: async (value: ReviewHandoverNoteContentV1) => ({ t: 'encrypted', c: await review.encryptHeader(value) }) }),
         request: async (path: string, init: RequestInit) => {
             expect(path).toBe('/v1/reviews/review/handover');
             sent = String(init.body);

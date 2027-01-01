@@ -1,13 +1,14 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
+import { ArtifactHttpReadV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ScmComparisonSchema } from '@happier-dev/protocol/scm/comparison';
 import type { ScmComparisonCaptureOutput } from '@happier-dev/protocol/scm/diffSummary';
 import type { ReviewRoundComparisonCaptureV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { standardCleanup } from '@/dev/testkit';
 import { buildReviewCommentFixture, storePlainReviewCommentFixture } from '@/dev/testkit/fixtures/reviewComments';
-import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createPlainArtifactHttpFixture, projectArtifactBoundaryReadRow } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import {
@@ -56,7 +57,7 @@ const SOURCE = {
   },
 } as const;
 
-function reviewArtifact(serverId: string, ownerAccountId: string, access: DecryptedArtifact['access']): DecryptedArtifact {
+function reviewArtifact(serverId: string, ownerAccountId: string, access: DecryptedArtifact['access']): Extract<DecryptedArtifact, { isDecrypted: true }> {
   const capture = {
     target: { kind: 'machine', machineId: 'm1' },
     input: { cwd: '/repo', comparisonId: COMPARISON_ID, source: SOURCE },
@@ -207,7 +208,8 @@ async function renderReview(
   const { PluginSurfaceDestinationNavigationBindingProvider } = await import('@/components/plugins/surfaces/pluginSurfaceDestinationNavigation');
   const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
   const artifact = reviewArtifact(fixture.scope.serverId, ownerAccountId, access);
-  fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, ownerAccountId));
+  const storedArtifact = createPlainArtifactHttpFixture(artifact, ownerAccountId);
+  fixture.artifacts.replaceStoredRow(ArtifactHttpReadV1Schema.parse(projectArtifactBoundaryReadRow(storedArtifact)));
   if (access === 'view') fixture.artifacts.seedAccountGrant(REVIEW_ID, 'alice', access);
   const content = <PluginSurfaceFocusEligibilityProvider active currentUiContextActive><ReviewDetailHost
       artifact={artifact}

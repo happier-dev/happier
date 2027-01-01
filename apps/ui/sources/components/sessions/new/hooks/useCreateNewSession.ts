@@ -2680,7 +2680,7 @@ export function useCreateNewSession(params: Readonly<{
                             }));
                             return;
                         }
-                        const startInput = current.reviewHandover ? {
+                        const startInput: typeof input & Pick<StrictSessionSpawnNewInput, 'reviewHandover'> = current.reviewHandover ? {
                             ...input, reviewHandover: current.reviewHandover,
                             ...(resolveRecordAssociationKey ? { recordAssociationKey: await resolveRecordAssociationKey(
                                 executionAccountScope, sourceDraftCancellation.signal) } : {}),

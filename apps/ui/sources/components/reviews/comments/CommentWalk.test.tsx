@@ -111,7 +111,7 @@ describe('the comments of a pull request, one by one', () => {
         const screen = await renderScreen(<Window><ReviewOneByOne title="Comments"
             rows={[{ rowId: 'one', finding: { id: 'one', title: 'One', severity: 'high', category: 'correctness', summary: 'One' }, reviewers: [], fixed: false, decidable: true, undoDecisionRevision: 1, decision: 'undecided', decisionEditable: true }]}
             comments={{ source: 'GitHub', subject: '#48', replied: new Set(), fixable: true, author: () => 'sam', replyable: () => true }}
-            renderFinding={(_id, _asking, arrange) => arrange({ code: null, why: null, verified: null, fix: null, notice: null, more: null })}
+            renderFinding={(_id, _asking, arrange) => arrange({ code: null, picture: null, why: null, verified: null, fix: null, notice: null, more: null })}
             renderAsk={() => <Field />} renderSmall={() => null} findingFacts={() => []} askable={() => false} talking={() => false} onShow={nothing}
             onDecide={nothing} onDecideMany={async () => ({ failed: [] })} onUndo={async () => true} onOpenFinding={nothing} onDone={nothing}
             acceptedRowIds={[]} sendBlocked={false} sending={false} prepare={async () => null} send={async () => false} /></Window>);

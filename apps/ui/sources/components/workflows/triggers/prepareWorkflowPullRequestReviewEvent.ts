@@ -5,7 +5,7 @@ import { projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue
 import { bindPullRequestReviewSourceEventV1, readPullRequestReviewEventSetupBindingsV1 } from '@happier-dev/protocol/workflows/builtins/pullRequestReview';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
-import type { WorkflowRunsOnTargetV1, WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+import type { WorkflowProjectTargetV1, WorkflowRunsOnTargetV1, WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import {
     isTriageSourceConnectedAccountInstanceV1,
     projectTriageEventPrepareReviewWorkspaceSelectionV1,
@@ -91,7 +91,7 @@ export async function prepareWorkflowPullRequestReviewEvent(params: Readonly<{
         accountLifetime: lifetime,
         signal,
     });
-    let selectedPlace: WorkflowTriggerProjectV1 | undefined;
+    let selectedPlace: WorkflowProjectTargetV1 | undefined;
     for (const row of projectWorkflowTriggerRows(set, draft)) {
         const trigger = row.trigger;
         if (trigger.kind !== 'pluginEvent' || !row.effectiveEnabled) continue;
