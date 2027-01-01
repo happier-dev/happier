@@ -36,7 +36,7 @@ export const SESSION_PULL_REQUEST_WATCH_SETTINGS_DECLARATION: Omit<PluginSetting
                     description: { key: 'plugins.channels.prWatch.mode.autoFixDescription', fallback: 'The agent fixes, pushes the PR’s branch and replies. Design questions come to you first.' } },
             ] } },
         { id: SESSION_PULL_REQUEST_WATCH_SETTINGS.archiveAfterMerge,
-            title: { key: 'plugins.channels.prWatch.settings.archiveAfterMerge', fallback: 'Also archive the session' },
+            title: { key: 'plugins.channels.prWatch.settings.archiveAfterMerge', fallback: 'Archive the session when its PR merges' },
             description: { key: 'plugins.channels.prWatch.settings.archiveAfterMergeDescription',
                 fallback: 'Only when it’s idle and nothing is waiting on you. Archiving can be undone.' },
             schema: { type: 'boolean' }, default: false, levels: { scope: 'job', places: ['home'] } },

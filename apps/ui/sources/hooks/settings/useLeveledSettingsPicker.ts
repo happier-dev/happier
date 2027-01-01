@@ -75,7 +75,8 @@ export function useLeveledSettingsPicker(input: Readonly<{
 }> & LeveledSettingsPlace): LeveledSettingsOfPlace {
     const { choices, serverId, target, agent } = input;
     const storedPluginIds = [...new Set(Object.keys(choices).flatMap(id => parsePluginSettingsFieldQualifiedId(id)?.pluginId ?? []))];
-    const { settings, plugin } = useDeclaredLeveledSettings(serverId, storedPluginIds);
+    // A start and a Preset list one Agent's settings, which come with the app or its release.
+    const { settings, plugin } = useDeclaredLeveledSettings(serverId, storedPluginIds, target !== 'preset' && target !== 'request');
     return React.useMemo(() => {
         const place = target === 'preset' || target === 'request' ? { target, agent } as const : { target };
         return listLeveledSettings({ ...place, choices, declared: settings, plugin });

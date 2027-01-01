@@ -499,11 +499,11 @@ export type PluginAccountAvailabilityReader = Readonly<{
     /** Current enabled declarations, including descriptive Machine-placed sources. */
     readCurrentAccountExecutionDeclarations: () => readonly Extract<PluginAccountExecutionSelectionV1, { kind: 'available' }>[];
     /** Candidate plugin ids for a contribution family from the current index, without loading lazy bundles. */
-    readCurrentAccountExecutionCandidatePluginIds?: (selection: Readonly<{ family: 'machineProvisioners' | 'deploymentTargets' | 'machineRecipes' }>) =>
+    readCurrentAccountExecutionCandidatePluginIds?: (selection: Readonly<{ family: DeclarationDemandFamily }>) =>
         Readonly<{ kind: 'available'; pluginIds: readonly string[] }>
         | Extract<PluginAccountExecutionAdmission, { kind: 'unavailable' }>;
     /** Demand-load exact bundled declarations for an opened contribution family. */
-    ensureCurrentAccountExecutionDeclarations: (selection: Readonly<{ family: 'machineProvisioners' | 'deploymentTargets' | 'machineRecipes' }>) => Promise<
+    ensureCurrentAccountExecutionDeclarations: (selection: Readonly<{ family: DeclarationDemandFamily }>) => Promise<
         Readonly<{ kind: 'available'; declarations: readonly Extract<PluginAccountExecutionSelectionV1, { kind: 'available' }>[] }>
         | Extract<PluginAccountExecutionAdmission, { kind: 'unavailable' }>>;
     /**
@@ -1809,6 +1809,25 @@ function readAccountExecutionSelections(
         const selected = readAccountExecutionSelection(state, scope, pluginId, presentation);
         return selected.kind === 'available' ? [selected] : [];
     }));
+}
+
+/** First paint empties contribution families; the bundle's demand index names the ones it has. */
+const DECLARATION_DEMAND_INDEX = {
+    machineProvisioners: 'hasMachineProvisioners', deploymentTargets: 'hasDeploymentTargets',
+    machineRecipes: 'hasMachineRecipes', settings: 'hasLeveledSettings',
+} as const satisfies Partial<Record<keyof PluginPortableReleaseManifestV1['contributes'], keyof PluginHostBundledUiDeclaration>>;
+type DeclarationDemandFamily = keyof typeof DECLARATION_DEMAND_INDEX;
+
+function readDeclarationDemandCandidates(
+    state: AvailabilityProjectionState | null,
+    scope: ServerAccountScope,
+    hostBundledUi: readonly PreparedBundledUiDeclaration[],
+    family: DeclarationDemandFamily,
+) {
+    return readAccountExecutionSelections(state, scope, hostBundledUi, true)
+        .filter(selection => (selection.manifest.contributes[family]?.length ?? 0) > 0
+            || selection.release === null && hostBundledUi.some(bundle => bundle.pluginId === selection.manifest.id
+                && bundle[DECLARATION_DEMAND_INDEX[family]] === true));
 }
 
 function accountActionArtifactGraphs(
@@ -3392,12 +3411,7 @@ function createBoundReader(input: Readonly<{
             if (!readProjectionForScope(state, input.scope)) return input.readInitialFailure() ?? { kind: 'unavailable',
                 code: state ? 'account_availability_scope_mismatch' : 'account_availability_not_loaded' };
             if (state?.namedInventoryOnly) return MATERIALIZATION_ADMISSION_NOT_LOADED;
-            const candidates = readAccountExecutionSelections(state, input.scope, input.hostBundledUi ?? [], true)
-                .filter(selection => (selection.manifest.contributes[family]?.length ?? 0) > 0
-                    // First paint empties contribution families; the bundle's demand index names the ones it has.
-                    || selection.release === null && input.hostBundledUi?.some(bundle => bundle.pluginId === selection.manifest.id
-                        && (family === 'machineProvisioners' ? bundle.hasMachineProvisioners
-                            : family === 'deploymentTargets' ? bundle.hasDeploymentTargets : bundle.hasMachineRecipes) === true));
+            const candidates = readDeclarationDemandCandidates(state, input.scope, input.hostBundledUi ?? [], family);
             return { kind: 'available', pluginIds: candidates.map(selection => selection.manifest.id) };
         },
         ensureCurrentAccountExecutionDeclarations: async ({ family }) => {
@@ -3405,12 +3419,7 @@ function createBoundReader(input: Readonly<{
             if (!readProjectionForScope(state, input.scope)) return input.readInitialFailure() ?? { kind: 'unavailable',
                 code: state ? 'account_availability_scope_mismatch' : 'account_availability_not_loaded' };
             if (state?.namedInventoryOnly) return MATERIALIZATION_ADMISSION_NOT_LOADED;
-            const candidates = readAccountExecutionSelections(input.readState(), input.scope, input.hostBundledUi ?? [], true)
-                .filter(selection => (selection.manifest.contributes[family]?.length ?? 0) > 0
-                    // First paint empties contribution families; the bundle's demand index names the ones it has.
-                    || selection.release === null && input.hostBundledUi?.some(bundle => bundle.pluginId === selection.manifest.id
-                        && (family === 'machineProvisioners' ? bundle.hasMachineProvisioners
-                            : family === 'deploymentTargets' ? bundle.hasDeploymentTargets : bundle.hasMachineRecipes) === true));
+            const candidates = readDeclarationDemandCandidates(input.readState(), input.scope, input.hostBundledUi ?? [], family);
             await input.ensureBundledDeclarations(candidates.map(selection => selection.manifest.id));
             if (!readProjectionForScope(input.readState(), input.scope)) return { kind: 'unavailable', code: 'account_availability_scope_mismatch' };
             return { kind: 'available', declarations: readAccountExecutionSelections(input.readState(), input.scope, input.hostBundledUi ?? [])

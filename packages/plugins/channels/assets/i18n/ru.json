@@ -807,7 +807,7 @@
   "plugins.channels.prWatch.mode.notifyDescription": "Вы получаете уведомление; агент не пробуждается.",
   "plugins.channels.prWatch.mode.off": "Выкл.",
   "plugins.channels.prWatch.mode.offDescription": "PR остаются связанными; ничего не отслеживается.",
-  "plugins.channels.prWatch.settings.archiveAfterMerge": "Также архивировать сессию",
+  "plugins.channels.prWatch.settings.archiveAfterMerge": "Архивировать сессию, когда её PR сольют",
   "plugins.channels.prWatch.settings.archiveAfterMergeDescription": "Только когда она простаивает и ничто не ждёт вас. Архивирование можно отменить.",
   "plugins.channels.prWatch.settings.defaultMode": "Режим по умолчанию",
   "plugins.channels.prWatch.settings.defaultModeDescription": "Что агент может делать, когда отслеживаемый PR меняется. Каждая сессия может изменить это. Анализировать, Исправлять и Автоисправление могут возобновить архивированную сессию.",

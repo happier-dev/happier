@@ -12,6 +12,7 @@ export interface BundledPluginUiDeclaration {
   hasMachineProvisioners?: true;
   hasDeploymentTargets?: true;
   hasMachineRecipes?: true;
+  hasLeveledSettings?: true;
   displayName: string;
   normalizedManifest: PluginPortableReleaseManifestV1;
   artifactGraphs: readonly PluginUiArtifactsManifestEntryV2[];

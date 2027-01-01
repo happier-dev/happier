@@ -51,8 +51,9 @@ function releaseSettings(declaration: PluginPortableReleaseManifestV1, localize:
 /**
  * The settings that Agents and installed plugins of one Home declare for several places. `storedPluginIds` are the
  * plugins a place holds choices of: an Agent somebody switched off still shows them, and their releases are asked for.
+ * `everyPlugin` asks for the releases of all installed plugins with such settings, for a page that offers them to choose.
  */
-export function useDeclaredLeveledSettings(serverId: string | null, storedPluginIds: readonly string[]): Readonly<{
+export function useDeclaredLeveledSettings(serverId: string | null, storedPluginIds: readonly string[], everyPlugin = false): Readonly<{
     settings: readonly DeclaredLeveledSetting[];
     plugin: (pluginId: string) => LeveledSettingPlugin;
 }> {
@@ -75,6 +76,13 @@ export function useDeclaredLeveledSettings(serverId: string | null, storedPlugin
             }
         }
     }, [installed, scope, storedKey]);
+
+    const known = installed !== undefined;
+    React.useEffect(() => {
+        if (!everyPlugin || !scope || !known) return;
+        fireAndForget(readPluginAccountAvailability(scope).ensureCurrentAccountExecutionDeclarations({ family: 'settings' }),
+            { tag: 'leveledSettings.declarations' });
+    }, [everyPlugin, known, scope]);
 
     return React.useMemo(() => {
         const stored = new Set(storedKey.split('\n'));
