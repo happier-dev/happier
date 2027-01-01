@@ -51,7 +51,7 @@ export function ApiTokenListRetry(props: Readonly<{
                         title={t('common.retry')}
                         testID={props.retryTestID}
                         disabled={props.disabled}
-                        action={props.controller.refresh}
+                        action={() => props.controller.refresh()}
                     />
                 </View>
             </View>

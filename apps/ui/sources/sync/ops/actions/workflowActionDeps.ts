@@ -1004,8 +1004,9 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                         }
                     }
                     // The fixed start of an older private service knows due times only.
-                    if (!('trigger' in reviewed)) return {};
-                    const { triggerId, trigger, withdrawalPublicKey } = reviewed;
+                    const scheduled = input.presetTarget && input.scheduled;
+                    if (!scheduled) return {};
+                    const { triggerId, trigger, withdrawalPublicKey } = scheduled;
                     const broker = await readTrustedProvisionBroker(account, signal);
                     if (!broker) {
                         await setHostedWorkflowCustody(account, { enabled: false }, turnOffPrivateProvisionWorkflows, signal);
