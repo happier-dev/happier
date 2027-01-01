@@ -11,7 +11,7 @@ import { projectDesignPlacementParameters, retainDesignPlacementFillDefaults } f
 import { DesignParameterKeyV1Schema } from '../artifacts/designParameterSchema.js';
 import { DESIGN_IMAGE_MIME_TYPES } from '../artifacts/designMediaImport.js';
 import { createDesignPackageAssetV1, encodeDesignPackageV1, mergeDesignPackageMedia, prepareDesignWorkMedia, type DesignPackageAssetV1 } from '../artifacts/designPackageV1.js';
-import { designBlockAssetIds, designLibraryCreationHeader, hasDesignBlockUpdate, DesignBlockV1Schema, DesignSystemV1Schema, type DesignBlockV1 } from '../artifacts/designSystemV1.js';
+import { designBlockAssetIds, designLibraryCreationHeader, hasDesignBlockUpdate, nextDesignBlockRevision, replaceDesignSystem, DesignBlockV1Schema, DesignSystemV1Schema, type DesignBlockV1, type DesignSystemV1 } from '../artifacts/designSystemV1.js';
 import { readDesignMediaAttribution } from '../artifacts/designUnsplashPhoto.js';
 import { collectDesignLayerSubtree, designPlacementScopedKey, editDesignWorkLayers, remapDesignLayerCopy, type DesignLayerEditV1, type DesignParameterV1, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { openDesignSystemSnapshot } from '../artifacts/projectDesignPrompt.js';
@@ -96,12 +96,12 @@ function requireAsset(assets: ReadonlyMap<string, DesignPackageAssetV1> | undefi
 
 function saveSystem(context: PluginAccountActionContext, target: SystemBasis | NewSystem, blocks: DesignBlockV1[], added?: LibraryMediaAdditions) {
     const basis = 'artifact' in target ? target : target.from;
-    const previous = basis?.system ?? { v: 1, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, designMarkdown: '',
+    const previous: DesignSystemV1 = basis?.system ?? { v: 1, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, designMarkdown: '',
         tokenModes: [], provenance: [], specimens: [], assets: [] };
     const { assets, fontFaces } = mergeDesignPackageMedia(basis?.media, added);
-    const system = DesignSystemV1Schema.safeParse({ ...previous,
-        blocks: 'artifact' in target ? blocks : blocks.map(block => ({ ...block, revision: 1 })),
-        assets: [...new Set([...previous.assets, ...(added?.assets ?? []).map(asset => asset.assetId)])] });
+    const incoming = { ...previous, blocks,
+        assets: [...new Set([...previous.assets, ...(added?.assets ?? []).map(asset => asset.assetId)])] };
+    const system = DesignSystemV1Schema.safeParse('artifact' in target ? incoming : replaceDesignSystem(undefined, incoming, 1));
     if (!system.success) invalid('The block references images outside the Design System.');
     const snapshot = JSON.stringify(system.data);
     if ('title' in target) {
@@ -393,7 +393,7 @@ export const designBlockActions = {
         const block: DesignBlockV1 = { id: input.blockId, title: input.title,
             ...(input.category === undefined ? {} : { category: input.category }),
             ...(input.description === undefined ? {} : { description: input.description }),
-            revision: 'artifact' in target ? Math.max(target.artifact.revision.bodyVersion, prior?.revision ?? 0) + 1 : 1, layerTree: tree, ...(parameters?.length ? { parameters } : {}) };
+            revision: 'artifact' in target ? nextDesignBlockRevision(target.artifact.revision.bodyVersion + 1, prior?.revision) : 1, layerTree: tree, ...(parameters?.length ? { parameters } : {}) };
         const saved = await saveSystem(context, target, prior ? blocks.map(entry => entry === prior ? block : entry) : [...blocks, block], added);
         return { ...saved, block };
     }, { invokingUi: true }),

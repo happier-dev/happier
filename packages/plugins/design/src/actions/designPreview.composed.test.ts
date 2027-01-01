@@ -368,7 +368,7 @@ it('replaces a Store copy at its reviewed revision and leaves it intact after a 
     expect(created.get(artifactId)).toBe(saved);
 });
 
-it('offers a refresh when Store replacement brings different content at the placed revision', async () => {
+it.each(['retained', 'reintroduced'] as const)('offers a refresh when Store replacement changes a %s block', async placement => {
     const block = {
         id: 'hero', title: 'Hero', revision: 2,
         layerTree: { roots: ['hero'], nodes: { hero: {
@@ -389,23 +389,26 @@ it('offers a refresh when Store replacement brings different content at the plac
     const source = { sourceId: 'community', itemId: 'review', version: '4' };
     const { artifactId } = await kit.invokeAction(DESIGN_ACTION_IDS.storeAdopt, { kind: 'designSystem', source }, caller) as { artifactId: string };
     const adopted = created.get(artifactId)!;
+    const adoptedBody = typeof adopted.body === 'string' ? adopted.body : decodeDesignPackageV1(adopted.body).snapshot;
+    expect.soft(JSON.parse(adoptedBody).blocks[0].revision).toBe(1);
     const localTree = { ...block.layerTree, nodes: { hero: {
         ...block.layerTree.nodes.hero, attributes: { title: 'Local' },
     } } };
-    created.set(artifactId, { ...adopted, body: JSON.stringify({ ...system,
-        blocks: [{ ...block, layerTree: localTree }, { ...unchanged, revision: 3 }],
+    const revision = placement === 'retained' ? adopted.revision : { ...adopted.revision, bodyVersion: 3 };
+    created.set(artifactId, { ...adopted, revision, body: JSON.stringify({ ...system,
+        blocks: [...(placement === 'retained' ? [{ ...block, layerTree: localTree }] : []), { ...unchanged, revision: 3 }],
     }) });
     const work = DesignWorkV1Schema.parse(JSON.parse(snapshot));
     const localPlacement = stampDesignBlockProvenance(localTree, { systemId: artifactId, blockId: block.id, revision: 2 });
     const placed = { ...work, frames: { frame: { ...work.frames.frame!, layerTree: localPlacement } } };
     await kit.invokeAction(DESIGN_ACTION_IDS.restore, {
-        ref: { serverId: accountScope.serverId, artifactId }, expectedRevision: adopted.revision,
+        ref: { serverId: accountScope.serverId, artifactId }, expectedRevision: revision,
         store: { kind: 'designSystem', source: { ...source, version: '5' } },
     }, caller);
     const saved = created.get(artifactId)!;
     const savedSystem = JSON.parse(saved.body as string) as typeof system;
     const libraries = new Map([[artifactId, { bodyVersion: saved.revision.bodyVersion, blocks: savedSystem.blocks }]]);
-    expect(projectDesignLibraryPlacements(placed, libraries).behind).toMatchObject([{ blockId: 'hero', latest: 3 }]);
+    expect(projectDesignLibraryPlacements(placed, libraries).behind).toMatchObject([{ blockId: 'hero', latest: placement === 'retained' ? 3 : 4 }]);
     expect(savedSystem.blocks[0]?.layerTree).toEqual(block.layerTree);
     expect(savedSystem.blocks[1]?.revision).toBe(3);
 });

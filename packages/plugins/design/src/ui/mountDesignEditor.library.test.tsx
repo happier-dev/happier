@@ -2251,7 +2251,7 @@ describe('Studio component library', () => {
 
 
 // Artifact transport is the boundary. All library/Work reads, writes, refreshes and inverses below are produced by Actions.
-it('carries real library revisions into Layers and matching tiles, focuses child fields, and reopens image placement/refresh/reset/Undo', async () => {
+it.each([false, true])('carries real library revisions (copied System: %s) into Layers and matching tiles, focuses child fields, and reopens image placement/refresh/reset/Undo', async copied => {
   const initial = createPricingWork();
   type Row = { header: { kind: string; title: string }; revision: { headerVersion: number; bodyVersion: number }; body: string | { mime: string; blobId: string; sha256: string; sizeBytes: number }; bytes?: Uint8Array };
   const rows = new Map<string, Row>();
@@ -2280,6 +2280,17 @@ it('carries real library revisions into Layers and matching tiles, focuses child
         const row = rows.get(artifactId);
         if (row?.bytes) options?.artifactBinaryTransfer?.opened?.(artifactId, row.bytes);
         return { artifact: row ? { artifactId, ownerAccountId: 'designer', access: 'owner', publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: row.revision.bodyVersion, header: row.header, body: row.body, revision: row.revision } : null };
+      }
+      if (id === 'artifact.create') {
+        const created = ArtifactActionInputSchemasV1['artifact.create'].parse(value);
+        if (!('uploadHandle' in created)) throw new Error('Expected the copied System package');
+        const bytes = options?.artifactBinaryTransfer?.consume?.(created)?.bytes;
+        if (!bytes) throw new Error('Expected the copied System bytes');
+        const revision = { headerVersion: 1, bodyVersion: 1 };
+        rows.set('acme', { body: binaryBody(bytes), bytes, header: {
+          kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, title: 'Acme',
+        }, revision });
+        return { artifactId: 'acme', revision };
       }
       if (id !== 'artifact.update') throw new Error(id);
       const update = ArtifactActionInputSchemasV1['artifact.update'].parse(value);
@@ -2325,9 +2336,17 @@ it('carries real library revisions into Layers and matching tiles, focuses child
     layerTree: importDesignHtml(`<section data-name="Library card"><h2 data-name="Library headline" data-design-param="headline">${title}</h2><p data-name="Library subtitle" data-design-param="subtitle">Subtitle ${title}</p></section>`),
     parameters: [{ key: 'headline', kind: 'text', label: 'Headline' }, { key: 'subtitle', kind: 'text', label: 'Subtitle' }],
   });
+  const publishOther = () => run(DESIGN_BLOCK_ACTION_IDS.put, {
+    ref: home('acme'), expectedRevision: rows.get('acme')!.revision, blockId: 'other', title: 'Unrelated component',
+    layerTree: importDesignHtml('<aside data-name="Other card">Another block</aside>'),
+  });
   await publish('Library one');
-  await run(DESIGN_BLOCK_ACTION_IDS.put, { ref: home('acme'), expectedRevision: rows.get('acme')!.revision, blockId: 'other', title: 'Unrelated component',
-    layerTree: importDesignHtml('<aside data-name="Other card">Another block</aside>') });
+  if (copied) {
+    await publish('Library one');
+    await publish('Library one');
+    rows.set('publisher', rows.get('acme')!);
+    await run(DESIGN_ACTION_IDS.duplicate, { ref: home('publisher'), title: 'Acme', destination: 'personal' });
+  } else await publishOther();
   await run(DESIGN_BLOCK_ACTION_IDS.insert, { ref: home('work'), expectedRevision: rows.get('work')!.revision, frameId, systemRef: home('acme'), blockId: 'cta' });
   const read = async () => {
     const result = await run(DESIGN_ACTION_IDS.read, { ref: home('work'), includeAssets: 'scene' });
@@ -2381,12 +2400,18 @@ it('carries real library revisions into Layers and matching tiles, focuses child
   });
   await vi.waitFor(async () => expect(text((await read()).work)).toContain('My local headline'));
   await act(async () => {
-    failListAfterPublish = true;
+    if (copied) {
+      await run(DESIGN_BLOCK_ACTION_IDS.delete, { ref: home('acme'), expectedRevision: rows.get('acme')!.revision, blockId: 'cta' });
+      await publishOther();
+    }
+    failListAfterPublish = !copied;
     await publish('Library two');
   });
-  const retryRead = showStatus.mock.lastCall?.[1];
-  expect(retryRead?.label).toBe('Retry');
-  await act(async () => retryRead!.run());
+  if (!copied) {
+    const retryRead = showStatus.mock.lastCall?.[1];
+    expect(retryRead?.label).toBe('Retry');
+    await act(async () => retryRead!.run());
+  }
   await vi.waitFor(() => expect(host.querySelector('[aria-label="Library update available"]')).not.toBeNull());
   const panel = await openInsertPanel(host, 'components');
   await vi.waitFor(() => expect(insertChoice(panel, 'Call to action')).toBeDefined());

@@ -102,19 +102,23 @@ export const DesignSystemV1Schema = z.strictObject({
 });
 export type DesignSystemV1 = z.infer<typeof DesignSystemV1Schema>;
 
-/** Store snapshots have independent block revisions. Preserve the revision history seen by local placements. */
-export function replaceDesignSystem(current: DesignSystemV1, incoming: DesignSystemV1): DesignSystemV1 {
-    if (!incoming.blocks || !current.blocks?.length) return incoming;
-    const previousBlocks = new Map(current.blocks.map(block => [block.id, block]));
+/** New content advances in the receiving System's history, including after a block is removed and reintroduced. */
+export function nextDesignBlockRevision(nextBodyVersion: number, previousRevision = 0): number {
+    return Math.max(nextBodyVersion, previousRevision + 1);
+}
+
+export function replaceDesignSystem(current: DesignSystemV1 | undefined, incoming: DesignSystemV1, nextBodyVersion: number): DesignSystemV1 {
+    if (!incoming.blocks?.length) return incoming;
+    const previousBlocks = new Map(current?.blocks?.map(block => [block.id, block]));
     return {
         ...incoming,
         blocks: incoming.blocks.map(block => {
             const previous = previousBlocks.get(block.id);
-            if (!previous) return block;
+            if (!previous) return { ...block, revision: nextDesignBlockRevision(nextBodyVersion) };
             const { revision, layerTree, ...details } = block;
             const { revision: previousRevision, layerTree: previousTree, ...previousDetails } = previous;
             const unchanged = sameDesignLayerTree(previousTree, layerTree) && pluginJsonValuesEqual(previousDetails, details);
-            return { ...block, revision: unchanged ? previousRevision : Math.max(revision, previousRevision + 1) };
+            return { ...block, revision: unchanged ? previousRevision : nextDesignBlockRevision(nextBodyVersion, previousRevision) };
         }),
     };
 }

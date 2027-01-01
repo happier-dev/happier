@@ -652,8 +652,11 @@ export function createDesignWork(context: PluginAccountActionContext, input: Des
 
 export function createDesignSnapshotArtifact(context: PluginAccountActionContext, header: Record<string, unknown>,
     snapshot: string, media?: DesignParameterMedia, id?: string, owner?: ArtifactOwner, filing?: WorkFiling) {
-    const body = media ? encodeDesignPackageV1({ snapshot, assets: [...media.assets.values()], fontFaces: media.fontFaces }) : snapshot;
-    return createDesignArtifactBody(context, header, body, id, owner, filing);
+    return createDesignArtifactBody(context, header, designSnapshotBody(snapshot, media), id, owner, filing);
+}
+
+function designSnapshotBody(snapshot: string, media?: DesignParameterMedia) {
+    return media ? encodeDesignPackageV1({ snapshot, assets: [...media.assets.values()], fontFaces: media.fontFaces }) : snapshot;
 }
 
 function createDesignArtifactBody(context: PluginAccountActionContext, header: Record<string, unknown>,
@@ -883,12 +886,14 @@ export const designActions = {
     [ids.storeAdopt]: action(ids.storeAdopt, { key: 'plugins.design.actions.store.adopt', fallback: 'Use published Design' }, z.strictObject({ ...storeDesign, owner: artifactOwner }), true, async ({ kind, source, owner }, context) => {
         const result = completed(await context.services.actions.execute(REGISTRY_ITEMS_READ_ACTION_ID_V1, { kind, ...source },
             { signal: context.signal }));
-        const { bytes, snapshot, media, title } = openPinnedStoreDesign(result, kind, source);
-        return createDesignSnapshotArtifact(context, {
+        const { content, snapshot, media, title } = openPinnedStoreDesign(result, kind, source);
+        const body = designSnapshotBody(content.kind === DESIGN_SYSTEM_ARTIFACT_KIND_V1
+            ? JSON.stringify(replaceDesignSystem(undefined, content, 1)) : snapshot, media);
+        return createDesignArtifactBody(context, {
             kind: kind === 'designTemplate' ? DESIGN_WORK_ARTIFACT_KIND_V1 : DESIGN_SYSTEM_ARTIFACT_KIND_V1,
             title,
-            storeLineage: { source, baseContentHash: computeSha256HexDigest(bytes) },
-        }, snapshot, media, undefined, owner);
+            storeLineage: { source, baseContentHash: computeSha256HexDigest(body) },
+        }, body, undefined, owner);
     }, { invokingUi: true }),
     [ids.listRepo]: action(ids.listRepo, { key: 'plugins.design.actions.work.list-repo', fallback: 'List repository Designs' }, DesignRepoCheckoutAddressSchema, false, async (input, context) =>
         DesignRepoListResultSchema.parse(await executeRepoAction(context, ids.repoList, input.machineId, input))),
@@ -1094,7 +1099,7 @@ export const designActions = {
         const { artifact, bytes } = await openDesignArtifactRef(context, ref, revision);
         if (artifact.header.kind === DESIGN_SYSTEM_ARTIFACT_KIND_V1) {
             const { system, media } = openDesignSystemSnapshot(artifact.body, bytes);
-            return createDesignSnapshotArtifact(context, { kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, title }, JSON.stringify(system), media, undefined, owner);
+            return createDesignSnapshotArtifact(context, { kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, title }, JSON.stringify(replaceDesignSystem(undefined, system, 1)), media, undefined, owner);
         }
         const { work, media } = decodeDesignWorkContent(artifact, bytes);
         if ('destination' in input || owner) return createDesignWork(context, { title, work, media, owner });
@@ -1308,12 +1313,12 @@ export const designActions = {
             const nextSnapshot = content.kind === DESIGN_WORK_ARTIFACT_KIND_V1
                 ? JSON.stringify(restoreDesignWork(decodeDesignWorkContent(artifact, currentBytes, { includeAssets: false }).work,
                     content, artifact.revision.bodyVersion + 1))
-                : JSON.stringify(replaceDesignSystem(decodeDesignSystemContent(artifact.body, currentBytes), content));
-            const nextBytes = media ? encodeDesignPackageV1({ snapshot: nextSnapshot, assets: [...media.assets.values()], fontFaces: media.fontFaces }) : undefined;
+                : JSON.stringify(replaceDesignSystem(decodeDesignSystemContent(artifact.body, currentBytes), content, artifact.revision.bodyVersion + 1));
+            const body = designSnapshotBody(nextSnapshot, media);
             const saved = { ...artifact, header: { ...artifact.header,
-                storeLineage: { source, baseContentHash: computeSha256HexDigest(nextBytes ?? new TextEncoder().encode(nextSnapshot)) },
+                storeLineage: { source, baseContentHash: computeSha256HexDigest(body) },
             } };
-            return nextBytes ? saveDesignPackageContent(context, saved, nextBytes) : saveDesignSnapshotContent(context, saved, nextSnapshot);
+            return typeof body === 'string' ? saveDesignSnapshotContent(context, saved, body) : saveDesignPackageContent(context, saved, body);
         }
         const previousPromise = openDesignArtifact(context, input.ref.artifactId, {
             bodyVersion: input.bodyVersion, headerVersion: input.expectedRevision.headerVersion,
