@@ -102,7 +102,7 @@ async function computer(seedByte: number, installationId: string) {
   const recipient = await createXWingDraft11Recipient(seed);
   const facts = { installationId, installationMlDsa65Pk: b64url(signer.publicKey), installationXWingPk: b64url(recipient.publicKey) };
   recipient.secretKey.fill(0);
-  return { seed, facts, identity: { version: 1 as const, installationId, publicKey: facts.installationMlDsa65Pk,
+  return { seed, facts, identity: { version: 1 as const, installationId, publicKey: b64url(signer.ed25519PublicKey),
     privateKey: b64url(signer.secretKey), createdAt: 1 } };
 }
 type Computer = Awaited<ReturnType<typeof computer>>;
