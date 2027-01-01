@@ -1,4 +1,5 @@
 import { BrowserAutomationErrorCodeV1Schema } from '../browser/automation/errors.js';
+import { BrowserCheckOutcomeV1Schema } from '../browser/automation/v1.js';
 import { BrowserEvidenceSessionMediaReferenceV1Schema, readBrowserRecordingChapterStillOffsetMsV1 } from '../browser/recording/v1.js';
 import { BrowserHttpUrlV1Schema } from '../browser/url.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
@@ -67,6 +68,10 @@ export const ReviewBeforeAfterReadV1Schema = lazyZodSchema(() => z.strictObject(
   steps: z.array(z.strictObject({
     address: z.omit(ReviewTryItStepRefV1Schema, { reviewId: true, roundOrdinal: true, reviewerId: true }),
     before: z.union([BaseMomentV1Schema, MomentUnavailableV1Schema]),
+    beforeCheck: z.optional(z.strictObject({
+      met: BrowserCheckOutcomeV1Schema.shape.met,
+      observed: BrowserCheckOutcomeV1Schema.shape.observed,
+    })),
     after: z.union([HeadMomentV1Schema, MomentUnavailableV1Schema]),
   })),
 }));
@@ -76,6 +81,7 @@ type StepReplay = Readonly<{
   address: ReviewTryItStepAddressV1;
   requestIds: readonly string[];
   reason?: ReviewBeforeAfterUnavailableV1['reason'];
+  beforeCheck?: ReviewBeforeAfterReadV1['steps'][number]['beforeCheck'];
 }>;
 
 type OpenedComparison = Readonly<{
@@ -105,7 +111,7 @@ export function projectReviewBeforeAfterV1(
   comparison: OpenedComparison | RunUnavailable,
 ): ReviewBeforeAfterReadV1 {
   const base = 'base' in comparison ? comparison.base : comparison;
-  const before = 'base' in comparison ? readBaseMoments(comparison) : () => comparison;
+  const before = 'base' in comparison ? readBaseMoments(comparison) : () => ({ before: comparison });
   return {
     base,
     steps: report.steps.map(step => {
@@ -116,7 +122,7 @@ export function projectReviewBeforeAfterV1(
             mediaRef: moment.recording.mediaRef,
             startMs: moment.startMs, atMs: moment.stillAtMs }
         : unavailable(step.verdict === 'not_run' ? 'not_run' : 'capture_unavailable');
-      return { address, before: before(address), after };
+      return { address, ...before(address), after };
     }),
   };
 }
@@ -124,8 +130,7 @@ export function projectReviewBeforeAfterV1(
 function readBaseMoments({ invocationId, film, reached, setupFailure }: OpenedComparison) {
   const steps = uniqueBy(reached, step => reviewTryItStepAddressKeyV1(step.address));
   const chapters = film?.status === 'kept' ? uniqueBy(film.chapters, chapter => chapter.automationRequestId) : undefined;
-  return (address: ReviewTryItStepAddressV1): ReviewBeforeAfterBaseMomentV1 | ReviewBeforeAfterUnavailableV1 => {
-    const step = steps.get(reviewTryItStepAddressKeyV1(address));
+  const readMoment = (step: StepReplay | null | undefined): ReviewBeforeAfterBaseMomentV1 | ReviewBeforeAfterUnavailableV1 => {
     if (!step?.requestIds.length) return unavailable(step?.reason ?? (step ? setupFailure : undefined) ?? 'not_run');
     if (!film || !invocationId) return unavailable('capture_unavailable');
     if (film.status === 'saving') return unavailable('saving');
@@ -136,5 +141,9 @@ function readBaseMoments({ invocationId, film, reached, setupFailure }: OpenedCo
         startMs: chapter.startOffsetMs, atMs: readBrowserRecordingChapterStillOffsetMsV1(chapter) };
     }
     return unavailable(step.reason ?? 'capture_unavailable');
+  };
+  return (address: ReviewTryItStepAddressV1) => {
+    const step = steps.get(reviewTryItStepAddressKeyV1(address));
+    return { before: readMoment(step), ...(step?.beforeCheck ? { beforeCheck: step.beforeCheck } : {}) };
   };
 }

@@ -1,8 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import type { BrowserAutomationActionRequestV1 } from '../browser/automation/v1.js';
+import { BROWSER_AUTOMATION_CHECK_ACTION_ID_V1 } from '../actions/actionIdsBrowser.js';
+import { readReviewBeforeAfterRunV1 } from '../actions/executor/review/beforeAfterRead.js';
+import {
+  BrowserAutomationActionResultV1Schema, type BrowserAutomationActionRequestV1, type BrowserCheckOutcomeV1,
+} from '../browser/automation/v1.js';
+import { WORKFLOW_BROWSER_CHECK_NOT_MET } from '../workflows/workflowOperationErrorCodeV1.js';
+import type { WorkflowInvocationDetailV1 } from '../workflows/workflowProgressV1.js';
 import * as capture from '../workflows/workflowReviewCaptureV1.js';
 import { validateWorkflowDefinition } from '../workflows/workflowValidationV1.js';
-import { projectReviewBeforeAfterV1 } from './reviewBeforeAfterV1.js';
+import { projectReviewBeforeAfterV1, ReviewBeforeAfterReadV1Schema } from './reviewBeforeAfterV1.js';
 import type { BrowserRecordingActionChapterV1 } from '../browser/recording/v1.js';
 import type { ReviewTryItReportV1, ReviewTryItStepAddressV1, ReviewTryItStepResultV1 } from './reviewTryItV1.js';
 
@@ -218,5 +224,121 @@ describe('capturing a comparison Run', () => {
     ]);
     expect(capture.readReviewComparisonOmissionV1(captured?.inputs, source.steps[0])).toBe('session_operand_unavailable');
     expect(capture.readReviewComparisonOmissionV1(captured?.inputs, source.steps[1])).toBeUndefined();
+  });
+
+  it('reads deciding Browser checks from Workflow history without depending on the Before picture', async () => {
+    const check = {
+      ...stored(request('check', { locator: '#name', expect: { kind: 'text', match: 'equals', value: 'Head text' } })),
+      actionId: BROWSER_AUTOMATION_CHECK_ACTION_ID_V1,
+    };
+    const source = { ...report, steps: [
+      step('all met', [check, check]),
+      step('unmet', [check, check, check]),
+      step('original operand protected', [held(typingCheck(), 'protected'), check]),
+      step('replayed operand protected', [check]),
+      step('withheld', [checkAction]),
+      step('failed to run', [check]),
+      step('no check', [reload]),
+      step('entered', [typeAction]),
+      step('echoed', [check]),
+    ] };
+    function typingCheck() {
+      return request('check', { locator: '#name', expect: { kind: 'value', value: 'Hidden value' } });
+    }
+    const captured = capture.captureReviewComparisonWorkflowV1(source, new Map([
+      ...recovered,
+      [checkAction, { request: typingCheck(), operand: { field: 'expect', value: 'Hidden value' } }],
+    ]), base.url);
+    if (!captured) throw new Error('Expected a comparison Workflow');
+
+    const at = '2026-01-01T00:00:00.000Z';
+    const rootId = 'root';
+    const root: WorkflowInvocationDetailV1 = {
+      parentRevision: 0,
+      index: { id: rootId, runId: base.run.id, sequence: '0', parentRecordId: null, memberOrdinal: '0',
+        attempt: '0', contentRevision: '0', lifecycle: 'failed', createdAt: at, updatedAt: at },
+      progress: { kind: 'happier.workflow-progress.v1', blockKind: 'root', invocationPath: { blockId: '$root', scope: [] },
+        attempt: '0', logicalInvocationRecordId: rootId },
+    };
+    const details: WorkflowInvocationDetailV1[] = [];
+    function record(stepIndex: number, actionIndex: number, actionId: string, outcome?: Omit<BrowserCheckOutcomeV1, 'expected'>) {
+      const sequence = String(details.length + 1);
+      const id = `invocation-${sequence}`;
+      const requestId = `action-${sequence}`;
+      const status = !outcome && actionId === BROWSER_AUTOMATION_CHECK_ACTION_ID_V1 ? 'failed' : 'succeeded';
+      const reason = status === 'failed' ? { code: 'runtime_unavailable' }
+        : outcome?.met === false ? { code: WORKFLOW_BROWSER_CHECK_NOT_MET } : undefined;
+      details.push({
+        parentRevision: 0,
+        index: { ...root.index, id, sequence, parentRecordId: rootId, memberOrdinal: sequence,
+          lifecycle: reason ? 'failed' : 'completed' },
+        progress: {
+          kind: 'happier.workflow-progress.v1', blockKind: 'action', attempt: '0', logicalInvocationRecordId: id,
+          invocationPath: {
+            blockId: capture.reviewComparisonBlockIdV1(source.steps[stepIndex]!, actionIndex),
+            scope: [{ kind: 'branch', blockId: 'comparison', branchId: 'scenario_1' }],
+          },
+          execution: { kind: 'action', actionId, localInputId: requestId, actionRequestId: requestId, input: {} },
+          ...(reason ? { reason } : {}),
+          result: BrowserAutomationActionResultV1Schema.parse({
+            v: 1, automationRequestId: requestId, status, durationMs: 42, adapterKind: 'chromiumSidecar',
+            fidelity: 'cdp', trustedInput: false, navigationGenerationBefore: 1, navigationGenerationAfter: 1,
+            controlEpochBefore: 1, controlEpochAfter: 1,
+            ...(outcome ? { check: { ...outcome, expected: 'Head text' } } : {}),
+          }),
+        },
+      });
+    }
+    const recordCheck = (stepIndex: number, actionIndex: number, met: boolean, observed: string, reason?: BrowserCheckOutcomeV1['reason']) =>
+      record(stepIndex, actionIndex, BROWSER_AUTOMATION_CHECK_ACTION_ID_V1, { met, observed, ...(reason ? { reason } : {}) });
+    recordCheck(0, 0, true, 'An earlier check');
+    recordCheck(0, 1, true, 'All invoice statuses');
+    recordCheck(1, 0, false, 'No saved filters on main');
+    recordCheck(1, 1, false, 'A later unmet check');
+    recordCheck(1, 2, true, 'A later met check');
+    recordCheck(2, 1, true, 'Another check on the protected step');
+    recordCheck(3, 0, false, 'protected element', 'protected element');
+    recordCheck(4, 0, true, 'Hidden value');
+    record(5, 0, BROWSER_AUTOMATION_CHECK_ACTION_ID_V1);
+    record(6, 0, reload.actionId);
+    record(7, 0, typeAction.actionId);
+    recordCheck(8, 0, true, 'Welcome, Recovered name');
+
+    const opened = await readReviewBeforeAfterRunV1(source, { runId: base.run.id, baseUrl: base.url }, async (id, input) => {
+      switch (id) {
+        case 'workflow.run.get':
+          return { ok: true, result: {
+            run: { ...base.run, sourceArtifactId: null, ownerAccountId: 'owner', visibleTeamId: null,
+              origin: { kind: 'direct' }, revision: 0, machineId: 'machine', workflowCustodyState: 'pending',
+              originDeliveryAckRevision: null, finishedAt: at, attentionSeenFailureAt: null, failureUnseen: false,
+              invocationAttentionRequired: false, attentionRequired: false, availability: { pause: false,
+                resumeBoundary: false, restoreWorkspace: false, cancel: false, inspectExecution: false, disabledReasons: [] },
+              createdAt: at, updatedAt: at },
+            callerAccess: { canEdit: false }, definition: captured.definition, authoredDefinition: captured.definition,
+            acceptedContext: { startedBy: 'user', source: { kind: 'inline' }, origin: { kind: 'direct' },
+              inputs: captured.inputs, machineId: 'machine', executionTarget: { kind: 'session' },
+              materializedLeaves: [], frozenChildren: {}, workspaceTarget: { project: { machineId: 'machine',
+                directory: '/repo', checkoutRootPath: '/repo' } } },
+            checkpoint: { kind: 'happier.workflow-checkpoint.v1', rootRecordId: rootId, nextSequence: '20',
+              frontier: { nextBlockOrdinal: 1, paused: false } },
+          } };
+        case 'workflow.run.invocations.get':
+          return { ok: true, result: { invocation: root } };
+        case 'workflow.run.invocations.list':
+          expect(input).toMatchObject({ runId: base.run.id, includeContent: true });
+          return { ok: true, result: { invocations: details.map(detail => detail.index), invocationDetails: details, parentRevision: 0 } };
+        default:
+          throw new Error(`Unexpected Workflow read: ${id}`);
+      }
+    });
+    if (!opened.ok) throw new Error(opened.error);
+    const result = ReviewBeforeAfterReadV1Schema.parse(opened.result);
+    expect(result.steps[0]?.before).toEqual({ kind: 'unavailable', reason: 'capture_unavailable' });
+    expect(result.steps.map(value => 'beforeCheck' in value ? value.beforeCheck : undefined)).toEqual([
+      { met: true, observed: 'All invoice statuses' },
+      { met: false, observed: 'No saved filters on main' },
+      undefined, undefined, undefined, undefined, undefined, undefined,
+      { met: true, observed: 'Welcome, Recovered name' },
+    ]);
   });
 });

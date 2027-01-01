@@ -115,6 +115,7 @@ export function TryItCompareCard(props: Readonly<{
   const { comparison, pictures, step } = props;
   const phone = useDeviceType() === 'phone';
   const insets = useChromeSafeAreaInsets();
+  const sawBefore = pictures.beforeCheck?.observed || (pictures.beforeCheck?.met ? t('reviewWalkthrough.detail.tryIt.asExpected') : null);
   const saw = step.observed ?? step.reason ?? (step.verdict === 'passed' ? t('reviewWalkthrough.detail.tryIt.asExpected') : null);
   // Where that app stands; which of its pages a step ended on is not recorded.
   const beforeAddress = comparison.link ? URL.parse(comparison.link.baseUrl)?.host ?? null : null;
@@ -131,7 +132,9 @@ export function TryItCompareCard(props: Readonly<{
     frame={frame} sides={{
       // Its commit where that is known. A picture has the address in its window; without one, this is where it was tried.
       before: { detail: beforeDetail ? <Text variant="meta" numberOfLines={1} style={styles.detail}>{beforeDetail}</Text> : null,
-        action: comparison.settled && comparison.start ? <TryItCompareAgain comparison={comparison} /> : null },
+        action: comparison.settled && comparison.start ? <TryItCompareAgain comparison={comparison} /> : null,
+        // Lab `player/cmpbase`: what was there, without a verdict. Only the change is judged.
+        note: sawBefore ? <Text variant="body" selectable testID="review-try-it:compare-before" style={styles.primary}>{sawBefore}</Text> : null },
       after: { mark: <TryItVerdictGlyph verdict={step.verdict} />, detail: props.commit ? <Text variant="meta" numberOfLines={1} style={styles.detail}>{props.commit}</Text> : null,
         note: saw ? <Text variant="body" selectable emphasis={step.verdict === 'failed' ? 'medium' : undefined}
         testID="review-try-it:compare-after" style={step.verdict === 'failed' ? tryItVerdictInk('failed') : styles.primary}>{saw}</Text> : null },

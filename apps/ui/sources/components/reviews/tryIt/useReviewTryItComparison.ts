@@ -117,7 +117,8 @@ export function useTryItBeforeAfter(input: Readonly<{
   const { failure, link, read, retry } = comparison;
   const runId = link?.runId ?? null;
   const key = reviewTryItStepAddressKeyV1(tryItAddress(step));
-  const before = React.useMemo(() => read?.steps.find(item => reviewTryItStepAddressKeyV1(item.address) === key)?.before ?? null, [key, read]);
+  const compared = React.useMemo(() => read?.steps.find(item => reviewTryItStepAddressKeyV1(item.address) === key), [key, read]);
+  const before = compared?.before ?? null;
   // Every step of a comparison stands in one film.
   const download = before?.kind === 'workflow_film' ? before.download : null;
   const blobId = download?.blobId ?? null;
@@ -143,7 +144,10 @@ export function useTryItBeforeAfter(input: Readonly<{
     after: moment ? side(afterStill, media) : { kind: 'without' as const, state: 'empty' as const, words: t('reviewWalkthrough.detail.tryIt.compare.noPicture') },
     beforeInput: stillInput(beforeStill),
     afterInput: stillInput(afterStill),
-  } satisfies Readonly<{ before: ImageCompareSide; after: ImageCompareSide; beforeInput: UseFilePreviewSourceInput; afterInput: UseFilePreviewSourceInput }>;
+    /** What the step's own check found in the app before the change. */
+    beforeCheck: compared?.beforeCheck,
+  } satisfies Readonly<{ before: ImageCompareSide; after: ImageCompareSide; beforeInput: UseFilePreviewSourceInput; afterInput: UseFilePreviewSourceInput;
+    beforeCheck: ReviewBeforeAfterReadV1['steps'][number]['beforeCheck'] }>;
 }
 
 const stillInput = (still: Still | null): UseFilePreviewSourceInput => ({ enabled: still?.picture != null, source: { kind: 'uri', uri: still?.picture ?? '' } });

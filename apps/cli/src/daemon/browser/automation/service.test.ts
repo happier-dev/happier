@@ -4,9 +4,10 @@ import {
   type BrowserAutomationActionRequestV1,
 } from '@happier-dev/protocol/browser/automation/v1';
 import type { BrowserCommandDispatchResultV1 } from '@happier-dev/protocol';
+import { BROWSER_AUTOMATION_CHECK_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { describe, expect, it, vi } from 'vitest';
 
-import { registerTranscriptSecret } from '@/api/session/client/transport/transcriptSecretRedaction';
+import { registerTranscriptSecret, TRANSCRIPT_SECRET_REDACTED } from '@/api/session/client/transport/transcriptSecretRedaction';
 
 import { createBrowserAutomationDaemonService } from './service';
 import type { BrowserAutomationAdapter } from './adapters/types';
@@ -150,6 +151,23 @@ describe('browser automation daemon service', () => {
         requestId: 'type-protected', withheldOperand: { protection: 'protected' },
       }));
       expect(JSON.stringify(service.readReviewActions(view)).includes(syntheticValue)).toBe(false);
+    } finally { release(); service.dispose(); }
+  });
+
+  it('masks registered secrets in the Browser check result handed to a Workflow', async () => {
+    const secret = 'fixture private value for Workflow check';
+    const release = registerTranscriptSecret(secret);
+    const service = createBrowserAutomationDaemonService({ adapter: {
+      ...readOnlyAdapter(),
+      execute: async () => ({ status: 'succeeded', fidelity: 'cdp', trustedInput: true,
+        resultSummary: { check: { met: false, expected: 'A ready invoice', observed: `Invoice for ${secret}` } } }),
+    } });
+    try {
+      const result = await service.execute(request({
+        requestedBy: 'system', actionKind: 'check',
+        payload: { locator: '#invoice', expect: { kind: 'text', match: 'equals', value: 'A ready invoice' } },
+      }), { workflowAction: true }, BROWSER_AUTOMATION_CHECK_ACTION_ID_V1);
+      expect(result.check).toEqual({ met: false, expected: 'A ready invoice', observed: `Invoice for ${TRANSCRIPT_SECRET_REDACTED}` });
     } finally { release(); service.dispose(); }
   });
 

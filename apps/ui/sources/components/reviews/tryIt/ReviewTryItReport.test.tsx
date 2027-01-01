@@ -786,6 +786,24 @@ it('shows the step on screen before and after the change, and keeps "after" wher
   } finally { dispose(); }
 });
 
+it.each([
+  [{ met: false, observed: 'No saved filters' }, 'No saved filters'],
+  [{ met: true, observed: '' }, t('reviewWalkthrough.detail.tryIt.asExpected')],
+  [{ met: false, observed: '' }, null],
+] as const)('says under "before" what the same check found there: %j', async (beforeCheck, words) => {
+  const read = beforeAfter();
+  const steps = read.steps.map(item => item.address.stepId === 'rename-4' ? { ...item, beforeCheck } : item);
+  const { screen, dispose } = await renderWithBigView(props([tester('qa', 'QA', compared())], { compare: compareWith(() => ({ ...read, steps })) }));
+  try {
+    await screen.pressByTestIdAsync('review-try-it:compare');
+    await layoutCompared(screen);
+    await vi.waitFor(() => expect(pictureOf(screen, 'before')).toMatch(/@7\.5$/));
+    const said = screen.findHostByTestId('review-try-it:compare-before');
+    if (words === null) expect(said).toBeNull();
+    else expect(said?.props.children).toBe(words);
+  } finally { dispose(); }
+});
+
 it('offers a reader no comparison while there is none', async () => {
   const screen = await renderScreen(<ReviewTryItReport {...props([tester('qa', 'QA', buildReviewTryItReportFixture())], { compare: compareWith(() => beforeAfter()) })} />);
   expect(screen.findHostByTestId('review-try-it')).not.toBeNull();

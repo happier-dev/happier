@@ -508,13 +508,18 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
         return refuse(browserAdmissionError(execution.errorCode));
       }
       const outcome = execution.value;
+      // Workflow results can be retained after the active secret registration ends.
+      const { check } = outcome.result;
+      const workflowResult = context?.workflowAction && check
+        ? { ...outcome.result, check: { ...check, ...redactTranscriptSecrets({ expected: check.expected, observed: check.observed }) } }
+        : outcome.result;
       const completion = outcome.interruptionCompletion ?? 'uncertain';
       if (execution.interrupted) {
         const controlEpochAfter = owners.getControlEpoch(request);
         if (tookEffect(outcome)) {
           const interruptionCause = execution.reason === 'human_interrupted' || execution.reason === 'user_canceled'
             ? execution.reason : undefined;
-          const result = { ...outcome.result, controlEpochAfter,
+          const result = { ...workflowResult, controlEpochAfter,
             ...(interruptionCause ? { resultSummary: { ...outcome.result.resultSummary, interruptionCause } } : {}),
           };
           record({ ...outcome.timelineEntry, controlEpochAfter,
@@ -525,7 +530,7 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
         const cancelReason = execution.reason === 'view_closed' || execution.reason === 'owner_disconnected'
           || execution.reason === 'human_interrupted'
           ? execution.reason : 'user_canceled';
-        const result = BrowserAutomationActionResultV1Schema.parse({ ...outcome.result,
+        const result = BrowserAutomationActionResultV1Schema.parse({ ...workflowResult,
           status: 'canceled', errorCode: cancelReason, controlEpochAfter,
           resultSummary: { ...outcome.result.resultSummary, completion },
         });
@@ -543,7 +548,7 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
         const wasUncertain = runtime.inputControl.getStatus().uncertain;
         if (runtime.inputControl.observe(controlEpoch) && wasUncertain) emitController(request);
       }
-      return outcome.result;
+      return workflowResult;
     } finally {
       if (ownsInput) {
         if (runtime.inputControl.isClosed()) runtimes.delete(browserViewKey(request));
