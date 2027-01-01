@@ -37,7 +37,7 @@ import { resolveVoiceNetworkTimeoutMs } from '@/voice/runtime/fetchWithTimeout';
 import { createVoicePlaybackController, type VoicePlaybackTarget } from '@/voice/runtime/playback/VoicePlaybackController';
 import { VOICE_RUNTIME_CONFIG_DEFAULTS } from '@/voice/runtime/voiceRuntimeConfigDefaults';
 import { voiceConversationRuntimeMachine } from '@/voice/runtime/machine/VoiceConversationRuntimeMachine';
-import { createVoiceBargeInController } from '@/voice/runtime/machine/voiceBargeInController';
+import { createVoiceBargeInController, type VoiceBargeInSignal } from '@/voice/runtime/machine/voiceBargeInController';
 import { turnTakingTelemetry } from '@/voice/input/turnTakingTelemetry';
 import {
   deriveLocalVoiceRuntimeProjection,
@@ -910,7 +910,7 @@ function makePlaybackSpeechSignal(
   signal: Pick<TurnEndpointSignal, 'sessionId' | 'source' | 'transcript' | 'durationMs' | 'confidence'>,
   speakingElapsedMs: number,
   speechTurnSeq = admission.speechTurnSeq,
-) {
+): VoiceBargeInSignal {
   return {
     sessionId: signal.sessionId,
     source: signal.source,
@@ -1630,7 +1630,8 @@ function beginRecordedUtterance(sessionId: string) {
     if (candidate.status !== 'candidate') return;
     preview = undefined;
     return (signal: TurnEndpointSignal, recording: Blob) => {
-      const operation = (async (): Promise<'confirmed' | 'rejected' | 'unavailable'> => {
+      let operation: typeof preview;
+      operation = (async (): Promise<'confirmed' | 'rejected' | 'unavailable'> => {
         const text = await transcribeRecordedUtterance(
           admission, captureAttempt, { uri: 'recording.wav', webBlob: recording }, privacy, true,
         );

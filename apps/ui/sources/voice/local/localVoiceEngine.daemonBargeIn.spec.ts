@@ -1,5 +1,6 @@
 import { createConnection, createServer } from 'node:net';
 import { createElement } from 'react';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { installBrowserAudioRecorderBoundary, loadExpoWebAudioRecorder } from '@/dev/testkit/harness/browserAudioRecorder';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -346,7 +347,7 @@ describe('browser playback interrupted by daemon recognition', () => {
                 const transcriptions: string[] = [];
                 let chunks: Uint8Array[] = [];
                 let failManualSend = scenario === 'manual';
-                const delayedBackchannel = Promise.withResolvers<void>();
+                const delayedBackchannel = createDeferred<void>();
                 const fallback = machineRpcWithServerScope.getMockImplementation();
                 machineRpcWithServerScope.mockImplementation(async request => {
                     switch (request.method) {
