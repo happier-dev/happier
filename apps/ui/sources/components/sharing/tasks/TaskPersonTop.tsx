@@ -4,7 +4,7 @@ import type { TaskPersonTopProps } from '@happier-dev/plugin-ui/components';
 
 import { useDiscussionParticipantProfiles } from '@/components/discussions/useDiscussionParticipantProfiles';
 import { createOwnSessionPageReader } from '@/components/sessions/selection/readSessionSelectionPage';
-import { SessionChooserModal } from '@/components/sessions/selection/SessionChooserModal';
+import { LazySessionChooserModal } from '@/components/sessions/selection/LazySessionChooserModal';
 import { editOwnTask } from '@/components/sessions/work/editOwnTask';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Modal } from '@/modal';
@@ -52,7 +52,7 @@ function AskedTaskTop(props: Props) {
     const [choosing, setChoosing] = React.useState(false);
     const chooseLead = () => {
         if (choosing || !accountLifetime.isCurrent()) return;
-        Modal.show({ component: SessionChooserModal, closeOnBackdrop: true, props: {
+        Modal.show({ component: LazySessionChooserModal, closeOnBackdrop: true, props: {
             title: t('stayInCharge.chooseLead'), subtitle: t('stayInCharge.chooseLeadWhy'), testID: 'task-accepted-lead-chooser',
             searchPlaceholder: t('sessionWork.putUnder.search'), emptyStateLabel: t('transcript.selection.sendTo.noResults'),
             readPage: createOwnSessionPageReader(scope.serverId, () => true),

@@ -90,6 +90,12 @@
       "import": "./dist/connectedAccounts/configurationOwner.js",
       "default": "./dist/connectedAccounts/configurationOwner.js"
     },
+    "./connectedAccounts/credentialMaterial": {
+      "happier-source": "./src/connectedAccounts/credentialMaterial.ts",
+      "types": "./dist/connectedAccounts/credentialMaterial.d.ts",
+      "import": "./dist/connectedAccounts/credentialMaterial.js",
+      "default": "./dist/connectedAccounts/credentialMaterial.js"
+    },
     "./connectedAccounts/credentialSettlement": {
       "happier-source": "./src/connectedAccounts/credentialSettlement.ts",
       "types": "./dist/connectedAccounts/credentialSettlement.d.ts",

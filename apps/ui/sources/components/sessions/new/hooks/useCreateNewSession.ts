@@ -102,7 +102,7 @@ import { canInvokePromptTemplate, readPlanFirstComposerToken, resolveSessionComp
 import { executeSessionComposerResolution } from '@/sync/domains/input/slashCommands/executeSessionComposerResolution';
 import { expandPromptTemplateInvocation } from '@/sync/domains/input/slashCommands/expandPromptTemplateInvocation';
 import { resolvePromptInvocationComposerSendAction } from '@/sync/domains/input/slashCommands/promptInvocationBehavior';
-import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
+import { createLazyDefaultActionExecutor } from '@/sync/ops/actions/lazyDefaultActionExecutor';
 import { executeSessionLifecycleAction } from '@/components/sessions/actions/sessionActionExecution';
 import { bindPluginUiNewSessionPostCreateActionV1, bindPluginUiNewSessionStartRefusalV1, rearmPluginUiNewSessionStartPrerequisiteV1 } from '@happier-dev/protocol/plugins/ui';
 import {
@@ -1536,7 +1536,7 @@ export function useCreateNewSession(params: Readonly<{
             } else {
                 actionRequestId = beforeFirstMessage ? `${input.requestId}:postCreate` : randomUUID();
                 const invoke = (binding: ReturnType<typeof bindPluginUiNewSessionPostCreateActionV1>, requestId: string) =>
-                    createDefaultActionExecutor().execute('action.invoke', binding,
+                    createLazyDefaultActionExecutor().execute('action.invoke', binding,
                     // Send is the person's press for a plugin's own Action, so it runs as theirs: asked only what a press of
                     // that Action asks, with later questions going to them. Another plugin's Action keeps the plugin as its caller.
                     { ...(seededAction.intent.action.pluginId === seededAction.pluginId
@@ -1640,7 +1640,7 @@ export function useCreateNewSession(params: Readonly<{
                 take: intentInput.take,
                 base: opts?.taskBase,
                 checkoutCreation,
-                execute: (actionId, input) => createDefaultActionExecutor().execute(actionId, input, {
+                execute: (actionId, input) => createLazyDefaultActionExecutor().execute(actionId, input, {
                     authority: 'present_user', actionCaller: { kind: 'host' }, surface: 'ui',
                     serverId: executionScope.serverId, expectedAccountId: executionScope.accountId,
                     actionRequestId: launchAttemptRef.current?.attemptId, signal,
@@ -2434,7 +2434,7 @@ export function useCreateNewSession(params: Readonly<{
             const recovery = {
                 label: t('runs.openSession'),
                 onPress: () => {
-                    const executor = createDefaultActionExecutor({
+                    const executor = createLazyDefaultActionExecutor({
                         openSession: (id, options) => {
                             const href = buildScopedSessionRouteHref({
                                 sessionId: id, serverId: options?.serverId, query: options?.query,
@@ -4617,7 +4617,7 @@ export function useCreateNewSession(params: Readonly<{
 
                 const runBuiltInPostSpawnFollowUp = async (): Promise<void> => {
                     if (resolvedInitialMessage?.kind === 'action') {
-                        const actionExecutor = createDefaultActionExecutor({
+                        const actionExecutor = createLazyDefaultActionExecutor({
                             resolveServerIdForSessionId: (sessionId) => {
                                 if (sessionId === createdSessionId && resolvedTargetServerId) {
                                     return resolvedTargetServerId;

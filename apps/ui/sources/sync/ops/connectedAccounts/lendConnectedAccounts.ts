@@ -1,6 +1,6 @@
 import { readKeptWorkflowStartContentProbesV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 import { prepareUiWorkflowStartContent } from '@/sync/ops/actions/readUiStartContentOmissions';
-import { readQualifiedConnectedAccountConfigurationMaterial, readQualifiedConnectedAccountCredentialMaterial } from '@happier-dev/cli-common/connectedAccounts';
+import { readQualifiedConnectedAccountConfigurationMaterial, readQualifiedConnectedAccountCredentialMaterial } from '@happier-dev/cli-common/connectedAccounts/credentialMaterial';
 import type { ReadKeptWorkflowSignInsV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { t } from '@/text';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';

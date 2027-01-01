@@ -3,10 +3,12 @@ import { verifyBrokerRentalSessionSignInPacketV1, type BrokerRentalSessionSignIn
     type BrokerRentalSessionSignInRequestV1 } from '@happier-dev/protocol/broker/brokerRentalReceiptV1';
 import type { MachineInstallationBindingPayloadV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { readHostedBrokerCredentialRefreshModes } from '@happier-dev/protocol/broker/hostedBrokerPluginDeclarations.generated';
+import type {
+    ConnectedAccountAttemptSettlementRequest, ConnectedAccountAttemptSettlementResult,
+} from '@happier-dev/cli-common/connectedAccounts';
 import {
     readQualifiedConnectedAccountConfigurationMaterial, readQualifiedConnectedAccountCredentialMaterial,
-    type ConnectedAccountAttemptSettlementRequest, type ConnectedAccountAttemptSettlementResult,
-} from '@happier-dev/cli-common/connectedAccounts';
+} from '@happier-dev/cli-common/connectedAccounts/credentialMaterial';
 import type { CloudSessionBrokerCredentialTransferV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { readConnectedAccountSettlementMetadata } from '@happier-dev/cli-common/connectedAccounts/credentialSettlement';
 import { ConnectedServiceApiError } from '@/sync/api/account/connectedServiceApiError';

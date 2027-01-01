@@ -3,10 +3,11 @@ import { View } from 'react-native';
 import { isStoredContentPublicShareActiveV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 
 import { presentShareSheet, type ShareSheetAnchor } from '@/components/sharing/presentShareSheet';
-import { SessionAccessEditor } from '@/components/sessions/access/SessionAccessEditor';
+import type { SessionAccessEditor } from '@/components/sessions/access/SessionAccessEditor';
 import { UnboundSessionHomeScopeCard } from '@/components/sessions/access/UnboundSessionHomeScopeCard';
 import { useLiveSessionAccessEditorController } from '@/components/sessions/access/useLiveSessionAccessEditorController';
 import { useExternalSessionSharingAvailability } from '@/components/sessions/external/sharing/useExternalSessionSharingAvailability';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useSessionCollaborationAvailabilityState } from '@/hooks/session/useSessionCollaborationAvailability';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
@@ -29,6 +30,10 @@ import { useHomeDisplayName } from '@/components/settings/server/homeDisplayName
 import { SessionExternalSharingAvailabilitySection } from './SessionExternalSharingAvailabilitySection';
 import { SessionPublicLinkSection, useSessionCollaborationPublicLink } from './SessionPublicLinkSection';
 import { useExactSessionSnapshot } from './useExactSessionSnapshot';
+
+const LazySessionAccessEditor = retryableLazy(async () => ({
+    default: (await import('@/components/sessions/access/SessionAccessEditor')).SessionAccessEditor,
+}));
 
 type SessionShareRequest = Readonly<{
     target: SessionAddress;
@@ -157,11 +162,13 @@ function SessionShareAccessContent(props: Readonly<{
     const sharedOutage = snapshot.kind === 'unavailable' && access.model.content.phase === 'error'
         && access.model.content.issue?.retryable === true;
     const retryBoth = () => { snapshot.retry(); access.actions.retryContent(); };
-    return <>{sharedOutage ? null : props.sharingAvailability}<SessionAccessEditor {...access}
+    return <>{sharedOutage ? null : props.sharingAvailability}<React.Suspense fallback={<SurfaceStateCard testID="session-collaboration-admission-loading" kind="loading" title={t('common.loading')} />}>
+        <LazySessionAccessEditor {...access}
         actions={sharedOutage ? { ...access.actions, retryContent: retryBoth } : access.actions} presentation="full" responsibleAccountId={responsibleAccountId ?? null}
         templateSource={snapshot.session ? { session: snapshot.session, serverId: props.scope.serverId } : undefined}
         publicLink={props.publicLink} openRowRequest={props.openRowRequest}
         openDirectoryRequest={props.openDirectoryRequest} onRequestClose={props.onRequestClose}
         publishHeaderActions={props.publishHeaderActions} linkServerId={props.scope.serverId} linkPath={buildScopedSessionRouteHref({ sessionId: props.sessionId, serverId: props.scope.serverId })}
-        testID="session-access-editor:collaboration" /></>;
+        testID="session-access-editor:collaboration" />
+    </React.Suspense></>;
 }
