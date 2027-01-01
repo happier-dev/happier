@@ -708,7 +708,10 @@ describe('limited API token input to a held Session', () => {
       }
     }), 30_000);
 
-  it('goes on with the big work once the person chooses Build in the App and says go ahead', () => withClaudeEngine(async engine => {
+  it.each([
+    { input: 'Go ahead', nextPreferences: { v: 1, bigWork: 'show_plan_first' } },
+    { input: 'Start on the plan card', nextPreferences: { v: 1, saveAsTasks: 'always', saveAsTasksSource: 'personal-project' } },
+  ])('lets the first helper start after the person chooses Build and sends $input', ({ input, nextPreferences }) => withClaudeEngine(async engine => {
     const text = 'Prepare the spring sale with two helpers.';
     const stored = await home.createSession(text, {
       enqueueImmediately: false, enqueueViaAccountHttp: true, metadata: { path: engine.cwd, flavor: engine.agentId },
@@ -736,7 +739,7 @@ describe('limited API token input to a held Session', () => {
         // The App stores its Build as the mode "default".
         await conversation.chooseMode('default');
         expect(conversation.readMetadata()).toMatchObject({ sessionModeOverrideV1: { modeId: 'default' } });
-        await stored.enqueueOwnerInput('Go ahead', undefined, preferences);
+        await stored.enqueueOwnerInput(input, undefined, { workStartPreferencesV1: nextPreferences });
         await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2), { timeout: 10_000 });
         await vi.waitFor(() => expect(conversation.readActiveTurnAdmissionWitness()).not.toBeNull());
         expect(await spawn()).toMatchObject({ ok: true });

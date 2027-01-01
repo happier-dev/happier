@@ -9,6 +9,8 @@ import { transitionSessionArchiveStateInTx } from '../../../server/sources/app/s
 import { createSessionPublisherPresence } from '../../../server/sources/app/presence/sessionPublisherPresence';
 import { materializeNextPendingMessage } from '../../../server/sources/app/session/pending/materializeNextPendingMessage';
 import { resolveAcceptedPendingDelivery } from '../../../server/sources/app/session/pending/pendingMessageService';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { renderHook } from '@/dev/testkit';
 import { PENDING_INPUT_PROTOCOL_VERSION_V5 } from '@happier-dev/protocol/clientCompatibility/primitives';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createMachineDataEncryptionKeyV1, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
@@ -78,6 +80,7 @@ type HomeFixtureOptions = Readonly<{
     sleepingCloudMachine?: boolean;
     directSendMachine?: boolean;
     omitMachineInventory?: boolean;
+    answerProjectDefaults?: () => Promise<Response>;
 }>;
 type ComposerSendFixtureOptions = Pick<SubmitSessionUserMessageOptions, 'localId' | 'metaOverrides' | 'requestedAction' | 'homePictureSubmission'>;
 
@@ -211,6 +214,10 @@ async function openHome(options: HomeFixtureOptions = {}) {
                 settings: secret ? undefined : { sessionMessageSendMode: 'server_pending', sessionInactiveResumePolicy: 'manual', ...options.settings } },
         ],
         route: async request => {
+            if (request.home === 'original' && options.answerProjectDefaults) {
+                if (request.path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`) return options.answerProjectDefaults();
+                if (request.path === '/v1/home/governance/get') return Response.json({ homeDefaults: null });
+            }
             if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') {
                 const features = createRootLayoutFeaturesResponse();
                 if (request.home === 'original') features.capabilities.serverIdentity = { serverIdentityId: originalHomeIdentity };
@@ -575,6 +582,45 @@ it('queues one message through the online composer control', async () => {
     expect(await home.rows()).toEqual([{ localId: home.localId }]);
     expect(await home.outbox()).toEqual([]);
     await home.settleAtHome();
+});
+
+it('records that Project settings were unavailable when Send is kept on the device while their read is open', async () => {
+    const entered = createDeferred<void>();
+    const release = createDeferred<void>();
+    onTestFinished(() => release.resolve());
+    const projectKey = '/work/loading-project';
+    const home = await openHome({
+        session: { projectKey },
+        answerProjectDefaults: async () => {
+            entered.resolve();
+            await release.promise;
+            return Response.json({ status: 'absent' });
+        },
+    });
+    const { useProjectSessionDefaults } = await import('@/hooks/projects/useProjectSessionDefaults');
+    const { applyHomeSessionDefaultsProjection, retireHomeSessionDefaultsSnapshot } =
+        await import('@/sync/store/home/governance/homeSessionDefaultsSnapshots');
+    applyHomeSessionDefaultsProjection(home.scope, { homeDefaults: null }, true);
+    onTestFinished(() => retireHomeSessionDefaultsSnapshot(home.scope));
+    const observation = await renderHook(() => useProjectSessionDefaults({
+        projectRef: { serverId: home.scope.serverId, projectKey }, demanded: true,
+    }));
+    onTestFinished(() => observation.unmount());
+    await entered.promise;
+    expect(observation.getCurrent().status).toBe('loading');
+
+    controlRetryClock();
+    home.disconnect();
+    await home.markHomeAway();
+    await expect(home.sendFromComposer('saved while the Project read is still open')).resolves.toMatchObject({
+        persistence: 'pending', localId: home.localId,
+    });
+    const [saved] = await home.outbox();
+    expect(saved).toHaveProperty('rawRecord.meta.workStartPreferencesV1', { v: 1, notices: [
+        { id: 'coordinationBigWork', status: 'unavailable', source: 'personal-project' },
+        { id: 'coordinationSaveAsTasks', status: 'unavailable', source: 'personal-project' },
+    ] });
+    expect(home.writes()).toHaveLength(0);
 });
 
 it('keeps the composer send when the Home is already known away and delivers it once on reconnect', async () => {

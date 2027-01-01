@@ -28,14 +28,21 @@ export type PlanAdoption = PlanInput & Readonly<{
     displayText: string;
 }>;
 
-export function sendPlanInput({ sessionId, serverId, accountLifetime, localId, requestedAction }: PlanInput, text: string, label: string) {
+type PlanInputSurface = 'plan_output_start' | 'plan_output_adopt';
+
+function submitPlanInput({ sessionId, serverId, accountLifetime, localId, requestedAction }: PlanInput,
+    text: string, label: string, callerSurface: PlanInputSurface) {
     return sync.submitMessage(sessionId, text, label, undefined, {
-        callerSurface: 'plan_output_adopt',
+        callerSurface,
         ...(requestedAction ? { requestedAction } : {}),
         ...(localId ? { localId } : {}),
         ...(serverId ? { serverId } : {}),
         ...(accountLifetime ? { accountLifetime } : {}),
     });
+}
+
+export function sendPlanInput(target: PlanInput, text: string, label: string) {
+    return submitPlanInput(target, text, label, 'plan_output_adopt');
 }
 
 const planAdoptionPrefix = '@happier/plan.adopt\n';
@@ -86,18 +93,23 @@ function planAdoptionMessage({ plan, saved, opening, begunParts, included, displ
 }
 
 export function sendPlanAdoption(adoption: PlanAdoption) {
-    return sendPlanInput(adoption, planAdoptionMessage(adoption), adoption.displayText);
+    return submitPlanInput(adoption, planAdoptionMessage(adoption), adoption.displayText, 'plan_output_start');
 }
 
 type RetainedPlanInput = PlanInput & Readonly<{ localId: string; accountLifetime: ServerAccountScopeLifetime }>;
 
 export function sendConfirmedPlanAdoption(adoption: PlanAdoption & RetainedPlanInput): Promise<void> {
-    return sendConfirmedPlanInput(adoption, planAdoptionMessage(adoption), adoption.displayText);
+    return submitConfirmedPlanInput(adoption, planAdoptionMessage(adoption), adoption.displayText, 'plan_output_start');
 }
 
-export async function sendConfirmedPlanInput(target: RetainedPlanInput, message: string, label: string): Promise<void> {
+export function sendConfirmedPlanInput(target: RetainedPlanInput, message: string, label: string): Promise<void> {
+    return submitConfirmedPlanInput(target, message, label, 'plan_output_adopt');
+}
+
+async function submitConfirmedPlanInput(target: RetainedPlanInput, message: string, label: string,
+    callerSurface: PlanInputSurface): Promise<void> {
     try {
-        await sendPlanInput(target, message, label);
+        await submitPlanInput(target, message, label, callerSurface);
     } catch (error) {
         if (readActionErrorCodeV1(error) !== 'session_input_idempotency_conflict') throw error;
         const { sessionId, localId, accountLifetime } = target;

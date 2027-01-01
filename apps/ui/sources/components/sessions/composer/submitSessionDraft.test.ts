@@ -1,7 +1,10 @@
 import { installationRecipientAnswerFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import 'fake-indexeddb/auto';
 import { act } from 'react-test-renderer';
-import { renderHook } from '@/dev/testkit';
+import { createElement } from 'react';
+import { renderHook, renderScreen } from '@/dev/testkit';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { getPendingMessageVisualState } from '@/components/sessions/pending/pendingMessageVisualState';
 import { createPartialFolderAttachmentUpload } from '@/dev/testkit/harness/partialFolderAttachmentUpload';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -9,6 +12,7 @@ import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/ac
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { PENDING_INPUT_PROTOCOL_VERSION_V5 } from '@happier-dev/protocol/clientCompatibility/primitives';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { projectSessionInputReferencesV1 } from '@happier-dev/protocol/sessions/messages/sessionInputReferenceProjectionV1';
@@ -26,6 +30,9 @@ import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccount
 import { installSessionActionFixture, installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { teamPolicyFixture, teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
+import { createTeamAddress } from '@/sync/domains/teams/teamAddress';
+import { applyTeamProjection, resetTeamsSnapshotsForTests } from '@/sync/store/teams/teamsSnapshots';
 import { createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createHydratedPlainMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
@@ -76,7 +83,7 @@ beforeEach(async () => {
         serverIdentityId: 'srv_capture_home', accountId: 'alice', credentials });
     connection = await restoreServerAccountForTest({ serverUrl: 'https://capture-submit.test', accountId: 'alice',
         serverIdentityId: 'srv_capture_home', credentials,
-        request: createSessionReadBatchFetchBoundary(homes.request) });
+        request: createSessionReadBatchFetchBoundary((url, init) => homes.request(url, init)) });
     serverId = connection.serverId;
     storage.getState().activateProfileScope({ serverId, accountId: 'alice' });
     await storage.getState().activateSettingsScope({ serverId, accountId: 'alice' });
@@ -168,13 +175,211 @@ describe('submitSessionDraft', () => {
     });
 
     it.each([
+        { choice: 'absent' }, { choice: 'set' }, { choice: 'refused' }, { choice: 'slow' },
+        { choice: 'set', warm: true }, { choice: 'set', confirmed: true },
+        { choice: 'set', gitConflict: true }, { choice: 'set', changedPlan: true },
+    ] as const)('sends Project settings $choice (observed: $warm, confirmed: $confirmed, Git: $gitConflict, changed: $changedPlan)', async test => {
+        const { choice } = test;
+        let releaseRead!: () => void;
+        const readWaiting = new Promise<void>(resolve => { releaseRead = resolve; });
+        onTestFinished(releaseRead);
+        const warm = 'warm' in test;
+        const features = createRootLayoutFeaturesResponse({ capabilities: {
+            serverIdentity: { serverIdentityId: 'srv_capture_home' },
+        } });
+        features.capabilities.session.pendingInput = { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V5 };
+        homes.answer(serverId, '/v1/features', { body: features });
+        homes.answer(serverId, '/v1/features/authenticated', { body: features });
+        const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+
+        const accountScope = { serverId, accountId: 'alice' };
+        const projectKey = 'git-checkout';
+        const projectRef = { serverId, projectKey };
+        const key = { kind: 'project-session-defaults', ...projectRef };
+        const projectReadPath = `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`;
+        const homeReadPath = '/v1/home/governance/get';
+        homes.answer(serverId, `POST ${homeReadPath}`, { body: { homeDefaults: null } });
+        homes.answer(serverId, `POST ${projectReadPath}`, choice === 'refused'
+            ? { status: 403, body: { error: 'forbidden' } }
+            : choice === 'absent'
+                ? { body: { status: 'absent' } }
+                : { body: { status: 'present', row: { key, revision: 1, content: {
+                    t: 'plain', v: { key, value: { settings: { coordinationBigWork: 'show_plan_first', coordinationSaveAsTasks: 'always' } } },
+                } } }, ...(choice === 'slow' ? { respondAfter: readWaiting } : {}) });
+        applyHomeSessionDefaultsProjection(accountScope, { homeDefaults: null }, true);
+        onTestFinished(() => retireHomeSessionDefaultsSnapshot(accountScope));
+        const session = installSessionActionFixture({ homes, storage, serverId, session: {
+            id: sessionId, active: true, pendingVersion: 2, metadata: null, projectKey,
+            accessLevel: 'edit', canApprovePermissions: false,
+        } });
+        const pending = createSessionPendingHttpBoundary(sessionId);
+        homes.answer(serverId, `POST /v2/sessions/${sessionId}/pending`, { select: async (_body, request) => {
+            const response = pending.handle(request.url, request.init);
+            if (!response) throw new Error('Expected plan Start to enqueue in Account Pending');
+            return { status: response.status, body: await response.json() };
+        } });
+        const { sendPlanAdoption, sendConfirmedPlanAdoption, sendPlanInput } = await import('@/components/sessions/plans/sendPlanAdoption');
+        const text = 'Start work on this plan';
+        const localId = 'plan-start';
+        if (warm) {
+            const { useProjectSessionDefaults } = await import('@/hooks/projects/useProjectSessionDefaults');
+            const observation = await renderHook(() => useProjectSessionDefaults({ projectRef, demanded: true }));
+            onTestFinished(() => observation.unmount());
+            await vi.waitFor(() => expect(observation.getCurrent().status).toBe('ready'));
+        }
+        const settingsReadsBeforeSend = homes.requestsFor('/v2/account/settings').length;
+        const projectReadsBeforeSend = homes.requestsFor(projectReadPath).length;
+        const homeReadsBeforeSend = homes.requestsFor(homeReadPath).length;
+        if (warm) {
+            expect(projectReadsBeforeSend).toBe(1);
+            expect(homeReadsBeforeSend).toBe(1);
+            const { submitAppSessionComposerMessage } = await import('@/components/sessions/transcript/source/appSessionTranscriptActions');
+            const { createSyncBackedSubmitPort } = await import('@/sync/domains/session/input/syncBackedSubmitPort');
+            const composerSend = await submitAppSessionComposerMessage(createSyncBackedSubmitPort(), {
+                session, sessionId, serverId, text, localId: 'composer-start', configuredMode: 'agent_queue',
+                requestedAction: { v: 1, kind: 'enqueue' }, resumeCapabilityOptions: {},
+            });
+            expect(composerSend).toMatchObject({ type: 'success', persistence: 'pending' });
+            expect(pending.enqueued.get('composer-start')).toHaveProperty('content.v.meta.workStartPreferencesV1', {
+                v: 1, bigWork: 'show_plan_first', bigWorkSource: 'personal-project',
+                saveAsTasks: 'always', saveAsTasksSource: 'personal-project',
+            });
+        }
+        const adoption = { sessionId, serverId, localId, requestedAction: { v: 1, kind: 'enqueue' } as const,
+            plan: { summary: text }, displayText: text, saved: null };
+        if ('gitConflict' in test) {
+            const { GitConflictNotice } = await import('@/components/sessions/panes/git/GitConflictNotice');
+            const asked = vi.fn();
+            const screen = await renderScreen(createElement(GitConflictNotice, {
+                sessionId, serverId, operation: { kind: 'merge', canContinue: false, canAbort: true },
+                conflictPaths: ['src/conflict.ts'], busy: false, onContinue: () => {}, onAbort: () => {}, onAskedAgent: asked,
+            }));
+            onTestFinished(() => screen.unmount());
+            await screen.pressByTestIdAsync('session-git-conflicts-ask-agent');
+            await vi.waitFor(() => expect(asked).toHaveBeenCalledOnce());
+            expect([...pending.enqueued.values()]).toEqual([expect.objectContaining({
+                content: { t: 'plain', v: expect.objectContaining({ meta: expect.objectContaining({
+                    workStartPreferencesV1: { v: 1, bigWork: 'show_plan_first', bigWorkSource: 'personal-project',
+                        saveAsTasks: 'always', saveAsTasksSource: 'personal-project' },
+                }) }) },
+            })]);
+            return;
+        }
+        let sending: Promise<unknown>;
+        if ('confirmed' in test) {
+            const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+            const accountLifetime = captureActiveServerAccountScopeLifetime();
+            if (!accountLifetime) throw new Error('Expected the signed-in Account');
+            sending = sendConfirmedPlanAdoption({ ...adoption, accountLifetime });
+        } else if ('changedPlan' in test) {
+            sending = sendPlanInput(adoption, 'Use the changed plan', text);
+        } else {
+            sending = sendPlanAdoption(adoption);
+        }
+        void sending.catch(() => {});
+        if (choice === 'slow') {
+            try {
+                await vi.waitFor(() => expect(homes.requestsFor(projectReadPath).length).toBeGreaterThan(0));
+                expect(pending.enqueued.has(localId)).toBe(false);
+                const row = storage.getState().sessionPending[sessionId]?.messages.find(row => row.localId === localId);
+                expect(row).toMatchObject({ displayText: text, source: 'local_outbound' });
+                if (!row) throw new Error('Expected the outgoing row while the Project read is open');
+                expect(getPendingMessageVisualState(row)).toMatchObject({ kind: 'saving', showSpinner: true });
+            } finally { releaseRead(); }
+        }
+        await sending;
+        const sent = pending.enqueued.get(localId);
+        const preferences = 'content.v.meta.workStartPreferencesV1';
+        expect(sent).toHaveProperty('content.v.meta.displayText', text);
+        if (choice === 'absent') expect(sent).not.toHaveProperty(preferences);
+        if (choice === 'set' || choice === 'slow') expect(sent).toHaveProperty(preferences, {
+            v: 1, saveAsTasks: 'always', saveAsTasksSource: 'personal-project',
+            ...('changedPlan' in test ? { bigWork: 'show_plan_first', bigWorkSource: 'personal-project' } : {}),
+        });
+        if (choice === 'refused') expect(sent).toHaveProperty(preferences, {
+            v: 1, notices: [{ id: 'coordinationSaveAsTasks', status: 'unavailable', source: 'personal-project' }],
+        });
+        if (warm) {
+            expect(homes.requestsFor(projectReadPath)).toHaveLength(projectReadsBeforeSend);
+            expect(homes.requestsFor(homeReadPath)).toHaveLength(homeReadsBeforeSend);
+        }
+        expect(homes.requestsFor('/v2/account/settings')).toHaveLength(settingsReadsBeforeSend);
+    });
+
+    it.each(['stop', 'connection lost', 'Account retired'] as const)('settles Send after %s while the Project never answered', async cause => {
+        const { sync } = await import('@/sync/sync');
+        const { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScopeLifetime } =
+            await import('@/sync/domains/scope/activeServerAccountScope');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the signed-in Account');
+        const scope = lifetime.scope;
+        applyHomeSessionDefaultsProjection(scope, { homeDefaults: null }, true);
+        onTestFinished(() => retireHomeSessionDefaultsSnapshot(scope));
+        installSessionActionFixture({ homes, storage, serverId, session: {
+            id: sessionId, active: true, pendingVersion: 2, metadata: null, projectKey: 'silent-home',
+            accessLevel: 'edit', canApprovePermissions: false,
+        } });
+        const features = createRootLayoutFeaturesResponse({ capabilities: {
+            serverIdentity: { serverIdentityId: 'srv_capture_home' },
+        } });
+        features.capabilities.session.pendingInput = { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V5 };
+        homes.answer(serverId, '/v1/features', { body: features });
+        homes.answer(serverId, '/v1/features/authenticated', { body: features });
+        homes.answer(serverId, 'POST /v1/home/governance/get', { body: { homeDefaults: null } });
+        const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+
+        const pending = createSessionPendingHttpBoundary(sessionId);
+        homes.answer(serverId, `POST /v2/sessions/${sessionId}/pending`, { select: async (_body, request) => {
+            const response = pending.handle(request.url, request.init);
+            if (!response) throw new Error('Expected the send to enqueue in Account Pending');
+            return { status: response.status, body: await response.json() };
+        } });
+        const release = createDeferred<void>();
+        const stop = new AbortController();
+        const readSignals = new Set<AbortSignal>();
+        onTestFinished(() => { stop.abort(); release.resolve(); });
+        homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`, { select: (_body, request) => {
+            if (request.signal) readSignals.add(request.signal);
+            return { respondAfter: release.promise, dispatchThenFail: true };
+        } });
+
+        const localId = 'waiting-for-project';
+        const settled = vi.fn();
+        const sending = sync.submitMessage(sessionId, 'Wait for the Project', undefined, undefined, {
+            accountLifetime: lifetime, localId, serverId,
+            actionContext: { surface: 'ui', signal: stop.signal },
+            requestedAction: { v: 1, kind: 'enqueue' },
+        }).then(result => settled(result), error => settled(error));
+        await vi.waitFor(() => expect(readSignals.size).toBeGreaterThan(0));
+        expect(settled).not.toHaveBeenCalled();
+        if (cause === 'stop') stop.abort();
+        else if (cause === 'Account retired') retireActiveServerAccountScopeLifetime();
+        else release.resolve();
+
+        await vi.waitFor(() => expect(settled).toHaveBeenCalledOnce());
+        await sending;
+        if (cause === 'connection lost') {
+            expect(pending.enqueued.get(localId)).toHaveProperty('content.v.meta.workStartPreferencesV1', { v: 1, notices: [
+                { id: 'coordinationBigWork', status: 'unavailable', source: 'personal-project' },
+                { id: 'coordinationSaveAsTasks', status: 'unavailable', source: 'personal-project' },
+            ] });
+        } else {
+            expect(pending.enqueued.has(localId)).toBe(false);
+            expect(readSignals.size).toBeGreaterThan(0);
+            expect([...readSignals].every(signal => signal.aborted)).toBe(true);
+        }
+    });
+
+    it.each([
         { name: 'starting', wakeState: 'starting', state: 'starting', policy: 'online_only', route: 'wakes' },
         { name: 'asleep', wakeState: 'asleep', state: 'asleep', policy: 'online_only', route: 'wakes' },
         { name: 'asleep and messages are only queued', wakeState: 'asleep', state: 'asleep', policy: 'manual', route: 'queues' },
         { name: 'asleep with saved work choices', wakeState: 'asleep', state: 'asleep', policy: 'manual', route: 'queues', workChoices: 'available' },
         { name: 'asleep with choices kept from the start', wakeState: 'asleep', state: 'asleep', policy: 'manual', route: 'queues', workChoices: 'kept_from_start' },
         { name: 'asleep with a Bot changed after its start', wakeState: 'asleep', state: 'asleep', policy: 'manual', route: 'queues', workChoices: 'bot_after_start' },
-        { name: 'asleep with an unobserved Project choice', wakeState: 'asleep', state: 'asleep', policy: 'manual', route: 'queues', workChoices: 'project_unobserved' },
+        { name: 'asleep with no Project', wakeState: 'asleep', state: 'asleep', policy: 'manual', route: 'queues', workChoices: 'no_project' },
         { name: 'asleep with a fixed unreadable Team choice', wakeState: 'asleep', state: 'asleep', policy: 'manual', route: 'queues', workChoices: 'team_fixed_unreadable' },
         { name: 'asleep after Home choices were refused', wakeState: 'asleep', state: 'asleep', policy: 'manual', route: 'queues', workChoices: 'home_refused' },
         { name: 'asleep and messages may not start it', wakeState: null, state: 'asleep', policy: 'online_only', route: 'action' },
@@ -263,11 +468,6 @@ describe('submitSessionDraft', () => {
         const send = (id: string) => submitAppSessionComposerMessage(createSyncBackedSubmitPort(), {
             session, sessionId, serverId, text, localId: id, configuredMode: 'agent_queue',
             sessionInactiveResumePolicy: policy, resumeCapabilityOptions: {},
-            ...(workChoices === 'project_unobserved' ? { workStartProjectDefaults: { scope: accountScope, context: null } } : {}),
-            ...(workChoices === 'team_fixed_unreadable' ? { workStartProjectDefaults: { scope: accountScope, context: {
-                primaryTeamId: teamId, teamName: 'Engineering',
-                teamDefaults: { team: { fixedSettings: { coordinationBigWork: null } }, groups: {} },
-            } } } : {}),
         });
         const settingsReadsBeforeSend = homes.requestsFor('/v2/account/settings').length;
         if (workChoices) {
@@ -281,6 +481,13 @@ describe('submitSessionDraft', () => {
             applyHomeSessionDefaultsFailure(accountScope, { kind: 'forbidden', retryable: false, code: 'home_governance_forbidden' });
         }
         if (workChoices === 'team_fixed_unreadable') {
+            applyTeamProjection({ scope: accountScope, address: createTeamAddress(serverId, teamId)!, observedAt: 1,
+                team: teamSummaryFixture({ id: teamId, name: 'Engineering', policy: teamPolicyFixture({
+                    managedDefaultsStatus: 'available',
+                    managedDefaults: { team: { fixedSettings: { coordinationBigWork: null } }, groups: {} },
+                }) }),
+            });
+            onTestFinished(resetTeamsSnapshotsForTests);
             await expect(send(localId)).rejects.toMatchObject({ code: 'settings_repair_required' });
             expect(pending.enqueued.size).toBe(0);
             expect(started).toEqual([]);
@@ -298,12 +505,9 @@ describe('submitSessionDraft', () => {
         expect(homes.requestsFor('/v1/actions/session.message.send')).toHaveLength(0);
         expect(started).toEqual(startsHere && route === 'wakes' ? [{ afterMessage: true,
             body: expect.objectContaining({ input: { ...ref, when: 'now', intent: 'start', expectedRevision: 3 } }) }] : []);
-        if (workChoices === 'project_unobserved' || workChoices === 'home_refused') {
-            const preferences = workChoices === 'project_unobserved' ? {
-                v: 1, notices: [
-                    { id: 'coordinationBigWork', status: 'unavailable', source: 'project' },
-                    { id: 'coordinationSaveAsTasks', status: 'unavailable', source: 'project' },
-                ],
+        if (workChoices === 'no_project' || workChoices === 'home_refused') {
+            const preferences = workChoices === 'no_project' ? {
+                v: 1, bigWork: 'show_plan_first', bigWorkSource: 'member', saveAsTasks: 'always', saveAsTasksSource: 'home',
             } : {
                 v: 1, bigWork: 'show_plan_first', bigWorkSource: 'member', notices: [{ id: 'coordinationSaveAsTasks', status: 'unavailable', source: 'home' }],
             };

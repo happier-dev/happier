@@ -2,15 +2,21 @@ import { readSessionOwnLeveledSettingV1 } from '@happier-dev/protocol/sessions/m
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { readWorkStartPreferencesV1, resolveWorkStartPreferencesV1, WORK_START_SETTING_IDS } from '@happier-dev/protocol/sessions/workStartPreferencesV1';
 import { projectStoredAccountLeveledSettingsV1 } from '@happier-dev/protocol/teams/managedDefaults';
-import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
+import { projectWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { randomUUID } from '@/platform/randomUUID';
+import { showSentMessage, settleSentMessageRow, type SentMessageAddress } from '@/sync/domains/messages/sentMessageRow';
+import { captureActiveServerAccountScopeLifetime, getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { canSessionInputShowOptimisticThinking } from '@/sync/domains/session/input/sessionMessageSendEligibility';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { readRetainedAccountSettingsRaw } from '@/sync/engine/settings/accountSettingsRawSnapshot';
 import { markManagedSessionDefaultsUnavailable, readManagedSessionDefaultsContext, readSessionManagedDefaultsTeamSelection } from '@/sync/ops/teams/managedSessionDefaults';
+import { readSessionAcceptedWorkspaceRef } from '@/sync/domains/session/sessionAcceptedWorkspace';
+import { withActionAccountRequestSignal } from './actionAccountContext';
+import { readProjectSessionDefaultsForSend, selectProjectSessionDefaults } from './projectSessionDefaultsObservation';
 import { createFrontDoorActionExecute, requireActionSuccess } from './frontDoorRuntimeActionExecutor';
 import { completeActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
-import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionOutcomeUnknownErrorCodeV1, readActionErrorCodeV1, type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { buildExistingSessionMessageActionInput } from '@happier-dev/protocol/sessions/authoring/existingSessionActionInputs';
 import { normalizeParticipantRecipientRoutingIdentityV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
@@ -137,15 +143,22 @@ export async function submitUiSessionMessage(port: SessionSubmitPort, options: S
     return result;
 }
 
-/** The admission consumes the Account and scoped rows already observed by their owners. */
-function readAuthoredWorkStartPreferences(
+/** The admission consumes the settings for the captured Session Account and Home. */
+async function readAuthoredWorkStartPreferences(
     options: SubmitSessionUserMessageOptions,
     scope: ServerAccountScope,
     rawSettings?: Readonly<Record<string, unknown>>,
+    signal?: AbortSignal,
+    onProjectRead?: () => void,
 ) {
-    const project = options.workStartProjectDefaults;
-    const projectContext = project && areServerAccountScopesEqual(project.scope, scope) ? project.context : undefined;
-    const { teamId } = readSessionManagedDefaultsTeamSelection(options.session.access);
+    const { session } = options;
+    const workspace = readSessionAcceptedWorkspaceRef(session, scope, storage.getState());
+    const projectRef = workspace ? projectWorkspaceRefV1(workspace) : { serverId: scope.serverId, projectKey: session.projectKey };
+    const selection = selectProjectSessionDefaults(projectRef?.serverId, projectRef?.projectKey, workspace?.source?.sourceId);
+    if (selection) onProjectRead?.();
+    const { teamId, primaryTeamId, sharedTeamIds } = readSessionManagedDefaultsTeamSelection(session.access);
+    const project = selection && await readProjectSessionDefaultsForSend(scope, { ...selection, primaryTeamId, sharedTeamIds }, signal);
+    const projectContext = project?.data?.context;
     const raw = rawSettings ?? readRetainedAccountSettingsRaw(scope);
     const read = readManagedSessionDefaultsContext({
         serverId: scope.serverId, memberAccountId: scope.accountId, teamId,
@@ -153,11 +166,15 @@ function readAuthoredWorkStartPreferences(
         ...(projectContext ? { context: projectContext } : {}),
     });
     if (read.status === 'unavailable' && read.reason === 'invalid_scope') return undefined;
-    const context = !projectContext && (project || options.session.projectKey)
-        ? markManagedSessionDefaultsUnavailable(read.context, 'project') : read.context;
+    const context = selection && !projectContext
+        ? markManagedSessionDefaultsUnavailable(read.context, selection.sourceRef ? 'project' : 'personal-project')
+        : read.context;
     const metadata = readSessionOwnerMetadataView(options.session);
-    const own = WORK_START_SETTING_IDS.map(id => [id, readSessionOwnLeveledSettingV1(metadata, id)] as const);
-    return resolveWorkStartPreferencesV1({ context, nearer: (['request', 'bot', 'preset'] as const).map(source => ({
+    // Start is already the person's go-ahead for Big work.
+    const includeBigWork = options.callerSurface !== 'plan_output_start';
+    const own = WORK_START_SETTING_IDS.flatMap(id => includeBigWork || id !== 'coordinationBigWork'
+        ? [[id, readSessionOwnLeveledSettingV1(metadata, id)] as const] : []);
+    return resolveWorkStartPreferencesV1({ context, includeBigWork, nearer: (['request', 'bot', 'preset'] as const).map(source => ({
         source, settings: Object.fromEntries(own.flatMap(([id, choice]) => choice?.source === source ? [[id, choice.value]] : [])),
     })) });
 }
@@ -202,7 +219,7 @@ async function keepComposerSendOnDevice(
         context: { ...context, bypassApprovals: undefined } });
     if (approval.required || approval.uiConfirmationRequired) return;
 
-    const workStartPreferences = readAuthoredWorkStartPreferences(options, scope);
+    const workStartPreferences = await readAuthoredWorkStartPreferences(options, scope);
     const pendingStartIntent = (sessionId: string, requestedAction: Parameters<SessionMessageDelivery>[0]['requestedAction'],
         homeResume?: HomeResumeIntent) => {
         const target = projectSessionMessageTarget({ session, target: readMachineControlTargetForSession({ ...scope, sessionId }) });
@@ -242,19 +259,36 @@ async function sendUiSessionMessageWithThinking(
     options: SubmitSessionUserMessageOptions,
 ): Promise<SubmitSessionUserMessageResult> {
     const { accountLifetime, sessionId } = options;
-    if (!canSessionInputShowOptimisticThinking(options)) return sendUiSessionMessage(port, options);
+    const canMarkThinking = canSessionInputShowOptimisticThinking(options);
     const ownsProjection = () => accountLifetime?.isCurrent() === true
         && areServerAccountScopesEqual(accountLifetime.scope, getActiveServerAccountScope());
     let marked = false;
+    let shown: SentMessageAddress | undefined;
     let result: SubmitSessionUserMessageResult | undefined;
+    let errorCode: string | undefined;
     try {
-        result = await sendUiSessionMessage(port, options, () => {
+        result = await sendUiSessionMessage(port, options, canMarkThinking ? () => {
             if (marked || !ownsProjection()) return;
             marked = true;
             storage.getState().markSessionOptimisticThinking(sessionId);
+        } : undefined, scope => {
+            const lifetime = accountLifetime ?? captureActiveServerAccountScopeLifetime();
+            if (!lifetime?.isCurrent() || !areServerAccountScopesEqual(lifetime.scope, scope)
+                || !areServerAccountScopesEqual(lifetime.scope, getActiveServerAccountScope())) return undefined;
+            const localId = options.localId ?? randomUUID();
+            const address = { lifetime, sessionId, localId };
+            if (showSentMessage(address, { text: options.text, displayText: options.displayText })) shown = address;
+            return localId;
         });
         return result;
+    } catch (error) {
+        errorCode = readActionErrorCodeV1(error) ?? undefined;
+        throw error;
     } finally {
+        if (shown?.lifetime.isCurrent() && areServerAccountScopesEqual(shown.lifetime.scope, getActiveServerAccountScope())) {
+            settleSentMessageRow(shown, isActionOutcomeUnknownErrorCodeV1(result?.errorCode ?? errorCode)
+                ? 'unconfirmed' : result !== undefined && result.persistence !== 'none');
+        }
         if (marked && result?.type !== 'success' && ownsProjection()) {
             storage.getState().clearSessionOptimisticThinking(sessionId);
         }
@@ -266,6 +300,7 @@ async function sendUiSessionMessage(
     port: SessionSubmitPort,
     options: SubmitSessionUserMessageOptions,
     onActionTransportIssued?: () => void,
+    showProjectSend?: (scope: ServerAccountScope) => string | undefined,
 ): Promise<SubmitSessionUserMessageResult> {
     const embedded = isEmbedWindowContext();
     // The frame hands the message to Home's queue, which keeps it for the Session and asks the owner.
@@ -292,6 +327,7 @@ async function sendUiSessionMessage(
     }
     const surface = options.actionContext?.surface ?? (options.hostAdmissionOrigin === 'voice' ? 'voice' : 'ui');
     let submitted: SubmitSessionUserMessageResult | undefined;
+    let localId = options.localId;
     // Free-form message metadata is separate from the Account's admission-time decision.
     const { workStartPreferencesV1: _callerWorkStartPreferences, ...callerMeta } = options.metaOverrides ?? {};
     const metaOverrides = options.metaOverrides === undefined ? undefined : callerMeta;
@@ -301,10 +337,13 @@ async function sendUiSessionMessage(
             isCurrent: () => options.accountLifetime?.isCurrent() === true,
             homePictureSubmission: options.homePictureSubmission,
         } } : {}),
-        sessionMessageAuthoringInput: (settings, admission) => {
+        sessionMessageAuthoringInput: async (settings, admission, signal) => {
             const accountSettings = settings ?? options.resumeCapabilityOptions.accountSettings;
             const workStartPreferences = !embedded && !options.recipient && !options.hostAdmissionOrigin && admission
-                ? readAuthoredWorkStartPreferences(options, admission.scope, admission.rawSettings) : undefined;
+                ? await withActionAccountRequestSignal(options, signal, readSignal =>
+                    readAuthoredWorkStartPreferences(options, admission.scope, admission.rawSettings, readSignal, () => {
+                        localId = showProjectSend?.(admission.scope) ?? localId;
+                    })) : undefined;
             const record = buildOutgoingUserTextRecord({ text: options.text, displayText: options.displayText,
                 session: options.session, permissionMode: options.session.permissionMode ?? 'default',
                 modelMode: options.session.modelMode, agentId: readSessionPresentationAgentId(options.session),
@@ -320,7 +359,7 @@ async function sendUiSessionMessage(
                 messageMeta: record.meta,
                 ...(selection.status === 'valid' ? { modelSelection: selection.selection }
                     : typeof record.meta?.model === 'string' || record.meta?.model === null ? { modelOverride: record.meta.model } : {}),
-                ...(options.localId ? { localId: options.localId } : {}),
+                ...(localId ? { localId } : {}),
                 ...(options.recipient ? { recipient: normalizeParticipantRecipientRoutingIdentityV1(options.recipient) } : {}),
                 ...(options.requestedAction ? { requestedAction: options.requestedAction } : {}),
             });
@@ -335,7 +374,7 @@ async function sendUiSessionMessage(
                 startRefusal = refusal;
             }) : port;
             const admittedWorkStartPreferences = readWorkStartPreferencesV1(args.messageMeta);
-            submitted = await submitSessionUserMessage(submitPort, { ...options, actionContext: context,
+            submitted = await submitSessionUserMessage(submitPort, { ...options, localId, actionContext: context,
                 metaOverrides: {
                     ...metaOverrides,
                     ...(permissionModeOverride ? { permissionMode: permissionModeOverride } : {}),
@@ -363,12 +402,14 @@ async function sendUiSessionMessage(
         },
     });
     const structuredInput = options.metaOverrides?.happierStructuredInputV1;
+    const serverId = options.serverId ?? options.accountLifetime?.scope.serverId;
     const execution = await execute('session.message.send', {
         sessionId: options.sessionId,
         message: options.text,
         ...(structuredInput !== undefined ? { structuredInput } : {}),
     }, { ...options.actionContext, surface, defaultSessionId: options.sessionId,
-        ...(options.serverId ? { serverId: options.serverId } : {}),
+        ...(serverId ? { serverId } : {}),
+        ...(options.accountLifetime ? { expectedAccountId: options.accountLifetime.scope.accountId } : {}),
         ...(onActionTransportIssued ? { onTransportIssued: () => {
             onActionTransportIssued();
             options.actionContext?.onTransportIssued?.();
@@ -378,7 +419,7 @@ async function sendUiSessionMessage(
         ? submitted.persistence === 'none' && submitted.errorCode === 'server_unreachable'
         : !execution.ok && execution.errorCode === 'server_unreachable';
     if (!embedded && failedBeforeHandoff) {
-        const kept = await keepComposerSendOnDevice(port, options, metaOverrides);
+        const kept = await keepComposerSendOnDevice(port, { ...options, localId }, metaOverrides);
         if (kept) return kept;
     }
     // An admitted local effect retains the submit owner's failure/custody result.

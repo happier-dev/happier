@@ -1125,7 +1125,7 @@ function deferActionPort<T>(create: () => T): () => T {
   sessionMessageAuthoringInput?: (settings?: ActionAdmissionSettings['settings'], admission?: Readonly<{
     scope: LazyActionAccountContext['accountLifetime']['scope'];
     rawSettings?: Readonly<Record<string, unknown>>;
-  }>) => unknown;
+  }>, signal?: AbortSignal) => unknown | Promise<unknown>;
   /** When an inviter asks an already bound Crew member, only resume a failed startup. */
   recoverFailedSessionStart?: true | 'discussion_launch_unavailable';
   /** Captured host constraint on the resolved recipient, evaluated once before delivery. */
@@ -8704,7 +8704,7 @@ function readPreCaptureDemoExecutor(opts?: DefaultActionExecutorOptions): Defaul
   const execute: DefaultActionExecutor['execute'] = async (actionId, input, context) => {
     context?.signal?.throwIfAborted();
     const author = actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 ? opts?.sessionMessageAuthoringInput : undefined;
-    return dispatch(actionId, author ? author() : input, context, opts);
+    return dispatch(actionId, author ? await author() : input, context, opts);
   };
   return {
     execute,
@@ -9196,10 +9196,10 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
     const setupFailure = readManagedOneOffSetupInputFailure(actionId, input);
     if (setupFailure) return setupFailure;
     const authorInput = actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 ? opts?.sessionMessageAuthoringInput : undefined;
-    const prepareAuthoredInput = (settings?: ActionAdmissionSettings['settings'],
-      admission?: Parameters<NonNullable<NonNullable<DefaultActionExecutorOptions>['sessionMessageAuthoringInput']>>[1]) => {
+    const prepareAuthoredInput = async (settings?: ActionAdmissionSettings['settings'],
+      admission?: Parameters<NonNullable<NonNullable<DefaultActionExecutorOptions>['sessionMessageAuthoringInput']>>[1], signal?: AbortSignal) => {
       if (!authorInput) return { ok: true as const, input };
-      const value = authorInput(settings, admission);
+      const value = await authorInput(settings, admission, signal);
       if (!confirmInFlow || opts?.sessionMessageComposerSubmission?.homePictureSubmission) return { ok: true as const, input: value };
       const parsed = getActionSpec(actionId).inputSchema.safeParse(value);
       return parsed.success ? { ok: true as const, input: parsed.data }
@@ -9227,13 +9227,13 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
       }
       const failure = apiTokenComposerSubmissionFailure(actionId);
       if (failure) return failure;
-      const prepared = prepareAuthoredInput();
+      const prepared = await prepareAuthoredInput();
       return prepared.ok ? await executeScopedApiTokenAction(api, actionId, prepared.input, actionContext) : prepared;
     }
     const serverId = resolveDefaultActionInvocationServerId(actionId, input, context, opts?.resolveServerIdForSessionId);
     if (serverId === null) return refuseUnresolvedActionSessionHome(actionId, input, context);
     if (!serverId) {
-      const prepared = prepareAuthoredInput();
+      const prepared = await prepareAuthoredInput();
       return prepared.ok ? await (confirmInFlow ? ordinary().executeConfirmed : ordinary().execute)(actionId, prepared.input, actionContext) : prepared;
     }
     try {
@@ -9241,9 +9241,9 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
         managedMachineGetBatchMember, deliverDeploymentInventoryArtifacts, hostedDeploymentBrokerEntry, workflowTriggerArmingPreset, newWorkflowTriggerId, registryListRead,
         archiveInput: input, invocation: { actionId, input, context }, serverId }, async (executor, account, settings, rawSettingsBaseline) => {
         if (authorInput) {
-          const prepared = prepareAuthoredInput(settings, {
+          const prepared = await withActionAccountRequestSignal(account, signal, ownedSignal => prepareAuthoredInput(settings, {
             scope: account.accountLifetime.scope, rawSettings: rawSettingsBaseline?.raw,
-          });
+          }, ownedSignal));
           if (!prepared.ok) return prepared;
           input = prepared.input;
         }

@@ -29,8 +29,12 @@ export type WorkStartPreferencesV1 = z.infer<typeof WorkStartPreferencesV1Schema
 export function resolveWorkStartPreferencesV1(input: Readonly<{
   context: ManagedSessionDefaultsContext;
   nearer?: readonly LeveledSettingNearerLayerV1[];
+  includeBigWork?: boolean;
 }>): WorkStartPreferencesV1 | undefined {
-  return projectWorkStartPreferencesV1(resolveWorkStartSettingDecisionsV1(input.context, input.nearer));
+  const { context, nearer, includeBigWork = true } = input;
+  return projectWorkStartPreferencesV1(includeBigWork
+    ? resolveWorkStartSettingDecisionsV1(context, nearer)
+    : { coordinationSaveAsTasks: resolveLeveledSettingV1({ ...context, nearer, id: 'coordinationSaveAsTasks' }) });
 }
 
 export function resolveWorkStartSettingDecisionsV1(
@@ -47,15 +51,19 @@ export type WorkStartSettingDecisionsV1 = {
   readonly [Id in typeof WORK_START_SETTING_IDS[number]]: LeveledSettingDecisionV1<LeveledSettingValueV1<Id>>;
 };
 
-export function projectWorkStartPreferencesV1(decisions: WorkStartSettingDecisionsV1): WorkStartPreferencesV1 | undefined {
+export function projectWorkStartPreferencesV1(
+  decisions: Pick<WorkStartSettingDecisionsV1, 'coordinationSaveAsTasks'> & Partial<Pick<WorkStartSettingDecisionsV1, 'coordinationBigWork'>>,
+): WorkStartPreferencesV1 | undefined {
   const { coordinationBigWork: bigWork, coordinationSaveAsTasks: saveAsTasks } = decisions;
   const notices: z.infer<typeof WorkStartSettingNoticeV1Schema>[] = [];
   for (const id of WORK_START_SETTING_IDS) {
-    const read = readLeveledSettingStartValueV1<unknown>(decisions[id], LEVELED_SETTINGS_V1[id].defaultValue);
+    const decision = decisions[id];
+    if (!decision) continue;
+    const read = readLeveledSettingStartValueV1<unknown>(decision, LEVELED_SETTINGS_V1[id].defaultValue);
     if (!read.ok) throw createLeveledSettingStartErrorV1(read.issue, id);
     if (read.issue) notices.push({ id, source: read.issue.source, status: read.issue.status });
   }
-  const chosenBigWork = bigWork.status === 'available' && bigWork.source !== 'default';
+  const chosenBigWork = bigWork?.status === 'available' && bigWork.source !== 'default';
   const chosenSaveAsTasks = saveAsTasks.status === 'available' && saveAsTasks.source !== 'default';
   if (!chosenBigWork && !chosenSaveAsTasks && !notices.length) return undefined;
   return Object.freeze({

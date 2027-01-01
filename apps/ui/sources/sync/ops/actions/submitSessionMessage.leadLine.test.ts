@@ -54,7 +54,7 @@ it('says nothing for a Session without a lead, a message to one of its Runs, or 
 
 it('sends a message to a helper the composer knows by name', async () => {
     await write('checkout', { recipient: { kind: 'execution_run', runId: 'run', label: 'Count the cans' } });
-    const sent = getActionSpec('session.message.send').inputSchema.safeParse(boundary.author!());
+    const sent = getActionSpec('session.message.send').inputSchema.safeParse(await boundary.author!());
     expect(sent.error?.issues).toBeUndefined();
     expect(sent.data).toMatchObject({ recipient: { kind: 'execution_run', runId: 'run' } });
 });

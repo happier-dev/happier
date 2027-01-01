@@ -5754,7 +5754,8 @@ export function useSessionComposerController({
         presence.subscribe, readWorkStartDefaultsDemand, readWorkStartDefaultsDemand,
     );
     const workStartWorkspace = useSessionAcceptedWorkspaceRef(workStartDefaultsDemanded ? sessionId : null, sessionAccountScope);
-    const workStartProjectSelection = useProjectSessionDefaultsSelection(workStartWorkspace);
+    const workStartProjectSelection = useProjectSessionDefaultsSelection(workStartWorkspace,
+        sessionAccountScope?.serverId, session.projectKey);
     const { primaryTeamId, sharedTeamIds, teamId: workStartTeamId } = React.useMemo(
         () => readSessionManagedDefaultsTeamSelection(session.access), [session.access]);
     const workStartProjectSelected = workStartProjectSelection !== undefined;
@@ -5764,16 +5765,12 @@ export function useSessionComposerController({
         const address = createTeamAddress(sessionAccountScope.serverId, workStartTeamId);
         if (address) return observeTeam(sessionAccountScope, address);
     }, [workStartDefaultsDemanded, workStartProjectSelected, session.projectKey, sessionAccountScope, workStartTeamId]);
-    const workStartProjectRead = useProjectSessionDefaults({
+    useProjectSessionDefaults({
         ...workStartProjectSelection,
         primaryTeamId,
         sharedTeamIds,
         demanded: workStartDefaultsDemanded && workStartProjectSelected,
     });
-    const workStartProjectDefaults = workStartProjectSelection ? {
-        scope: workStartProjectRead.scope,
-        context: workStartProjectRead.data?.context ?? null,
-    } : undefined;
     const dockBlocksComposerFocus = useNewSessionDockBlocksComposerFocus();
     const composerFocusAvailable = shouldShowInput && !dockBlocksComposerFocus;
     React.useLayoutEffect(() => {
@@ -10351,7 +10348,6 @@ export function useSessionComposerController({
                                         sessionId,
                                         localId: attachmentMessageLocalId,
                                         session: sessionForSubmit,
-                                        workStartProjectDefaults,
                                         ...(homePictureSubmission ? {
                                             homePictureSubmission,
                                             actionContext: { surface: 'ui' as const, signal: callerSignal, actionRequestId: attachmentMessageLocalId },
@@ -10667,7 +10663,6 @@ export function useSessionComposerController({
                                     actionContext: { surface: 'ui', ...redirectActionContext, signal: releasedAtDraftHandoff ? undefined : callerSignal },
                                     sessionId,
                                     session: sessionForSubmit,
-                                    workStartProjectDefaults,
                                     ...(homeKeepsMessage ? { homeKeepsMessage: true as const } : {}),
                                     localId: sentMessage.localId,
                                     // Omitting the recipient keeps the main Session's exact fast

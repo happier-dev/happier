@@ -1,19 +1,19 @@
 import * as React from 'react';
-import { HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
-import { PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1, ProjectSourcesUpdateOutputV1Schema, type ProjectSourceAttachmentIntentV1, type ProjectSourcesUpdateInputV1, type ProjectSourcesUpdateOutputV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
-import { buildProjectAccountRowPhysicalKeyV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { ProjectSourcesUpdateOutputV1Schema, type ProjectSourceAttachmentIntentV1, type ProjectSourcesUpdateInputV1, type ProjectSourcesUpdateOutputV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { ProjectOrganizationUpdateOutputV1Schema } from '@happier-dev/protocol/projects/projectOrganizationV1';
 import type { ProjectSessionDefaultsV1 } from '@happier-dev/protocol/projects/projectSessionDefaultsV1';
-import type { ProjectSessionDefaultsContextSelectionV1, ProjectSessionDefaultsGetInputV1, ProjectSessionDefaultsGetOutputV1, ProjectSessionDefaultsRowV1 } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
+import type { ProjectSessionDefaultsContextSelectionV1, ProjectSessionDefaultsGetInputV1, ProjectSessionDefaultsRowV1 } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
 import type { PluginUiNewSessionSeedOriginV1 } from '@happier-dev/protocol/plugins/ui';
-import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { projectWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { createScopedSnapshotLoader, type ScopedLoadTarget } from '@/sync/engine/scope/scopedSnapshotLoader';
-import { getProjectSessionDefaults, executeProjectDefaultsAction, isProjectSessionDefaultsEditUnchanged } from '@/sync/ops/actions/projectSessionDefaultsActions';
-import { retainDeep, retainShallow } from '@/sync/domains/state/structuralSharing';
+import {
+    EMPTY_PROJECT_SESSION_DEFAULTS, findProjectSessionDefaultsObservation, observeProjectSessionDefaults,
+    projectSessionDefaultsInputKey, selectProjectSessionDefaults, type ProjectSessionDefaultsSnapshot,
+} from '@/sync/ops/actions/projectSessionDefaultsObservation';
+import { executeProjectDefaultsAction, isProjectSessionDefaultsEditUnchanged } from '@/sync/ops/actions/projectSessionDefaultsActions';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { useProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
@@ -21,9 +21,7 @@ import { resolveWorkspaceRefByAddress } from '@/sync/domains/workspaces/workspac
 import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
 import { t } from '@/text';
 
-type Snapshot = Readonly<{ data: ProjectSessionDefaultsGetOutputV1 | null; status: 'idle' | 'loading' | 'ready' | 'refreshing' | 'error' | 'unavailable'; error: unknown }>;
-const EMPTY: Snapshot = Object.freeze({ data: null, status: 'idle', error: null });
-type ProjectSessionDefaultsRead = Snapshot & Readonly<{
+type ProjectSessionDefaultsRead = ProjectSessionDefaultsSnapshot & Readonly<{
     projectTeamId: string | null;
     input: ProjectSessionDefaultsGetInputV1;
     scope: ServerAccountScope | null;
@@ -32,16 +30,13 @@ type ProjectSessionDefaultsRead = Snapshot & Readonly<{
     applySourceReceipt: (result: Extract<ProjectSourcesUpdateOutputV1, { ok: true }>) => void;
 }>;
 
-/** The editor and authoring use the same Project anchor and linked Source. */
-export function useProjectSessionDefaultsSelection(workspace: WorkspaceRefV1 | null) {
+export function useProjectSessionDefaultsSelection(workspace: WorkspaceRefV1 | null,
+    fallbackServerId?: string, fallbackProjectKey?: string | null) {
     const project = workspace ? projectWorkspaceRefV1(workspace) : null;
-    const serverId = project?.serverId;
-    const projectKey = project?.projectKey;
+    const serverId = workspace ? project?.serverId : fallbackServerId;
+    const projectKey = workspace ? project?.projectKey : fallbackProjectKey;
     const sourceId = workspace?.source?.sourceId;
-    return React.useMemo(() => serverId && projectKey ? {
-        projectRef: { serverId, projectKey },
-        ...(sourceId ? { sourceRef: { serverId, sourceId } } : {}),
-    } satisfies ProjectSessionDefaultsContextSelectionV1 : undefined, [serverId, projectKey, sourceId]);
+    return React.useMemo(() => selectProjectSessionDefaults(serverId, projectKey, sourceId), [serverId, projectKey, sourceId]);
 }
 
 /** A Project's defaults belong to its own Home; a Session started on another Home has none. */
@@ -65,73 +60,6 @@ export function useProjectSessionDefaultsSelectionForOrigin(origin: PluginUiNewS
     return useProjectSessionDefaultsSelection(workspace);
 }
 
-function createProjectSessionDefaultsObservation(key: string, scope: ServerAccountScope, selected: ProjectSessionDefaultsGetInputV1) {
-    let snapshot = EMPTY;
-    const listeners = new Set<() => void>();
-    const publish = (update: (previous: Snapshot) => Snapshot) => {
-        const next = retainShallow(snapshot, update(snapshot));
-        if (next === snapshot) return;
-        snapshot = next;
-        for (const listener of listeners) listener();
-    };
-    const rowKey = selected.projectRef && scope ? buildProjectAccountRowPhysicalKeyV1({
-        kind: 'project-session-defaults', ...selected.projectRef, serverId: scope.serverId }) : null;
-    const loader = createScopedSnapshotLoader<ScopedLoadTarget>({
-        load: async (_target, context) => {
-            publish(previous => ({ ...previous, status: previous.data ? 'refreshing' : 'loading', error: null }));
-            try {
-                const data = await getProjectSessionDefaults(scope, selected, context.signal);
-                if (!context.signal.aborted) publish(previous => ({ data: retainDeep(previous.data ?? undefined, data),
-                    status: context.isCurrent() ? 'ready' : 'refreshing', error: null }));
-            } catch (error) {
-                if (!context.signal.aborted) publish(previous => ({ ...previous, status: 'error', error }));
-            }
-        },
-        shouldLoadOnObserve: () => true,
-        invalidateServer: () => {},
-        invalidateTarget: () => publish(previous => ({ ...previous, status: previous.data ? 'refreshing' : 'loading' })),
-        projectAccountRows: true,
-        matchesWake: event => !event.entityIds || event.entityIds.some(id => id === rowKey
-            || id === HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 || id === TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1
-            || Boolean(selected.sourceRef && id === PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1)),
-        prepareWake: () => true,
-    });
-    const target = { key, serverId: scope.serverId };
-    let unsubscribe: (() => void) | undefined;
-    return {
-        read: () => snapshot,
-        subscribe(listener: () => void) {
-            listeners.add(listener);
-            unsubscribe ??= loader.observe(target);
-            return () => {
-                listeners.delete(listener);
-                if (listeners.size > 0) return;
-                unsubscribe?.();
-                projectDefaultsObservations.delete(key);
-            };
-        },
-        refresh: () => loader.invalidate(target),
-        applyPersonalDefaultsReceipt: (row: ProjectSessionDefaultsRowV1) => publish(previous => {
-            const data = previous.data;
-            if (!data || (data.personalDefaultsRow?.revision ?? -1) > row.revision) return previous;
-            return { ...previous, data: { ...data, personalDefaultsRow: row,
-                context: { ...data.context, personalProjectDefaults: row.defaults } } };
-        }),
-        applySourceReceipt: (result: Extract<ProjectSourcesUpdateOutputV1, { ok: true }>) => publish(previous => {
-            const data = previous.data;
-            if (!data?.source || result.source.revision < data.source.revision) return previous;
-            const { id, revision, name, owner } = result.source;
-            const row = result.sessionDefaults;
-            return { ...previous, data: {
-                ...data, source: { id, revision, name, owner },
-                ...(row ? { sourceDefaultsRow: row, context: { ...data.context, projectDefaults: row.defaults } } : {}),
-            } };
-        }),
-    };
-}
-
-const projectDefaultsObservations = new Map<string, ReturnType<typeof createProjectSessionDefaultsObservation>>();
-
 /** Selected record demand only; the incumbent scoped lifecycle owns push and cancellation. */
 export function useProjectSessionDefaults(input: ProjectSessionDefaultsGetInputV1 & Readonly<{
     demanded: boolean;
@@ -148,36 +76,31 @@ export function useProjectSessionDefaults(input: ProjectSessionDefaultsGetInputV
         ? candidate : null;
     const needsObservation = input.demanded && reuse === null;
     const sharedTeamIds = input.sharedTeamIds?.length ? input.sharedTeamIds : undefined;
-    const inputKey = JSON.stringify([input.projectRef, input.sourceRef, input.primaryTeamId ?? null, sharedTeamIds]);
+    const inputKey = projectSessionDefaultsInputKey(input);
     const selected = React.useMemo<ProjectSessionDefaultsGetInputV1>(() => ({
         ...(input.projectRef ? { projectRef: input.projectRef } : {}),
         ...(input.sourceRef ? { sourceRef: input.sourceRef } : {}),
         ...(input.primaryTeamId ? { primaryTeamId: input.primaryTeamId } : {}),
         ...(sharedTeamIds ? { sharedTeamIds } : {}),
     }), [inputKey]);
-    const key = JSON.stringify([scope?.serverId, scope?.accountId, inputKey]);
     const subscribe = React.useCallback((listener: () => void) => {
         if (!needsObservation || !scope) return () => {};
-        let observation = projectDefaultsObservations.get(key);
-        if (!observation) {
-            observation = createProjectSessionDefaultsObservation(key, scope, selected);
-            projectDefaultsObservations.set(key, observation);
-        }
-        return observation.subscribe(listener);
-    }, [needsObservation, scope, key, selected]);
+        return observeProjectSessionDefaults(scope, selected, listener).release;
+    }, [needsObservation, scope, selected]);
     const readSnapshot = React.useCallback(() => needsObservation
-        ? projectDefaultsObservations.get(key)?.read() ?? EMPTY : EMPTY, [needsObservation, key]);
+        ? findProjectSessionDefaultsObservation(scope, inputKey)?.read() ?? EMPTY_PROJECT_SESSION_DEFAULTS
+        : EMPTY_PROJECT_SESSION_DEFAULTS, [needsObservation, scope, inputKey]);
     const snapshot = React.useSyncExternalStore(subscribe, readSnapshot, readSnapshot);
     const refresh = React.useCallback(async () => {
-        if (input.demanded) await projectDefaultsObservations.get(key)?.refresh();
-    }, [input.demanded, key]);
+        if (input.demanded) await findProjectSessionDefaultsObservation(scope, inputKey)?.refresh();
+    }, [input.demanded, scope, inputKey]);
     const applyPersonalDefaultsReceipt = React.useCallback((row: ProjectSessionDefaultsRowV1) => {
-        projectDefaultsObservations.get(key)?.applyPersonalDefaultsReceipt(row);
-    }, [key]);
+        findProjectSessionDefaultsObservation(scope, inputKey)?.applyPersonalDefaultsReceipt(row);
+    }, [scope, inputKey]);
     const applySourceReceipt = React.useCallback((result: Extract<ProjectSourcesUpdateOutputV1, { ok: true }>) => {
-        projectDefaultsObservations.get(key)?.applySourceReceipt(result);
-    }, [key]);
-    const visible: Snapshot = !input.demanded ? EMPTY : resolution.kind !== 'bound'
+        findProjectSessionDefaultsObservation(scope, inputKey)?.applySourceReceipt(result);
+    }, [scope, inputKey]);
+    const visible: ProjectSessionDefaultsSnapshot = !input.demanded ? EMPTY_PROJECT_SESSION_DEFAULTS : resolution.kind !== 'bound'
         ? { data: null, status: resolution.kind === 'resolving' ? 'loading' : 'unavailable', error: resolution }
         : snapshot;
     const owner = visible.data?.source?.owner;
