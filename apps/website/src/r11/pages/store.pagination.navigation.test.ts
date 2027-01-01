@@ -33,8 +33,13 @@ it('loads the selected kind or source after an earlier page settles and keeps th
     const firstSkill = listing('skill', 'skills', 'first', 'First Skill');
     const nextSkill = listing('skill', 'skills', 'next', 'Next Skill');
     const page = (item: ReturnType<typeof listing>) => Response.json({ items: [item] });
-    const holdFirstRole = Promise.withResolvers<Response>();
-    const holdMoreRoles = Promise.withResolvers<Response>();
+    const heldResponse = () => {
+        let resolve!: (response: Response) => void;
+        const promise = new Promise<Response>(settle => { resolve = settle; });
+        return { promise, resolve };
+    };
+    const holdFirstRole = heldResponse();
+    const holdMoreRoles = heldResponse();
     let publisherAvailable = false;
     const fetch = vi.fn(async (url: string) => {
         switch (url) {
