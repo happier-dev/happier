@@ -15,7 +15,7 @@ import { deriveWorkflowStepSessionSeedV1 } from '@happier-dev/protocol/crypto/ke
 import { areSessionMcpSelectionsEquivalent } from '@happier-dev/protocol/mcp/servers/sessionSelectionV1';
 import { selectPromptStackSystemAppendEntriesV1 } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
 import { readLaunchValuesPresetIdV1 } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
-import { SESSION_ON_OTHERS_MACHINE_NOTICE_CODE_V1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
+import { SESSION_ON_OTHERS_MACHINE_NOTICE_CODE_V1, type RunStartContentOmissionsV1, type SessionCapabilityNoticeV1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 import { listStartToolKeysV1 } from '@happier-dev/protocol/sessions/creation/restrictedStartToolServersV1';
 import { readRestrictedRunStartProjectV1, selectStartSkills } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { readWorkflowRunLaunchProfileV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -170,6 +170,20 @@ function selectWorkflowStepSessionGrants(input: Readonly<{
     ...(startSkills?.length ? [{ credential: { kind: 'startSkills' as const },
       open: async () => ({ kind: 'startSkills' as const, skills: startSkills }) }] : []),
   ];
+}
+
+function projectWorkflowSessionStartContentNotice(
+  omissions: RunStartContentOmissionsV1 | undefined,
+  projectNotCarried: boolean,
+): SessionCapabilityNoticeV1 | undefined {
+  const items: SessionCapabilityNoticeV1['items'] = [];
+  if (projectNotCarried || omissions?.includes('project_setup')) {
+    items.push({ kind: 'project_setup', name: 'Project variables and setup', code: SESSION_ON_OTHERS_MACHINE_NOTICE_CODE_V1 });
+  }
+  if (omissions?.includes('git_identity')) {
+    items.push({ kind: 'git_identity', name: 'Commit identity', code: 'content_unreadable' });
+  }
+  return items.length > 0 ? { v: 1, items } : undefined;
 }
 
 /** The Home signs a cold computer's step only for the installation that holds the Run's lease. */
@@ -417,16 +431,12 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
     if (!authorization || !authority) throw new WorkflowSessionCompositionError('credential_scope_denied');
     const launchProfile = presetId ? readWorkflowRunLaunchProfileV1(heldWorkflowRun.birth, presetId) : null;
     const omissions = signIns?.startContentOmissions;
-    const projectLeftOut = Boolean(brought?.project && !project) || omissions?.includes('project_setup');
+    const startContentNotice = projectWorkflowSessionStartContentNotice(omissions, Boolean(brought?.project && !project));
     // Action steps can choose content at runtime, after the requester prepares the Run.
     const hasChosenSkills = !omissions?.includes('skill') && sessionInput.capabilitySelection?.skills &&
       (await selectStartSkills({ spawnInput: sessionInput, readSkillRules: async () => null })).selected.length > 0;
     const hasChosenPrompts = !omissions?.includes('prompt_library') &&
       selectPromptStackSystemAppendEntriesV1({ surface: 'coding', sessionEntries: sessionInput.promptStack }).length > 0;
-    const startContentItems = [
-      ...(projectLeftOut ? [{ kind: 'project_setup' as const, name: 'Project variables and setup', code: SESSION_ON_OTHERS_MACHINE_NOTICE_CODE_V1 }] : []),
-      ...(omissions?.includes('git_identity') ? [{ kind: 'git_identity' as const, name: 'Commit identity', code: 'content_unreadable' }] : []),
-    ];
     const mcp = sessionInput.capabilitySelection?.mcp;
     // The guest picked a tool server, but this held Run cannot read their tool list.
     const toolListUnreadable = !omissions?.includes('mcp_server') && (guestRecipient || pressed) && mcp && !areSessionMcpSelectionsEquivalent(mcp, { ...mcp, forceIncludeServerIds: [] });
@@ -469,7 +479,7 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
             key.fill(0);
           }
         },
-        ...(startContentItems.length ? { startContentNotice: { v: 1, items: startContentItems } } : {}),
+        ...(startContentNotice ? { startContentNotice } : {}),
         publish: prepareWorkflowStepSessionPublication({ authorization, authority, installation: installationRecipient, selected,
           teamModelPick, poolName, encodedSessionKey: birth.sessionDataKey, managedId, enrolled, run: input }),
       },
@@ -539,7 +549,7 @@ async function preparePlainPressedWorkflowSessionStart(
   const brought = readWorkflowStepStartContentV1(signIns, typeof acceptedStep === 'object' ? acceptedStep : undefined);
   const { directory } = sessionInput;
   const project = directory.kind === 'path' ? readRestrictedRunStartProjectV1(brought, directory.path) : undefined;
-  const projectLeftOut = Boolean(brought?.project && !project) || signIns?.startContentOmissions?.includes('project_setup');
+  const startContentNotice = projectWorkflowSessionStartContentNotice(signIns?.startContentOmissions, Boolean(brought?.project && !project));
   const toolKeys = brought?.mcp && Object.fromEntries(listStartToolKeysV1(brought.mcp).flatMap(({ name }) => {
     const value = brought.toolKeys?.[name];
     return value === undefined ? [] : [[name, value]];
@@ -563,8 +573,7 @@ async function preparePlainPressedWorkflowSessionStart(
     workflowStep: { runId, workDepth: input.workDepth, ...(publish ? { publish } : {}),
       retainedConnectedServices: selection.retainedConnectedServices,
       ...(signIns?.sessionStartRules ? { sessionStartRules: signIns.sessionStartRules } : {}),
-      ...(projectLeftOut ? { startContentNotice: { v: 1, items: [{ kind: 'project_setup',
-        name: 'Project variables and setup', code: SESSION_ON_OTHERS_MACHINE_NOTICE_CODE_V1 }] } } : {}) },
+      ...(startContentNotice ? { startContentNotice } : {}) },
   });
   return { authorization, admission: { ...input.admission, input: sessionInput, context: { ...input.admission.context,
     externalActionExecutionAuthorization: authorization, externalActionTarget: target } } };

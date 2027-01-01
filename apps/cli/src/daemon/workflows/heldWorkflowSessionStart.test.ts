@@ -55,7 +55,7 @@ import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 } from '@happier-dev/protocol/ma
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, type AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { projectRequesterRolesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import { AcpCatalogDefinitionV1Schema } from '@happier-dev/protocol/acp/catalog/catalogSchemasV1';
-import { readAdmittedSessionStartValues, readRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
+import { readAdmittedSessionStartValues, readRestrictedSessionBirthCarrier, readRestrictedSessionWorkflowStep } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { refuseStartToolServers } from '@/daemon/agentRuntime/prepareAdmittedSessionMcp';
 import { McpServerCatalogEntryV1Schema } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { readBroughtPromptSources } from '@/daemon/agentRuntime/readAdmittedSessionPromptSources';
@@ -470,7 +470,7 @@ async function runStartup(f: Awaited<ReturnType<typeof createFixture>>, started:
         await refuseStartToolServers(startValues?.mcp, async notice => {
           f.toolNotices.push(notice);
         });
-        const notice = readRestrictedSessionBirthCarrier(started.authorization)?.workflowStep?.startContentNotice;
+        const notice = readRestrictedSessionWorkflowStep(started.authorization)?.startContentNotice;
         if (notice) f.startContentNotices.push(notice);
         const teamModel = committed.session.attachPayload?.snapshot?.acceptedTeamCredentialBinding;
         f.nativeLaunches.push({ sessionId: committed.session.sessionId,
@@ -700,7 +700,7 @@ describe('prepareHeldWorkflowSessionStart', () => {
     }, 'restricted');
   });
 
-  it.each(['no rules', 'matching rule', 'matching notify', 'different subject', 'different filter'] as const)(
+  it.each(['no rules', 'matching rule', 'matching notify', 'different subject', 'different filter', 'unreadable start content'] as const)(
     'starts a plain enrolled step with only the installed Restricted credential: %s', async which => {
     await withRestrictedMachineStartupClient(async installed => {
       await installed.installUnsigned({ accountId: 'alice', machineId });
@@ -720,7 +720,7 @@ describe('prepareHeldWorkflowSessionStart', () => {
         filter: { v: 1 as const, all: [{ op: 'eq' as const, field: '/actionId',
           value: which === 'different filter' ? 'other-action' : SESSION_SPAWN_NEW_ACTION_ID_V1 }] },
       } };
-      let sessionStartRules: Awaited<ReturnType<ReturnType<typeof createCliWorkflowTriggerActions>['openOwnActionTriggers']>> = f ? [rule] : [];
+      let sessionStartRules: Awaited<ReturnType<ReturnType<typeof createCliWorkflowTriggerActions>['openOwnActionTriggers']>> = f && which !== 'unreadable start content' ? [rule] : [];
       if (which === 'matching notify' && f) {
         const { automationId, triggerId, triggerRevision } = rule;
         const { actionIds, phase } = rule.trigger;
@@ -752,7 +752,8 @@ describe('prepareHeldWorkflowSessionStart', () => {
       }
       const credentials = bindPressedRestrictedStartToCredentials({ token, encryption: null }, runId,
         'bob', null, { providers, providerKeys }, { defaultsByAgentTargetKey: {}, accounts: [], providers, providerKeys,
-          ...(sessionStartRules.length ? { sessionStartRules } : {}), startEnvironments });
+          ...(sessionStartRules.length ? { sessionStartRules } : {}), startEnvironments,
+          ...(which === 'unreadable start content' ? { startContentOmissions: ['project_setup', 'git_identity'] } : {}) });
       const creationKey = `workflow:${runId}:step`;
       const machineAdmission = { actorAccountId: 'bob', custodianAccountId: 'alice', machineId,
         installationId: installation.installationId, role: 'use' as const, encryptionMode: 'plain' as const };
@@ -848,6 +849,12 @@ describe('prepareHeldWorkflowSessionStart', () => {
         } else {
           await expect(runStartup(f, started, credentials)).resolves.toMatchObject({ sessionId });
           expect(f.rows.size).toBe(1);
+          if (which === 'unreadable start content') {
+            expect(f.startContentNotices).toEqual([expect.objectContaining({ items: expect.arrayContaining([
+              expect.objectContaining({ kind: 'project_setup' }),
+              expect.objectContaining({ kind: 'git_identity', code: 'content_unreadable' }),
+            ]) })]);
+          }
         }
         return;
       }
