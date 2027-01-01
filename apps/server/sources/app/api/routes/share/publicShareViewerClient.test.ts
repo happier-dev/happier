@@ -799,6 +799,10 @@ describe("isolated public viewer browser boundary", () => {
                 headline: 'Workflow needs your attention', result: 'raw private cause' } }),
             event('ask', 5, ask('return')), event('sent', 6, ask('none')),
             event('notice', 7, { type: 'message', message: 'A notice for the owner' }),
+            { id: 'step', publishedSessionId: 'session', seq: 9, localId: null, createdAt: 9, reference: null,
+                raw: { role: 'agent', content: { type: 'codex', data: { type: 'message', message: JSON.stringify({ summary: 'The window plan is ready.',
+                    deliverables: [{ kind: 'pull_request', url: 'https://example.test/shop/pull/43' },
+                        { kind: 'workspace_file', sessionId: 'internal-helper-id', path: 'private/plan.md' }] }) } } } },
         ];
         renderPublicShareViewer(root as unknown as HTMLElement, { status: 'ready', title: 'Shared Session', text: '',
             messages, nextBeforeSeq: null, messagesAccessToken: null });
@@ -812,8 +816,9 @@ describe("isolated public viewer browser boundary", () => {
             held: ['Workflow needs your attention'],
             ask: ['Asked', 'Is the footer right? (return)'],
             sent: ['Sent', 'Is the footer right? (none)'],
+            step: ['The window plan is ready.'],
         });
-        expect(readPublicSessionTranscriptText(messages)).toBe(['Published an update\nHalf of the pages are done.', 'Footer checked\nIt is right on all pages.', 'Helper failed',
+        expect(readPublicSessionTranscriptText(messages)).toBe(['The window plan is ready.', 'Published an update\nHalf of the pages are done.', 'Footer checked\nIt is right on all pages.', 'Helper failed',
             'Workflow needs your attention', 'Asked\nIs the footer right? (return)', 'Sent\nIs the footer right? (none)', 'Stopped after the first page'].join('\n\n'));
     });
 

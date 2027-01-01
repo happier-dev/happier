@@ -165,7 +165,7 @@ describe('WorkerUpdateCard deliverable readers', () => {
         });
         const openSurface = vi.fn()
             .mockResolvedValueOnce({ ok: true })
-            .mockResolvedValueOnce({ ok: false, code: 'unavailable', reason: 'Ask the inventory owner for access.' });
+            .mockResolvedValueOnce({ ok: false, code: 'unavailable', reason: 'plugin_surface_open_destination_unknown' });
         const update: WorkerUpdateV1 = {
             v: 1, workerKind: 'execution_run', workerId: 'worker', ownerState: 'succeeded', wake: 'finished',
             headline: 'Worker report', result: 'Ready for review', canInspect: false, deliverables: [item],
@@ -187,7 +187,7 @@ describe('WorkerUpdateCard deliverable readers', () => {
         await screen.pressByTestIdAsync('worker-deliverable:0');
         expect(openSurface.mock.calls[0]?.slice(0, 2)).toEqual([open, { serverId: 'source-home', accountId: 'viewer-source-home' }]);
         await screen.pressByTestIdAsync('worker-deliverable:0');
-        expect(screen.getTextContent()).toContain('Ask the inventory owner for access.');
+        expect(screen.getTextContent()).toContain(t('pluginSurfaces.openRefusal.plugin_surface_open_destination_unknown'));
     });
 
     it('renders reported evidence and notes without reading any deliverable bodies', async () => {

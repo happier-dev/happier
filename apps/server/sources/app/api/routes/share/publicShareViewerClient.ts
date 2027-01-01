@@ -18,7 +18,7 @@ import { renderArtifactHtmlViewer } from './artifactHtmlViewer';
 import { StoredContentPublicShareVisualReadResponseV1Schema } from '@happier-dev/protocol/sharing/public-viewer';
 import { isSessionSurfaceItemIdentityCorrespondingV1, SessionSurfaceItemV1StoredSchema, type SessionSurfaceItemV1 } from '@happier-dev/protocol/sessions/board/item';
 import { readSessionTranscriptSurfaceItemReferencesV1, type SessionTranscriptSurfaceItemReferenceInputV1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
-import { classifyWorkerUpdateEventV1, composeSessionWorkerUpdateHeadlineV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import { classifyWorkerUpdateEventV1, composeSessionWorkerUpdateHeadlineV1, readWorkerAnswerPreviewTextV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { readSessionMessageInvocationV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageInvocationV1';
 import type { SessionMessageRole } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 import { HOME_PICTURE_UPLOAD_IDS_META_KEY, HomePictureUploadIdsV1Schema } from '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1';
@@ -105,9 +105,15 @@ function readTranscriptEventWords(event: Extract<Message, { kind: 'agent-event' 
     return sent && event.type === 'message' ? { heading: sent.reply === 'none' ? 'Sent' : 'Asked', text: event.message } : null;
 }
 
+/** A Workflow step answers with its report: a reader gets its words, like a helper's report, never its data. */
+function readPublicMessageText(message: Extract<Message, { kind: 'user-text' | 'agent-text' }>): string {
+    const text = readMessageDisplayText(message);
+    return message.kind === 'agent-text' ? readWorkerAnswerPreviewTextV1(text) : text;
+}
+
 export function readPublicSessionTranscriptText(messages: readonly PublicSessionOpenedMessage[]): string {
     return readPublishedSessionTranscript(messages).messages.flatMap(message => {
-        if (message.kind === 'user-text' || message.kind === 'agent-text') return [readMessageDisplayText(message)];
+        if (message.kind === 'user-text' || message.kind === 'agent-text') return [readPublicMessageText(message)];
         if (message.kind === 'tool-call') return [resolveToolRowPresentation(normalizeToolCallForRendering(message.tool)).title];
         const words = readTranscriptEventWords(message.event);
         return words ? [[words.heading, words.text].filter(part => part !== null).join('\n')] : [];
@@ -383,7 +389,7 @@ function renderTranscriptMessage(document: Document, message: Message, renderTex
         for (const node of nodes) element.insertBefore(node, body);
     };
     if (message.kind === 'user-text' || message.kind === 'agent-text') {
-        const source = readMessageDisplayText(message);
+        const source = readPublicMessageText(message);
         const thinking = message.kind === 'agent-text' && message.isThinking === true;
         if (mounted?.kind === message.kind && mounted.source === source && mounted.thinking === thinking) return;
         const next = { kind: message.kind, source, thinking };

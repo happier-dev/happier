@@ -29,6 +29,8 @@ import {
     type PluginSurfaceDestinationNavigationBinding,
 } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions';
+import { projectPluginUiOpenSurfaceFailureCauseV1, type PluginUiOpenSurfaceRequestV1 } from '@happier-dev/protocol/plugins/ui';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useArtifactOpener } from '@/components/artifacts/useArtifactOpener';
@@ -174,6 +176,19 @@ const WorkerMark = React.memo(function WorkerMark(props: Readonly<{ update: Work
     return <Icon name={WORKER_KIND_GLYPHS[props.update.workerKind]} size={MARK_SIZE} color={theme.colors.text.secondary} />;
 });
 
+/** Why it didn't open, in the App's words for that refusal. */
+async function describeOpenRefusal(failure: Extract<ActionExecuteResult, { ok: false }>): Promise<Readonly<{ reason: string }>> {
+    const { resolveActionExecutionFailureMessage } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
+    return { reason: resolveActionExecutionFailureMessage(failure, t('common.unavailable')) ?? t('common.unavailable') };
+}
+
+async function openDestination(navigation: PluginSurfaceDestinationNavigationBinding, scope: ServerAccountScope,
+    request: PluginUiOpenSurfaceRequestV1): Promise<true | Readonly<{ reason: string }>> {
+    const opened = await navigation.openSurface(request, scope);
+    return opened.ok || describeOpenRefusal({ ok: false, errorCode: opened.code, error: opened.reason,
+        failureCause: projectPluginUiOpenSurfaceFailureCauseV1(opened.reason) });
+}
+
 /** Opening is a press: the destination owns its read, its access and its failures. False: there was nothing to open. */
 async function openDeliverable(reference: WorkerDeliverableReferenceV1, serverId: string, navigate: ((href: string) => void) | null,
     openArtifact: ReturnType<typeof useArtifactOpener>,
@@ -189,8 +204,7 @@ async function openDeliverable(reference: WorkerDeliverableReferenceV1, serverId
             const { address } = reference;
             if (address.kind === 'plugin') {
                 if (!scope || !navigation) return false;
-                const opened = await navigation.openSurface(address.open, scope);
-                return opened.ok ? true : opened;
+                return openDestination(navigation, scope, address.open);
             }
             if (scope && navigation) {
                 const [{ createFrontDoorActionExecute }, triage] = await Promise.all([
@@ -205,14 +219,13 @@ async function openDeliverable(reference: WorkerDeliverableReferenceV1, serverId
                     const result = triage.TriageResolveResourceActionResultV1Schema.safeParse(resolved.result);
                     if (result.success && result.data.kind === 'resolved') {
                         const { pluginId, localId, subPath } = triage.buildTriageEntryPageV1(result.data.entryRef);
-                        const opened = await navigation.openSurface({ destination: { pluginId, localId }, subPath }, scope);
-                        return opened.ok ? true : opened;
+                        return openDestination(navigation, scope, { destination: { pluginId, localId }, subPath });
                     }
                 }
             }
             const { requestOpenExternalUrlResult } = await import('@/utils/url/requestOpenExternalUrl');
             const opened = await requestOpenExternalUrlResult(address.url, { serverId, expectedAccountId: scope?.accountId });
-            if (!opened.ok) return { reason: opened.error };
+            if (!opened.ok) return describeOpenRefusal(opened);
             return typeof opened.result === 'object' && opened.result !== null
                 && 'status' in opened.result && opened.result.status === 'opened';
         }
