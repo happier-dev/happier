@@ -45,6 +45,21 @@ describe('resolveTranscriptBrowserActionReference', () => {
         });
         expect(reference?.targetLabel).toBe('Sign in');
     });
+
+    it.each([
+        ['role=textbox[name="Replicas"][context="Staging Replicas"]', 'Replicas (Staging)'],
+        ['role=button[name="Delete"][context="Database Oslo Delete"]', 'Delete (Database Oslo)'],
+        ['role=textbox[name="Limit"][context="North"]', 'Limit (North)'],
+        ['role=button[name="Pro"][context="Production"]', 'Pro (Production)'],
+        ['role=button[name="Submit"][context=""]', 'Submit'],
+    ])('names the card or row that tells equal controls apart: %s', (locator, label) => {
+        const reference = resolveTranscriptBrowserActionReference({
+            toolName: 'mcp__happier__action_execute', state: 'completed', result: null,
+            input: automationInput('setValue', { locator, value: '7' }),
+        });
+        expect(reference?.targetLabel).toBe(label);
+    });
+
     it('reads a browser Action from the generic action tool and names its target by accessible name', () => {
         const reference = resolveTranscriptBrowserActionReference({
             toolName: 'mcp__happier__action_execute',

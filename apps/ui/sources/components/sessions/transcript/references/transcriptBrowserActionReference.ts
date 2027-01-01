@@ -186,8 +186,11 @@ function resolveVerb(actionId: string): TranscriptBrowserActionVerb {
  */
 function readTarget(payload: Readonly<Record<string, unknown>>): Readonly<{ label: string | null; link: boolean }> {
     const locator = normalizeBrowserAutomationLocator(payload);
-    const label = locator?.strategy === 'role' ? locator.name : locator?.strategy === 'text' ? locator.text : null;
-    return { label: label?.trim() || null, link: locator?.strategy === 'role' && locator.role === 'link' };
+    const label = (locator?.strategy === 'role' ? locator.name : locator?.strategy === 'text' ? locator.text : null)?.trim() || null;
+    // The row or card that tells equal controls apart; its text often repeats the control's own name.
+    const around = label && locator?.strategy === 'role'
+        ? ` ${locator.context ?? ''} `.replace(` ${label} `, ' ').trim() : null;
+    return { label: around ? `${label} (${around})` : label, link: locator?.strategy === 'role' && locator.role === 'link' };
 }
 
 function readPageLabel(value: unknown): string | null {
