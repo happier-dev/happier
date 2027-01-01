@@ -57,6 +57,7 @@ import { discussionFailureLabel } from '@/components/discussions/discussionFailu
 import { formatExactTurnAutomationError, readWorkflowAuthorizationProblemCopy } from '@/components/automations/automationErrorFormatting';
 import { ExternalActionHttpErrorSchema } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { ExecutionRunStartFailureDetailsV1Schema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { describeManagedAcquisitionRefusal } from '@/sync/ops/actions/managedAcquisitionFailureCopy';
 import { presentMissingPresetSecret, presentSavedCheckoutRefusal } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import { ReviewReviewerOutcomeV1Schema } from '@happier-dev/protocol/reviews/reviewPublicationEvidence';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
@@ -399,10 +400,11 @@ export function resolveWaitingOccurrenceProblem(error: unknown): string | null {
     switch (error.errorCode) {
         case 'target_unavailable': {
             const { details } = error;
-            if (details && typeof details === 'object' && 'reason' in details && details.reason === WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1) {
-                return t('workflows.waiting.refused.project');
-            }
-            return t('workflows.waiting.refused.machine');
+            const reason = details && typeof details === 'object' && 'reason' in details ? details.reason : undefined;
+            if (reason === WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1) return t('workflows.waiting.refused.project');
+            // The Home may not start this date in the cloud; anything else about the preset has its own words already.
+            if (reason === 'permission_denied') return t('workflows.waiting.refused.cloud');
+            return (typeof reason === 'string' ? describeManagedAcquisitionRefusal(reason, details) : null) ?? t('workflows.waiting.refused.machine');
         }
         case 'machine_reach_denied': return t('workflows.waiting.refused.machine');
         case 'requester_custody_unavailable': return t('workflows.waiting.refused.signIn');

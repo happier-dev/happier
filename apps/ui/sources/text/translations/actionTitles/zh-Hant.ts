@@ -1968,6 +1968,8 @@ export const zhHantDescriptions = {
 } satisfies ActionDescriptionTranslation;
 
 export const zhHantApprovalSummaries = {
+    "Run this scheduled date in the cloud, only this time. It may start a cloud computer, which can cost money.": "僅這一次在雲端執行此排程日期。可能會啟動一台雲端電腦，並可能產生費用。",
+    "Run this scheduled date on another computer, only this time.": "僅這一次在另一台機器上執行此排程日期。",
     "Commit {files} to {branch}.": "將{files}提交到 {branch}。",
     "This removes {files}.": "這會刪除{files}。",
     "Open a pull request for {files} into {branch}.": "為{files}建立合併到 {branch} 的拉取請求。",

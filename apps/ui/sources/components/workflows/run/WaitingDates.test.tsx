@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { CLOUD_COMPUTER_OFFER_PATH_V1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/automationRunCause';
@@ -10,6 +11,7 @@ import { act, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -51,6 +53,7 @@ const route = '/v3/automations/runs/workflow-storage';
 const triggerId = AutomationTriggerIdSchema.parse('monthly-report');
 const DAY = 24 * 60 * 60 * 1000;
 let serverId: string;
+let homeId: string;
 let runs: WorkflowRunSummaryV1[];
 let previous = storage.getState();
 let applied = getAppliedActiveServerSnapshot();
@@ -83,10 +86,14 @@ beforeEach(async () => {
     applied = getAppliedActiveServerSnapshot();
     available = isAppliedActiveServerRuntimeAvailable();
     await home.reset();
-    serverId = await home.addHome({ name: 'Shop Home', serverUrl: 'https://waiting-dates.test', accountId: 'account-a' });
+    homeId = `srv_dates_${crypto.randomUUID()}`;
+    await home.addHome({ name: 'Shop Home', serverUrl: `https://waiting-dates-${crypto.randomUUID()}.test`, serverIdentityId: homeId, accountId: 'account-a', currentAccount: true });
+    // Its own Account's work names the Home by its published identity.
+    serverId = homeId;
     publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
     storage.getState().activateProfileScope({ serverId, accountId: 'account-a' });
     storage.setState({ workflowRunsById: {}, workflowRunDetailsById: {}, workflowRunListWindows: {}, workflowRunInvocationsByRunId: {} });
+    home.answer(serverId, '/v1/auth/ping', { body: { ok: true } });
     home.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
     home.answer(serverId, '/v1/features', { body: createRootLayoutFeaturesResponse({ features: { workflows: { enabled: true }, automations: { enabled: true } } }) });
     home.answer(serverId, '/v3/automations', { body: { automations: [], nextCursor: null } });
@@ -164,6 +171,118 @@ it.each([
     await screen.pressByTestIdAsync(move);
     await waitForHomeGovernance(() => expect(screen.findHostByTestId(option('studio'))).not.toBeNull());
     expect(screen.findHostByTestId(option('shared')) !== null).toBe(showsSharedMachine);
+});
+
+/** The person's saved cloud presets: two the Home starts by itself, on its hours and on the person's own key, and one that waits for their devices. */
+async function serveCloudPresets(mode: 'plain' | 'e2ee' = 'plain') {
+    const owner = { kind: 'account', accountId: 'account-a' } as const;
+    const launch = { provider: { pluginId: 'fixture.compute', localId: 'server' }, schemaVersion: 1, name: 'Box', choices: {} };
+    const presets = [
+        createPlainManagedMachinePresetFixture({ id: 'office', homeId, revision: 2, name: 'Office cloud', owner, funding: { kind: 'home', size: 'standard' } }),
+        createPlainManagedMachinePresetFixture({ id: 'own-key', homeId, revision: 1, name: 'Studio sandbox', owner, launch,
+            hostedProviderSecretRef: { resourceId: 'key', resourceRevision: 1 } }),
+        createPlainManagedMachinePresetFixture({ id: 'attended', homeId, revision: 1, name: 'Needs my devices', owner, launch }),
+    ];
+    home.answer(serverId, '/v1/account/encryption', { body: { mode, updatedAt: 0 } });
+    home.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: { managedMachineCreationEnabled: true } }, version: 1 } });
+    home.answer(serverId, CLOUD_COMPUTER_OFFER_PATH_V1, { body: {
+        sizes: ['standard'], sources: [{ includedMillicredits: 1_000, availableMillicredits: 1_000 }], encryptedStartReady: true } });
+    home.answer(serverId, '/v1/machines/presets/list', { body: { kind: 'listed', presets } });
+    home.answer(serverId, '/v1/machines/presets/get', { select: async input => ({ body: { kind: 'found',
+        preset: presets.find(preset => preset.id === (input as { presetId?: string }).presetId) ?? presets[0] } }) });
+    await act(async () => { storage.getState().applySettingsLocal({ managedMachineCreationEnabled: true }); });
+    return { office: `waiting-occurrence:date-1-managed-machine:${homeId}:preset:office:2` };
+}
+
+/** The cloud rows arrive outside a press; their handlers follow once React has settled. */
+const settleMenu = () => act(async () => {});
+const MOVE = '/v3/automations/runs/date-1/move';
+const scheduleSet = (facts: object) => ({ workflowTriggerSetsById: { report: { automationId: 'report', revision: 1, enabled: true, triggers: [],
+    health: 'available', target: { kind: 'inline', definition: { version: 1, inputs: [], blocks: [] } },
+    project: { machineId: 'shop', directory: '/shop' }, ...facts } } }) as never;
+
+it('one date moves to a saved cloud computer: a refusal keeps it with the reason, and then it says where it works', async () => {
+    const monday = Date.now() - 2 * DAY;
+    runs = [queuedDate(monday)];
+    const { office } = await serveCloudPresets();
+    await publishMachines(machine('shop', 'Shop computer', false));
+    storage.setState(scheduleSet({}));
+    const screen = await renderHistory();
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId('waiting-occurrence:date-1:move')).not.toBeNull());
+    await screen.pressByTestIdAsync('waiting-occurrence:date-1:move');
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId(office)).not.toBeNull());
+    const menu = screen.getTextContent();
+    expect(menu).toContain('Cloud computers');
+    expect(menu).toContain('Office cloud');
+    expect(menu).toContain('Studio sandbox');
+    // Only what this date can use: nothing new is made here, and the Home couldn't start the other one alone.
+    expect(menu).not.toContain('Needs my devices');
+    expect(menu).not.toContain('New cloud computer');
+    expect(menu).not.toContain('One-off machine');
+    expect(menu).not.toContain('You have no other computer here');
+
+    for (const [reason, sentence] of [
+        ['cloud_runs_required', 'This preset can’t start while your devices are off'],
+        ['permission_denied', 'A cloud computer can’t take this one'],
+    ] as const) {
+        home.answer(serverId, MOVE, { status: 422, body: { error: 'target_unavailable', details: { reason } } });
+        if (!screen.findHostByTestId(office)) await screen.pressByTestIdAsync('waiting-occurrence:date-1:move');
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId(office)).not.toBeNull());
+        await settleMenu();
+        await screen.pressByTestIdAsync(office);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(sentence));
+        expect(screen.getTextContent()).toContain('Waiting for Shop computer');
+        expect(screen.findHostByTestId('waiting-occurrence:date-1:skip')).not.toBeNull();
+    }
+
+    const refused = home.requestsFor(MOVE).length;
+    storage.setState({ automations: { report: { id: 'report', name: 'Monthly report', enabled: true, triggers: [],
+        assignments: [{ machineId: 'shop', enabled: true, priority: 0 }] } as never } });
+    home.answer(serverId, MOVE, { select: async () => {
+        // Nothing holds it until its cloud computer is there.
+        runs = [queuedDate(monday, { machineId: null, revision: 5 })];
+        return { body: { run: { id: 'date-1', automationId: 'report', state: 'queued', revision: 5 } } };
+    } });
+    await screen.pressByTestIdAsync('waiting-occurrence:date-1:move');
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId(office)).not.toBeNull());
+    await settleMenu();
+    await screen.pressByTestIdAsync(office);
+    await waitForHomeGovernance(() => expect(home.requestsFor(MOVE)).toHaveLength(refused + 1));
+    expect(home.requestsFor(MOVE).at(-1)?.input).toEqual({ presetTarget: { homeId, presetId: 'office' }, expectedRevision: 4 });
+    await act(async () => { publishHomeAccountChange(serverId, ['workflow-run:date-1']); });
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Works on a cloud computer now'));
+    expect(screen.getTextContent()).toContain('Only this one. The next stays on Shop computer');
+    expect(screen.findHostByTestId('waiting-occurrence:date-1')).toBeNull();
+});
+
+const REPORT_STEP = { kind: 'step', id: 'write', prompt: 'Write it', reportFile: { name: 'report.md', mimeType: 'text/markdown' } };
+it.each([
+    { name: 'an encrypted Account', mode: 'e2ee', scope: null, facts: {}, offered: false },
+    { name: 'a date that writes into its Bot’s chat', mode: 'plain', scope: 'bot', facts: {}, offered: false },
+    { name: 'a Bot’s date that only brings its report', mode: 'plain', scope: 'bot',
+        facts: { target: { kind: 'inline', definition: { version: 1, inputs: [], blocks: [REPORT_STEP] } } }, offered: true },
+    { name: 'a date that works in a Project', mode: 'plain', scope: null,
+        facts: { project: { machineId: 'shop', directory: '/shop', workspaceRefId: 'shop-copy' } }, offered: false },
+] as const)('$name is offered a cloud computer: $offered', async ({ mode, scope, facts, offered }) => {
+    runs = [queuedDate(Date.now() - 2 * DAY, { automationScopeSessionId: scope, moveScopeEligible: true })];
+    const { office } = await serveCloudPresets(mode);
+    await publishMachines(machine('shop', 'Shop computer', false), machine('studio', 'Studio Mac', true));
+    storage.setState(scheduleSet(facts));
+    const screen = await renderHistory();
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId('waiting-occurrence:date-1:move')).not.toBeNull());
+    await screen.pressByTestIdAsync('waiting-occurrence:date-1:move');
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId(option('studio'))).not.toBeNull());
+    if (offered) {
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId(office)).not.toBeNull());
+        // Only the Home's own computers bring a report back to the Bot's chat.
+        expect(screen.getTextContent()).not.toContain('Studio sandbox');
+    } else {
+        // The mode is known by now, so a choice that could come would be there.
+        if (mode === 'e2ee') await waitForHomeGovernance(() => expect(home.requestsFor('/v1/account/encryption').length).toBeGreaterThan(0));
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 100)); });
+        expect(screen.findHostByTestId(office)).toBeNull();
+        expect(screen.getTextContent()).not.toContain('Office cloud');
+    }
 });
 
 it.each([

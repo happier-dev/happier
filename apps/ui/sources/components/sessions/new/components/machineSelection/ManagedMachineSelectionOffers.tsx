@@ -3,7 +3,7 @@ import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentU
 import type { AgentInputContentPopoverConfig } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
 import * as React from 'react';
 import { shallow } from 'zustand/shallow';
-import { createMachinePresetCollectionClient, hasOpenedManagedMachinePresetCreationV1, type OpenedManagedMachinePresetCreationV1, type OpenedManagedMachinePresetV1, type ManagedMachinePresetListEntryV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
+import { createMachinePresetCollectionClient, hasOpenedManagedMachinePresetCreationV1, isOpenedManagedMachinePresetV1, type OpenedManagedMachinePresetCreationV1, type OpenedManagedMachinePresetV1, type ManagedMachinePresetListEntryV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
 import { useServerCredentialAccountScopeBinding, type ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { getStorage, useMachineDisplayNamesById } from '@/sync/domains/state/storage';
@@ -116,6 +116,8 @@ type OffersProps = Readonly<{
      * own modal and outlives the picker that opened it (lab m-pick: the configurator stands alone).
      */
     onConfigure?: () => void;
+    /** Offers only the saved presets this work can use, each under its own name, and nothing newly made. */
+    acceptsPreset?: (preset: OpenedManagedMachinePresetV1) => boolean;
     /** The Project the work belongs to: its Team's cloud computer stands first. */
     project?: WorkProject | null;
     /** The composer holds a drafted prompt: the receipt creates the machine and starts the session with it. */
@@ -381,7 +383,7 @@ function useCloudComputerSelectionOffers(input: OffersProps & Readonly<{
     const phone = useDeviceType() === 'phone';
     const { offer, loading: offerLoading, failed, retry, readPending, readFailed } = useCloudComputerOffer(binding);
     const choosesPreset = input.onChoosePreset !== undefined;
-    const separatesFreshPreset = input.configureFreshPreset !== undefined;
+    const separatesFreshPreset = input.configureFreshPreset !== undefined || input.acceptsPreset !== undefined;
     const running = useRunningCloudComputers(!separatesFreshPreset && offer?.sources.length ? serverId : null, binding.accountId);
     const router = useRouter();
     const runningNames = useMachineDisplayNamesById(running.map(computer => computer.enrolledMachineId), { serverId });
@@ -442,15 +444,22 @@ function CurrentManagedMachineSelectionOffers(props: OffersProps & Readonly<{ bi
     const configure = useManagedMachineConfigurator({ serverId: props.serverId, binding,
         initialConfiguration, onUse, onChoosePreset: props.onChoosePreset, onConfigure: props.onConfigure, startsSession: props.startsSession, allowPrewarm: props.allowPrewarm,
         presentConfiguration: props.presentConfiguration, workflowName: workflowReview?.name, renderWorkflowEndEffect: workflowReview?.renderEndEffect });
-    const allOffers = useManagedMachineSelectionOffers({ homeId, binding, serverId: props.serverId,
-        presets: presets.presetsByServerId[props.serverId], configure });
+    const held = presets.presetsByServerId[props.serverId];
+    const { acceptsPreset } = props;
+    const listed = React.useMemo(() => acceptsPreset ? held?.filter(preset => isOpenedManagedMachinePresetV1(preset) && acceptsPreset(preset)) : held,
+        [held, acceptsPreset]);
+    const allOffers = useManagedMachineSelectionOffers({ homeId, binding, serverId: props.serverId, presets: listed, configure });
     const choosesPreset = props.onChoosePreset !== undefined;
     const workflowAuthoring = choosesPreset && workflowReview !== undefined;
-    const cloud = useCloudComputerSelectionOffers({ ...props, onUse, homeId, presets: presets.presetsByServerId[props.serverId],
+    const cloud = useCloudComputerSelectionOffers({ ...props, onUse, homeId, presets: listed,
         requestApproval: approval.requestApproval,
         ...(workflowAuthoring ? { configureFreshPreset: funding => configure(null, { funding }) } : {}) });
-    const offers = React.useMemo(() => [...cloud.offers, ...(choosesPreset && !workflowAuthoring ? allOffers.filter(offer => offer.kind === 'preset') : allOffers)],
-        [allOffers, choosesPreset, workflowAuthoring, cloud.offers]);
+    const offers = React.useMemo(() => {
+        const all = [...cloud.offers, ...(choosesPreset && !workflowAuthoring ? allOffers.filter(offer => offer.kind === 'preset') : allOffers)];
+        if (!acceptsPreset) return all;
+        const awaitsCloudRead = listed?.some(preset => isOpenedManagedMachinePresetV1(preset) && preset.funding?.kind === 'home') === true;
+        return all.filter(offer => offer.read ? awaitsCloudRead : offer.presetId !== undefined);
+    }, [allOffers, choosesPreset, workflowAuthoring, cloud.offers, acceptsPreset, listed]);
     React.useEffect(() => { props.onOffers(props.serverId, offers, {
         state: !binding?.isCurrent() || cloud.loading || state?.loading !== false || !!state?.error ? 'pending' : 'available', rowCount: offers.length,
     }, cloud.poolOffer); }, [offers, binding, cloud.loading, cloud.poolOffer, state?.loading, state?.error, props.serverId, props.onOffers]);

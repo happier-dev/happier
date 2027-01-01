@@ -1968,6 +1968,8 @@ export const zhHansDescriptions = {
 } satisfies ActionDescriptionTranslation;
 
 export const zhHansApprovalSummaries = {
+    "Run this scheduled date in the cloud, only this time. It may start a cloud computer, which can cost money.": "仅这一次在云端运行此计划日期。可能会启动一台云电脑，并可能产生费用。",
+    "Run this scheduled date on another computer, only this time.": "仅这一次在另一台机器上运行此计划日期。",
     "Commit {files} to {branch}.": "将{files}提交到 {branch}。",
     "This removes {files}.": "这会删除{files}。",
     "Open a pull request for {files} into {branch}.": "为{files}创建合并到 {branch} 的拉取请求。",

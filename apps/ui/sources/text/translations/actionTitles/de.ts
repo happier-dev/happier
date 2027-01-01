@@ -1968,6 +1968,8 @@ export const deDescriptions = {
 } satisfies ActionDescriptionTranslation;
 
 export const deApprovalSummaries = {
+    "Run this scheduled date in the cloud, only this time. It may start a cloud computer, which can cost money.": "Diesen geplanten Termin nur dieses Mal in der Cloud ausführen. Dafür kann ein Cloud-Computer starten, was Geld kosten kann.",
+    "Run this scheduled date on another computer, only this time.": "Diesen geplanten Termin nur dieses Mal auf einem anderen Rechner ausführen.",
     "Commit {files} to {branch}.": "{files} in {branch} committen.",
     "This removes {files}.": "Dabei werden gelöscht: {files}.",
     "Open a pull request for {files} into {branch}.": "Pull Request für {files} nach {branch} öffnen.",

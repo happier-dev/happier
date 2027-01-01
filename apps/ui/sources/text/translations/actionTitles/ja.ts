@@ -1968,6 +1968,8 @@ export const jaDescriptions = {
 } satisfies ActionDescriptionTranslation;
 
 export const jaApprovalSummaries = {
+    "Run this scheduled date in the cloud, only this time. It may start a cloud computer, which can cost money.": "この予定を今回だけクラウドで実行します。クラウドコンピューターが起動し、料金がかかることがあります。",
+    "Run this scheduled date on another computer, only this time.": "この予定を今回だけ別のマシンで実行します。",
     "Commit {files} to {branch}.": "{files}を {branch} にコミットします。",
     "This removes {files}.": "{files}を削除します。",
     "Open a pull request for {files} into {branch}.": "{files}を {branch} に取り込むプルリクエストを作成します。",

@@ -48,6 +48,7 @@ import {
     AutomationV3WorkerSharedChartCheckNoticeRequestSchema,
     automationSharedChartCheckNoticeHttpPath,
 } from '@happier-dev/protocol/automations/automationApiV3';
+import { WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { readAdmittedChartCheckArtifactId } from '@/app/automations/automationRunPresetPlacement';
 import { tellSharedChartCheckRecipients } from '@/app/automations/sharedChartCheckNotices';
 import { workflowRunHeldByMachineWhere } from '@/app/workflows/workflowRunHeldByMachine';
@@ -1631,7 +1632,10 @@ export function registerAutomationV3Routes(
                     return reply.code(403).send({ error: result.error, details: result.details });
                 case "target_unavailable":
                     return reply.code(422).send({ error: result.error, ...("details" in result ? {
-                        details: result.details, message: "This computer does not have a checkout for this Project. Choose another computer or add the checkout and try again.",
+                        details: result.details,
+                        ...(result.details.reason === WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1 ? {
+                            message: "This computer does not have a checkout for this Project. Choose another computer or add the checkout and try again.",
+                        } : {}),
                     } : {}) });
                 default:
                     return reply.code(409).send({ error: result.error });

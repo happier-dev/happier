@@ -7,7 +7,7 @@ import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import tweetnacl from 'tweetnacl';
 import type { ExpoPushMessage } from 'expo-server-sdk';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { decodePlainArtifactStoredContent } from '@happier-dev/protocol';
+import { MACHINE_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, AccountNoticeArtifactHeaderV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { Prisma } from '@prisma/client';
@@ -30,6 +30,8 @@ import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { automationAccountCurrentnessSelect, deriveAutomationAccountCurrentnessWitness } from '@/app/automations/automationAccountCurrentness';
 import { toAutomationRunV3DetailApiDto } from '@/app/automations/automationApiProjection';
+import { decodeBase64 } from 'privacy-kit';
+import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
 import { claimAutomationRun } from '@/app/automations/automationClaimService';
 import { getAutomationRun } from '@/app/automations/automationCrudService';
 import { admitAutomationRunTx } from '@/app/automations/automationRunAdmissionService';
@@ -109,6 +111,7 @@ async function createHomePreset(input: Readonly<{
     presetId: string;
     effect?: 'stop' | 'delete';
     idleAfterMs?: number;
+    withoutCloudRuns?: true;
 }>) {
     const app = createAuthenticatedTestApp();
     machinesRoutes(app);
@@ -130,7 +133,7 @@ async function createHomePreset(input: Readonly<{
                     v: {
                         v: 1,
                         name: 'Cloud computer',
-                        funding: { kind: 'home', size: 'small' },
+                        ...(input.withoutCloudRuns ? {} : { funding: { kind: 'home', size: 'small' } }),
                     },
                 },
                 recipients: [],
@@ -143,13 +146,28 @@ async function createHomePreset(input: Readonly<{
 }
 
 async function admitRunForPreset(accountId: string, presetId: string, invocation: 'manual' | 'schedule' = 'manual', definition?: WorkflowDefinitionV1) {
+    return admitLifecycleRun({ accountId, presetId, invocation, definition });
+}
+
+async function admitLifecycleRun({
+    accountId, presetId, machineId, scopeSessionId, invocation, definition,
+}: Readonly<{
+    accountId: string;
+    presetId?: string;
+    machineId?: string;
+    scopeSessionId?: string;
+    invocation: 'manual' | 'schedule';
+    definition?: WorkflowDefinitionV1;
+}>) {
     const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({
         v: 2,
         templateVersion: 1,
         triggerEvidence: null,
+        ...(scopeSessionId ? { reportOnly: true } : {}),
         workflow: {
             t: 'plain',
             v: {
+                ...(scopeSessionId ? { scopeSessionId, reportOnly: true, onComplete: { kind: 'originating_session' } } : {}),
                 workspace: { directory: '/repo' },
                 executionTarget: { kind: 'session' },
                 inlineDefinition: definition ?? {
@@ -163,7 +181,7 @@ async function admitRunForPreset(accountId: string, presetId: string, invocation
                 },
             },
         },
-        presetTarget: { homeId, presetId },
+        ...(presetId ? { presetTarget: { homeId, presetId } } : {}),
     });
     if (recipe.kind !== 'available') throw new Error('Recipe serialization failed');
     const automation = await db.automation.create({
@@ -173,6 +191,8 @@ async function admitRunForPreset(accountId: string, presetId: string, invocation
             enabled: true,
             templateVersion: 1,
             templateCiphertext: recipe.serialized,
+            ...(scopeSessionId ? { scopeSessionId } : {}),
+            ...(machineId ? { assignments: { create: { machineId, enabled: true, priority: 0 } } } : {}),
         },
     });
     const now = new Date();
@@ -190,6 +210,7 @@ async function admitRunForPreset(accountId: string, presetId: string, invocation
         accountId,
         automationId: automation.id,
         cause,
+        ...(trigger ? { schedule: { scheduleKind: 'interval', everyMs: trigger.everyMs, scheduleExpr: trigger.scheduleExpr } } : {}),
         ...(invocation === 'manual' ? { manualIdempotencyKey: randomUUID() } : {}),
         triggerEvidenceEnvelope: null,
         now,
@@ -378,7 +399,7 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
         }
     });
 
-    it('reuses a stopped funded Machine via billed lease re-wake, resets deleteAt, and refuses unbilled reuse', async () => {
+    it.each(['saved preset', 'moved date', 'multi-step report', 'preset without cloud runs'] as const)('resolves a stopped funded Machine for a %s and refuses unbilled reuse', async source => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         // Ten minutes of a small computer, and nothing after that.
         await inTx(tx => recordSandboxCreditEntryInTx(tx, {
@@ -445,14 +466,98 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
                 credits: 2_000,
                 createdAt: new Date(clockMs),
             }));
-            const { run: resumeStoppedRun } = await admitRunForPreset(account.id, presetId);
-            worker.wake();
+            let resumeRunId: string;
+            if (source === 'saved preset') {
+                const { run } = await admitRunForPreset(account.id, presetId);
+                resumeRunId = run.id;
+                worker.wake();
+            } else {
+                const { id: machineId } = await db.machine.create({ data: {
+                    id: randomUUID(), accountId: account.id, installationId: randomUUID(),
+                    metadata: encodePlainMachineStoredContent({ host: 'Shop', platform: 'linux', happyCliVersion: '0.3.0',
+                        homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
+                    dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+                } });
+                const destinationPresetId = source === 'preset without cloud runs' ? randomUUID() : presetId;
+                if (source === 'preset without cloud runs') {
+                    await createHomePreset({ accountId: account.id, presetId: destinationPresetId, withoutCloudRuns: true });
+                }
+                const scopeSessionId = source === 'preset without cloud runs' ? undefined : (await db.session.create({ data: {
+                    accountId: account.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain',
+                } })).id;
+                const definition: WorkflowDefinitionV1 = {
+                    version: 1,
+                    inputs: [],
+                    defaults: { conversation: { kind: 'fresh' },
+                        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+                    blocks: [{
+                        kind: 'step', id: 'report', name: 'Write the report', input: [],
+                        document: { text: 'Write notes.md', references: [], attachments: [] },
+                        result: { kind: 'text' }, reportFile: { name: 'notes.md', mimeType: 'text/markdown' },
+                    }, ...(source === 'multi-step report' ? [{
+                        kind: 'wait' as const, id: 'later', document: { text: 'Check the report', references: [], attachments: [] },
+                        result: { kind: 'text' as const },
+                    }] : [])],
+                };
+                const { run, automation } = await admitLifecycleRun({
+                    accountId: account.id, machineId, scopeSessionId, invocation: 'schedule', definition,
+                });
+                resumeRunId = run.id;
+                const app = createAuthenticatedTestApp();
+                registerAutomationV3Routes(app);
+                registerWorkflowRunStorageRoutes(app);
+                await app.ready();
+                try {
+                    const headers = { 'x-test-user-id': account.id };
+                    const history = () => app.inject({ method: 'POST', url: WORKFLOW_RUN_STORAGE_HTTP_PATH, headers,
+                        payload: { operation: 'list', request: { runId: run.id }, pageByteLimit: 64_000 } });
+                    const before = await history();
+                    expect(before.statusCode, before.body).toBe(200);
+                    expect(before.json().runs[0]).toMatchObject({ id: run.id, machineId, state: 'queued' });
+                    expect(before.json().runs[0].automationScopeSessionId ?? null).toBe(scopeSessionId ?? null);
+                    const move = () => app.inject({ method: 'POST', url: `/v3/automations/runs/${run.id}/move`, headers,
+                        payload: { expectedRevision: before.json().runs[0].revision, presetTarget: { homeId, presetId: destinationPresetId } } });
+                    const moved = await move();
+                    if (source === 'multi-step report' || source === 'preset without cloud runs') {
+                        expect(moved.statusCode, moved.body).toBe(422);
+                        const reason = source === 'multi-step report' ? 'permission_denied' : 'cloud_runs_required';
+                        expect(moved.json()).toMatchObject({ error: 'target_unavailable', details: { reason } });
+                        await worker.settled();
+                        expect(wakeStoppedSpy).not.toHaveBeenCalled();
+                        expect((await history()).json().runs[0]).toMatchObject({ id: run.id, machineId,
+                            revision: before.json().runs[0].revision });
+                        return;
+                    }
+                    expect(moved.statusCode, moved.body).toBe(200);
+                    expect(moved.json().run).toMatchObject({ id: run.id, dueAt: run.dueAt.getTime() });
+                    // The move's committed wake must reach the running worker without an explicit sweep.
+                    await worker.settled();
+                    expect(wakeStoppedSpy).toHaveBeenCalledTimes(1);
+                    const replay = await move();
+                    expect(replay.statusCode, replay.body).toBe(200);
+                    const reopened = await history();
+                    expect(reopened.statusCode, reopened.body).toBe(200);
+                    expect(reopened.json().runs[0]).toMatchObject({
+                        id: run.id, origin: before.json().runs[0].origin, automationScopeSessionId: scopeSessionId,
+                    });
+                    const persisted = await db.automationRun.findMany({ where: { automationId: automation.id }, include: { assignments: true } });
+                    expect(persisted).toMatchObject([{ id: run.id, occurrenceKey: run.occurrenceKey, dueAt: run.dueAt,
+                        executionInputEnvelope: run.executionInputEnvelope,
+                        admittedPresetPlacement: { kind: 'hosted', homeId, presetId, schedulePeriodMs: 60_000, reportOnly: true },
+                    }]);
+                    expect(persisted[0]?.assignments).not.toContainEqual(expect.objectContaining({ machineId }));
+                    expect(await db.automationAssignment.findMany({ where: { automationId: automation.id } }))
+                        .toMatchObject([{ machineId, enabled: true }]);
+                } finally {
+                    await app.close();
+                }
+            }
             await worker.settled();
 
             expect(wakeStoppedSpy).toHaveBeenCalledTimes(1);
             expect(provisionSpy).toHaveBeenCalledTimes(1);
             const resumedStopped = await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } });
-            expect(resumedStopped.admittedActionRequestId).toBe(resumeStoppedRun.id);
+            expect(resumedStopped.admittedActionRequestId).toBe(resumeRunId);
             expect(projectManagedMachine(resumedStopped).hostedLifecycle).toEqual({
                 state: 'running',
                 deleteAt: null,

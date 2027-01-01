@@ -1968,6 +1968,8 @@ export const caDescriptions = {
 } satisfies ActionDescriptionTranslation;
 
 export const caApprovalSummaries = {
+    "Run this scheduled date in the cloud, only this time. It may start a cloud computer, which can cost money.": "Executa aquesta data programada al núvol, només aquesta vegada. Pot engegar un ordinador al núvol, i això pot costar diners.",
+    "Run this scheduled date on another computer, only this time.": "Executa aquesta data programada en una altra màquina, només aquesta vegada.",
     "Commit {files} to {branch}.": "Commit de {files} a {branch}.",
     "This removes {files}.": "Això elimina {files}.",
     "Open a pull request for {files} into {branch}.": "Obre una sol·licitud de fusió amb {files} cap a {branch}.",

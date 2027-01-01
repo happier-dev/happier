@@ -5832,6 +5832,44 @@ describe('workflow trigger Automation composition', () => {
     expect(f.rows.size).toBe(1);
   });
 
+  it('moves a Bot report schedule to a saved cloud preset and back to an own computer', async () => {
+    const f = fixture();
+    const actions = createWorkflowTriggerActions({ ...f.deps,
+      readAccountMode: async () => 'plain',
+      readPresetOwner: async () => ({ kind: 'account', accountId: 'owner' }),
+      resolveSession: async () => ({ project, nativeGoalOwner: false }),
+    });
+    const destination = { machineId: 'machine-two', directory: '/second-workspace' };
+    const cloud = { directory: '~' as const, sessionPlacement: {
+      kind: 'preset' as const, homeId: 'srv_01jbr9mpvxt8a3h4nq6y7k5w2z', presetId: 'preset-one',
+    } };
+    const lifetimeSession = { sessionId: 'origin-session', onComplete: { kind: 'originating_session' as const } };
+    const report = WorkflowDefinitionV1Schema.parse({
+      version: 1,
+      defaults: { conversation: { kind: 'fresh' },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+      blocks: [{ kind: 'step', id: 'report', name: 'Write the report', input: [],
+        document: { text: 'Write notes.md', references: [], attachments: [] },
+        result: { kind: 'text' }, reportFile: { name: 'notes.md', mimeType: 'text/markdown' } }],
+    });
+    const saved = await actions.add({ lifetimeSession, project, target: { kind: 'inline', definition: report }, trigger });
+    const { automationId, revision } = saved.set;
+    const moved = await actions.update({ automationId, expectedRevision: revision, patch: { project: cloud },
+      termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } },
+    { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
+    expect(moved.set).toMatchObject({ automationId, scopeSessionId: lifetimeSession.sessionId, project: cloud,
+      context: { reportOnly: true, onComplete: lifetimeSession.onComplete }, triggers: [{ schedule: trigger.schedule }] });
+    expect(f.rows.get(automationId)?.assignments).toEqual([]);
+
+    const [reopened] = (await actions.list({ lifetimeSession: { sessionId: lifetimeSession.sessionId } })).sets;
+    expect(reopened).toMatchObject({ automationId, revision: moved.set.revision, project: cloud });
+    await actions.update({ automationId, expectedRevision: reopened!.revision, patch: { project: destination } });
+    expect((await actions.list({ lifetimeSession: { sessionId: lifetimeSession.sessionId } })).sets).toMatchObject([{ automationId, project: destination,
+      context: { reportOnly: true, onComplete: lifetimeSession.onComplete }, triggers: [{ schedule: trigger.schedule }] }]);
+    expect(f.rows.get(automationId)?.assignments).toMatchObject([{ machineId: destination.machineId, enabled: true }]);
+    expect(f.rows.size).toBe(1);
+  });
+
   it('saves a scheduled Repeat in the Project of the picked Session', async () => {
     const f = fixture();
     const executionSessionId = 'execution-session';

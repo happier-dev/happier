@@ -1968,6 +1968,8 @@ export const ruDescriptions = {
 } satisfies ActionDescriptionTranslation;
 
 export const ruApprovalSummaries = {
+    "Run this scheduled date in the cloud, only this time. It may start a cloud computer, which can cost money.": "Выполнить этот запланированный запуск в облаке, только в этот раз. Может включиться облачный компьютер, а это может стоить денег.",
+    "Run this scheduled date on another computer, only this time.": "Выполнить этот запланированный запуск на другой машине, только в этот раз.",
     "Commit {files} to {branch}.": "Коммит в ветку {branch}: {files}.",
     "This removes {files}.": "Будет удалено: {files}.",
     "Open a pull request for {files} into {branch}.": "Открыть пул-реквест в {branch}: {files}.",

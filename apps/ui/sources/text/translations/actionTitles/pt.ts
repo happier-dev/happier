@@ -1968,6 +1968,8 @@ export const ptDescriptions = {
 } satisfies ActionDescriptionTranslation;
 
 export const ptApprovalSummaries = {
+    "Run this scheduled date in the cloud, only this time. It may start a cloud computer, which can cost money.": "Executar esta data agendada na nuvem, só desta vez. Pode iniciar um computador na nuvem, o que pode custar dinheiro.",
+    "Run this scheduled date on another computer, only this time.": "Executar esta data agendada noutra máquina, só desta vez.",
     "Commit {files} to {branch}.": "Fazer commit de {files} em {branch}.",
     "This removes {files}.": "Isso remove {files}.",
     "Open a pull request for {files} into {branch}.": "Abrir pull request com {files} para {branch}.",

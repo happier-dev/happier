@@ -204,7 +204,7 @@ export type MachineSelectionPresentation = Readonly<{
 }>;
 
 export function supportsManagedMachineSelection(purpose: MachineDestinationPurposeV1): boolean {
-    return purpose === 'session' || purpose === 'finite' || purpose === 'service-start';
+    return purpose === 'session' || purpose === 'finite' || purpose === 'service-start' || purpose === 'workflow';
 }
 
 export type BuildMachineSelectionListModelParams<TMachine extends MachineDisplayRenderable = Machine> = Readonly<{
@@ -1076,7 +1076,9 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
             ? {
                 kind: 'static',
                 id: 'managed-machines',
-                title: t(noMachineYet ? 'managedMachines.picker.createInCloud' : 'newSession.managedMachine.title'),
+                title: t(noMachineYet ? 'managedMachines.picker.createInCloud'
+                    // One date only takes a saved preset; it never makes a new setup.
+                    : purpose === 'workflow' ? 'machinePresets.short' : 'newSession.managedMachine.title'),
                 ...(hasOpenManagedPresets ? { action: {
                     label: t('machinePresets.short'), onPress: openManagedPresets,
                     testID: params.testIdPrefix ? `${params.testIdPrefix}-managed-presets` : undefined,

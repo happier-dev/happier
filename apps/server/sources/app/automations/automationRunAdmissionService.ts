@@ -31,11 +31,9 @@ import { publishManagedPresetAcquisitionWakeInTx, publishManagedRunWakeInTx, typ
 import { readManagedWakeTargetBindingsInTx, type readManagedWakeTargetBindingInTx } from '@/app/machines/managed/managedWakeBinding';
 import { ManagedMachineError } from '@/app/machines/managed/managedRows';
 import { admitScheduledManagedPresetInTx, type ResolvedManagedAcquirePreset } from '@/app/machines/managed/managedAcquire';
-import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
-import { canHomeCreateFromPresetContentV1 } from '@happier-dev/protocol/machines/managed/homeCreationV1';
 import { canManagedControllerAcquirePresetForRequesterV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { choosesComputerAtAdmission, PRESET_MANAGED_BY_OTHER_MEMBER, readAutomationMachinePoolSelection, readPresetsManagedByOtherMembersInTx, type AutomationMachinePoolRefusalCode, type AutomationPresetPoolSelection } from './automationPresetPoolSelection';
-import { projectAdmittedAutomationPresetPlacement, withAdmittedTriggerDefinition } from './automationRunPresetPlacement';
+import { allowsHostedAutomationReportPreset, projectAdmittedAutomationPresetPlacement, withAdmittedTriggerDefinition } from './automationRunPresetPlacement';
 import { readAutomationPriorSchedulePeriodMs, type AutomationScheduleTiming } from './automationSchedulingService';
 import { getSessionReviewProjectionIdForRun, invalidateSessionReviewProjectionForRunInTx } from './sessionReviewProjectionInvalidation';
 import { queuedScopedWorkflowRunsPublicationWhere } from '@/app/workflows/workflowPublicationAudience';
@@ -1933,13 +1931,9 @@ export async function admitAutomationRunsTx(params: Readonly<{
             const controller = result.preset.controller;
             const reportRecipe = workflowRecipes.get(automationId);
             if (reportRecipe?.reportOnly && automations.some(row => row.id === automationId && row.scopeSessionId !== null)) {
-                const content = ManagedMachinePresetStoredContentV1Schema.safeParse(result.presetContent.content);
-                const first = reportRecipe.workflow.t === 'plain'
-                    && AutomationStoredWorkflowDefinitionV2ReadSchema.safeParse(reportRecipe.workflow.v).data?.inlineDefinition?.blocks[0];
-                if (controller || result.preset.owner.kind !== 'account' || result.preset.owner.accountId !== params.accountId
-                    || !first || first.kind !== 'step' || !first.reportFile
-                    || content.data?.t !== 'plain' || content.data.v.funding?.kind !== 'home'
-                    || !canHomeCreateFromPresetContentV1(content.data.v)) {
+                const definition = reportRecipe.workflow.t === 'plain'
+                    ? AutomationStoredWorkflowDefinitionV2ReadSchema.safeParse(reportRecipe.workflow.v).data?.inlineDefinition : undefined;
+                if (!allowsHostedAutomationReportPreset({ accountId: params.accountId, preset: result.preset, definition })) {
                     presetPlacements.set(automationId, { kind: 'unavailable', reason: 'permission_denied' });
                     continue;
                 }

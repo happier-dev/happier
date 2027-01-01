@@ -1968,6 +1968,8 @@ export const esDescriptions = {
 } satisfies ActionDescriptionTranslation;
 
 export const esApprovalSummaries = {
+    "Run this scheduled date in the cloud, only this time. It may start a cloud computer, which can cost money.": "Ejecutar esta fecha programada en la nube, solo esta vez. Puede iniciar un ordenador en la nube, lo que puede costar dinero.",
+    "Run this scheduled date on another computer, only this time.": "Ejecutar esta fecha programada en otra máquina, solo esta vez.",
     "Commit {files} to {branch}.": "Hacer commit de {files} en {branch}.",
     "This removes {files}.": "Esto elimina {files}.",
     "Open a pull request for {files} into {branch}.": "Abrir una solicitud de incorporación con {files} hacia {branch}.",

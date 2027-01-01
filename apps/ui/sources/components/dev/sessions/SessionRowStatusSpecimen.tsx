@@ -5,12 +5,17 @@ import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/auto
 import { WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 
 import { resolveSessionRowLayout } from '@/components/ui/lists/collection/collectionDisplaySettings';
+import { MachineSelector } from '@/components/sessions/new/components/MachineSelector';
+import { buildCloudComputerOffers } from '@/components/sessions/new/components/machineSelection/cloudComputerOffers';
+import type { ManagedMachineSelectionOffer } from '@/components/sessions/new/components/machineSelection/managedMachineSelection';
+import { CloudComputerMark, MANAGED_PROVISIONER_MARK_SIZE } from '@/components/settings/machines/managed/useManagedProvisionerPresentation';
 import { SessionItem } from '@/components/sessions/shell/SessionItem';
 import { createSessionItemRowViewModel } from '@/components/sessions/shell/sessionItemRowViewModelTestFixture';
 import type { SessionListRowContextPresentation, SessionListRowViewModel } from '@/components/sessions/shell/sessionListRowViewModels';
 import type { SessionListRowDraftPreviewSource } from '@/components/sessions/shell/useSessionListRowExistingDraft';
 import { Text } from '@/components/ui/text/Text';
-import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createAnsweredMachineFixture, createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { WorkflowRunItemBody } from '@/components/sessions/shell/row/WorkflowRunItemBody';
@@ -24,9 +29,11 @@ import { WaitingScheduleRow } from '@/components/workflows/library/WorkflowsWait
 import type { WaitingDate } from '@/components/workflows/run/useWaitingDates';
 import { BotWaitingDateRow, MovedDateRow } from '@/components/workflows/run/WaitingDateRow';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { storage } from '@/sync/domains/state/storage';
+import { storage, useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { workflowRunRowFromSummary } from '@/sync/store/domains/workflowRuns';
 import type { Session } from '@/sync/domains/state/storageTypes';
+import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
+import { t } from '@/text';
 import { ALWAYS_ACTIVE } from '@/utils/react/activeGatedExternalStore';
 
 /**
@@ -34,7 +41,8 @@ import { ALWAYS_ACTIVE } from '@/utils/react/activeGatedExternalStore';
  * in a 300 px column, one row per lab state. Row facts come from the session fixtures and the real awareness owner;
  * the now line, count and note age are the owner's projected fields, set as fixture data. `?only=phone` draws the
  * Lines 2 column alone at phone width, `?only=runs` finished Runs as the page of Runs lists them, and
- * `?only=dates` a schedule's dates where a person meets them: on the Workflows page, in its History, on a Bot's page and on Home.
+ * `?only=dates` a schedule's dates where a person meets them: on the Workflows page, in its History, on a Bot's page and on Home,
+ * then what "Run somewhere else" opens and what a refused move says.
  */
 type RowState = Readonly<{
     id: string;
@@ -188,6 +196,26 @@ const NEXT_DATE = NOW + 5 * DAY;
 const SCHEDULE_SET = { automationId: 'row-status-schedule', revision: 1, enabled: true, health: 'available', target: { kind: 'workflow', ref: 'row-status' },
     triggers: [{ id: DATE_TRIGGER, kind: 'schedule', enabled: true, revision: 1, nextRunAt: NEXT_DATE, schedule: { kind: 'cron', scheduleExpr: '0 9 * * 1', everyMs: null, timezone: 'UTC' } }] } as never;
 const NO_EDITOR = { open: async () => {}, toggle: async () => {}, pending: new Set<string>() } as never;
+const DATE_HOME = 'row-status-home';
+/** One saved cloud computer with hours, through the picker's own rows. */
+const DATE_CLOUD_OFFERS = buildCloudComputerOffers({
+    homeId: DATE_HOME, homeName: 'Happier Cloud', accountId: RUN_LIFETIME.scope.accountId, separatesFreshPreset: true, projectTeamId: null, nowMs: NOW,
+    offer: { sizes: ['small'], encrypted: false, sources: [{ includedMillicredits: 30_000, availableMillicredits: 24_500 }] },
+    presets: [createPlainManagedMachinePresetFixture({ id: 'office', homeId: DATE_HOME, revision: 1, name: 'Office cloud',
+        owner: { kind: 'account', accountId: RUN_LIFETIME.scope.accountId }, funding: { kind: 'home', size: 'small' } }).opened],
+    partsFor: () => ({ mark: <CloudComputerMark size={MANAGED_PROVISIONER_MARK_SIZE.rail} /> }), onChoose: () => {},
+}).filter(offer => offer.presetId !== undefined);
+
+const DATE_OWN_MACHINES = [createAnsweredMachineFixture({ id: 'row-status-studio', active: true, activeAt: NOW, metadata: { ...createMachineFixture().metadata!, displayName: 'Studio Mac' } })];
+
+/** What "Run somewhere else" opens, with a saved cloud computer and without one. */
+function DateDestinations(props: Readonly<{ testID: string; offers: readonly ManagedMachineSelectionOffer[] }>) {
+    // The signed-in Home, so the computer reads as on.
+    const home = useActiveServerAccountScope();
+    return <View style={styles.menu} testID={props.testID}><MachineSelector presentation="list" purpose="workflow" machines={DATE_OWN_MACHINES} selectedMachine={null}
+        serverId={home?.serverId ?? RUN_LIFETIME.scope.serverId} onSelect={() => {}} managedMachines={props.offers} showFavorites={false} showRecent={false} showSearch={false}
+        showCliGlyphs={false} allSectionTitle={t('workflows.waiting.runThisOneOn')} testIdPrefix={props.testID} /></View>;
+}
 
 function WaitingDatePlaces() {
     const [ready, setReady] = React.useState(false);
@@ -207,6 +235,9 @@ function WaitingDatePlaces() {
             <MovedDateRow summary={pickDates('row-status-date-moved')[0]!.summary!} serverId={RUN_LIFETIME.scope.serverId} accountLifetime={RUN_LIFETIME}
                 href="/dev" onPress={() => {}} mark={<ActivitySpinner size="small" />}
                 moved={{ title: 'Works on Studio Mac now', detail: 'Only this one. The next stays on Shop computer' }} />
+            <MovedDateRow summary={pickDates('row-status-date-moved')[0]!.summary!} serverId={RUN_LIFETIME.scope.serverId} accountLifetime={RUN_LIFETIME}
+                href="/dev" onPress={() => {}} mark={<ActivitySpinner size="small" />}
+                moved={{ title: t('workflows.waiting.worksInCloud'), detail: 'Only this one. The next stays on Shop computer' }} />
         </ItemGroup></ListPresentationProvider>
         <View style={styles.popover}><ListPresentationProvider value="page" pageInsets="contained"><ItemGroup title="History" surface="none">
             {dateRows(pickDates('row-status-date-waiting', 'row-status-date-project', 'row-status-date-skipped'), true)}
@@ -217,6 +248,14 @@ function WaitingDatePlaces() {
                 accountLifetime={RUN_LIFETIME} href="/dev" onPress={() => {}} />
         </ItemGroup></View>
         <ItemGroup><HomeWaitingDateRow date={HOME_DATE} serverId={RUN_LIFETIME.scope.serverId} onOpen={() => {}} /></ItemGroup>
+        <View style={styles.menus}>
+            <DateDestinations testID="waiting-date-menu-cloud" offers={DATE_CLOUD_OFFERS} />
+            <DateDestinations testID="waiting-date-menu-own" offers={[]} />
+            <View style={styles.menu} testID="waiting-date-refused">
+                <SurfaceFreshnessLine presentation="inline" reason={t('workflows.triggers.composerSentence.needsCloudRuns')} />
+                <SurfaceFreshnessLine presentation="inline" reason={t('workflows.waiting.refused.cloud')} />
+            </View>
+        </View>
     </View>;
 }
 
@@ -264,5 +303,8 @@ const styles = StyleSheet.create((theme) => ({
     places: { gap: theme.space.s32, width: '100%', maxWidth: 904, alignSelf: 'center' },
     // The History popover's own width and inset.
     popover: { width: 412, maxWidth: '100%', padding: theme.space.s16 },
+    menus: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s32, padding: theme.space.s16 },
+    // The width the menu opens with.
+    menu: { width: 300, maxWidth: '100%', gap: theme.space.s12 },
     heading: { marginBottom: theme.space.s8, color: theme.colors.text.primary },
 }));

@@ -2218,10 +2218,18 @@ export type AutomationV3RunReplyHandoffRedeliverRequest = z.infer<
   typeof AutomationV3RunReplyHandoffRedeliverRequestSchema
 >;
 
-export const AutomationV3RunMoveRequestSchema = lazyZodSchema(() => z.strictObject({
-  expectedRevision: AutomationV3RunReplyHandoffRedeliverRequestSchema.shape.expectedRevision,
-  machineId: z.string().check(z.trim(), z.minLength(1)),
-}));
+export function createAutomationV3RunMoveRequestSchema<const Shape extends z.core.$ZodShape>(fields: Shape) {
+  const shape = { ...fields, expectedRevision: AutomationV3RunReplyHandoffRedeliverRequestSchema.shape.expectedRevision };
+  return z.union([
+    z.strictObject({ ...shape, machineId: z.string().check(z.trim(), z.minLength(1)) }),
+    z.strictObject({ ...shape, presetTarget: z.strictObject({
+      homeId: z.string().check(z.trim(), z.minLength(1)),
+      presetId: z.string().check(z.trim(), z.minLength(1)),
+    }) }),
+  ]);
+}
+export const AutomationV3RunMoveRequestSchema = lazyZodSchema(() => createAutomationV3RunMoveRequestSchema({}));
+export type AutomationV3RunMoveRequest = z.infer<typeof AutomationV3RunMoveRequestSchema>;
 
 export const AutomationV3RunUndoSkipRequestSchema = lazyZodSchema(() => z.strictObject({
   expectedRevision: AutomationV3RunReplyHandoffRedeliverRequestSchema.shape.expectedRevision,

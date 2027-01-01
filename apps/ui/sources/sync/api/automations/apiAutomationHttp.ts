@@ -107,11 +107,12 @@ export async function readAutomationJsonOrThrow(response: Response): Promise<unk
             if (code === 'content_unavailable') {
                 details = WorkflowResultRecipientEncryptionRequiredDetailsV1Schema.safeParse(record?.details).data;
             }
-            const checkoutDetails = record?.details;
-            if (code === 'target_unavailable' && checkoutDetails && typeof checkoutDetails === 'object'
-                && 'reason' in checkoutDetails && checkoutDetails.reason === WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1) {
-                details = { reason: checkoutDetails.reason };
-                if (typeof record?.message === 'string') message = record.message;
+            const targetDetails = record?.details;
+            // Why the computer or cloud preset can't take it, a missing checkout with its own sentence.
+            if (code === 'target_unavailable' && targetDetails && typeof targetDetails === 'object'
+                && 'reason' in targetDetails && typeof targetDetails.reason === 'string') {
+                details = { reason: targetDetails.reason };
+                if (targetDetails.reason === WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1 && typeof record?.message === 'string') message = record.message;
             }
             const parsedCause = ActionFailureCauseV1Schema.safeParse(record?.failureCause);
             if (parsedCause.success) failureCause = parsedCause.data;
