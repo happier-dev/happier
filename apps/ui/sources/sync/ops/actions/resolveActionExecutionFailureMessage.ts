@@ -954,6 +954,8 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (isActionTurnedOffErrorCode(code)) {
         // Decode the owner's decision at the public failure boundary; presentation never resolves policy again.
         const decision = FeatureDecisionSchema.safeParse(asRecord(record.details)?.featureDecision).data;
+        // Nobody turned it off: the Home did not answer whether it has the feature.
+        if (decision?.state === 'unknown' && decision.blockerCode === 'probe_failed') return t('settingsPlugins.targetSelection.unreachableThisHome');
         const titleKey = decision && resolveFeatureAvailabilityArm(decision) === 'policy_disabled' && decision.blockedBy === 'local_policy'
             ? getUiFeatureDefinition(decision.featureId).settingsToggle?.titleKey : undefined;
         return titleKey

@@ -250,6 +250,18 @@ describe('Action failure presentation', () => {
             .toBe(t('errors.thinkingLevelNotOffered'));
     });
 
+    it('says the Home did not answer when an Action is refused because its feature could not be read', () => {
+        const refusedBy = (featureDecision: Record<string, unknown>) => presentActionExecutionFailure({
+            ok: false, errorCode: 'action_disabled', error: 'Action is disabled',
+            details: { available: false, reason: 'disabled_by_policy', actionId: 'workflow.run.start', featureDecision: {
+                featureId: 'workflows', diagnostics: [], evaluatedAt: 1, scope: { scopeKind: 'runtime' }, ...featureDecision } },
+        }).reason;
+        expect(refusedBy({ state: 'unknown', blockedBy: 'server', blockerCode: 'probe_failed' }))
+            .toBe(t('settingsPlugins.targetSelection.unreachableThisHome'));
+        expect(refusedBy({ state: 'disabled', blockedBy: 'server', blockerCode: 'feature_disabled' }))
+            .toBe(t('actionConfirmations.turnedOffUnnamedMessage'));
+    });
+
     it('says a plugin Action is turned off and where to change it, also behind a host code of denied', () => {
         const expected = t('actionConfirmations.turnedOffUnnamedMessage');
         // The Session Board's front door hands on the reason; a plugin page hears "denied" with the reason beside it.
