@@ -5,22 +5,25 @@ import { StyleSheet } from 'react-native-unistyles';
 import { useSessionMachineReachability, type SleepingComputer } from '@/components/sessions/model/useSessionMachineReachability';
 import { Text } from '@/components/ui/text/Text';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
+import { isSessionProcessClosed } from '@/sync/domains/session/control/sessionStopHold';
 import { answerStartsSession } from '@/sync/domains/session/control/sessionStartAccess';
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
-import { useSessionListRowAndDetailSelector, useSetting } from '@/sync/store/hooks';
+import { useSessionListRowAndDetailSelector, useSessionSelector, useSetting } from '@/sync/store/hooks';
 import type { StorageState } from '@/sync/store/types';
 import { t } from '@/text';
 
 /**
  * What an open request says while the Session's computer sleeps: that it does, and under it whether answering wakes it.
  * While that computer is simply off (`computer` null), only when the agent gets the answer; the same once the Session's
- * process is lost and this answer doesn't start it again; one that does needs no words. Once answered,
+ * process is lost or closed and this answer doesn't start it again; one that does needs no words. Once answered,
  * `PermissionAnswerWaitingNotice` speaks instead.
  */
 export function SleepingComputerNotice(props: Readonly<{ computer: SleepingComputer | null; testIDPrefix: string }>) {
-    const { processLost } = useSessionTranscriptSource().useInteraction();
-    if (processLost) return <ProcessLostNotice testID={`${props.testIDPrefix}.process-lost`} />;
+    const source = useSessionTranscriptSource();
+    const { processLost } = source.useInteraction();
+    const closed = useSessionSelector(source.sessionId, source.serverId, session => session !== null && isSessionProcessClosed(session));
+    if (processLost || (closed && !props.computer)) return <ProcessLostNotice testID={`${props.testIDPrefix}.process-lost`} />;
     if (!props.computer) {
         return <Text testID={`${props.testIDPrefix}.computer-away`} variant="body" style={styles.fact}>{t('session.pendingMessages.answerWaitsForComputer')}</Text>;
     }

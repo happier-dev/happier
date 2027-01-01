@@ -596,6 +596,15 @@ describe('an answer the Home keeps until the computer is back', () => {
             }
         });
 
+        it('says before an answer that it waits for a resume once its computer was shut down', async () => {
+            await goInactive({ metadata: { machineId: 'cloud', path: '/work', host: 'cloud', homeDir: '/home/happier', lifecycleState: 'stopped' } } as unknown as SessionInput);
+            const screen = await render('question');
+            await choose(screen);
+            expect(choices(screen)).toHaveLength(1);
+            expect(screen.getTextContent()).toContain(t('session.pendingMessages.answerWaitsForResume'));
+            expect(screen.getTextContent()).not.toContain(waits());
+        });
+
         it.each([
             ['its process ended on a computer that is reachable', {}, true],
             ['a person stopped it', { metadata: { machineId: 'cloud', path: '/work', host: 'cloud', homeDir: '/home/happier',
@@ -614,9 +623,12 @@ describe('an answer the Home keeps until the computer is back', () => {
             }
         });
 
-        it('waits for a resume, not for its computer, when a person stopped the Session after the answer was kept', async () => {
-            await goInactive({ metadata: { machineId: 'cloud', path: '/work', host: 'cloud', homeDir: '/home/happier',
-                sessionExplicitStopV1: { v: 1, cause: 'explicit_stop', requestId: 'stop', requestedAtMs: 2 } } } as unknown as SessionInput, true);
+        it.each([
+            ['a person stopped the Session', { sessionExplicitStopV1: { v: 1, cause: 'explicit_stop', requestId: 'stop', requestedAtMs: 2 } }, true],
+            ['its computer was shut down', { lifecycleState: 'stopped' }, false],
+            ['its computer was shut down and is on again', { lifecycleState: 'stopped' }, true],
+        ])('waits for a resume, not for its computer, when after the answer was kept %s', async (_why, ended, online) => {
+            await goInactive({ metadata: { machineId: 'cloud', path: '/work', host: 'cloud', homeDir: '/home/happier', ...ended } } as unknown as SessionInput, online);
             homeKeeps = [{ localId: '1'.repeat(32), position: 1, createdAt: 2, updatedAt: 2, messageRole: 'user', authorAccountId: 'alice', status: 'queued',
                 requestedAction: { v: 3, kind: 'respond_to_agent' }, content: { t: 'plain', v: { id: 'question', turnId: 'turn-1', approved: true,
                     requestCreatedAt: 1, answers: { 'Which build?': ['Internal track'] } } } }];

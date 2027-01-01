@@ -50,6 +50,11 @@ export function isSessionProcessLost(session: SessionStopHoldPresentation & Read
     && !isSessionStoppedOrArchived(session);
 }
 
+/** This Session's process ended in an orderly way, such as with its computer's shutdown: only a resume starts another. */
+export function isSessionProcessClosed(session: SessionStopHoldView & Readonly<{ active?: boolean | null }>): boolean {
+  return session.active !== true && readSessionOwnerMetadataView(session)?.lifecycleState === 'stopped';
+}
+
 const OWN_WORK_STOPPED: SessionOwnWorkEnd = { status: 'cancelled' };
 const OWN_WORK_OUT_OF_REACH: SessionOwnWorkEnd = { status: 'unknown' };
 
