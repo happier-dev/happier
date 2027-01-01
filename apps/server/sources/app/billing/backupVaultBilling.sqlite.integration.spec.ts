@@ -569,7 +569,24 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
             const subscriptionPatchesSince = (start: number) => fetchImpl.mock.calls.slice(start)
                 .filter(([input, init]) => new URL(String(input)).pathname === `/v1/subscriptions/${vault100.id}` && init?.method === "PATCH")
                 .map(([, init]) => JSON.parse(String(init?.body)));
-            Object.assign(vault100, { pending_update: pendingSize });
+            Object.assign(vault100, { cancel_at_period_end: true, pending_update: pendingSize });
+            expect((await deliverWebhook()).statusCode).toBe(200);
+            expect((await readPlan()).backupVaultSubscription).toMatchObject({
+                storageBytes: 500 * GB, renews: false, nextStorageLimitBytes: 100 * GB,
+            });
+            const beforeSameSize = fetchImpl.mock.calls.length;
+            const withoutRenewalConsent = await changeVaultSize("vault_100gb", {});
+            expect.soft(withoutRenewalConsent.statusCode, withoutRenewalConsent.body).toBe(409);
+            expect.soft(withoutRenewalConsent.json()).toEqual({ error: "plan_ending" });
+            expect.soft(subscriptionPatchesSince(beforeSameSize)).toEqual([]);
+            expect(await changeSize("vault_100gb", resumed)).toBe("vault_500gb");
+            expect.soft((await readPlan()).backupVaultSubscription).toMatchObject({
+                storageBytes: 500 * GB, renews: true, nextStorageLimitBytes: 100 * GB,
+            });
+            expect(await changeSize("vault_100gb", { status: "unchanged" }, {})).toBe("vault_500gb");
+            expect.soft(subscriptionPatchesSince(beforeSameSize)).toEqual([{ cancel_at_period_end: false }]);
+
+            Object.assign(vault100, { cancel_at_period_end: true, pending_update: pendingSize });
             const beforeResume = fetchImpl.mock.calls.length;
             expect(await changeSize("vault_500gb", resumed)).toBe("vault_500gb");
             expect.soft(subscriptionPatchesSince(beforeResume)).toEqual([{ pending_update: null }, { cancel_at_period_end: false }]);

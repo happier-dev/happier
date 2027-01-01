@@ -326,20 +326,21 @@ export function registerPolarSessions(
                     return await changedPlan("plan_changed");
                 }
                 const smaller = vault.tier.storageBytes < existing.tier.storageBytes;
-                if (!keeps && smaller && existing.pendingTier?.id === vault.tier.id) return await settled("unchanged");
                 const ending = existing.subscription.cancel_at_period_end === true;
                 if (ending && (keeps || renewalShown !== true)) return await changedPlan("plan_ending");
                 const holdsSize = existing.tier.id === vault.tier.id;
                 if (keeps && !holdsSize) return await changedPlan("plan_changed");
-                if (holdsSize) {
-                    if (existing.pendingTier) {
+                const keepsScheduledSize = !keeps && smaller && existing.pendingTier?.id === vault.tier.id;
+                if (holdsSize || keepsScheduledSize) {
+                    const clearsPending = holdsSize && Boolean(existing.pendingTier);
+                    if (clearsPending) {
                         await writePolarSubscriptionChange(() => polar.clearPendingSubscriptionUpdate(existing.subscription.id));
                     }
                     if (ending) {
                         await writePolarSubscriptionChange(() => polar.resumeSubscription(existing.subscription.id));
                         return await settled("changed", "resumed");
                     }
-                    return await settled(existing.pendingTier ? "changed" : "unchanged");
+                    return await settled(clearsPending ? "changed" : "unchanged");
                 }
                 await switchPolarSubscriptionProduct(polar, request.userId, existing.subscription, vault.tier.polarProductId,
                     smaller ? "next_period" : "invoice");
