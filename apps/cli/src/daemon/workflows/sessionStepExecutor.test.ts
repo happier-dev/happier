@@ -1724,7 +1724,7 @@ describe('workflow Session step executor', () => {
         executionTarget: { kind: 'literal', value: { serverId: 'server-1', machineId } },
         directory: { kind: 'literal', value: { kind: 'path', path: '/repo' } },
         agentTarget: { kind: 'literal', value: agentTarget },
-        ...(directSpawn ? { permissionMode: { kind: 'literal', value: testCase.triggerAsk } } : {}),
+        ...('directSpawn' in testCase ? { permissionMode: { kind: 'literal', value: testCase.triggerAsk } } : {}),
         ...('manualReplayPermission' in testCase ? { permissionMode: { kind: 'literal', value: 'yolo' } } : {}),
       }, ...(directSpawn ? { execution: { approvalProfileId: 'builtin:full-trust' } }
         : explicitStepProfile ? { execution: { approvalProfileId: explicitStepProfile } } : {}) };
