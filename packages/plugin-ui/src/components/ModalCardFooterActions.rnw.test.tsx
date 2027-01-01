@@ -20,6 +20,7 @@ function mountFooter(children: ReactNode, phoneSheet: boolean) {
   const context = createSurfaceContext();
   const host = {
     useModalCardPhoneSheet: () => phoneSheet,
+    renderIcon: ({ name }: { name: string }) => <View testID={`icon-${name}`} />,
   } as unknown as PluginUiPresentationHost;
   return mountThroughReactNativeWeb(
     <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
@@ -65,6 +66,18 @@ describe('ModalCardFooterActions note', () => {
       expect(line.textContent).toBe(note);
       expect([line, ...line.querySelectorAll('*')].some((element) => getComputedStyle(element).textOverflow === 'ellipsis')).toBe(false);
     } finally { mount.unmount(); }
+  });
+
+  it.each([false, true])('leads a quiet note with its mark, and a refusal without it (phone sheet=%s)', (phoneSheet) => {
+    for (const danger of [false, true]) {
+      const mount = mountFooter(<ModalCardFooterActions note="Only you see it." noteTestID="note" noteIcon="locked"
+        {...(danger ? { noteTone: 'danger' as const } : {})}><View /></ModalCardFooterActions>, phoneSheet);
+      try {
+        const note = mount.container.querySelector<HTMLElement>('[data-testid="note"]')!;
+        expect(note.textContent).toContain('Only you see it.');
+        expect(note.querySelector('[data-testid="icon-locked"]') !== null).toBe(!danger);
+      } finally { mount.unmount(); }
+    }
   });
 
   it.each([[true, true], [false, true], [false, false]])('keeps dismissal after the expanding note (note=%s, primary=%s)', (withNote, withPrimary) => {

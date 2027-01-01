@@ -105,6 +105,15 @@ function readWorktrees(value: unknown): readonly TriageProjectWorktreeV1[] {
     return worktrees;
 }
 
+/** Resolve an owner-visible Task default against the current reachable Project registry. */
+export function readTriageTaskStartProjectV1(
+    registry: TriageProjectRegistryReadV1 | undefined,
+    projectId: string | undefined,
+): TriageProjectCandidateV1 | undefined {
+    if (projectId === undefined || registry?.status !== 'read') return undefined;
+    return registry.projects.find(project => 'id' in project.projectKey && project.projectKey.id === projectId && project.reachable);
+}
+
 /**
  * The resolved forge identity of one project, or nothing.
  *

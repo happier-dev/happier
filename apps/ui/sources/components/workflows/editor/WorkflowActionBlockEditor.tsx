@@ -1,3 +1,5 @@
+import { WorkflowPlanTaskPreview } from './WorkflowPlanTaskPreview';
+import { INTERNAL_TASK_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
 import * as React from 'react';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
@@ -300,6 +302,7 @@ export function WorkflowActionBlockEditor(props: Readonly<{
     const { requests, rows } = React.useMemo(() => {
         const fields = spec === null ? [] : readWorkflowActionFieldRequests({ blocks: [block] }, [spec]).requests;
         const allRows = resolveActionFieldRows(fields.map(({ field }) => field), block.input, spec?.inputHints)
+            .filter(row => !(block.actionId === INTERNAL_TASK_CREATE_ACTION_ID_V1 && block.input.plan !== undefined && row.key === 'fields'))
             .filter(row => !isBoardDigestCallerInput(block.actionId, row.key, block.input[row.key])).map(row => {
             const named = readBoardDigestNamedInput(block.actionId, row.key);
             if (named === null) return row;
@@ -443,6 +446,7 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                     <WorkflowStepOptionsMore onOpen={props.onOpenOptions} blockLabel={displayName} testID={`${rowPrefix}-options`} />
                 )}
             >
+            <WorkflowPlanTaskPreview block={block} serverId={catalogScope.serverId} />
             {choosesSeriesView ? <WorkflowSeriesViewField testID={`${rowPrefix}-data-view`} input={block.input} editable={editable}
                 issue={WORKFLOW_SERIES_VIEW_FIELDS.map(key => props.fieldIssues?.[key]).find(issue => issue !== undefined)}
                 onChange={bindings => props.onChangeBlock({ ...block, input: { ...block.input, ...bindings } })} /> : null}

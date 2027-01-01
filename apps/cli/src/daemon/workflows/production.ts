@@ -5979,6 +5979,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         : undefined;
       try {
         const dispatch = () => withSharedUserScopedSocket(() => coordinator.run({ runId: claim.runId, definition: accepted.definition, inputs,
+          planSaveStart: { project: accepted.workspaceTarget.project,
+            requesterAccountId: readWorkflowRunStarterAccountIdV1(accepted.origin, initial.run.ownerAccountId) },
           testSelection: accepted.testSelection,
           ...('checkNow' in accepted && accepted.checkNow ? { checkNow: accepted.checkNow } : {}),
           ...(accepted.triggerEventValues ? { triggerEventValues: accepted.triggerEventValues } : {}),

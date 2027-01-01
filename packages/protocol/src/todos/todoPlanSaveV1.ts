@@ -10,9 +10,13 @@ import type { TaskResourceAddressV1 } from './taskResourceV1.js';
 import { findTodoJobIssueMatchesV1 } from './todoReadinessGraphV1.js';
 import { TaskResourceClientErrorV1, type OpenedTaskResourceV1, type TaskResourceClientV1 } from './taskResourceClientV1.js';
 import type { AccountJsonKvCollectionPort } from './todoActionOperationsV1.js';
-import { bindTodoClaimV1, createTodoItemV1, hasTodoEarlierWorkV1, rememberTodoWorker, resolveTodoStateV1, selectTodoOutsideTakeV1, TodoIndexV1StoredSchema, TodoItemV1StoredSchema, type TodoItemV1 } from './todoSessionLinkV1.js';
+import { bindTodoClaimV1, createTodoItemV1, hasTodoEarlierWorkV1, rememberTodoWorker, resolveTodoStateV1, selectTodoOutsideTakeV1, TodoIndexV1StoredSchema, TodoItemV1StoredSchema, type TodoItemV1, type TodoWorkflowPlanOriginV1 } from './todoSessionLinkV1.js';
 
-type TodoPlan = z.infer<typeof InternalTaskPlanCreateInputSchema>['plan'];
+type SessionPlan = z.infer<typeof InternalTaskPlanCreateInputSchema>['plan'];
+type TodoPlan = Omit<SessionPlan, 'sessionId' | 'source'> & (
+  | Pick<SessionPlan, 'sessionId' | 'source'> & { workflow?: never }
+  | { workflow: TodoWorkflowPlanOriginV1; sessionId?: never; source?: never }
+);
 type Applied = z.infer<typeof InternalTaskPlanCreateAppliedSchema>;
 type Changed = z.infer<typeof InternalTaskPlanChangedSchema>;
 type ReferenceRefusal = { reason: 'task_plan_reference_missing'; taskId: string; referencedTaskId: string };
@@ -63,12 +67,12 @@ function appendStepParts(notes: string | undefined, parts: readonly string[] | u
   return notes ? `${notes}\n\n${list}` : list;
 }
 
-function addressTodoPlan({ sessionId, source, tasks, milestones, copy, joins, trackerCopy }: TodoPlan) {
+function addressTodoPlan({ sessionId, source, tasks, milestones, copy, joins, workflow, title, trackerCopy }: TodoPlan) {
   const positions = new Map(tasks.map(({ id }, position) => [id, position]));
   const phasePositions = new Map(milestones?.map(({ id }, position) => [id, position]));
   const authored = tasks.map(task => [
     task.title, task.details ?? null,
-    [...new Set(task.blockedBy)].map(id => positions.get(id)!).sort((a, b) => a - b),
+    [...new Set(task.blockedBy ?? [])].map(id => positions.get(id)!).sort((a, b) => a - b),
     task.baseFromTaskId === undefined ? null : positions.get(task.baseFromTaskId)!,
     ...(milestones?.length ? [task.milestoneId === undefined ? null : phasePositions.get(task.milestoneId)!] : []),
     ...(task.howTested ? [task.howTested] : []),
@@ -76,12 +80,16 @@ function addressTodoPlan({ sessionId, source, tasks, milestones, copy, joins, tr
     ...(task.parts?.length ? [['parts', ...task.parts]] : []),
   ]);
   // Keep SAVE's digest for existing flat plans, including copies.
-  const proposal = digest('authored', milestones?.length
-    ? [milestones.map(({ title, details }) => [title, details ?? null]), authored] : authored);
-  const rootId = joins === undefined
-    ? planRootId(sessionId, source.kind, source.id, copy ? proposal : undefined)
-    : `plan-${computeCanonicalDomainSeparatedDigest('happier.task.plan.joined-job.v1', [joins, 'job'])}`;
-  const jobTaskId = joins !== undefined || tasks.length > 1 || milestones?.length || trackerCopy ? rootId : undefined;
+  const proposal = workflow
+    ? digest('workflow-authored', [title ?? null, workflow.workspaceRefId ?? null, authored, tasks.map(task => task.agent ?? null)])
+    : digest('authored', milestones?.length
+      ? [milestones.map(({ title, details }) => [title, details ?? null]), authored] : authored);
+  const rootId = workflow
+    ? `plan-${digest('workflow-step', [workflow.runId, workflow.invocationRecordId])}`
+    : joins === undefined
+      ? planRootId(sessionId, source.kind, source.id, copy ? proposal : undefined)
+      : `plan-${computeCanonicalDomainSeparatedDigest('happier.task.plan.joined-job.v1', [joins, 'job'])}`;
+  const jobTaskId = workflow || joins !== undefined || tasks.length > 1 || milestones?.length || trackerCopy ? rootId : undefined;
   return { proposal, rootId, jobTaskId };
 }
 
@@ -126,7 +134,7 @@ function buildParts(plan: TodoPlan, rootId: string, grouped: boolean, owner: str
     const baseFromTaskId = draft?.baseFromTaskId === undefined ? undefined : taskIds.get(draft.baseFromTaskId)!;
     const agent = draft?.agent;
     const todo: TodoItemV1 = {
-      ...createTodoItemV1({ id, title, createdBy: owner,
+      ...createTodoItemV1({ id, title, createdBy: owner, ...(plan.workflow ? { owner } : {}),
         ...(parentId === undefined ? {} : { parentId }), ...(kind === 'phase' ? { group: true } : {}),
         ...(notes === undefined ? {} : { notes }),
         ...(draft?.about === undefined ? {} : { about: draft.about }),
@@ -134,6 +142,8 @@ function buildParts(plan: TodoPlan, rootId: string, grouped: boolean, owner: str
         ...(draft?.blockedBy === undefined ? {} : { blockedBy: draft.blockedBy.map(id => taskIds.get(id)!) }),
         ...(work?.state === 'returned' ? { state: 'ready_for_review' } : {}),
       }, now),
+      ...(kind === 'task' && plan.workflow?.workspaceRefId !== undefined
+        ? { startWorkspaceRefId: plan.workflow.workspaceRefId } : {}),
       ...(baseFromTaskId === undefined && agent === undefined ? {} : { planWorker: {
         ...(baseFromTaskId === undefined ? {} : { baseFromTaskId }), ...(agent === undefined ? {} : { agent }),
       } }),
@@ -364,13 +374,20 @@ export async function executeTodoPlanSaveV1({ plan, lookUpOnly, scope, port, res
     });
     const rows = partsToSave.map(part => part.todo);
     if (jobTaskId !== undefined) rows.unshift(existingJob?.todo ?? createTodoItemV1({ id: rootId, title: draft.title ?? draft.tasks[0]?.title
-      ?? draft.milestones![0]!.title, group: true, createdBy: scope.accountId, owner: draft.owner ?? pressingPerson }, now));
+      ?? draft.milestones![0]!.title, group: true, createdBy: scope.accountId,
+      owner: draft.workflow ? scope.accountId : draft.owner ?? pressingPerson }, now));
     const root = rows[0]!;
-    const origin = (existingJob ?? joined ?? (draft.joins === undefined ? undefined : adopted?.get(draft.joins)))?.todo.planOrigin;
-    const source = origin?.source ?? draft.source;
-    if (!existingJob) rows[0] = { ...root, title: draft.copy ? `${root.title} (2)` : root.title,
-      planOrigin: { sessionId: origin?.sessionId ?? draft.sessionId,
-        source: source.kind === 'session_work' ? { ...source, id: rootId } : source, digest: proposal } };
+    if (!existingJob) {
+      const prior = (joined ?? (draft.joins === undefined ? undefined : adopted?.get(draft.joins)))?.todo.planOrigin;
+      const planOrigin: TodoItemV1['planOrigin'] = draft.workflow !== undefined
+        ? { workflow: draft.workflow, digest: proposal }
+        : prior && 'sessionId' in prior && prior.source.kind === 'session_work'
+          ? { ...prior, source: { ...prior.source, id: rootId }, digest: proposal }
+          : prior ? { ...prior, digest: proposal }
+            : { sessionId: draft.sessionId, source: draft.source.kind === 'session_work'
+                ? { ...draft.source, id: rootId } : draft.source, digest: proposal };
+      rows[0] = { ...root, title: draft.copy ? `${root.title} (2)` : root.title, planOrigin };
+    }
     const joinedPart = joined && { ...joined.todo, parentId: rootId };
     const refusal = await validate(joinedPart ? [...rows, joinedPart] : rows, adopted?.size
       ? { removed: new Set(), missing: [] } : joined ? { joined: joined.todo } : undefined);
@@ -393,7 +410,7 @@ export async function executeTodoPlanSaveV1({ plan, lookUpOnly, scope, port, res
       parts.push({ ...recordPart({ id, signature: signature('joined', id), todo: joinedPart }, joined.version + 1), retained: true });
     }
     // A previous helper can leave Work before the next save. Keep its saved address in the private index.
-    const workRoot = draft.source.kind === 'session_work' && !draft.copy && draft.joins === undefined
+    const workRoot = draft.workflow === undefined && draft.source.kind === 'session_work' && !draft.copy && draft.joins === undefined
       ? { savedWorkRoots: { ...readRecord(readRecord(indexRow.value).savedWorkRoots), [workSessionKey(draft.sessionId)]: rootId } } : {};
     const indexValue = retainStoredFields(indexRow.value, index, { ...index, undoneOrder, ...workRoot });
     const saved: SavedPlan = { digest: proposal, nextTask: initial.nextTask, nextPhase: initial.nextPhase, parts };
@@ -422,12 +439,12 @@ export async function executeTodoPlanSaveV1({ plan, lookUpOnly, scope, port, res
       todos: new Map(writes.map(({ todo }) => [todo.id, todo])) };
   };
 
-  const workSource = plan.source.kind === 'session_work';
+  const workSource = plan.source?.kind === 'session_work';
   if (workSource && (plan.compare || plan.revision)) return refuse('invalid_input');
 
   // A Work offer identifies each helper independently. Copies and explicit joins keep their addressing.
   if (workSource && !plan.copy && joins === undefined && plan.tasks.length > 0) {
-    const workIds = new Map(plan.tasks.map(({ id }) => [id, planRootId(plan.sessionId, plan.source.kind, id)]));
+    const workIds = new Map(plan.tasks.map(({ id }) => [id, planRootId(plan.sessionId!, 'session_work', id)]));
     const known = new Map<string, PlanRow | 'deleted'>();
     const pending = new Map(plan.tasks.map(task => [taskKey(workIds.get(task.id)!), task]));
     const workReply = (phases?: Applied['phases'], jobTaskId?: string): Applied => {
@@ -447,11 +464,13 @@ export async function executeTodoPlanSaveV1({ plan, lookUpOnly, scope, port, res
       known.set(task.id, row);
       pending.delete(taskKey(workIds.get(task.id)!));
     };
-    const isSavedWork = (todo: TodoItemV1) => todo.createdBy === scope.accountId
-      && todo.planOrigin?.sessionId === plan.sessionId && todo.planOrigin.source.kind === 'session_work'
-      && todo.planOrigin.source.id === todo.id;
+    const isSavedWork = (todo: TodoItemV1) => {
+      const origin = todo.planOrigin;
+      return todo.createdBy === scope.accountId && origin !== undefined && 'sessionId' in origin
+        && origin.sessionId === plan.sessionId && origin.source.kind === 'session_work' && origin.source.id === todo.id;
+    };
 
-    const sessionKey = workSessionKey(plan.sessionId);
+    const sessionKey = workSessionKey(plan.sessionId!);
     let indexRow = await port.read(INDEX_KEY);
     let conflictsWithoutProgress = 0;
     for (;;) {
@@ -690,7 +709,7 @@ export async function executeTodoPlanSaveV1({ plan, lookUpOnly, scope, port, res
     const before = await existing(state, !lookUpOnly);
     if (before) return before;
     const { indexRow, privatePlans } = state;
-    const match: Awaited<ReturnType<typeof matchOutsideParts>> = jobTaskId === undefined || workSource ? { adopted: new Map<string, PlanRow>(), adoptedIds: new Map<string, string>() }
+    const match: Awaited<ReturnType<typeof matchOutsideParts>> = jobTaskId === undefined || workSource || plan.workflow !== undefined ? { adopted: new Map<string, PlanRow>(), adoptedIds: new Map<string, string>() }
       : await matchOutsideParts(initial, undefined, state.joined);
     if (match.refusal) return match.refusal;
     const { adopted, adoptedIds } = match;

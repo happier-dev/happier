@@ -32,15 +32,22 @@ type Finished = Readonly<{ completedAt?: number }> | null;
 const firstFinished = (a: Finished, b: Finished) =>
   (a?.completedAt ?? Number.MAX_SAFE_INTEGER) - (b?.completedAt ?? Number.MAX_SAFE_INTEGER);
 
-/** Read the phase's visible members. Only complete membership proves a count, last date or following phase. */
-export function phaseCameBackModel(model: TriageJobModel, around: TriageJobModel): PhaseCameBackModel | null {
-  if (model.readPhaseMembers === undefined) return null;
-  if (!model.complete && model.root.state !== 'completed') return null;
-  const members = [...model.readPhaseMembers()].sort(firstFinished);
+export function readFinishedPhaseMembers(model: TriageJobModel) {
+  if (model.readPhaseMembers === undefined || (!model.complete && model.root.state !== 'completed')) return null;
+  const members = model.readPhaseMembers();
   const tasks = members.filter(task => task.groupTask !== true);
+  if (model.complete && (tasks.length === 0 || tasks.some(task => task.state !== 'completed' && task.state !== 'canceled'))) return null;
+  return { members, tasks };
+}
+
+/** Read the phase's visible members. Only complete membership proves a count, last date or following phase. */
+export function phaseCameBackModel(model: TriageJobModel, around: TriageJobModel,
+  finishedPhase = readFinishedPhaseMembers(model)): PhaseCameBackModel | null {
+  if (finishedPhase === null) return null;
+  const { tasks } = finishedPhase;
+  const members = [...finishedPhase.members].sort(firstFinished);
   const completed = tasks.filter(task => task.state === 'completed');
   const canceled = tasks.length - completed.length;
-  if (model.complete && (tasks.length === 0 || tasks.some(task => task.state !== 'completed' && task.state !== 'canceled'))) return null;
 
   const say = reportOpening(model.root.report, 2);
   const returned = members.filter(task => task.state === 'completed').map(task => ({

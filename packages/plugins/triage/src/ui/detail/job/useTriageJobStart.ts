@@ -193,7 +193,7 @@ export function useTriageJobStart(input: Readonly<{
 function buildStartEntries(model: TriageJobModel | null, sourceInstanceId: string, allowRewritten: boolean): TriageBulkSessionsRequestV1['entries'] {
   return model?.pieces.flatMap(piece => {
     if (piece.group !== 'can_start' || piece.access === 'view' || (piece.version === undefined && !allowRewritten)) return [];
-    const { ref, title, version } = piece;
+    const { ref, title, version, startWorkspaceRefId } = piece;
     const display = projectInternalTaskSessionDisplayV1(ref.entryId, title);
     return [{
       key: piece.key,
@@ -204,6 +204,7 @@ function buildStartEntries(model: TriageJobModel | null, sourceInstanceId: strin
       lastKnownLocator: display.locator,
       workflowSubject: projectTriageSourceWorkflowSubjectV1(INTERNAL_TASK_DESCRIPTOR_V1, ref.kindId),
       ...(version === undefined ? {} : { take: { expectedVersion: version } }),
+      ...(startWorkspaceRefId === undefined ? {} : { startWorkspaceRefId }),
     }];
   }) ?? [];
 }

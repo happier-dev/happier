@@ -1,5 +1,6 @@
 import type { readInitiatingActionCallerV1 } from '../actions/invocationAuthority.js';
 import { PlanStepAgentV1Schema } from '../messages/structured/planOutputV1.js';
+import { WorkflowWorkspaceDescriptorV1Schema } from '../workflows/workflowWorkspaceV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
@@ -29,6 +30,13 @@ export { WorkerKeptArtifactAddressV1ProtocolSchema } from '../sessions/relations
 const scopeIdentity = z.strictObject({ serverId: z.string().check(z.minLength(1)), accountId: z.string().check(z.minLength(1)) });
 const sessionIdentity = (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(scopeIdentity, { sessionId: z.string().check(z.minLength(1)) }));
 const linkedSession = z.strictObject({ title: z.string(), linkedAt: z.number(), session: z.optional(sessionIdentity) });
+export const TodoWorkflowPlanOriginV1Schema = lazyZodSchema(() => z.strictObject({
+  runId: z.string().check(z.minLength(1)),
+  invocationRecordId: z.string().check(z.minLength(1)),
+  workspaceRefId: WorkflowWorkspaceDescriptorV1Schema.shape.workspaceRefId,
+}));
+export type TodoWorkflowPlanOriginV1 = z.infer<typeof TodoWorkflowPlanOriginV1Schema>;
+
 export const TodoStateV1Schema = lazyZodSchema(() => z.enum(['backlog', 'unstarted', 'started', 'ready_for_review', 'completed', 'canceled']));
 export type TodoStateV1 = z.infer<typeof TodoStateV1Schema>;
 const taskIdentity = defineProtocolString({ minLength: 1 });
@@ -207,17 +215,21 @@ const TodoItemBodyV1Schema = lazyZodSchema(() => z.strictObject({
     base: z.optional(InternalTaskStartBaseV1Schema) })),
   runLink: z.optional(z.strictObject({ sessionId: z.string().check(z.minLength(1)), runId: z.string().check(z.minLength(1)) })),
   report: z.optional(z.string()), branch: z.optional(z.string().check(z.minLength(1))), results: z.optional(asProtocolZod(taskResults)),
+  /** A Workflow-created Task can offer the owner's Project when they start it. */
+  startWorkspaceRefId: WorkflowWorkspaceDescriptorV1Schema.shape.workspaceRefId,
   planWorker: z.optional(z.strictObject({
     agent: z.optional(PlanStepAgentV1Schema),
     baseFromTaskId: z.optional(z.string().check(z.minLength(1))),
   })),
   /** On the root of a saved plan: which offer it came from, and a digest of the work as the agent wrote it. */
-  planOrigin: z.optional(z.strictObject({
-    sessionId: z.string().check(z.minLength(1)),
-    // A later release may save from another kind of source; the Task stays readable here.
-    source: z.strictObject({ kind: z.string().check(z.minLength(1)), id: z.string().check(z.minLength(1)) }),
-    digest: z.string().check(z.minLength(1)),
-  })),
+  planOrigin: z.optional(z.union([
+    z.strictObject({
+      sessionId: z.string().check(z.minLength(1)),
+      source: z.strictObject({ kind: z.string().check(z.minLength(1)), id: z.string().check(z.minLength(1)) }),
+      digest: z.string().check(z.minLength(1)),
+    }),
+    z.strictObject({ workflow: TodoWorkflowPlanOriginV1Schema, digest: z.string().check(z.minLength(1)) }),
+  ])),
   handoff: z.optional(asProtocolZod(taskHandoff)),
   /** Every accepted return, with or without a PR. A replaced return keeps its own. */
   returnAcceptances: z.optional(asProtocolZod(defineProtocolArray(taskReturnAcceptance))),
@@ -252,11 +264,15 @@ export const TodoItemV1Schema = lazyZodSchema(() => z.extend(TodoItemBodyV1Schem
 export const TodoItemV1StoredSchema = createStoredReadSchema(TodoItemV1Schema);
 export type TodoItemV1 = z.infer<typeof TodoItemV1Schema>;
 
+export function readTodoPlanOriginSessionIdV1(origin: TodoItemV1['planOrigin']): string | undefined {
+  return origin && 'sessionId' in origin ? origin.sessionId : undefined;
+}
+
 /** Use the current Session assignee, then the origin retained with the saved plan. */
 export function readTodoLeadSessionIdV1(
   todo: Readonly<Pick<TodoItemV1, 'assignee' | 'planOrigin'>>,
 ): string | null {
-  return todo.assignee?.kind === 'session' ? todo.assignee.sessionId : todo.planOrigin?.sessionId ?? null;
+  return todo.assignee?.kind === 'session' ? todo.assignee.sessionId : readTodoPlanOriginSessionIdV1(todo.planOrigin) ?? null;
 }
 /** Existing todo.index order; completed tasks retain their separate newest-first list. */
 export const TodoIndexV1Schema = lazyZodSchema(() => z.strictObject({

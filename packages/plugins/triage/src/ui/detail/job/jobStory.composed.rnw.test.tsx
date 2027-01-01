@@ -1,3 +1,4 @@
+import { z } from 'zod/mini';
 // @vitest-environment jsdom
 import * as React from 'react';
 import { act } from 'react';
@@ -11,6 +12,7 @@ import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/
 import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
 import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1, TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1 } from '@happier-dev/triage-protocol/v1';
+import { WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/protocol';
 import { TodoReorderInputV1Schema } from '@happier-dev/protocol/actions';
 import { InternalTaskEditInputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { createTodoStateReaderV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
@@ -116,6 +118,8 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
   let offline = false;
   let failingLater: Promise<void> | undefined;
   const opens: unknown[] = [];
+  const keptWorkflows: unknown[] = [];
+  const workflowTabs: unknown[] = [];
   const openedRefs: unknown[] = [];
   const edits: Writes = [];
   const accepts: Writes = [];
@@ -232,6 +236,14 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
     surfaceContext: createSurfaceContextFixture({ accountScope: scope }),
     adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true, ephemeralSharedScope: createTriageEphemeralSharedScopeFixture() }),
     handlers: { presentActionFailure: ({ failure }) => presentActionFailure(failure), notify: async ({ message }) => { notifications.push(message); }, openSurface: ({ view, subPath }: { view: unknown; subPath?: string }) => { opens.push(view); openedRefs.push(parseTriageRouteSubPathV1(subPath).selection); }, async executeAction({ action, input }) {
+      if (action === WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1) {
+        keptWorkflows.push(input);
+        return {};
+      }
+      if (action === 'workspace.tabs.open') {
+        workflowTabs.push(input);
+        return {};
+      }
       if (action === TRIAGE_LIST_ENTRIES_ACTION_LOCAL_ID_V1) return await listOutsideIssues(input);
       if (action === 'tasks.internal.list') {
         lists += 1;
@@ -334,7 +346,7 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
       } as unknown as TriageDataActionContext);
     } },
   }); });
-  return { listReads: () => lists, opens, openedRefs, edits, accepts, creates, expected, notifications, reorders, sends, refuseDelete: (reason: NonNullable<typeof refuseDelete> = 'task_graph_changed', of?: string) => { refuseDelete = reason; refuseDeleteOf = of; },
+  return { listReads: () => lists, opens, keptWorkflows, workflowTabs, openedRefs, edits, accepts, creates, expected, notifications, reorders, sends, refuseDelete: (reason: NonNullable<typeof refuseDelete> = 'task_graph_changed', of?: string) => { refuseDelete = reason; refuseDeleteOf = of; },
     holdTransition: () => {
       const answer = Promise.withResolvers<void>();
       answeringTransition = answer.promise;
@@ -344,6 +356,10 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
     leave: () => act(async () => { await fixture.dispose(); sendOnDeparture?.(); }), getMenu: () => jobMenu,
     // The connection is back: the watch reports it without naming a change.
     reconnectHome: () => act(async () => { listener(); }),
+    renameFromAnotherPage: (taskId: string, title: string) => act(async () => {
+      todos = todos.map(row => row.id === taskId ? { ...row, title, updatedAt: row.updatedAt + 1 } : row);
+      listener({ kind: 'internalTasks' } as Parameters<typeof listener>[0]);
+    }),
     recoverHome: () => act(async () => { listener({ kind: 'internalTasks' } as Parameters<typeof listener>[0]); }), declineDelete: () => { cancelDelete = true; }, refuseEdits: (reason: NonNullable<typeof refuseEdit>) => { refuseEdit = reason; }, refuseAccept: (refuse: boolean) => { refuseAccept = refuse; }, goOffline: () => { offline = true; },
     failNextLater: () => { let fail!: () => void; failingLater = new Promise<void>(resolve => { fail = resolve; }); return () => act(async () => { fail(); }); }, comeBack: () => { offline = false; },
     dispose: () => act(async () => { await fixture.dispose(); }) };
@@ -1408,6 +1424,74 @@ it('keeps focus and the cursor when searching a job with phases switches the pha
   try {
     expect(section('triage-job-sub-tasks').querySelector('input[placeholder="Find a Task"]')).toBeNull();
   } finally { await short.dispose(); }
+});
+
+it('offers a reader the reuse sheet for a finished shared phase', async () => {
+  const grant = { access: 'view' as const, ownerAccountId: 'owner' };
+  const sharedJob = { ...job, ...grant };
+  const sharedPiece = { ...review, ...grant };
+  const blocker = task('shared-blocker', 'Write the checks', {
+    ...grant, parentId: build.id, state: 'completed', done: true,
+  });
+  const address = internalTaskRef(build.id, 'owner', 'reader');
+  for (const finished of [false, true]) {
+    const sharedPhase: Task = finished ? { ...build, ...grant, state: 'completed', done: true } : { ...build, ...grant };
+    const piece: Task = finished ? { ...sharedPiece, state: 'completed', done: true,
+      blockedBy: [internalTaskRef(blocker.id, 'owner', 'reader')] } : sharedPiece;
+    const ui = await openStory(sharedPhase, [sharedJob, sharedPhase, piece, blocker], 'reader', address);
+    try {
+      const reuse = ui.getMenu().find(item => item.id === 'reuse');
+      if (!finished) {
+        expect(reuse).toBeUndefined();
+        continue;
+      }
+      expect(reuse).toBeDefined();
+      await act(async () => { reuse!.onPress(); });
+      const window = section('triage-phase-reuse');
+      expect(window.textContent).toContain(`${build.title}, for the next time`);
+      expect(window.textContent).toContain('2 Tasks, not begun');
+      expect(window.textContent).not.toContain('How it is tested');
+      expect(ui.creates).toEqual([]);
+      await pressLabel('Keep it');
+      expect(ui.keptWorkflows).toHaveLength(1);
+      const kept = z.object({
+        definition: z.object({ blocks: z.array(z.object({
+          input: z.object({ plan: z.object({ value: z.object({
+            tasks: z.array(z.object({ id: z.string(), title: z.string(), blockedBy: z.optional(z.array(z.string())) })),
+          }) }) }),
+        })) }),
+      }).parse(ui.keptWorkflows[0]);
+      const tasks = kept.definition.blocks[0]!.input.plan.value.tasks;
+      expect(tasks).toHaveLength(2);
+      const prerequisite = tasks.find(task => task.title === blocker.title)!;
+      expect(tasks.find(task => task.title === piece.title)?.blockedBy).toEqual([prerequisite.id]);
+      expect(ui.workflowTabs).toEqual([]);
+      expect(section('triage-phase-reuse')).toBeTruthy();
+      await pressLabel('Done');
+      await act(async () => { reuse!.onPress(); });
+      expect(section('triage-phase-reuse').querySelector('[aria-label="Keep it"]')).toBeNull();
+      await pressLabel('Done');
+      expect(ui.keptWorkflows).toHaveLength(1);
+    } finally { await ui.dispose(); }
+  }
+});
+
+it('uses the updated phase after the reader closes a sheet without Keeping it', async () => {
+  const phase: Task = { ...build, state: 'completed', done: true };
+  const piece: Task = { ...review, state: 'completed', done: true };
+  const ui = await openStory(phase, [job, phase, piece]);
+  try {
+    await act(async () => { ui.getMenu().find(item => item.id === 'reuse')!.onPress(); });
+    expect(section('triage-phase-reuse').textContent).toContain('1 Task, not begun');
+    await pressLabel('Not now');
+    expect(ui.keptWorkflows).toEqual([]);
+    await ui.renameFromAnotherPage(piece.id, 'Use the new checklist');
+    await act(async () => { ui.getMenu().find(item => item.id === 'reuse')!.onPress(); });
+    await pressLabel('Keep it');
+    expect(ui.keptWorkflows[0]).toMatchObject({
+      definition: { blocks: [{ input: { plan: { value: { tasks: [{ title: 'Use the new checklist' }] } } } }] },
+    });
+  } finally { await ui.dispose(); }
 });
 
 it('offers the job’s real phase and Task actions on their own opened pages', async () => {

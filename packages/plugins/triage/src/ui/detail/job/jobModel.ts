@@ -1,6 +1,6 @@
 import { PIECE_GROUP_ORDER, projectTaskFlow, resolvePieceGroup, type PieceGroup, type PieceGroupInput } from '@happier-dev/plugin-ui/components';
 import { readTaskBlockerAddressV1 } from '@happier-dev/plugin-sdk/events';
-import { readTodoReturnAcceptanceV1, validateTodoGraphV1 } from '@happier-dev/plugin-sdk/protocol';
+import { readBundledPlanAgentKindV1, readTodoReturnAcceptanceV1, validateTodoGraphV1 } from '@happier-dev/plugin-sdk/protocol';
 import { projectTriageDisplayTextV1, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import { internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1 } from '../../../internalTasks/identity.js';
 import { internalTaskBlockerRef, internalTaskRef, internalTaskSessionLinks, orderInternalJobTasks, type TaskList } from '../../../internalTasks/source.js';
@@ -20,6 +20,7 @@ export type TriageJobTask = Readonly<{
   dueAt?: number;
   version?: number;
   access?: Task['access'];
+  startWorkspaceRefId?: Task['startWorkspaceRefId'];
   groupTask?: true;
   /** Which returned edition waits for a yes, or what it waits for instead. */
   acceptance?: ReturnType<typeof readTodoReturnAcceptanceV1>;
@@ -77,6 +78,9 @@ export type TriageJobModel = JobProgress & Readonly<{
   complete: boolean;
   /** Visible descendants of an opened phase, including groups and their own returns. */
   readPhaseMembers?: () => readonly TriageJobTask[];
+  canReadPhaseBlocker?: (ref: TriageEntryRefV1) => boolean;
+  readPhaseRecipe?: (key: string) => Readonly<{ title: string; howTested?: string; agent?: ReturnType<typeof readBundledPlanAgentKindV1>;
+    completedBy?: { accountId: string; name?: string | null } }>;
 }>;
 /** A phase brings the returned Task that holds the most up to the top. */
 export function selectTriagePhaseTopReturn(model: TriageJobModel): TriageJobPiece | undefined {
@@ -148,6 +152,7 @@ function projectTask(row: Row, blockers: readonly TriageEntryRefV1[]): TriageJob
   return { key, ref, title: projectTriageDisplayTextV1(task.title).value || task.id, state: task.state,
     ...(task.about === undefined ? {} : { outsideRef: task.about }),
     readiness: task.readiness, dueAt: task.dueAt, version: task.version, access: task.access, groupTask: row.group, blockers,
+    ...(task.startWorkspaceRefId === undefined ? {} : { startWorkspaceRefId: task.startWorkspaceRefId }),
     ...(task.state === 'ready_for_review' ? { acceptance: readTodoReturnAcceptanceV1(task), runLink: task.runLink } : {}),
     ...(task.state === 'ready_for_review' || task.state === 'completed' ? { report: task.report?.trim() || undefined, results: task.results } : {}),
     ...(task.state === 'completed' && task.completedAt !== undefined ? { completedAt: task.completedAt } : {}),
@@ -426,6 +431,7 @@ function projectJob(list: TaskList, rows: ReadonlyMap<string, Row>, root: Row, o
         && triageEntryRowKey(prior.outsideRef) === triageEntryRowKey(task.outsideRef)))
       && prior.title === task.title && prior.state === task.state && prior.version === task.version
       && prior.dueAt === task.dueAt && prior.access === task.access && prior.childCount === childCount
+      && prior.startWorkspaceRefId === task.startWorkspaceRefId
       && prior.group === group && prior.phaseKey === node.phaseKey && prior.column === node.column
       && statusEqual(prior.assignee, task.assignee) && statusEqual(prior.readiness, task.readiness)
       && keysEqual(prior.after, node.after) && keysEqual(prior.before, node.before)
@@ -479,7 +485,18 @@ function projectJob(list: TaskList, rows: ReadonlyMap<string, Row>, root: Row, o
     root: projectRoot(root, viewer),
     phases, pieces, counts, complete,
     ...(root.group === true && root.parent !== undefined
-      ? { readPhaseMembers: () => Array.from(jobDescendants(root), row => projectRoot(row, viewer)) }
+      ? {
+        readPhaseMembers: () => Array.from(jobDescendants(root), row => projectRoot(row, viewer)),
+        canReadPhaseBlocker: ref => rows.has(localRefKey(ref, viewer)),
+        readPhaseRecipe: key => {
+          const task = rows.get(key)!.task;
+          const actor = task.state === 'completed' && task.completedBy?.kind === 'person' ? task.completedBy.accountId : undefined;
+          const name = actor === viewer ? null : actor === (task.ownerAccountId ?? viewer) ? task.ownerDisplayName ?? undefined : undefined;
+          return { title: task.title, howTested: task.howTested, agent: readBundledPlanAgentKindV1(task.planWorker?.agent),
+            ...(actor === undefined ? {} : { completedBy: { accountId: actor, name } }),
+          };
+        },
+      }
       : {}),
     ...(phases.some(phase => phase.progressPieces !== undefined)
       ? { progressPieces: phases.flatMap(readTriageJobProgressPieces) } : {}),

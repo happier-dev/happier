@@ -504,6 +504,51 @@ describe('Session start host-control preparation', () => {
             } finally { owner.dispose(); }
         });
 
+    it('offers the Workflow Project on a different computer and starts with the person’s changed choice', async () => {
+        const original = {
+            projectKey: { id: 'old-project' }, serverId: 'server-a', machineId: 'old-machine',
+            rootPath: '/old/job', label: 'Old job', reachable: true,
+        };
+        const chosenAtWorkflowStart = {
+            ...original, projectKey: { id: 'project-b' }, machineId: 'other-machine',
+            rootPath: '/other/project', label: 'Project B',
+        };
+        const settlement = {
+            ...TESTKIT_SPAWN_REQUEST,
+            executionTarget: { serverId: original.serverId, machineId: original.machineId },
+            directory: { kind: 'path', path: original.rootPath },
+        };
+        const selectActionInput = vi.fn(async (_input: unknown) => ({ kind: 'serverStartDraft', draft: settlement }));
+        const inputs: ReturnType<typeof TriageStartEntrySessionInputV1Schema.parse>[] = [];
+        const executeAction: TriageStartHostV1['executeAction'] = async (action, input) => {
+            if (action === TRIAGE_PROJECTS_LIST_ACTION_ID_V1) {
+                return { items: [original, chosenAtWorkflowStart], truncated: false };
+            }
+            inputs.push(TriageStartEntrySessionInputV1Schema.parse(input));
+            return { v: 1, type: 'opened', disposition: 'created', sessionId: 'new-session', delivery: 'accepted' };
+        };
+        const owner = createTriageEntrySessionStartController({
+            executeAction, selectActionInput, version: () => ({ methods: ['selectActionInput'] }),
+        } as unknown as TriageStartHostV1);
+        try {
+            owner.getSnapshot().start({
+                ...taskEntry, action: { ...taskEntry.action, workspaceMode: 'reference_only' },
+                startWorkspaceRefId: chosenAtWorkflowStart.projectKey.id,
+            });
+            expect((await owner.waitForSettled()).phase).toMatchObject({ kind: 'settled', result: { type: 'opened' } });
+            expect(selectActionInput).toHaveBeenCalledOnce();
+            expect(selectActionInput.mock.calls[0]?.[0]).toMatchObject({
+                hostAction: { action: 'session.spawn_new', projection: 'serverStartDraft' },
+                draft: { executionTarget: { serverId: chosenAtWorkflowStart.serverId, machineId: chosenAtWorkflowStart.machineId },
+                    directory: chosenAtWorkflowStart.rootPath },
+            });
+            expect(inputs).toMatchObject([{
+                destination: { kind: 'new', materialization: { directory: original.rootPath },
+                    spawn: { executionTarget: { machineId: original.machineId } } },
+            }]);
+        } finally { owner.dispose(); }
+    });
+
     it.each([
         { source: 'internal', entry: taskEntry },
         { source: 'tracker', entry: { ...request, action: taskEntry.action, resolvedReferences: taskEntry.resolvedReferences } },

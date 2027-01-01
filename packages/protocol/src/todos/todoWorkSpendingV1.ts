@@ -1,3 +1,4 @@
+import { readTodoPlanOriginSessionIdV1 } from './todoSessionLinkV1.js';
 import type { InternalTaskScope } from '../actions/internalTaskActions.js';
 import type { WorkSpendingLimitCheckV1 } from '../usage/workSpendingLimitV1.js';
 import { indexTodoChildrenV1, readTodoDescendantIdsV1, type TaskGraphInventory } from './todoReadinessGraphV1.js';
@@ -27,7 +28,7 @@ function jobMembers(job: TodoItemV1, scope: InternalTaskScope, inventory: TaskGr
   const owned = inventory.rows.filter(row => row.ownerAccountId === scope.accountId);
   const descendants = readTodoDescendantIdsV1(job.id, indexTodoChildrenV1(owned));
   const leadSessionId = readTodoLeadSessionIdV1(job);
-  const originSessionId = job.planOrigin?.sessionId;
+  const originSessionId = readTodoPlanOriginSessionIdV1(job.planOrigin);
   const workerSessionDigests = new Set(job.formerWorkers);
   const leadSessionIds = new Set<string>();
   if (originSessionId !== undefined) leadSessionIds.add(originSessionId);

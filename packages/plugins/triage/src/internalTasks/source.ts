@@ -612,6 +612,7 @@ function taskGetResult(task: Task, list: Pick<TaskList, 'scope'>, localRef: Tria
     discussion: task.discussion ?? null,
   }, detailData: {
     state: task.state,
+    ...(task.startWorkspaceRefId === undefined ? {} : { startWorkspaceRefId: task.startWorkspaceRefId }),
     ...('lastAttemptFailed' in task && task.lastAttemptFailed === true ? { lastAttemptFailed: true as const } : {}),
     ...(task.completedBy === undefined ? {} : { completedBy: task.completedBy }),
     ...(hasEarlierWork === undefined ? {} : { hasEarlierWork }),

@@ -39,6 +39,7 @@ import {
 } from '../sessions/actionResolution.js';
 import {
     readTriageProjectRegistryV1,
+    readTriageTaskStartProjectV1,
     type TriageProjectRegistryHostV1,
 } from '../sessions/projectCandidates.js';
 import {
@@ -571,7 +572,10 @@ function intersectTriageBulkCandidatesV1(
 export function resolveTriageBulkSeedPlacementV1(input: Readonly<{
     workspaceMode: TriageActionV1['workspaceMode'];
     preferences?: Parameters<typeof resolveTriageActionPlacementV1>[0]['profile'];
-    entries: readonly (Pick<TriageBulkSelectedEntryV1, 'repository'> & { checkingMachine?: TriageCheckingMachineV1 })[];
+    entries: readonly (Pick<TriageBulkSelectedEntryV1, 'repository'> & {
+        checkingMachine?: TriageCheckingMachineV1;
+        defaultProject?: ReturnType<typeof readTriageTaskStartProjectV1>;
+    })[];
     projects: Parameters<typeof resolveTriageActionPlacementV1>[0]['projects'];
     registryComplete: boolean;
     selectedMachine?: TriageBulkSessionsRequestV1['selectedMachine'];
@@ -585,6 +589,7 @@ export function resolveTriageBulkSeedPlacementV1(input: Readonly<{
             ...(input.preferences === undefined ? {} : { profile: input.preferences }),
             ...(entry.repository === undefined ? {} : { forge: entry.repository }),
             checkingMachine: entry.checkingMachine,
+            defaultProject: entry.defaultProject,
             ...(input.selectedMachine === undefined ? {} : { selectedMachine: input.selectedMachine }),
             projects: input.projects,
             registryComplete: input.registryComplete,
@@ -881,11 +886,17 @@ export function createTriageBulkEntrySessionsController(
                     action.workspaceMode, preferences, controller.signal);
                 if (retired.current) return;
                 if (stopped || controller.signal.aborted) { setPhase(IDLE); return; }
+                const taskProjectId = (entry: TriageBulkSelectedEntryV1) =>
+                    action.workspaceMode === 'pull_request' ? undefined : entry.startWorkspaceRefId;
                 const placementFor = (entries: readonly TriageBulkSelectedEntryV1[]): TriageBulkSeedPlacementV1 =>
                     resolveTriageBulkSeedPlacementV1({
                         workspaceMode: action.workspaceMode,
                         ...(preferences === undefined ? {} : { preferences }),
-                        entries: entries.map(entry => ({ repository: entry.repository, checkingMachine: checkingMachines.get(entry.key) })),
+                        entries: entries.map(entry => ({
+                            repository: entry.repository,
+                            checkingMachine: checkingMachines.get(entry.key),
+                            defaultProject: readTriageTaskStartProjectV1(registry, taskProjectId(entry)),
+                        })),
                         projects: registry.status === 'read' ? registry.projects : [],
                         // An apparent exact match in part of the registry remains
                         // ambiguous; every unit consumes the same completeness fact.
@@ -963,16 +974,17 @@ export function createTriageBulkEntrySessionsController(
                 const settledByPlace = new Map<string, Extract<Draft, { status: 'settled' }>>();
                 const questions = units.map(({ unit, explicitSettlement }) => {
                     const placement = placementFor(unit.entries);
+                    const askForProject = unit.entries.some(entry => taskProjectId(entry) !== undefined);
                     // A Review whose own code can't be placed has no place to share, so each is asked about.
                     const place = explicitSettlement !== undefined || (placement.kind === 'none'
                         && unit.entries.some((entry) => isReviewTriageEntryRefV1(entry.entryRef))) ? undefined
-                        : JSON.stringify([placement, unit.entries.map((entry) => entry.repository ?? null)]);
-                    return { unit, explicitSettlement, placement, place };
+                        : JSON.stringify([placement, askForProject, unit.entries.map((entry) => entry.repository ?? null)]);
+                    return { unit, explicitSettlement, placement, place, askForProject };
                 });
                 let previousChoice: unknown;
                 let directAgent: ReturnType<typeof readTriageAgentExecutionTargetV1> | undefined;
                 const preferredAgentKey = references.profile?.preferredAgentTargetKey;
-                for (const { unit, explicitSettlement, placement, place } of questions) {
+                for (const { unit, explicitSettlement, placement, place, askForProject } of questions) {
                     const placementCandidates = placement.kind === 'none' ? [] : placement.candidates.map(projectTriageSessionPlacementCandidateV1);
                     const projectQuery = checkoutIntent === 'preparedReviewWorkspace'
                         ? unit.entries[0]?.repository === undefined ? undefined : { kind: 'repository' as const, repository: unit.entries[0].repository }
@@ -987,7 +999,7 @@ export function createTriageBulkEntrySessionsController(
                         : checkoutIntent;
                     if (retired.current) return;
                     if (stopped || controller.signal.aborted) { setPhase(IDLE); return; }
-                    const directory = action.workspaceMode === 'repository'
+                    const directory = !askForProject && action.workspaceMode === 'repository'
                         ? readTriageActionLaunchDirectoryV1(exactPlacement, unitCheckout, fixCheckout !== undefined && unitCheckout !== 'ask') : undefined;
                     const agent = directory !== undefined && preferredAgentKey !== undefined
                         ? await (directAgent ??= readTriageAgentExecutionTargetV1(host, preferredAgentKey, { signal: controller.signal })) : undefined;

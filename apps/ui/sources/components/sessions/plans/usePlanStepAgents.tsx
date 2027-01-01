@@ -45,7 +45,7 @@ function isAssignment(pick: StepPick | undefined): pick is PlanStepAssignment {
     return typeof pick === 'object' && (pick.kind === 'person' || pick.kind === 'bot');
 }
 
-function usePlanStepAgents(
+export function usePlanStepAgents(
     tasks: PlanOutputV1['tasks'], serverId: string | null | undefined, scope: ServerAccountScope | undefined, onChoose: PlanStepAgentChoice | undefined, stepIdOf = planTaskStepId,
     /** The plan as its Agent wrote it, before anybody chose. */
     authored: PlanOutputV1['tasks'], sessionId: string, assignments: PlanStepAssignments,

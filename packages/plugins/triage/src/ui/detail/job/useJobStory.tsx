@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { BrandMark, RelationList, Stack, Text, usePluginHostApi, useSurfaceContext, type TaskStatusCategory } from '@happier-dev/plugin-ui';
-import { renderTriageAssigneeFace, useTriageSelfAssigneeLabel } from '@happier-dev/triage-sources/ui';
+import { renderTriageAssigneeFace, useTriageAssigneeDirectory, useTriageAssigneeNames, useTriageSelfAssigneeLabel } from '@happier-dev/triage-sources/ui';
 import { isInternalTaskReferenceV1, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import type { TriageTaskRelationInJobV1 } from '../taskFields.js';
 import type { TriageDetailRefresh } from '../useTriagePostMutationRow.js';
@@ -14,7 +14,12 @@ import { useTriageJobEdits } from './useTriageJobEdits.js';
 import { TriageJobSubTasks, TriageJobViewSwitch, type TriageJobFilterV1, type TriageJobViewV1 } from './JobSubTasks.js';
 import { TriageJobQuietRow } from './JobRows.js';
 import { TriageFinishedPhasePicture, TriageJobTop } from './JobTop.js';
-import { phaseCameBackModel } from './phaseCameBackModel.js';
+import { phaseCameBackModel, readFinishedPhaseMembers } from './phaseCameBackModel.js';
+import { TriageRowBylinePublication } from '../../list/rowBylinePublication.js';
+import { triageEntryRowKey } from '../../../projection/listWindow.js';
+import { readPhaseReuse } from './phaseReuse.js';
+import { PhaseReuseWindow } from './PhaseReuseWindow.js';
+import { usePhaseReuse } from './usePhaseReuse.js';
 import { emptyPhaseModel, type TriageJobRead } from './useTriageJob.js';
 import { useTriageJobStartHere, useTriageJobStartLeads } from './JobStart.js';
 import { TRIAGE_JOB_GROUP_STATUS, triageJobPhaseTally, triageJobTaskStatus, useTriageJobWords, type TriageJobDoer } from './jobWords.js';
@@ -44,7 +49,7 @@ export type TriageJobStoryParts = Readonly<{
 }>;
 
 /** What an opened Task's own menu offers because it stands in a job. */
-export type TriageJobMenuItem = Readonly<{ id: 'chat' | 'rename' | 'before' | 'move' | 'recheck'; icon: 'chat' | 'edit' | 'back' | 'forward' | 'refresh'; label: string; onPress: () => void }>;
+export type TriageJobMenuItem = Readonly<{ id: 'chat' | 'rename' | 'before' | 'move' | 'recheck' | 'reuse'; icon: 'chat' | 'edit' | 'back' | 'forward' | 'refresh'; label: string; onPress: () => void }>;
 
 type StoryProps = Readonly<{
   entryRef: TriageEntryRefV1;
@@ -137,7 +142,27 @@ function JobStory(props: StoryProps & Readonly<{
   const { lastRead, setRemoved } = props.read;
   const { model, shown } = props;
   const whole = around ?? props.read.shown.job ?? shown;
-  const cameBack = React.useMemo(() => model === null || around === null ? null : phaseCameBackModel(model, around), [around, model]);
+  const finishedPhase = React.useMemo(() => model === null || around === null ? null : readFinishedPhaseMembers(model), [around, model]);
+  const cameBack = React.useMemo(() => model === null || around === null ? null : phaseCameBackModel(model, around, finishedPhase), [around, model, finishedPhase]);
+  const canReuse = !props.readingEntry && accountScope !== undefined && model?.readPhaseRecipe !== undefined
+    && finishedPhase?.tasks.some(task => task.state !== 'canceled') === true;
+  const completionIds = React.useMemo(() => {
+    const ids = new Set<string>();
+    const readRecipe = model?.readPhaseRecipe;
+    if (canReuse && readRecipe) {
+      for (const { key } of finishedPhase?.tasks ?? []) {
+        const actor = readRecipe(key).completedBy;
+        if (actor && actor.name === undefined) ids.add(actor.accountId);
+      }
+    }
+    return [...ids];
+  }, [canReuse, finishedPhase, model]);
+  const directory = useTriageAssigneeDirectory({
+    scope: accountScope, happier: completionIds.length > 0, assignedIds: completionIds,
+  });
+  const completionNames = useTriageAssigneeNames(self, directory);
+  const publishedRows = React.useContext(TriageRowBylinePublication);
+  const reuse = usePhaseReuse(entryKey, text('plugins.triage.tasks.job.reuseStep', 'Save the Tasks'));
   const edits = useTriageJobEdits(model, sourceInstanceId, props.onApplied);
   const editing = useTriageJobEditing(edits, words, around ?? shown, {
     entryKey, lastRead, onApplied: props.onApplied, onOpen: open, narrow, setRemoved, activity, ownYesJob: props.read.job, refreshOwnYes: props.refreshOwnYes,
@@ -171,17 +196,23 @@ function JobStory(props: StoryProps & Readonly<{
   React.useLayoutEffect(() => { press.current = id => {
     if (id === 'chat') { if (lead !== undefined) void openSession(lead.sessionId); }
     else if (id === 'recheck') retry?.();
+    else if (id === 'reuse' && canReuse && model !== null) reuse.open(() => readPhaseReuse(model, finishedPhase, {
+      personName: id => completionNames?.get(id) ?? undefined,
+      readIssue: ref => publishedRows?.readRow(triageEntryRowKey(ref)),
+    }));
     else if (id === 'move') move?.();
     else if (openedPhase !== null && id === 'rename') editing.rename(openedPhase);
     else if (openedPhase !== null && neighbour !== null) editing.place?.(openedPhase, neighbour, 'before');
   }; });
   const { canEdit, onMenu } = props;
   React.useEffect(() => {
-    if (onMenu === undefined || (!canEdit && !menu.chat && !recheck)) return;
+    if (onMenu === undefined || (!canEdit && !menu.chat && !recheck && !canReuse)) return;
     onMenu([
       ...(menu.chat ? [{ id: 'chat' as const, icon: 'chat' as const, label: text('plugins.triage.tasks.job.openChat', 'Open the chat'), onPress: () => press.current('chat') }] : []),
       ...(recheck ? [{ id: 'recheck' as const, icon: 'refresh' as const,
         label: text('plugins.triage.tasks.job.recheck', 'Recheck'), onPress: () => press.current('recheck') }] : []),
+      ...(canReuse ? [{ id: 'reuse' as const, icon: 'refresh' as const,
+        label: text('plugins.triage.tasks.job.reuse', 'Use it again…'), onPress: () => press.current('reuse') }] : []),
       ...(!canEdit ? [] : menu.rename ? [{ id: 'rename' as const, icon: 'edit' as const, label: text('plugins.triage.tasks.job.rename', 'Rename'), onPress: () => press.current('rename') }] : []),
       ...(!canEdit || menu.before === null ? [] : [{ id: 'before' as const, icon: 'back' as const,
         label: text('plugins.triage.tasks.job.moveBefore', 'Move before {name}', { name: menu.before }), onPress: () => press.current('before') }]),
@@ -189,7 +220,7 @@ function JobStory(props: StoryProps & Readonly<{
         label: `${text('plugins.triage.tasks.job.moveTitle', 'Move to another phase')}…`, onPress: () => press.current('move') }] : []),
     ]);
     return () => onMenu([]);
-  }, [canEdit, menu.before, menu.chat, menu.move, menu.rename, onMenu, recheck, text]);
+  }, [canEdit, canReuse, menu.before, menu.chat, menu.move, menu.rename, onMenu, recheck, text]);
   const pieceByKey = React.useMemo(() => new Map(whole.pieces.map(candidate => [candidate.key, candidate])), [whole]);
   const whoHas = React.useCallback((key: string) => {
     const related = pieceByKey.get(key);
@@ -263,7 +294,10 @@ function JobStory(props: StoryProps & Readonly<{
         </Stack>
       ),
     },
-  })}{props.canEdit ? editing.window : null}</>;
+  })}{props.canEdit ? editing.window : null}
+    <PhaseReuseWindow model={reuse.model} text={text} busy={reuse.busy} kept={reuse.kept} failure={reuse.failure}
+      onClose={reuse.close} onKeep={() => { void reuse.keep(); }} />
+  </>;
 }
 
 /** One Task or phase of a job: what comes after it, what still could, and what it could need, without closing a circle. */

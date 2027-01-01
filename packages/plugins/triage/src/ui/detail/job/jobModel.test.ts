@@ -4,6 +4,7 @@ import { projectInternalTaskSessionLinks, type TaskList } from '../../../interna
 import { triageEntryRowKey } from '../../../projection/listWindow.js';
 import { buildTriageJob, buildTriageJobContext, phaseNeighbours, previewTriageJobConnection, readTriageJobProgressPieces, readTriageTaskPlaceV1 } from './jobModel.js';
 
+import { readPhaseReuse, createPhaseReuseKeep } from './phaseReuse.js';
 import { triageJobPhaseMarks, triageJobPhaseTally } from './jobWords.js';
 
 export const scope = { serverId: 'home', accountId: 'owner' };
@@ -193,4 +194,68 @@ it('says which job a Task belongs to, and counts a phase only while all its Task
   expect(readTriageTaskPlaceV1(undefined, ref('build'))).toBeNull();
   const partly: TaskList = { ...list, unavailableTasks: [{ ownerAccountId: 'owner', id: 'secret' }] as unknown as TaskList['unavailableTasks'] };
   expect(place('build', partly)).toEqual({ job: 'New checkout', ref: ref('job'), phase: true, tasks: null });
+});
+
+describe('using a phase again', () => {
+  it('uses the readable finished phase only, with local waits and authored tests', () => {
+    const list = inventory([
+      task('job', { group: true }),
+      task('finished', { group: true, parentId: 'job', state: 'completed', done: true }),
+      task('first-private-id', { title: 'First task', parentId: 'finished', state: 'completed', done: true,
+        howTested: 'Check the response', report: 'Secret result' }),
+      task('second-private-id', { title: 'Second task', parentId: 'finished', state: 'completed', done: true,
+        blockedBy: ['first-private-id', 'elsewhere', 'not-readable', 'inside-group'] }),
+      task('inside-group', { group: true, parentId: 'finished' }),
+      task('cancelled', { parentId: 'finished', state: 'canceled' }),
+      task('unfinished', { group: true, parentId: 'job' }), task('elsewhere', { parentId: 'unfinished' }),
+    ]);
+    const model = readPhaseReuse(buildTriageJob(list, ref('finished'))!);
+    expect(model).toEqual({ title: 'finished', waiting: 1, waitsLeftOut: 2, agentCounts: [{ count: 2 }],
+      tasks: [{ id: 'task-1', title: 'First task', howTested: 'Check the response' },
+        { id: 'task-2', title: 'Second task', blockedBy: ['task-1'] }] });
+    expect(readPhaseReuse(buildTriageJob(list, ref('unfinished'))!)).toBeNull();
+    expect(readPhaseReuse(buildTriageJob(list, ref('job'))!)).toBeNull();
+  });
+
+  it('shows only named completion actors and published linked issues, and brands the copied agent kind', () => {
+    const done = { parentId: 'phase', state: 'completed', done: true } as const;
+    const author = { kind: 'person', accountId: 'owner' } as const;
+    const about = { source: { pluginId: 'happier.linear', localId: 'linear-issues' }, kindId: 'issue',
+      collisionScope: 'linear', entryId: 'opaque-issue' };
+    const phase = buildTriageJob(inventory([
+      task('job', { group: true }), task('phase', { group: true, parentId: 'job', ...{ state: 'completed' }, done: true }),
+      task('mine', { ...done, about, completedBy: author, planWorker: {
+        agent: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+      } }),
+      task('also-mine', { ...done, about, completedBy: author }),
+      task('someone-else', { ...done, completedBy: { kind: 'person', accountId: 'guest' } }),
+      task('uncredited', { ...done, assignee: { kind: 'person', accountId: 'guest' }, about: { ...about, entryId: 'unreadable' } }),
+    ]), ref('phase'))!;
+    const model = readPhaseReuse(phase, undefined, {
+      readIssue: ref => ref.entryId === about.entryId ? { designation: 'SHOP-12' } : undefined,
+      personName: id => id === 'guest' ? 'Mara' : undefined,
+    });
+    expect(model?.people).toEqual([{ name: null, count: 2 }, { name: 'Mara', count: 1 }]);
+    expect(model?.issues).toEqual([{ source: 'happier.linear', label: 'SHOP-12' }]);
+    expect(model?.agentCounts).toEqual([{ agent: 'codex', brandPluginId: 'happier.agent.codex', count: 1 }, { count: 3 }]);
+    expect(model?.tasks[0]).toEqual({ id: 'task-1', title: 'mine', agent: { kind: 'backend', backendId: 'codex' } });
+  });
+
+  it('coalesces double presses and retries a lost reply using the same private Workflow id', async () => {
+    const created = new Set<string>();
+    const calls: string[] = [];
+    const keep = createPhaseReuseKeep('fixed-id', async id => {
+      created.add(id);
+      calls.push(id);
+      if (calls.length === 1) throw new Error('lost reply');
+    });
+    const first = keep();
+    expect(keep()).toBe(first);
+    await expect(first).rejects.toThrow('lost reply');
+    await keep();
+    expect(calls).toEqual(['fixed-id', 'fixed-id']);
+    expect([...created]).toEqual(['fixed-id']);
+    await keep();
+    expect(calls).toEqual(['fixed-id', 'fixed-id']);
+  });
 });

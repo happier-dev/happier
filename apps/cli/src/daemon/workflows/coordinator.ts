@@ -1,3 +1,4 @@
+import { projectWorkflowPlanSave } from './workflowActionContext';
 import { resolveWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1 } from '@happier-dev/protocol/local/services/actionIdsV1';
@@ -1745,6 +1746,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
   refreshReviewHolds: () => Promise<void>;
   run: (params: Readonly<{
     runId: string;
+    planSaveStart?: ExecutionContext['planSaveStart'];
     source?: WorkflowAcceptedSnapshotV1['source'];
     definition: WorkflowDefinitionV1;
     authoredDefinition: WorkflowDefinitionV1;
@@ -1797,7 +1799,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
   return {
     liveWorkProducer,
     refreshReviewHolds: async () => { await activeHolds?.refresh(); },
-    run: async ({ runId, source, definition, authoredDefinition, inputs, triggerEventValues, executionSeed, testSelection, executionTarget, materializedLeaves, frozenChildren, frozenChildrenSavedBy, workDepth, authorization, originSessionId, heldOrigin, origin, startedBy, automationCause, checkNow, approvedOperation, hasApprovedOperation, cancelCleanup, previousObservationFingerprint, reserveObservation, workflowRevision, bypassObservationDedupe, observesRunFromStart, signal, projectObservationFingerprint }) => {
+    run: async ({ runId, planSaveStart, source, definition, authoredDefinition, inputs, triggerEventValues, executionSeed, testSelection, executionTarget, materializedLeaves, frozenChildren, frozenChildrenSavedBy, workDepth, authorization, originSessionId, heldOrigin, origin, startedBy, automationCause, checkNow, approvedOperation, hasApprovedOperation, cancelCleanup, previousObservationFingerprint, reserveObservation, workflowRevision, bypassObservationDedupe, observesRunFromStart, signal, projectObservationFingerprint }) => {
       if (checkNow !== undefined && selectWorkflowMetricCheckNowSource(definition, checkNow) === undefined) {
         return { state: 'failed', reason: 'check_now_unsupported' };
       }
@@ -1889,7 +1891,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
           }
         }
         const context = withAbortSignal({
-          runId, source, definition, authoredDefinition, inputs, executionTarget, materializedLeaves, frozenChildren, frozenChildrenSavedBy,
+          runId, planSaveStart, source, definition, authoredDefinition, inputs, executionTarget, materializedLeaves, frozenChildren, frozenChildrenSavedBy,
           workSuggestionReadActions: readWorkSuggestionActionBindings(authoredDefinition), seed, selectedTestScopes,
           workDepth, sourceKey: '$root', authorization, originSessionId, heldOrigin, origin, startedBy, automationCause,
           workflowReviewDocument: readAdmittedReviewWorkflowDocumentV1({ inputs, origin }),
@@ -2183,6 +2185,7 @@ function readWorkSuggestionActionBindings(definition: WorkflowDefinitionV1): Rea
 
 type ExecutionContext = Readonly<{
   runId: string;
+  planSaveStart?: Readonly<{ project: WorkflowAcceptedSnapshotV1['workspaceTarget']['project']; requesterAccountId: string }>;
   selectedTestScopes?: ReadonlyMap<string, readonly WorkflowInvocationPath['scope'][] | null>;
   seed?: Awaited<ReturnType<typeof prepareWorkflowExecutionSeed>>;
   source?: WorkflowAcceptedSnapshotV1['source'];
@@ -5701,7 +5704,12 @@ async function executeActionBlock(
       ...(selected.inputRoles ? { inputRoles: selected.inputRoles } : {}),
       ...(effectSignal ? { signal: effectSignal } : {}) }));
     let approvalProjection: Promise<string | undefined> | undefined;
+    const workflowPlanSave = context.planSaveStart && projectWorkflowPlanSave({
+      ...context.planSaveStart, actionId, runId: context.runId,
+      invocationRecordId: row.logicalInvocationRecordId ?? row.recordId,
+    });
     const builtActionContext: WorkflowActionApprovalContext = { ...baseActionContext, actionRequestId,
+      ...(workflowPlanSave ? { workflowPlanSave } : {}),
       ...(actionId === DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1 && leaf.id === WORKFLOW_VISITOR_REGISTER_BLOCK_V1
         ? { readWorkflowVisitorVersionChoices: async save => {
             const [list, previews] = await Promise.all([

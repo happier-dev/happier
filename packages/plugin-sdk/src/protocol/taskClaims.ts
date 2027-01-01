@@ -61,3 +61,18 @@ import { InternalTaskPlanCreateInputSchema } from '@happier-dev/protocol/actions
 export const InternalTaskPlanCreateInputV1ProtocolSchema = projectZodProtocolSchema(InternalTaskPlanCreateInputSchema);
 
 export { validateTodoGraphV1 } from '@happier-dev/protocol/todos/todoReadinessGraphV1';
+
+export { INTERNAL_TASK_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
+import { readPersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import type { PlanStepAgentV1 } from '@happier-dev/protocol/messages/structured/planOutputV1';
+import { resolveBundledAgentRoutingIdForContributionIdentityV1 } from '@happier-dev/protocol/plugins/contributionIdentity';
+
+export function readBundledPlanAgentKindV1(agent: PlanStepAgentV1 | undefined): { agent: string; brandPluginId: string } | undefined {
+    if (agent === undefined || typeof agent === 'string') return undefined;
+    const target = readPersistedBackendTargetRefV2(agent);
+    if (target.kind !== 'agent' || target.definitionId !== undefined) return undefined;
+    const kind = resolveBundledAgentRoutingIdForContributionIdentityV1(target.identity);
+    return kind == null ? undefined : { agent: kind, brandPluginId: target.identity.pluginId };
+}
+
+export { WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';

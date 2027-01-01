@@ -15,6 +15,8 @@ import {
 } from '../actionIds.js';
 import { WorkflowDefinitionGetActionResultV1Schema, WorkflowDefinitionUpdateActionResultV1Schema,
   WorkflowRunStartResultV1Schema, type WorkflowRunEditorV1 } from '../../workflows/actionsV1.js';
+import { INTERNAL_TASK_CREATE_ACTION_ID_V1 } from '../internalTaskActionIdsV1.js';
+import { InternalTaskWorkflowPlanCreateInputSchema } from '../internalTaskActions.js';
 import {
   fingerprintWorkflowLocatorRepairLeafV1, projectWorkflowLocatorRepairSourceV1, readWorkflowLocatorRepairTargetV1,
   readWorkflowLocatorRepairSearchStepV1, replaceWorkflowLocatorV1, type WorkflowLocatorRepairBrowserCaptureV1,
@@ -4380,7 +4382,13 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     // typed failure proves inactivity; absence of execution by itself does not.
     const codeFailureSettled = prior.index.lifecycle === 'failed' && prior.progress.blockKind === 'code'
       && isWorkflowCodeFailureSettledV1(prior.progress.reason?.code, prior.progress.reason?.failureCause);
-    if (isStructuralRecoveryFrame(prior.progress.blockKind) || isPreExecutionWorkspaceFailure(prior.progress) || codeFailureSettled) {
+    const execution = prior.progress.execution;
+    // A settled graph save has no child execution to observe. Its next attempt
+    // uses the same Run and logical invocation identity even if the reply was lost.
+    const planSaveSettled = prior.index.lifecycle === 'failed' && prior.progress.blockKind === 'action'
+      && execution?.kind === 'action' && execution.actionId === INTERNAL_TASK_CREATE_ACTION_ID_V1
+      && InternalTaskWorkflowPlanCreateInputSchema.safeParse(execution.input).success;
+    if (isStructuralRecoveryFrame(prior.progress.blockKind) || isPreExecutionWorkspaceFailure(prior.progress) || codeFailureSettled || planSaveSettled) {
       return { activity: 'not_active' as const, canReattach: false, canContinueConversation: false };
     }
     deps.assertCurrent?.();

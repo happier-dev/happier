@@ -496,6 +496,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
   workflowSubject: TriageSourceWorkflowSubjectV1 | null;
   snapshot?: TriageSourceEntrySnapshotV1;
   display: TriageEntrySessionStartRequestV1['display'];
+  startWorkspaceRefId?: string;
   presentation: TriageEntrySessionStartRequestV1['presentation'];
   lastKnownLocator?: NonNullable<TriageEntrySessionStartRequestV1['lastKnownLocator']>;
   repository?: NonNullable<TriageEntrySessionStartRequestV1['repository']>;
@@ -789,6 +790,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
       ...(createdStart === undefined && !takesIssue ? {} : { finalOpen: 'suppressed' as const }),
       ...(isInternalTaskReferenceV1(request.entryRef) ? {
         pageOwned: true as const,
+        ...(props.startWorkspaceRefId === undefined ? {} : { startWorkspaceRefId: props.startWorkspaceRefId }),
         taskDefaultInstruction: text('happier.plugin-ui.newSession.taskInstructionsDefault') || undefined,
       } : workflowSubject === 'issue' || workflowSubject === 'errorIssue' ? { pageOwned: readTriageActionFieldHeadV1({
         action, entryRef: request.entryRef, workflowSubject, presentation: props.presentation,
@@ -2820,6 +2822,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           target={props.target}
           actions={props.actions}
           canStartWork={canStartEntryWork}
+          {...(taskReview?.startWorkspaceRefId === undefined ? {} : { startWorkspaceRefId: taskReview.startWorkspaceRefId })}
           workflowSubject={workflowSubject}
           {...(snapshot === undefined ? {} : { snapshot })}
           display={display}

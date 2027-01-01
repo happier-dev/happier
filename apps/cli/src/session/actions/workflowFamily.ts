@@ -62,7 +62,7 @@ import type { createCommittedInputTypeDeps } from '@/plugins/runtime/invocation/
 import { createCredentialedWorkflowMaterializationHostV1, createRestrictedWorkflowMaterializationHostV1, projectWorkflowConversationRoleSelection, projectWorkflowOriginRoleSelection } from './workflowMaterializationHost';
 import type { createWorkflowApprovedOperationReader } from '@/daemon/workflows/workflowApprovedOperation';
 import { createCredentialedWorkflowRunEncryptionResolver, createWorkflowActionAdmissionReader } from '@/daemon/workflows/workflowActionAdmission';
-import { createWorkflowActionContextResolver, createWorkflowActionReplayStartContextReader } from '@/daemon/workflows/workflowActionContext';
+import { createWorkflowActionContextResolver, createWorkflowActionReplayPolicyReader, createWorkflowActionReplayStartContextReader } from '@/daemon/workflows/workflowActionContext';
 import type { createWorkflowInvocationRecoveryObserver, observeWorkflowInvocationRecoveryEvidence, resolveWorkflowSessionConversation } from '@/daemon/workflows/invocationRecoveryObserver';
 import type { createWorkflowInvocationRecoveryFactWriter } from '@/daemon/workflows/recovery';
 import type { createWorkflowRunPushNotificationClient } from '@/daemon/workflows/production';
@@ -174,6 +174,7 @@ export type CliWorkflowFamily = Readonly<{
   prepareNativeGoalOwner: (signal?: AbortSignal) => Promise<void>;
   resolveWorkflowMaterializer: ReturnType<typeof createCredentialedWorkflowMaterializationHostV1> | null;
   readWorkflowApprovedOperation: ReturnType<typeof createWorkflowApprovedOperationReader> | undefined;
+  readWorkflowActionReplayPolicy: ReturnType<typeof createWorkflowActionReplayPolicyReader>;
   readWorkflowActionStartContext: NonNullable<ActionExecutorDeps['resolveAgentStartContext']>;
   workflowAction: ActionExecutorDeps['workflowAction'] | null;
   workflowActionPort: NonNullable<ActionExecutorDeps['workflowAction']>;
@@ -549,6 +550,9 @@ export function createCliWorkflowFamily(
   }) : null;
   const resolveWorkflowActionContext = resolveWorkflowMaterializer
     ? createWorkflowActionContextResolver(resolveWorkflowMaterializer) : null;
+  const readWorkflowActionReplayPolicy = createWorkflowActionReplayPolicyReader(
+    readWorkflowActionAdmission, resolveWorkflowActionContext,
+  );
   const readWorkflowActionStartContext = createWorkflowActionReplayStartContextReader(
     readWorkflowActionAdmission, resolveWorkflowActionContext,
   );
@@ -1453,6 +1457,6 @@ export function createCliWorkflowFamily(
         await owner.cancelAutomaticCheck(args);
       },
     } : null;
-  return { actionAutomationChecks, workflowTriggers, prepareSessionInitialAutomations, prepareNativeGoalOwner, resolveWorkflowMaterializer, readWorkflowApprovedOperation, readWorkflowActionStartContext, workflowAction, workflowActionPort, prepareWorkflowRunStartApproval,
+  return { actionAutomationChecks, workflowTriggers, prepareSessionInitialAutomations, prepareNativeGoalOwner, resolveWorkflowMaterializer, readWorkflowApprovedOperation, readWorkflowActionReplayPolicy, readWorkflowActionStartContext, workflowAction, workflowActionPort, prepareWorkflowRunStartApproval,
     startCombinedWorkflow, waitForCombinedWorkflow, readCombinedWorkflowInvocations };
 }

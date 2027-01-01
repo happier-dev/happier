@@ -198,6 +198,8 @@ export function resolveTriageActionPlacementV1(input: Readonly<{
     selectedMachine?: Extract<TriageActionPlacementV1, { kind: 'pinned' }>['target'];
     /** The subject's Machine and any exact folder it supplied. */
     checkingMachine?: TriageCheckingMachineV1;
+    /** The reachable Project saved when the Workflow created this Task. */
+    defaultProject?: TriageProjectCandidateV1;
     /** Exact accepted Source workspace; its Project owns reachability. */
     workspace?: TriageSelectedWorkspaceScopeV1;
     projects: readonly TriageProjectCandidateV1[];
@@ -210,6 +212,9 @@ export function resolveTriageActionPlacementV1(input: Readonly<{
     registryComplete?: boolean;
 }>): TriageActionPlacementV1 {
     const preference = input.profile?.placement;
+    if (input.defaultProject !== undefined && input.selectedMachine === undefined && input.workspace === undefined) {
+        return { kind: 'launch', candidate: input.defaultProject };
+    }
     const checkingMachine = preference === undefined ? input.checkingMachine : undefined;
     const machine = input.selectedMachine ?? checkingMachine?.target;
     if (machine && !input.workspace) {

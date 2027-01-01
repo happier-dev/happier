@@ -21,6 +21,7 @@ import { databaseActionMetadata } from '@happier-dev/plugin-sdk/actions';
 import { encodeAnalyticsViewArtifact } from '@happier-dev/database-protocol/v1';
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { formatQualifiedPluginActionId, pluginActionDeclarationRequiresConfirmationForInput } from '@happier-dev/protocol/plugins/actions/invocation';
+import { INTERNAL_TASK_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ReviewEngineInventorySchema } from '@happier-dev/protocol/reviews/reviewEngines';
 import type { WorkflowActionLeafV1 } from '@happier-dev/protocol/workflows/workflowLeafV1';
@@ -437,6 +438,21 @@ describe('workflow editor declared bindings', () => {
         expect(await render(named, { ...whole, path: ['folder'] })).toBeNull();
         expect(await render(named, prefixed)).toBeNull();
         expect(await render(undefined)).toBeNull();
+    });
+
+    it('shows a saved Task graph as a Plan list and leaves its JSON editable', async () => {
+        const block = { kind: 'action' as const, id: 'phase', actionId: INTERNAL_TASK_CREATE_ACTION_ID_V1, input: {
+            plan: { kind: 'literal' as const, value: { kind: 'workflow', title: 'Release checklist',
+                tasks: [{ id: 'build', title: 'Build binaries', howTested: 'Check the logs' }] } },
+        } };
+        const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'phase', name: 'Release checklist',
+            definition: createWorkflowDefinitionFixture({ blocks: [block] }) });
+        const screen = await renderScreen(<harness.WorkflowActionBlockEditor block={block} draft={draft}
+            ordinal={1} total={1} actions={[]} onSelect={() => {}} onChangeBlock={() => {}} testIDPrefix="editor" selected />);
+        const list = screen.tree.root.findAll(node => node.props.accessibilityRole === 'list')[0]!;
+        expect(list.findAll(node => node.props.children === 'Build binaries').length).toBeGreaterThan(0);
+        expect(screen.findByTestId('editor-action-phase-field-plan')).not.toBeNull();
+        expect(screen.findByTestId('editor-action-phase-field-fields')).toBeNull();
     });
 
     it('keeps unset optional fields behind one more-settings control until asked for', async () => {

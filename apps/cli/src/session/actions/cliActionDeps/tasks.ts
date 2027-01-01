@@ -1,3 +1,6 @@
+import { INTERNAL_TASK_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
+import { InternalTaskWorkflowPlanCreateInputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+import type { WorkflowActionPolicyContextFields } from '@/daemon/workflows/workflowActionContext';
 import { isTodoWorkSpendingTakerV1, todoWorkSpendingNoticeV1 } from '@happier-dev/protocol/todos/todoWorkSpendingV1';
 import type { CliActionDepsParams } from './types';
 import { applyTodoSessionLinkV1, TodoSessionLinkErrorV1, TodoSessionLinkInputV1Schema, resolveTodoSessionLinkInputV1, projectTodoSessionLinkFailureV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
@@ -14,21 +17,28 @@ import { createCliTaskResourceOptions, createCliTaskResourceClient } from '@/api
 import { createTaskResourceSessionLinkPortV1 } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 export function createCliTasksActionDeps(
   params: Pick<CliActionDepsParams, 'credentials' | 'serverId'>,
-  { homeAccountId, resolveServerRequestHeaders, todoHomeBaseUrl, todoHomeServerId, actionHomeId, readDeps }: Readonly<{
+  { homeAccountId, resolveServerRequestHeaders, todoHomeBaseUrl, todoHomeServerId, actionHomeId, readWorkflowActionReplayPolicy, readDeps }: Readonly<{
     homeAccountId: string | null;
     resolveServerRequestHeaders: (context: ActionExecutorContext | undefined, effectActionId: string, request: Readonly<{ method: string; path: string; body?: unknown }>) => Readonly<Record<string, string>> | null;
     todoHomeBaseUrl: string;
     todoHomeServerId: string;
     actionHomeId: string;
+    readWorkflowActionReplayPolicy: (context: ActionExecutorContext) => Promise<WorkflowActionPolicyContextFields | null>;
     readDeps: () => ActionExecutorDeps;
   }>,
 ): Pick<ActionExecutorDeps, 'internalTaskAction' | 'listReorder' | 'todoSessionLink'> {
   return {
     internalTaskAction: async ({ actionId, input, context, claimant, acceptanceAuthor, linkedEvidence, readOutsideBlockers, shares, signal }) => {
+      const savesWorkflowPlan = actionId === INTERNAL_TASK_CREATE_ACTION_ID_V1
+        && InternalTaskWorkflowPlanCreateInputSchema.safeParse(input).success;
+      const workflowPlanSave = savesWorkflowPlan && (context.workflowPlanSave ?? (context.approvedActionReplay
+        ? (await readWorkflowActionReplayPolicy(context))?.workflowPlanSave : undefined));
+      if (savesWorkflowPlan && !workflowPlanSave) return { status: 'refused', reason: 'invalid_input' };
       const authorization = context?.externalActionExecutionAuthorization;
-      const tokenCreate = actionId === 'tasks.internal.create' && authorization && 'credentialId' in authorization.binding
+      const tokenCreate = !workflowPlanSave && actionId === INTERNAL_TASK_CREATE_ACTION_ID_V1 && authorization && 'credentialId' in authorization.binding
         ? authorization : undefined;
-      const requesterAccountId = readAdmittedActionRequesterAccountId(context) ?? context?.expectedAccountId;
+      const requesterAccountId = workflowPlanSave ? workflowPlanSave.requesterAccountId
+        : readAdmittedActionRequesterAccountId(context) ?? context?.expectedAccountId;
       const otherRequester = !tokenCreate && requesterAccountId !== undefined && requesterAccountId !== homeAccountId;
       const custody = otherRequester && authorization?.binding.accountId === requesterAccountId && authorization
         ? requireSignedRequesterAccountContentCredentials(authorization) : undefined;
@@ -59,6 +69,7 @@ export function createCliTasksActionDeps(
       const { createCliAccountKvJsonCollectionTransport, withCliReadRecoveryHistory } = await import('@/api/client/accountKvJsonTransport');
       const run = (readHistory?: ResourceDataKeyHistory) => executeInternalTaskAction({
         actionId, input, scope: { serverId: actionHomeId, accountId }, requireCurrent, createId: randomUUID,
+        ...(workflowPlanSave ? { workflowPlanOrigin: workflowPlanSave.origin } : {}),
         claimant, acceptanceAuthor, linkedEvidence, shares, admittedTaskStart: context?.admittedTaskStart,
         ...(!tokenCreate && readOutsideBlockers ? { readOutsideBlockers } : {}),
         ...(context && isTodoWorkSpendingTakerV1(acceptanceAuthor) && !tokenCreate ? {

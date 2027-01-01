@@ -62,6 +62,7 @@ import {
 } from '../sessions/agentTarget.js';
 import {
     readTriageProjectRegistryV1,
+    readTriageTaskStartProjectV1,
     type TriageProjectRegistryHostV1,
 } from '../sessions/projectCandidates.js';
 import {
@@ -146,6 +147,7 @@ export type TriageEntrySessionStartRequestV1 = Readonly<{
     crew?: Omit<Extract<TriageStartEntrySessionInputV1['destination'], { kind: 'crew' }>, 'kind' | 'creationKey'>;
     workflowSubject?: TriageSourceWorkflowSubjectV1 | null;
     taskVersion?: number;
+    startWorkspaceRefId?: string;
     /** The observed attempt this press explicitly replaces. */
     replaceAttempt?: Extract<TriageStartEntrySessionInputV1['take'], { expectedVersion: number }>['replaceAttempt'];
     /**
@@ -1098,8 +1100,10 @@ export function createTriageEntrySessionStartController(
                 const preference = request.preference ?? {};
                 const needsEntryFacts = action.workspaceMode === 'pull_request' && preparedStart === undefined
                     && request.reviewWorkspace === undefined && request.sourceContributions !== undefined;
-                const needsPrefetchedRegistry = crew === undefined && !preference.directory && request.repository !== undefined
-                    && comparisonRegistry === undefined;
+                const taskProjectId = request.settlement === undefined && action.workspaceMode !== 'pull_request'
+                    && request.comparisonDestination === undefined ? request.startWorkspaceRefId : undefined;
+                const needsPrefetchedRegistry = crew === undefined && !preference.directory
+                    && (request.repository !== undefined || taskProjectId !== undefined) && comparisonRegistry === undefined;
                 const [references, facts, prefetchedRegistry] = await Promise.all([
                     request.resolvedReferences !== undefined
                         ? Promise.resolve(request.resolvedReferences)
@@ -1156,7 +1160,9 @@ export function createTriageEntrySessionStartController(
 
                 // 2. Placement, in the one stated precedence.
                 const placementSignal = selectionLifetime.signal;
-                const checkingMachine = crew === undefined && request.settlement === undefined && !preference.directory && request.repository === undefined
+                const taskProject = readTriageTaskStartProjectV1(prefetchedRegistry, taskProjectId);
+                const checkingMachine = crew === undefined && request.settlement === undefined && !preference.directory
+                    && taskProject === undefined && request.repository === undefined
                     ? (await readTriageReviewPlacementsV1(host, [{ key: request.entryRef.entryId, entryRef: request.entryRef }],
                         action.workspaceMode, preferences, placementSignal)).get(request.entryRef.entryId)
                     : undefined;
@@ -1166,7 +1172,7 @@ export function createTriageEntrySessionStartController(
                     ? null
                     : prefetchedRegistry !== undefined || request.repository === undefined
                         ? resolveTriageActionPlacementFromRegistryV1(action, preferences, request.repository, prefetchedRegistry,
-                            action.target.kind === 'reviewStart' ? request.sourceInstance.source : undefined, checkingMachine)
+                            action.target.kind === 'reviewStart' ? request.sourceInstance.source : undefined, checkingMachine, taskProject)
                         : await resolvePlacement({ ...request, action }, preferences);
                 if (retired.current) return;
                 const identificationFailure = placement?.repositoryIdentificationFailure;
@@ -1236,7 +1242,7 @@ export function createTriageEntrySessionStartController(
                         : null);
                 if (retired.current) return;
                 let settlement: unknown = request.settlement
-                    ?? (agent?.status === 'resolved' && executionPlacement !== null && launchDirectory !== undefined ? {
+                    ?? (taskProjectId === undefined && agent?.status === 'resolved' && executionPlacement !== null && launchDirectory !== undefined ? {
                         executionTarget: executionPlacement.executionTarget,
                         agentTarget: agent.agentTarget,
                         directory: launchDirectory,
@@ -1249,7 +1255,7 @@ export function createTriageEntrySessionStartController(
                     : { kind: 'saved' as const };
                 const chosenAgentNeedsSetup = request.resolvedAgentTarget !== undefined && request.requestedTask === undefined;
                 const authorDraftForStart = action.target.kind === 'reviewStart'
-                    || (request.fixButton !== 'button' && !request.backgroundSend && !composes && (take !== undefined || chosenAgentNeedsSetup));
+                    || (request.fixButton !== 'button' && !request.backgroundSend && !composes && (taskProjectId !== undefined || take !== undefined || chosenAgentNeedsSetup));
                 const compose = async (
                     placementForDraft = executionPlacement, agentForDraft = explicitAgent, takeForDraft = composerTake ?? take,
                     placeOpen = launchDirectory === undefined,

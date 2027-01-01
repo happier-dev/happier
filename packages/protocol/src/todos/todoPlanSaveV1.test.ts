@@ -114,6 +114,44 @@ function planHome(options: { ownKey?: Set<string>; rollbackConflict?: boolean } 
   return Object.assign(home, { port, run, save, check, saved, remove, todo });
 }
 
+describe('Saving a plan from an admitted Workflow step', () => {
+  const input = { plan: { kind: 'workflow', title: 'Verify the deploy', tasks: [
+    { id: 'build', title: 'Build', howTested: 'Check the logs' },
+    { id: 'verify', title: 'Verify', blockedBy: ['build'] },
+  ] } };
+  const destination = { machineId: 'target-machine', workspaceRefId: 'target-project', directory: '/target/folder' };
+  const run = (home: ReturnType<typeof planHome>, runId?: string, value: unknown = input) => executeInternalTaskAction({
+    actionId: 'tasks.internal.create', input: value, scope, port: home.port, requireCurrent() {}, createId: () => 'unused',
+    ...(runId === undefined ? {} : { workflowPlanOrigin: { runId, invocationRecordId: 'save-step', workspaceRefId: destination.workspaceRefId } }),
+  });
+
+  it('keeps one unbegun graph per start in the admitted destination without a lead', async () => {
+    const home = planHome();
+    const first = InternalTaskCreateOutputSchema.parse(await run(home, 'first-run'));
+    if (first.status !== 'plan_applied') throw new Error(JSON.stringify(first));
+    expect(await run(home, 'first-run')).toEqual(first);
+    const second = InternalTaskCreateOutputSchema.parse(await run(home, 'second-run'));
+    expect(second).toMatchObject({ status: 'plan_applied' });
+    if (second.status !== 'plan_applied') throw new Error(JSON.stringify(second));
+    expect(second.jobTaskId).not.toBe(first.jobTaskId);
+    expect(home.todo(first.jobTaskId!).planOrigin).toMatchObject({ workflow: { runId: 'first-run', invocationRecordId: 'save-step', workspaceRefId: destination.workspaceRefId } });
+    expect(home.todo(first.jobTaskId!).planOrigin).not.toHaveProperty('sessionId');
+    expect(home.todo(first.jobTaskId!).planOrigin).not.toHaveProperty('workflow.destination');
+    const [build, verify] = first.tasks;
+    expect(home.todo(build!.taskId)).toMatchObject({ title: 'Build', howTested: 'Check the logs', state: 'unstarted', startWorkspaceRefId: 'target-project' });
+    expect(home.todo(verify!.taskId)).toMatchObject({ blockedBy: [build!.taskId], state: 'unstarted' });
+    expect(home.todo(verify!.taskId)).toMatchObject({ createdBy: scope.accountId, owner: scope.accountId, linkedSessions: {} });
+    expect(home.todo(first.jobTaskId!)).toMatchObject({ createdBy: scope.accountId, owner: scope.accountId, linkedSessions: {} });
+  });
+
+  it('refuses a Workflow plan without admitted placement or with authored placement', async () => {
+    const home = planHome();
+    expect(await run(home)).toMatchObject({ status: 'refused', reason: 'invalid_input' });
+    expect(await run(home, 'first-run', { plan: { ...input.plan, destination } })).toMatchObject({ status: 'refused', reason: 'invalid_input' });
+    expect(home.writes).toHaveLength(0);
+  });
+});
+
 describe('Saving a plan about an outside issue', () => {
   const about = { source: { pluginId: 'happier.linear', localId: 'issues' },
     kindId: 'issue', collisionScope: 'workspace', entryId: 'issue-repair' };

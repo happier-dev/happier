@@ -667,6 +667,20 @@ describe('resolveApprovalExecutor', () => {
     expect(resolveApprovalExecutor(reservation)).toEqual({ kind: 'daemon', machineId: 'machine' });
   });
 
+  it('returns an approved Workflow plan save to the computer that admitted the Run', () => {
+    const draft = requestFor('tasks.internal.create', {
+      plan: { kind: 'workflow', title: 'Release checklist', tasks: [{ id: 'check', title: 'Check the logs' }] },
+    }, 'agent');
+    const workflow = ApprovalRequestV2Schema.parse({ ...draft, executionOriginV1: {
+      ...draft.executionOriginV1, caller: { kind: 'workflowRun', runId: 'run', authorization: {
+        principal: { kind: 'host' }, admittedPermissionCeiling: 'default',
+      } },
+    } });
+    expect(resolveApprovalExecutor(workflow)).toEqual({ kind: 'daemon', machineId: 'machine' });
+    expect(resolveApprovalExecutor({ ...workflow, executionOriginV1: { ...workflow.executionOriginV1, machineId: undefined } }))
+      .toEqual({ kind: 'unavailable', reason: 'missing_machine' });
+  });
+
   it('uses input-dependent placement and refuses missing daemon placement without inventing a Machine', () => {
     const account = requestFor('providers.connections.describe', {});
     expect(resolveApprovalExecutor(account)).toEqual({ kind: 'app', placement: 'account' });

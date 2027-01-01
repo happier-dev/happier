@@ -203,7 +203,7 @@ import { DaemonLspQueryResponseSchema, DaemonLspRestartResponseSchema, DaemonLsp
 import { queryCodeIntelligenceFallback } from '../machines/codeIntelligenceFallback.js';
 import { ActionInvokeInputSchema } from './actionInvokeInput.js';
 import { readActionMachineSelectorIdsV1 } from './externalActionTargetSelectors.js';
-import { INTERNAL_TASK_EDIT_ACTION_ID_V1, INTERNAL_TASK_READ_ACTION_ID_V1, INTERNAL_TASK_TRANSITION_ACTION_ID_V1, TRIAGE_TASKS_COPY_JOB_ACTION_REF_V1 } from './internalTaskActionIdsV1.js';
+import { INTERNAL_TASK_CREATE_ACTION_ID_V1, INTERNAL_TASK_EDIT_ACTION_ID_V1, INTERNAL_TASK_READ_ACTION_ID_V1, INTERNAL_TASK_TRANSITION_ACTION_ID_V1, TRIAGE_TASKS_COPY_JOB_ACTION_REF_V1 } from './internalTaskActionIdsV1.js';
 import { InternalTaskActionIdSchema, InternalTaskTransitionInputSchema, type InternalTaskMutationOutput } from './internalTaskActions.js';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../tasks/entryRefV1.js';
 import { DiscussionPostActionInputV1Schema } from '../discussions/actions.js';
@@ -10327,7 +10327,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         }
 
         if (isActionFamilyId(actionId, InternalTaskActionIdSchema)) {
-          const savesPlan = actionId === 'tasks.internal.create' && 'plan' in readRecord(admittedInput);
+          const savesPlan = actionId === INTERNAL_TASK_CREATE_ACTION_ID_V1 && 'plan' in readRecord(admittedInput);
+          const savesWorkflowPlan = savesPlan && readRecord(readRecord(admittedInput).plan).kind === 'workflow';
           if (!deps.internalTaskAction) return savesPlan
             ? { ok: false, errorCode: 'task_storage_unavailable', error: 'task_storage_unavailable', effectAttempted: false }
             : { ok: true, result: { status: 'unavailable' } };
@@ -10392,6 +10393,15 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
               }),
               ...(ctx.signal ? { signal: ctx.signal } : {}) }) });
           if ('ok' in result) return result;
+          if (savesWorkflowPlan) {
+            if (result.status === 'uncertain') {
+              return { ok: false, errorCode: result.reason, error: result.reason };
+            }
+            if (result.status === 'refused' || result.status === 'unavailable' || result.status === 'failed') {
+              const reason = result.status === 'unavailable' ? 'task_storage_unavailable' : result.reason;
+              return { ok: false, errorCode: reason, error: reason, ...(result.status === 'failed' ? {} : { effectAttempted: false }) };
+            }
+          }
           if (!savesPlan && result.status === 'refused' && (result.reason === 'task_version_conflict'
             || result.reason === 'task_claim_lost' || result.reason === 'task_not_ready')) {
             return { ok: false, errorCode: result.reason, error: result.reason };

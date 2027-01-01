@@ -23,6 +23,7 @@ import { sameStrictJsonValue } from '../json/sameStrictJsonValue.js';
 import type { PrincipalRefV1 } from '../teams/principal.js';
 import { hasResourceAccessLevelV1, type ResourceCallerAccessV1 } from '../teams/resourceGrantAccessV1.js';
 import { admitItemRecipientsV1, type ItemSharesV1 } from '../teams/itemShareRecordV1.js';
+import { readTodoPlanOriginSessionIdV1, type TodoWorkflowPlanOriginV1 } from './todoSessionLinkV1.js';
 import { executeTodoPlanSaveV1 } from './todoPlanSaveV1.js';
 import { isTodoLinkedMutationV1, matchesTodoLinkedFactReplayV1, projectTodoLastReturnV1, projectTodoReturnTimeV1, readTodoCompletionAcceptanceV1, settleTodoLinkedWorkV1, writeTodoPullRequestHandoffV1, type TodoLinkedEvidenceReaderV1 } from './todoLinkedTaskV1.js';
 import { SessionIdSchema } from '../sessions/idsV1.js';
@@ -63,7 +64,7 @@ const project = (item: TodoItemV1, version: number, requesterAccountId: string |
   const savedLeadSessionId = requesterAccountId === ownerAccountId ? readSavedLead(item, ownerAccountId) : undefined;
   const { settledClaim, takeReceipt: _takeReceipt, planOrigin: _planOrigin, formerWorkers, workSpendingAllowedAmount: _allowedAmount,
     workSaveEndedAttempt: _workSaveEndedAttempt, changesRequested, creationIntent, trackerCopyAttempt,
-    ask: itemAsk,
+    ask: itemAsk, startWorkspaceRefId,
     runLink, owner, assignee, completedBy, linkedSessions, ...todo } = item;
   const ask = itemAsk?.by === requesterAccountId ? itemAsk : itemAsk === undefined ? undefined : (() => {
     const { accessBefore: _accessBefore, ...visibleAsk } = itemAsk;
@@ -94,13 +95,14 @@ const project = (item: TodoItemV1, version: number, requesterAccountId: string |
     ? undefined : { sessionId: returnedBy.sessionId, runId: returnedBy.runId };
   const responsible = readTodoResponsibleAccountIdV1({ owner, assignee });
   const hiddenLead = requesterAccountId !== ownerAccountId && assignee?.kind === 'session'
-    && (item.planOrigin?.sessionId === assignee.sessionId || formerWorkers?.includes(digestTodoWorkerSessionIdV1(assignee.sessionId)));
+    && (readTodoPlanOriginSessionIdV1(item.planOrigin) === assignee.sessionId || formerWorkers?.includes(digestTodoWorkerSessionIdV1(assignee.sessionId)));
   // A replaced claim's bare, untitled link is a historical lookup hint, not a Session grant.
   const visibleLinks = linkedSessions === undefined ? undefined : Object.fromEntries(
     Object.entries(linkedSessions).filter(([, link]) => link.session !== undefined
       || (ownerAccountId === requesterAccountId && link.title !== '')));
 
   return { ...todo, state, version,
+    ...(ownerAccountId === requesterAccountId && startWorkspaceRefId !== undefined ? { startWorkspaceRefId } : {}),
     ...(ask === undefined ? {} : { ask }),
     ...(ownerAccountId === requesterAccountId && Object.keys(lifecycle).length > 0 ? { lifecycle } : {}),
     ...(ownerAccountId === requesterAccountId && creationIntent !== undefined ? { creationIntent } : {}),
@@ -248,6 +250,7 @@ type InternalTaskActionArgs = Readonly<{
   readOutsideBlockers?: TodoOutsideBlockerReaderV1;
   spending?: TodoWorkSpendingPortV1;
   admittedTaskStart?: InternalTaskStartAdmissionV1;
+  workflowPlanOrigin?: TodoWorkflowPlanOriginV1;
   /** Whom this person chose for their Tasks, as the press step hands it over. Without it a share delivers no key. */
   shares?: ItemSharesV1;
 }>;
@@ -653,7 +656,12 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
     const createInput = args.actionId === 'tasks.internal.create' ? InternalTaskCreateInputSchema.safeParse(args.input) : null;
     if (createInput && !createInput.success) return { status: 'refused', reason: 'invalid_input' };
     const create = createInput?.data ?? null;
-    if (create && 'plan' in create) return await executePlan(create.plan, false);
+    if (create && 'plan' in create) {
+      if ('sessionId' in create.plan) return await executePlan(create.plan, false);
+      if (!args.workflowPlanOrigin) return { status: 'refused', reason: 'invalid_input' };
+      const { title, tasks } = create.plan;
+      return await executePlan({ title, tasks, workflow: args.workflowPlanOrigin }, false);
+    }
     const readInput = args.actionId === 'tasks.internal.read' ? InternalTaskReadActionInputSchema.parse(args.input) : null;
     if (readInput && 'plan' in readInput) return await executePlan(readInput.plan, true);
     let edit = args.actionId === 'tasks.internal.edit' ? InternalTaskEditInputSchema.parse(args.input) : null;

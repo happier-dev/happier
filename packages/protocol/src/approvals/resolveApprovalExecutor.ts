@@ -4,6 +4,7 @@ import { parseRetainedApprovalActionInput } from './approvalActionInput.js';
 import { isApprovalRequestV2TerminalStatus, isHistoricalPublishApprovalRequestV2, isSessionDiscussionApprovalPublicationV1, type ApprovalRequest, type ApprovalRequestV2, type StoredApprovalRequestV2 } from './approvalRequestV1.js';
 import type { TargetActionApprovalRequestV1 } from './targetActionApprovalRequestV1.js';
 import { ConfidentialActionInputReviewV1Schema } from './privateSecretContinuationV1.js';
+import { InternalTaskWorkflowPlanCreateInputSchema } from '../actions/internalTaskActions.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { readWorkflowTaskTakeApprovalInvocationRecordIdV1 } from '../actions/executor/approvalOrigins.js';
 import { isNativeSecretFillAction } from '../actions/executor/confidentialInputs.js';
@@ -20,6 +21,7 @@ import { DiscussionSecondOpinionStartInputV1Schema } from '../discussions/second
 import { DISCUSSION_SECOND_OPINION_START_ACTION_ID_V1 } from '../discussions/idsV1.js';
 import type { ActionExecutionPlacement } from '../actions/metadata.js';
 import { ACTION_INVOKE_ACTION_ID_V1, isOriginalAccountAskActionIdV1, isSessionSpawnNewActionIdV1, SESSION_PERMISSION_RESPOND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { INTERNAL_TASK_CREATE_ACTION_ID_V1 } from '../actions/internalTaskActionIdsV1.js';
 import { SessionSpawnNewMachineActionInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import { isDaemonIndependentSessionRead } from '../actions/originalExecution.js';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
@@ -214,7 +216,9 @@ export function resolveApprovalExecutor(request: ApprovalRequest | TargetActionA
   }
   const input = parseRetainedApprovalActionInput(spec, request.actionArgs);
   if (!input.success) return { kind: 'unavailable', reason: 'invalid_input' };
-  if (readWorkflowTaskTakeApprovalInvocationRecordIdV1(origin)) {
+  if (readWorkflowTaskTakeApprovalInvocationRecordIdV1(origin)
+    || (origin.caller.kind === 'workflowRun' && actionId === INTERNAL_TASK_CREATE_ACTION_ID_V1
+      && InternalTaskWorkflowPlanCreateInputSchema.safeParse(input.data).success)) {
     const machineId = origin.machineId?.trim();
     return machineId ? { kind: 'daemon', machineId } : { kind: 'unavailable', reason: 'missing_machine' };
   }

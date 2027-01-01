@@ -16,6 +16,7 @@ import { isInternalTaskReferenceV1, TaskLifecycleFactsV1Schema, TriageEntryRefV1
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { TodoLabelColorV1Schema, TodoLabelColorTokenV1Schema } from '../todos/todoLabelColoursV1.js';
 import { PlanOutputMilestonesV1Schema, PlanOutputTasksV1Schema, PlanStepAgentV1Schema, validPlanMilestoneReferences } from '../messages/structured/planOutputV1.js';
+import { BackendTargetRefV2Schema } from '../backends/targets/backendTargetRefV2.js';
 import { SessionIdSchema } from '../sessions/idsV1.js';
 import {
   InternalTaskBaseUnavailableV1Schema, InternalTaskScopeSchema, InternalTaskStartAdmissionV1Schema,
@@ -112,7 +113,25 @@ export const InternalTaskPlanCreateInputSchema = lazyZodSchema(() => z.strictObj
   && plan.tasks.every(task => (task.endedAttempt === undefined || (plan.source.kind === 'session_work' && task.work === undefined))
     && (plan.source.kind === 'session_work'
       || (task.representedBy === undefined && (task.about === undefined || !isInternalTaskReferenceV1(task.about))))))) }));
-export const InternalTaskCreateInputSchema = lazyZodSchema(() => z.union([singleTaskCreate, InternalTaskPlanCreateInputSchema]));
+const workflowPlanTasks = lazyZodSchema(() => {
+  const { element, checks } = PlanOutputTasksV1Schema.def;
+  const agentKind = z.strictObject({
+    kind: BackendTargetRefV2Schema.shape.kind,
+    backendId: BackendTargetRefV2Schema.shape.backendId,
+  }).check(z.refine(value => BackendTargetRefV2Schema.safeParse(value).success));
+  const tasks = z.array(z.extend(z.pick(element, { id: true, title: true, blockedBy: true, howTested: true }), {
+    agent: z.optional(agentKind),
+  }));
+  return z.core.clone(tasks, { ...tasks.def, checks }).check(z.minLength(1));
+});
+export const InternalTaskWorkflowPlanCreateInputSchema = lazyZodSchema(() => z.strictObject({ plan: z.strictObject({
+  kind: z.literal('workflow'),
+  title: z.optional(z.string().check(z.minLength(1))),
+  tasks: workflowPlanTasks,
+}) }));
+export const InternalTaskCreateInputSchema = lazyZodSchema(() => z.union([
+  singleTaskCreate, InternalTaskPlanCreateInputSchema, InternalTaskWorkflowPlanCreateInputSchema,
+]));
 export const InternalTaskEditInputSchema = lazyZodSchema(() => z.union([z.strictObject({ scope: z.optional(InternalTaskScopeSchema), ...taskAddress,
   expectedVersion, ask: z.optional(TodoAskChangeV1Schema), fields: z.optional(z.extend(TodoItemPatchV1Schema, {
     parentId: z.optional(z.nullable(taskParent)),
@@ -213,14 +232,14 @@ export const InternalTaskTransitionOutputSchema = createAnswerReadSchema(lazyZod
     discussionDraftFailure: z.optional(z.strictObject({ errorCode: z.string(), error: z.string() })),
   }), unavailable, failed, startRefused, taskMutationFailures[3],
 ])));
-export const InternalTaskPlanCreateAppliedSchema = lazyZodSchema(() => z.strictObject({
+export const InternalTaskPlanCreateAppliedSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   status: z.literal('plan_applied'), scope: InternalTaskScopeSchema,
   /** The job that holds the Tasks; a single proposed Task has none. */
   jobTaskId: z.optional(taskAddress.taskId),
   phases: z.optional(z.array(z.strictObject({ milestoneId: z.optional(taskAddress.taskId), taskId: taskAddress.taskId }))),
   alreadySaved: z.optional(z.array(taskAddress.taskId).check(z.minLength(1))),
   tasks: z.array(z.strictObject({ planTaskId: z.string().check(z.minLength(1)), taskId: taskAddress.taskId, agent: z.optional(PlanStepAgentV1Schema) })),
-}));
+})));
 export const InternalTaskPlanComparisonSchema = lazyZodSchema(() => z.strictObject({
   review: z.string(),
   added: z.array(taskAddress.taskId),
@@ -345,7 +364,8 @@ function createInternalTaskActionSpecs() {
     ' Ask with session_needs_you_raise from a Session in the Project where the work will run. Name the Task or phase in task and the key in projectSecret. Never ask for a key’s value in chat.',
     sideEffectClass: 'write', changesAccount: true, approval: { result: 'required' }, inputSchema: InternalTaskCreateInputSchema, outputSchema: InternalTaskCreateOutputSchema,
     inputHints: { description: 'Create a personal task or add tasks from a structured plan. Each Task may include one concrete way to see that it works in howTested.', fields: [
-      { path: 'fields', title: 'Task fields', widget: 'json', required: true },
+      { path: 'fields', title: 'Task fields', widget: 'json' },
+      { path: 'plan', title: 'Plan', widget: 'json' },
     ] },
     bindings: { mcpToolName: 'tasks_internal_create' }, cli: { acceptsServerId: true, commands: [{ path: ['tasks', 'internal', 'create'], visibility: 'canonical' }] } },
   { ...shared, id: 'tasks.internal.edit', title: 'Edit Happier task', description: 'Apply supported fields to the addressed task, preserving concurrent fields and Session links.',

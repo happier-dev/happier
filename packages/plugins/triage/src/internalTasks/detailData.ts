@@ -74,6 +74,7 @@ export type InternalTaskDetailDataV1 = Readonly<{
   state?: string;
   lastAttemptFailed?: true;
   savedJobLeadSessionId?: string;
+  startWorkspaceRefId?: string;
   group?: true;
   /** A worker returned it or handed it over. */
   hasEarlierWork?: true;
@@ -166,6 +167,7 @@ export function readInternalTaskDetailDataV1(
         ...(pause.limitReached === true ? { limitReached: true } : {}) } } : {}),
     ...(nonEmptyString(record.state) ? { state: record.state } : {}),
     ...(record.lastAttemptFailed === true ? { lastAttemptFailed: true as const } : {}),
+    ...(nonEmptyString(record.startWorkspaceRefId) ? { startWorkspaceRefId: record.startWorkspaceRefId } : {}),
     ...(nonEmptyString(record.savedJobLeadSessionId) ? { savedJobLeadSessionId: record.savedJobLeadSessionId } : {}),
     ...(record.group === true ? { group: true as const } : {}),
     ...(record.hasEarlierWork === true ? { hasEarlierWork: true } : {}),

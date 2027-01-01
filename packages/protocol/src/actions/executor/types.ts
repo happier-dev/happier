@@ -1480,6 +1480,10 @@ export type ActionExecutorContext = Readonly<{
   executionRunWorkflowObservationSink?: unknown;
   /** Host-private admitted Workflow identity, not caller Action input. */
   executionRunWorkflowRunId?: string;
+  workflowPlanSave?: Readonly<{
+    origin: import('../../todos/todoSessionLinkV1.js').TodoWorkflowPlanOriginV1;
+    requesterAccountId: string;
+  }>;
   /** Host-stamped accepted invocation used by protected Workflow Session input. */
   workflowSessionInput?: SessionInputWorkflowV2;
   /** Host-private accepted scope paired with the current Workflow Action invocation. */
