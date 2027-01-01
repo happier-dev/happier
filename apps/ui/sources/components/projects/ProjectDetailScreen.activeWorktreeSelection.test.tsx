@@ -77,7 +77,7 @@ const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a
 const otherHomeUrl = 'https://other-project-home.test';
 const otherHome = createHomeGovernanceHarness();
 let projectRows: ReturnType<typeof createPlainProjectAccountRowListFixture> | undefined;
-let machineHttpObserver: ((path: string, init?: RequestInit) => Response | Promise<Response> | null) | undefined;
+let machineHttpObserver: ((path: string, init?: RequestInit) => Response | Promise<Response | null> | null) | undefined;
 const runtime = installSessionPaneRuntimeTestHarness({
     scopeId: ({ serverId }) => buildProjectPaneScopeId('wr_1', serverId),
     additionalRequestOrigins: [otherHomeUrl],
