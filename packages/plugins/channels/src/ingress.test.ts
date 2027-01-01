@@ -6949,7 +6949,8 @@ expectedConnectionAuthorityEpoch: 1, pairingRequestId: 'pairing-request-1',
     }
     else { expect(archived).toBe(true); expect(harness.execute).not.toHaveBeenCalled(); }
     const leader = [...harness.rows.values()].find(row => record(row.value.payload).prUpdate !== undefined);
-    if (mode === 'notify') expect(leader?.value).toMatchObject({ terminal: false, payload: { lifecycle: { phase: 'retryDue' } } });
+    // Without an address a phone can open, asking again changes nothing.
+    if (mode === 'notify') expect(leader?.value).toMatchObject({ terminal: true, payload: { lifecycle: { phase: 'terminal' } } });
     else if (mode === 'autoFix') expect(leader?.value).toMatchObject({ terminal: false, payload: { lifecycle: { phase: 'retryDue' } } });
     else expect(leader).toBeUndefined();
   });
@@ -7038,7 +7039,7 @@ expectedConnectionAuthorityEpoch: 1, pairingRequestId: 'pairing-request-1',
     expect(record(harness.rows.get('binding-1')?.value.payload).enabled).toBe(false);
     expect(harness.send).not.toHaveBeenCalled();
     const leader = [...harness.rows.values()].find(row => record(row.value.payload).prUpdate !== undefined);
-    expect(leader?.value).toMatchObject({ terminal: false, payload: { lifecycle: { phase: 'retryDue' }, prUpdate: { events: [expect.objectContaining({ kind })] } } });
+    expect(leader?.value).toMatchObject({ terminal: true, payload: { lifecycle: { phase: 'terminal' }, prUpdate: { events: [expect.objectContaining({ kind })] } } });
   });
 
   it('recovers pre-freeze retained evidence after the provider replaces that revision without losing either accepted input', async () => {
