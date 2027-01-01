@@ -1,10 +1,14 @@
 import * as React from 'react';
+import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { StyleSheet, View } from 'react-native';
 import { KeyboardStickyFooter } from '@/components/ui/keyboardAvoidance/KeyboardStickyFooter';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useBottomFooterExtent } from '@/modal/components/card/bottomFooterExtent';
 import { ModalBoundaryProvider } from '@/modal/context/ModalBoundaryContext';
+import { VisibleModalIdContext } from '@/modal/context/ModalContentIdContext';
 import {
     SessionCockpitBottomChromeHeightContext,
     SessionCockpitChromeRegistryProvider,
@@ -13,9 +17,13 @@ import {
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const boundary = vi.hoisted(() => ({ platform: 'web' }));
+const boundary = vi.hoisted(() => ({ platform: 'web', width: 1280 }));
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
     Platform: { get OS() { return boundary.platform; }, select: (values: Record<string, unknown>) => values[boundary.platform] ?? values.default },
+    Dimensions: {
+        get: () => ({ width: boundary.width, height: 844, scale: 1, fontScale: 1 }),
+        addEventListener: () => ({ remove: () => undefined }),
+    },
 }));
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 // The device's home-indicator inset is the platform boundary.
@@ -30,7 +38,7 @@ vi.mock('react-native-safe-area-context', async () => {
 
 const { PagePinnedBar } = await import('./PagePinnedBar');
 
-afterEach(() => { boundary.platform = 'web'; standardCleanup(); });
+afterEach(() => { Object.assign(boundary, { platform: 'web', width: 1280 }); standardCleanup(); });
 
 async function bottomPadding(input: Readonly<{ chromeHeight: number; inModal?: boolean }>): Promise<number> {
     const bar = (
@@ -156,5 +164,30 @@ describe('PagePinnedBar', () => {
         // A dialog's footer is never under the page's card.
         const modal = await renderScreen(page(true));
         expect(StyleSheet.flatten(modal.findByTestId('modal-sticky')!.props.style).paddingBottom ?? 12).toBe(12);
+    });
+
+    it('tells a notice how far the bar on screen reaches up, what stands under it counted once', async () => {
+        let reach = 0;
+        const Reach = () => { reach = useBottomFooterExtent(); return null; };
+        async function reached(bar: React.ReactNode, modal: string | null = null) {
+            const screen = await renderScreen(<VisibleModalIdContext.Provider value={modal}>
+                <SessionCockpitBottomChromeHeightContext.Provider value={84}>{bar}<Reach /></SessionCockpitBottomChromeHeightContext.Provider>
+            </VisibleModalIdContext.Provider>);
+            await act(async () => { screen.findByTestId('bar')!.props.onLayout({ nativeEvent: { layout: { height: 150 } } }); });
+            const result = reach;
+            await screen.unmount();
+            return result;
+        }
+        // Its own padding clears the tab bar; inside a sticky footer that footer does.
+        expect(await reached(<PagePinnedBar testID="bar" />)).toBe(150);
+        expect(await reached(<KeyboardStickyFooter><PagePinnedBar testID="bar" /></KeyboardStickyFooter>)).toBe(150 + 84);
+        // A pane's bar stands at the foot of the window only on a phone, where the pane is the page.
+        expect(await reached(<PagePinnedBar testID="bar" appearance="embedded" />)).toBe(0);
+        Object.assign(boundary, { platform: 'ios', width: 390 });
+        expect(await reached(<PagePinnedBar testID="bar" appearance="embedded" />)).toBe(150 + 84);
+        // A page kept behind the one on screen, or behind a dialog, holds nothing.
+        expect(await reached(<PluginSurfaceFocusEligibilityProvider active={false}><PagePinnedBar testID="bar" /></PluginSurfaceFocusEligibilityProvider>)).toBe(0);
+        expect(await reached(<PagePinnedBar testID="bar" />, 'dialog')).toBe(0);
+        expect(reach).toBe(0);
     });
 });

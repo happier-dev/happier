@@ -34,7 +34,7 @@ it('keeps the room of its answers free of a passing notice while they stand at t
     wentBy={null} more={false} swipe={null} answers={[]} /><Notice /></>);
   const layout = (testID: string, size: object) => act(async () => { page.findByTestId(testID)!.props.onLayout({ nativeEvent: { layout: size } }); });
   await layout('review-one', { width: 390 });
-  await layout('review-one:answers-foot', { height: 76 });
+  await layout('review-one:answers', { height: 76 });
   expect(kept.at(-1)).toBe(76);
   await layout('review-one', { width: 1200 });
   expect(kept.at(-1)).toBe(0);

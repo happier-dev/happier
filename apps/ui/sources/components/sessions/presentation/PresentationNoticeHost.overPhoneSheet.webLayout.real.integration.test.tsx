@@ -40,6 +40,7 @@ const { personalizeSheetChrome } = await import('@/components/onboarding/persona
 // Prepare the real lazy sheet module before timing its footer layout.
 await import('@/components/onboarding/personalize/PersonalizeFlowView');
 const { showWorkflowRepositoryCopySheet } = await import('@/components/workflows/library/WorkflowRepositoryCopySheet');
+const { PagePinnedBar } = await import('@/components/ui/layout/PagePinnedBar');
 const { ItemList } = await import('@/components/ui/lists/ItemList');
 const { ShareSheet } = await import('@happier-dev/plugin-ui/components');
 const { SHARE_SHEET_HOST } = await import('@/components/sharing/shareSheetHost');
@@ -420,6 +421,48 @@ it('lets a page scroll its last row clear of the docked notice', async () => {
         const lastRowBottomAtEnd = scroll.bottom - (content.bottom - lastRow.bottom);
         expect(lastRowBottomAtEnd, 'the last row scrolls clear of the notice').toBeLessThanOrEqual(notice.top);
     } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});
+
+/** A page's own bar at its foot carries the page's one button ("Open project" on a phone): the notice stands above it. */
+it('keeps a page\'s pinned bar clear of the notice, and its last row readable without an empty stretch', async () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    try {
+        await act(async () => root.render(<ModalProvider>
+            <View style={{ height: 844 }}>
+                <ItemList testID="page-scroll" style={{ flex: 1 }}>
+                    {Array.from({ length: 30 }, (_, index) => <View key={index} style={{ height: 48 }} />)}
+                    <View testID="last-row" style={{ height: 48 }} />
+                </ItemList>
+                <PagePinnedBar testID="page-bar">
+                    <View testID="open-project" accessibilityRole="button" tabIndex={0} style={{ height: 50 }} />
+                </PagePinnedBar>
+            </View>
+            <PresentationNoticeHost />
+        </ModalProvider>));
+        await showNotice();
+        host.querySelector('[data-testid="page-scroll"]')?.firstElementChild?.setAttribute('data-testid', 'test-page-scroll-content');
+        const layout = await measureWebLayout(document.body, options);
+        const notice = layout.rect('current-session-presentation-notice');
+        const bar = layout.rect('page-bar');
+        expect(bar.bottom, 'the bar ends the page').toBe(844);
+        expect(notice.height, 'the notice is on screen').toBeGreaterThan(0);
+        expect(notice.bottom, 'the notice ends above the bar').toBeLessThanOrEqual(bar.top);
+        expect(layout.rect('open-project').receivesPointer).toBe(true);
+        const lastRowBottomAtEnd = layout.rect('page-scroll').bottom - (layout.rect('test-page-scroll-content').bottom - layout.rect('last-row').bottom);
+        expect(lastRowBottomAtEnd, 'the last row scrolls clear of the notice').toBeLessThanOrEqual(notice.top);
+        expect(notice.top - lastRowBottomAtEnd, 'and no further than beside it').toBeLessThan(bar.height);
+
+        // Behind a dialog nobody can press the bar, so the notice stays low there.
+        await act(async () => { Modal.show({ component: Body, closeOnBackdrop: true, chrome: { kind: 'card', title: 'Personalize', testID: 'sheet' } }); });
+        const behind = await measureWebLayout(document.body, options);
+        expect(behind.rect('current-session-presentation-notice').bottom).toBeGreaterThan(behind.rect('page-bar').top);
+    } finally {
+        await act(async () => { Modal.hideAll(); });
         await act(async () => root.unmount());
         host.remove();
     }

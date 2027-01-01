@@ -2,9 +2,9 @@ import * as React from 'react';
 import type { LayoutChangeEvent } from 'react-native';
 
 /**
- * How far the action bars of the presented bottom-anchored cards (a phone's bottom sheet, a fullscreen page) reach up
- * from the window's bottom edge. The card frame is the one reporter, from its footer slot; whatever floats at the
- * bottom of the window (the notice host) stands above the tallest one instead of over the card's primary actions.
+ * How far the action bars at the window's bottom edge reach up from it: those of the presented bottom-anchored cards
+ * (a phone's bottom sheet, a fullscreen page), reported by the card frame, and a page's own, reported by `PagePinnedBar`.
+ * Whatever floats at the bottom of the window (the notice host) stands above the tallest one, not over its actions.
  */
 const extents = new Map<symbol, number>();
 const listeners = new Set<() => void>();
@@ -40,7 +40,7 @@ function useReportExtent(extentPx: number | null): void {
 }
 
 /**
- * The card frame's footer reports itself: `footPx` is what the card keeps under it (the home-indicator inset); the
+ * A footer reports itself: `footPx` is what stands under it (a card's home-indicator inset, a tab bar); the
  * footer's own height comes from its layout. Returns the footer's `onLayout`. Null `footPx` reports nothing.
  */
 export function useBottomFooterReport(footPx: number | null): (event: LayoutChangeEvent) => void {

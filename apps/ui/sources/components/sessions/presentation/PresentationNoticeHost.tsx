@@ -253,16 +253,18 @@ function PositionedNoticeStack(props: StackProps) {
     const dockExtent = visible && stackHeight > 0 ? dockBottom + stackHeight + theme.space.s12 : 0;
     // Over a Session's composer it covers the end of the conversation instead: the transcript keeps that room.
     const transcriptRoom = composerChromeHeight > 0 && !dialogInFront ? Math.max(0, dockExtent - chromeBottom) : 0;
-    return <DockedNoticeStack {...props} visible={visible} position={position} web={web} dockExtent={dockExtent}
+    return <DockedNoticeStack {...props} visible={visible} position={position} web={web} dockExtent={dockExtent} footerExtent={footerExtent}
         transcriptRoom={transcriptRoom} onStackLayout={onStackLayout} />;
 }
 
-function DockedNoticeStack(props: StackProps & Readonly<{ position: ViewStyle; web: boolean; dockExtent: number; transcriptRoom: number;
+function DockedNoticeStack(props: StackProps & Readonly<{ position: ViewStyle; web: boolean; dockExtent: number; footerExtent: number; transcriptRoom: number;
     onStackLayout: (event: LayoutChangeEvent) => void }>) {
-    const { dockExtent, transcriptRoom } = props;
+    const { dockExtent, footerExtent, transcriptRoom } = props;
     const reportTranscriptRoom = useReportSessionCockpitTranscriptBottomClearance(true);
     React.useLayoutEffect(() => { reportTranscriptRoom(transcriptRoom); }, [reportTranscriptRoom, transcriptRoom]);
-    React.useLayoutEffect(() => { publishPresentationNoticeDockExtent(dockExtent); }, [dockExtent]);
+    // A page's list ends above the page's own bar, so it only keeps what reaches past that bar.
+    const pageRoom = Math.max(0, dockExtent - footerExtent);
+    React.useLayoutEffect(() => { publishPresentationNoticeDockExtent(pageRoom); }, [pageRoom]);
     React.useLayoutEffect(() => () => publishPresentationNoticeDockExtent(0), []);
     // Once it has left, a waiting notice is not in the page at all; its measured height stays above.
     const { present } = useNoticePresence(props.visible);

@@ -10,7 +10,6 @@ import { PagePinnedBar } from '@/components/ui/layout/PagePinnedBar';
 import { RouteBarTitle } from '@/components/ui/layout/RouteBarTitle';
 import { useHardwareKeyboard } from '@/components/ui/selectionList/useHardwareKeyboard';
 import { Text } from '@/components/ui/text/Text';
-import { useBottomFooterReport } from '@/modal/components/card/bottomFooterExtent';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { useWindowHeight } from '@/utils/platform/useWindowHeight';
@@ -55,8 +54,6 @@ export function ReviewWalkFrame(props: React.PropsWithChildren<Readonly<{
     const [narrowPage, setNarrowPage] = React.useState(false);
     const onLayout = React.useCallback((event: LayoutChangeEvent) => setNarrowPage(event.nativeEvent.layout.width < TWO_HALVES_MIN_WIDTH_PX), []);
     const narrow = phone || narrowPage;
-    // A passing notice stands above the answers at the window's bottom edge, never on one of them.
-    const reportAnswers = useBottomFooterReport(narrow ? 0 : null);
     const height = useWindowHeight();
     const chromeShowsTitle = useNavigationTitleChromeShowsTitle();
     const undo = props.undo ? <IconButton testID="review-one:undo" iconName="arrow-arc-left" variant="plain" accessibilityLabel={t('reviewOneByOne.undo')}
@@ -87,7 +84,7 @@ export function ReviewWalkFrame(props: React.PropsWithChildren<Readonly<{
             <View style={[styles.deck, narrow ? styles.deckNarrow : [styles.column, { height: cardHeight }]]}>
                 <ReviewWalkDeck cardKey={props.cardKey} wentBy={props.wentBy} more={props.more} swipe={swipe}>{props.children}</ReviewWalkDeck>
             </View>
-            {narrow ? <View testID="review-one:answers-foot" onLayout={reportAnswers}><PagePinnedBar testID="review-one:answers" edge="none" style={styles.answersNarrow}>{answers}</PagePinnedBar></View>
+            {narrow ? <PagePinnedBar testID="review-one:answers" edge="none" style={styles.answersNarrow}>{answers}</PagePinnedBar>
                 : <View testID="review-one:answers" style={[styles.answersWide, props.question ? styles.questionWide : null]}>{answers}</View>}
         </View>
     </ReviewWalkNarrowContext.Provider>;

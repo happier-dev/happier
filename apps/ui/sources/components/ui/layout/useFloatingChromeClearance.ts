@@ -18,7 +18,9 @@ export function useFloatingChromeClearance(): number {
     return useFloatingChromeClearanceReservation().clearance;
 }
 
-export function useFloatingChromeClearanceReservation(): Readonly<{ clearance: number; reserved: boolean }> {
+export function useFloatingChromeClearanceReservation(): Readonly<{ clearance: number; reserved: boolean;
+    /** What lies over the page's bottom, whether this bar or a frame around it reserves it. */
+    cover: number }> {
     // The docked New session card's cover is measured from the page's bottom edge, bar included, so a page's
     // bottom clears whichever reaches higher (as page scrollers do), never their sum.
     const chromeHeight = Math.max(useSessionCockpitPageBottomClearance(), useSessionCockpitPageFloatingCover());
@@ -27,6 +29,7 @@ export function useFloatingChromeClearanceReservation(): Readonly<{ clearance: n
     return {
         clearance: inModal || reserved ? 0 : chromeHeight,
         reserved: !inModal && (reserved || chromeHeight > 0),
+        cover: inModal ? 0 : chromeHeight,
     };
 }
 

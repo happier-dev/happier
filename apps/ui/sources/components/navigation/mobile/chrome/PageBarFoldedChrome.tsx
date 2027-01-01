@@ -10,16 +10,21 @@ import { useIsInsideModalBoundary } from '@/modal/context/ModalBoundaryContext';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { CockpitBarFoldedContext, useReportPageBarFoldsChrome, useReportPageBarShown } from './pageBarChromeFold';
 
+/** Whether a page's own bottom bar stands on the page on screen: never one of a retained page, nor one inside a modal. */
+export function usePageBarOnScreen(shown = true): boolean {
+    const inModal = useIsInsideModalBoundary();
+    const presented = useLayoutPresentationActive();
+    const focused = useDestinationFocus();
+    return shown && !inModal && presented && focused;
+}
+
 /**
  * A page's own bottom bar takes the phone's bottom while it is the page on screen; a modal's bar never does.
  * `shown` is false while a bar that comes and goes (a selection bar with nothing selected) is away.
  */
 export function useClaimPhoneBottomForPageBar(shown = true, covered = false): boolean {
     const phone = useDeviceType() === 'phone';
-    const inModal = useIsInsideModalBoundary();
-    const presented = useLayoutPresentationActive();
-    const focused = useDestinationFocus();
-    const onScreen = shown && !inModal && presented && focused;
+    const onScreen = usePageBarOnScreen(shown);
     const claims = onScreen && phone;
     useReportPageBarShown(onScreen && !(phone && covered));
     useReportPageBarFoldsChrome(claims);

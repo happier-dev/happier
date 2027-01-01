@@ -6,11 +6,14 @@ import { useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presenta
 import { FloatingChromeClearedFrame } from './FloatingChromeClearedFrame';
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { FloatingChromeClearanceReservedContext, useFloatingChromeClearanceReservation } from '@/components/ui/layout/useFloatingChromeClearance';
-import { PageBarFoldedChrome, useClaimPhoneBottomForPageBar } from '@/components/navigation/mobile/chrome/PageBarFoldedChrome';
+import { PageBarFoldedChrome, useClaimPhoneBottomForPageBar, usePageBarOnScreen } from '@/components/navigation/mobile/chrome/PageBarFoldedChrome';
 import { resolveTabBarMetrics } from '@/components/ui/navigation/tabBarMetrics';
 import { useDestinationPathname } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { usePageOwnedNewSessionPath } from '@/components/sessions/new/navigation/pageOwnedNewSessionPath';
+import { useBottomFooterReport } from '@/modal/components/card/bottomFooterExtent';
+import { VisibleModalIdContext } from '@/modal/context/ModalContentIdContext';
 import { useSetting } from '@/sync/domains/state/storage';
+import { useDeviceType } from '@/utils/platform/responsive';
 
 /**
  * The page gutter a pinned bar stands in (a plugin page's frame pads its content by it): the bar spans it, so it
@@ -33,6 +36,7 @@ export function usePageFieldOpen(): boolean {
  * Consumers pass the bar's contents, and `style` for a horizontal inset their surface calls for.
  * On a phone it is the one bottom chrome while on screen: the shell's bar folds, and a detail page's way
  * between its pages comes along as one More beside the contents.
+ * A notice stands above it, never over its actions: the bar reports how far it reaches up.
  */
 type PagePinnedBarProps = Readonly<Pick<ViewProps, 'testID' | 'children'> & {
     style?: StyleProp<ViewStyle>;
@@ -44,11 +48,25 @@ type PagePinnedBarProps = Readonly<Pick<ViewProps, 'testID' | 'children'> & {
 
 export function PagePinnedBar({ appearance, edge, ...props }: PagePinnedBarProps) {
     if (appearance === 'embedded') {
-        return <FloatingChromeClearedFrame>
-            <View {...props} />
-        </FloatingChromeClearedFrame>;
+        return <EmbeddedPinnedBar {...props} />;
     }
     return <PageNavigationPinnedBar {...props} edge={edge} />;
+}
+
+/** Behind a dialog nobody can use the page's bar, so it doesn't lift a notice over what is being read there. */
+function useReportPageBarReach(shown: boolean, belowPx: number) {
+    const onScreen = usePageBarOnScreen(shown);
+    const behindDialog = React.useContext(VisibleModalIdContext) !== null;
+    return useBottomFooterReport(onScreen && !behindDialog ? belowPx : null);
+}
+
+function EmbeddedPinnedBar(props: Omit<PagePinnedBarProps, 'appearance' | 'edge'>) {
+    // On a phone the pane is the whole page; on a wide window it can end anywhere.
+    const phone = useDeviceType() === 'phone';
+    const reportReach = useReportPageBarReach(phone, useFloatingChromeClearanceReservation().cover);
+    return <FloatingChromeClearedFrame>
+        <View {...props} onLayout={reportReach} />
+    </FloatingChromeClearedFrame>;
 }
 
 function PageNavigationPinnedBar(props: Omit<PagePinnedBarProps, 'appearance'>) {
@@ -56,10 +74,12 @@ function PageNavigationPinnedBar(props: Omit<PagePinnedBarProps, 'appearance'>) 
     // The bar stands on the page's material: clear under glass, the page surface without it (never its own band).
     const materialColor = useHappierMaterialColorResolver();
     const insets = useChromeSafeAreaInsets();
-    const { clearance, reserved } = useFloatingChromeClearanceReservation();
+    const { clearance, reserved, cover } = useFloatingChromeClearanceReservation();
     const covered = usePageFieldOpen();
     const claimsBottom = useClaimPhoneBottomForPageBar(true, covered);
     const hidden = claimsBottom && covered;
+    // What the bar reserves itself is part of its own height.
+    const reportReach = useReportPageBarReach(!hidden, cover - clearance);
     const gutter = React.useContext(PagePinnedBarGutterContext);
     // The folded tab's widest ink (its label, "Overview") starts on the page gutter, as the contents' own inset does:
     // the tab's padding is taken back from that gutter, so a label wider than its tab's floor never reaches the edge.
@@ -68,7 +88,7 @@ function PageNavigationPinnedBar(props: Omit<PagePinnedBarProps, 'appearance'>) 
         ? theme.space.s12 + clearance
         : Math.max(theme.space.s12, insets.bottom);
     return (
-        <View testID={props.testID} accessibilityElementsHidden={hidden || undefined}
+        <View testID={props.testID} onLayout={reportReach} accessibilityElementsHidden={hidden || undefined}
             importantForAccessibility={hidden ? 'no-hide-descendants' : undefined}
             aria-hidden={hidden || undefined} style={[styles.bar, hidden ? { display: 'none' } : null, { paddingBottom, backgroundColor: props.edge === 'none' ? 'transparent' : materialColor(theme.colors.surface.base, 'transparent') },
             props.edge === 'none' ? styles.noEdge : null, gutter === 0 ? null : { marginHorizontal: -gutter }]}>
