@@ -1953,6 +1953,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/machines/pools': () => require('@happier-dev/protocol/machines/pools'),
     '@happier-dev/protocol/machines/pools/actionIdsV1': () => require('@happier-dev/protocol/machines/pools/actionIdsV1'),
     '@happier-dev/protocol/machines/pools/actionsV1': () => require('@happier-dev/protocol/machines/pools/actionsV1'),
+    '@happier-dev/protocol/machines/pools/capacityV1': () => require('@happier-dev/protocol/machines/pools/capacityV1'),
     '@happier-dev/protocol/machines/pools/capacityWaitV1': () => require('@happier-dev/protocol/machines/pools/capacityWaitV1'),
     '@happier-dev/protocol/machines/pools/idV1': () => require('@happier-dev/protocol/machines/pools/idV1'),
     '@happier-dev/protocol/machines/pools/index': () => require('@happier-dev/protocol/machines/pools/index'),
