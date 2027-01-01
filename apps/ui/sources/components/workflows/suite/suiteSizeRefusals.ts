@@ -32,7 +32,7 @@ export function describeSizesRefusal(result: Extract<WorkflowSuiteBrowserSizesWr
             const { reader } = result;
             const block = reader.kind === 'block' ? findWorkflowBlock(draft, reader.blockId) : null;
             return t('workflowSuites.sizes.readsResult', { name: block !== null ? workflowBlockCardName(block, calledNames[block.id])
-                : t(reader.kind === 'observationFingerprint' ? 'workflows.page.sections.observationFingerprint' : 'workflows.page.resultFields.finalOutput') });
+                : t(reader.kind === 'observationFingerprint' ? 'workflows.page.sections.observationFingerprint' : 'workflows.page.inspector.resultFields.finalOutput') });
         }
         case 'unsupported_suite_layout': return t(rows.length === 0 ? 'workflowSuites.sizes.noTests' : 'workflowSuites.sizes.apart');
         case 'invalid_browser_size': return t('workflowSuites.sizes.wholeNumber');

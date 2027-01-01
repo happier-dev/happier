@@ -1,13 +1,14 @@
 import { BROWSER_REQUEST_RULES_ACTION_IDS_V1, BROWSER_VIEW_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { readWorkflowBrowserDefaultFieldsV1 } from '@happier-dev/protocol/actions/specs/browser';
 import { voiceBrowserAutomationOperandsV1Schema, type BrowserCheckExpectationV1 } from '@happier-dev/protocol/browser/automation/v1';
+import type { BrowserViewportV1 } from '@happier-dev/protocol/browser/input/v1';
 import type { JsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ReviewTryItReportV1, ReviewTryItStepResultV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 import {
     collectWorkflowBlockIds, copyWorkflowBlocks, findWorkflowBlock, findWorkflowBlockListRef, insertWorkflowBlock,
-    rewriteWorkflowBlockReferences, walkWorkflowBlocks, type WorkflowBlockListRef,
+    rewriteWorkflowBlockReferences, updateWorkflowBlock, walkWorkflowBlocks, type WorkflowBlockListRef,
 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
-import { captureWorkflowReviewV1 } from '@happier-dev/protocol/workflows/workflowReviewCaptureV1';
+import { captureWorkflowBrowserSizeV1, captureWorkflowReviewV1 } from '@happier-dev/protocol/workflows/workflowReviewCaptureV1';
 import { readWorkflowEngineChoiceV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import type { WorkflowActionLeafV1, WorkflowBlock, WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
@@ -137,9 +138,13 @@ function recordedReport(steps: readonly RecordedStep[]): ReviewTryItReportV1 {
  * The draft as it is now with the recorded steps after the chosen one. `null` when that step, or the one that opens the page,
  * is gone: nothing is put anywhere else.
  */
-export function appendRecordedSteps(draft: WorkflowEditorDraft, place: RecordingPlace, steps: readonly RecordedStep[]): WorkflowEditorDraft | null {
+export function appendRecordedSteps(
+    draft: WorkflowEditorDraft, place: RecordingPlace, steps: readonly RecordedStep[],
+    viewport?: Pick<BrowserViewportV1, 'width' | 'height'> | null,
+): WorkflowEditorDraft | null {
     const list = findWorkflowBlockListRef(draft, place.afterBlockId);
-    if (list === null || findWorkflowBlock(draft, place.open.id) === null) return null;
+    const open = findWorkflowBlock(draft, place.open.id);
+    if (list === null || open === null || !isOpen(open)) return null;
     const report = recordedReport(steps);
     const captured = captureWorkflowReviewV1({ scenarios: [RECORDED] }, report).drafts[0];
     if (!captured?.definition) return null;
@@ -150,7 +155,8 @@ export function appendRecordedSteps(draft: WorkflowEditorDraft, place: Recording
     // The steps an Agent does take the test's own Agent where it has one.
     const hasAgent = readWorkflowEngineChoiceV1(draft.defaults) !== undefined || draft.defaults.agentTarget != null || draft.defaults.profileId != null;
     const askedAgent = draft.inputs.find(({ inputType, multiple }) => inputType && 'hostType' in inputType && inputType.hostType === 'agentParticipant' && !multiple);
-    const taken = new Set(draft.inputs.map(({ name }) => name));
+    const sized = captureWorkflowBrowserSizeV1(draft.inputs, open, viewport);
+    const taken = new Set(sized.inputs.map(({ name }) => name));
     const names = new Map<string, string>();
     const inputs = definition.inputs.flatMap(input => {
         if (input.name === 'app_url' || input.name === 'agent' && hasAgent) return [];
@@ -174,7 +180,8 @@ export function appendRecordedSteps(draft: WorkflowEditorDraft, place: Recording
         reference: ref => ref.kind !== 'result' || ref.producer.blockId !== 'open_app' || ref.path[0] !== 'open_page' ? ref
             : { ...ref, producer: { ...ref.producer, blockId: place.openGroupId ?? place.open.id }, path: [...(place.openGroupId ? [place.open.id] : []), ...ref.path.slice(1)] },
     });
-    let next: WorkflowEditorDraft = { ...draft, inputs: [...draft.inputs, ...inputs] };
+    let next: WorkflowEditorDraft = { ...draft, inputs: [...sized.inputs, ...inputs] };
+    if (sized.open !== open) next = updateWorkflowBlock(next, open.id, () => sized.open);
     let afterBlockId = place.afterBlockId;
     for (const block of blocks) {
         const inserted = insertWorkflowBlock(next, { list, block: onOpen(block), afterBlockId });

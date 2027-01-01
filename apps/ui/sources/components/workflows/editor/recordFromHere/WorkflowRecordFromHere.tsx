@@ -123,7 +123,7 @@ function Recording(props: React.ComponentProps<typeof WorkflowRecordFromHere> & 
         const steps = await recording.recorder.finish();
         setKeeping(false);
         if (steps === null) return;
-        const next = appendRecordedSteps(props.draftStore.get(), offer.place, steps);
+        const next = appendRecordedSteps(props.draftStore.get(), offer.place, steps, recording.runtime?.input?.viewport);
         if (next === null) { setGone(true); return; }
         props.onChange(next, t('recordFromHere.history'));
         props.onKept();

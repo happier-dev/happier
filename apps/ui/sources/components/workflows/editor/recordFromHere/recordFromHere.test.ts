@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { findWorkflowBlock, updateWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import type { WorkflowBlock, WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { validateWorkflowDefinition } from '@happier-dev/protocol/workflows/workflowValidationV1';
 
@@ -80,6 +81,39 @@ describe('Record from here', () => {
     // The Agent that enters it is asked for once.
     expect(twice.inputs.map(({ name }) => name)).toEqual(['app_url', 'saved_secret', 'agent', 'saved_secret_2']);
     expect(new Set(twice.blocks.map(({ id }) => id)).size).toBe(twice.blocks.length);
+  });
+
+  const recordedViewport = { width: 1360, height: 820 };
+  const declaredSize = { name: 'browser_size', valueType: 'json', required: false, default: { kind: 'preset', presetId: 'phone' } } as const;
+
+  it('adds browser_size to a legacy test, preserving the existing literal as the default', () => {
+    const emulation = { kind: 'literal', value: declaredSize.default } as const;
+    const legacy = updateWorkflowBlock(DRAFT, open.id, () => ({ ...open, input: { ...open.input, emulation } }));
+    const { place } = ready(readRecordingOffer(legacy, 'second'));
+    const next = appendRecordedSteps(legacy, place, [click], recordedViewport)!;
+    expect(next.inputs).toContainEqual(declaredSize);
+    expect(findWorkflowBlock(next, open.id)).toMatchObject({ input: { emulation: { kind: 'input', name: 'browser_size' } } });
+    expect(errors(buildWorkflowDefinitionCandidate(next))).toEqual([]);
+  });
+
+  it('keeps an existing browser_size declaration and its Browser Open binding when extending a recording', () => {
+    const binding = { kind: 'input', name: declaredSize.name } as const;
+    const draft = updateWorkflowBlock({ ...DRAFT, inputs: [...DRAFT.inputs, declaredSize] }, open.id, () => ({ ...open, input: { ...open.input, emulation: binding } }));
+    const { place } = ready(readRecordingOffer(draft, 'second'));
+    const next = appendRecordedSteps(draft, place, [click], recordedViewport)!;
+    expect(next.inputs).toEqual(draft.inputs);
+    expect(findWorkflowBlock(next, open.id)).toBe(findWorkflowBlock(draft, open.id));
+  });
+
+  it('leaves a binding authored while recording in place and adds no browser_size', () => {
+    const { place } = ready(readRecordingOffer(DRAFT, 'second'));
+    const ownSize = { ...declaredSize, name: 'own_size' };
+    const edited = updateWorkflowBlock({ ...DRAFT, inputs: [...DRAFT.inputs, ownSize] }, open.id, () => ({
+      ...open, input: { ...open.input, emulation: { kind: 'input', name: ownSize.name } },
+    }));
+    const next = appendRecordedSteps(edited, place, [click], recordedViewport)!;
+    expect(next.inputs).toEqual(edited.inputs);
+    expect(findWorkflowBlock(next, open.id)).toBe(findWorkflowBlock(edited, open.id));
   });
 
   it('is offered on a test’s step with a page, and says why where the page can’t stay', () => {

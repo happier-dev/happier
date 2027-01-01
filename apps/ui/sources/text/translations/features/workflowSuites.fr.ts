@@ -119,6 +119,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         size: 'Taille du navigateur',
         own: 'Chaque test à sa propre taille',
         another: 'Autre taille…',
+        each: 'Une fois par taille de navigateur',
         anotherTitle: 'Autre taille',
         anotherLead: 'La taille de la fenêtre du navigateur, en pixels.',
         width: 'Largeur',

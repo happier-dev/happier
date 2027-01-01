@@ -319,7 +319,7 @@ function WorkflowInputRow(props: Readonly<{
                     accessibilityLabel={t('workflows.inputs.namePlaceholder')} placeholder={t('workflows.inputs.namePlaceholder')} />}
             </View>
             <View style={[styles.typeCol, props.compact ? styles.typeColCompact : null]}>
-                {size ? <Text numberOfLines={1} style={styles.fixed}>{t('workflows.page.resultFields.typeChoice')}</Text> : <DropdownMenu
+                {size ? <Text numberOfLines={1} style={styles.fixed}>{t('workflows.page.inspector.resultFields.typeChoice')}</Text> : <DropdownMenu
                     testID={`${rowId}-type`}
                     open={typeOpen}
                     onOpenChange={setTypeOpen}

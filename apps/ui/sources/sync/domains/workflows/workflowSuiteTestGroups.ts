@@ -1,5 +1,11 @@
 import { browserViewportEmulationForSizeV1 } from '@happier-dev/protocol/browser/input/v1';
-import { readWorkflowBrowserSizeV1, WORKFLOW_BROWSER_SIZE_INPUT_V1, type WorkflowBrowserSizeV1 } from '@happier-dev/protocol/workflows/workflowReviewCaptureV1';
+import {
+    isWorkflowBrowserSizeItemBindingV1,
+    readWorkflowBrowserSizeItemV1,
+    WORKFLOW_BROWSER_SIZE_INPUT_V1,
+    WORKFLOW_BROWSER_SIZE_ITEM_BINDING_V1,
+    type WorkflowBrowserSizeV1,
+} from '@happier-dev/protocol/workflows/workflowReviewCaptureV1';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import {
     collectWorkflowBlockIds,
@@ -57,7 +63,6 @@ function readRows(blocks: readonly WorkflowBlock[], list: WorkflowBlockListRef) 
 }
 
 const root = { kind: 'root' } as const;
-const sizeBinding = { kind: 'item', field: 'value', path: ['emulation'] } as const;
 
 function sizeItems(sizes: readonly WorkflowBrowserSizeV1[]) {
     return sizes.map(({ name, width, height }) => ({
@@ -66,24 +71,17 @@ function sizeItems(sizes: readonly WorkflowBrowserSizeV1[]) {
     }));
 }
 
-function readSizeItem(item: unknown): WorkflowBrowserSizeV1 | undefined {
-    if (!item || typeof item !== 'object' || Object.keys(item).length !== 2 ||
-        !('name' in item) || typeof item.name !== 'string' || !item.name.trim() || !('emulation' in item)) return undefined;
-    const size = readWorkflowBrowserSizeV1(item.emulation);
-    return size && { ...size, name: item.name };
-}
-
 function readSizeLoop(block: WorkflowBlock) {
     if (block.kind !== 'loop' || block.body.length === 0 || block.onlyWhen || block.runWhen || block.repetition.kind !== 'items') return;
     const { items, failurePolicy, maxConcurrent } = block.repetition;
     if (items.kind !== 'literal' || !Array.isArray(items.value) || items.value.length < 1 ||
         failurePolicy !== 'collect_outcomes' || maxConcurrent !== undefined) return;
-    const sizes = items.value.map(readSizeItem);
+    const sizes = items.value.map(readWorkflowBrowserSizeItemV1);
     if (sizes.some(size => !size)) return;
     const list = { kind: 'loopBody', loopId: block.id } as const;
     const { plain, rows } = readRows(block.body, list);
     if (!plain || rows.length !== block.body.length ||
-        rows.some(({ leaf }) => !pluginJsonValuesEqual(leaf.input[WORKFLOW_BROWSER_SIZE_INPUT_V1], sizeBinding))) return;
+        rows.some(({ leaf }) => !isWorkflowBrowserSizeItemBindingV1(leaf.input[WORKFLOW_BROWSER_SIZE_INPUT_V1]))) return;
     return { block, sizes: sizes.filter(size => size !== undefined), rows, list };
 }
 
@@ -113,7 +111,8 @@ export function createWorkflowSuiteSizeLabelReader(definition: Pick<WorkflowEdit
 
 function withSizeBinding(leaf: TestLeaf, enabled: boolean): TestLeaf {
     const { [WORKFLOW_BROWSER_SIZE_INPUT_V1]: _size, ...input } = leaf.input;
-    return { ...leaf, input: enabled ? { ...input, [WORKFLOW_BROWSER_SIZE_INPUT_V1]: { ...sizeBinding, path: [...sizeBinding.path] } } : input };
+    const binding = WORKFLOW_BROWSER_SIZE_ITEM_BINDING_V1;
+    return { ...leaf, input: enabled ? { ...input, [WORKFLOW_BROWSER_SIZE_INPUT_V1]: { ...binding, path: [...binding.path] } } : input };
 }
 
 function replaceRowLeaf(row: Row, leaf: TestLeaf): WorkflowBlock {
@@ -147,7 +146,7 @@ export function replaceSuiteBrowserSizes(
 
 export function prepareSuiteBrowserSizeItems(sizes: readonly WorkflowBrowserSizeV1[]) {
     const items = sizeItems(sizes);
-    return items.every(readSizeItem) ? items : undefined;
+    return items.every(readWorkflowBrowserSizeItemV1) ? items : undefined;
 }
 
 export function updateSuiteBrowserSizeExecution(

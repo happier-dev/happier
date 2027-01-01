@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import { buildMentionRefForKindV1, MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
@@ -39,6 +40,14 @@ describe('workflowBlockLabel', () => {
         expect(workflowBlockReferenceLabel({ kind: 'finish', id: 'done', outcome: 'no_work' })).toBe(t('workflows.page.blocks.finishTitle'));
         expect(workflowBlockReferenceLabel({ kind: 'action', id: 'notify', name: 'Announce it', actionId: 'notifications.notify_me', input: {} })).toBe('Announce it');
         expect(workflowBlockReferenceLabel({ kind: 'loop', id: 'keep', name: 'Keep going', body: [], repetition: { kind: 'count', count: { kind: 'literal', value: 2 } } })).toBe('Keep going');
+    });
+    it('says what the repetition of a suite with browser sizes stands for, and leaves other items alone', () => {
+        const phone = { name: 'Phone', emulation: { kind: 'custom', width: 412, height: 839 } };
+        const label = (value: JsonValue[]) => workflowBlockReferenceLabel({ kind: 'loop', id: 'sizes', body: [],
+            repetition: { kind: 'items', items: { kind: 'literal', value }, execution: 'parallel', failurePolicy: 'collect_outcomes' } });
+        expect(label([phone])).toBe(t('workflowSuites.sizes.each'));
+        expect(label([phone, { name: 'Ada' }])).toBe(t('workflows.loop.modeItems'));
+        expect(label([])).toBe(t('workflows.loop.modeItems'));
     });
     it('names document blocks by their human kind rather than opaque ids or a clipped prompt', () => {
         expect(workflowBlockReferenceLabel({ kind: 'step', id: 'action-1', document: {

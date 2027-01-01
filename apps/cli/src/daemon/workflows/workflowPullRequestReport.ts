@@ -1,20 +1,26 @@
 import {
   isWorkflowNotSetUpCodeV1,
+  projectWorkflowLoopItemDisplayLabelV1,
   readWorkflowTestOutcomeV1,
   WORKFLOW_TESTS_FAILED,
   type WorkflowTestOutcomeV1,
 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import {
+  isWorkflowBrowserSizeItemBindingV1,
+  readWorkflowBrowserSizeItemV1,
+  WORKFLOW_BROWSER_SIZE_INPUT_V1,
+} from '@happier-dev/protocol/workflows/workflowReviewCaptureV1';
 import { workflowBlockReferenceLabel } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { readWorkflowPullRequestPolicyV1, walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { workflowInvocationKey, type WorkflowCoordinatorInvocation, type WorkflowCoordinatorResult } from './coordinator';
 
 type TestAttempt = Parameters<typeof readWorkflowTestOutcomeV1>[0][number];
-type TestFact = Readonly<{ testId: string; title?: string; row?: number; outcome: WorkflowTestOutcomeV1; setupReason?: string;
+type TestFact = Readonly<{ testId: string; title?: string; row?: number; rowLabel?: string; outcome: WorkflowTestOutcomeV1; setupReason?: string;
   /** The attempt this outcome comes from. */
   recordId?: string }>;
 type ReportOutcome = 'passed' | 'failed' | 'not_set_up' | 'no_matching_tests' | 'cancelled' | 'interrupted' | 'skipped';
-type ReportTests = readonly (Pick<TestFact, 'testId' | 'title' | 'row'> & Readonly<{
+type ReportTests = readonly (Pick<TestFact, 'testId' | 'title' | 'row' | 'rowLabel'> & Readonly<{
   attempts: readonly (TestAttempt & Readonly<{ recordId?: string }>)[] }>)[];
 
 type PullRequestReport = Readonly<{
@@ -49,18 +55,27 @@ const setupCauses: Readonly<Record<string, string>> = {
 
 export function collectWorkflowPullRequestTests(records: readonly WorkflowCoordinatorInvocation[],
   definition: Parameters<typeof workflowDefinitionInvocationBlocksV1>[0]): ReportTests {
-  const titles = new Map(walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition))
-    .map(block => [block.id, workflowBlockReferenceLabel(block)]));
+  const blocks = new Map(walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition))
+    .map(block => [block.id, block]));
   const tests = new Map<string, ReportTests[number] & { attempts: ReportTests[number]['attempts'][number][] }>();
   for (const record of records) {
     if (record.blockKind !== 'workflow' || record.path.scope.some(marker => marker.kind === 'workflow')) continue;
     const key = record.logicalInvocationRecordId ?? workflowInvocationKey({
       runId: record.runId, blockId: record.blockId, scope: record.path.scope, attempt: 0,
     });
-    const title = titles.get(record.blockId);
-    const row = record.path.scope.findLast(marker => marker.kind === 'iteration')?.index;
+    const block = blocks.get(record.blockId);
+    const title = block && workflowBlockReferenceLabel(block);
+    const iteration = record.path.scope.findLast(marker => marker.kind === 'iteration');
+    const loop = iteration && blocks.get(iteration.blockId);
+    // The innermost iteration owns the item binding. Comments may be public, so only name a bound browser size.
+    const items = loop?.kind === 'loop' && loop.repetition.kind === 'items' ? loop.repetition.items : undefined;
+    const size = iteration && items?.kind === 'literal' && Array.isArray(items.value) &&
+      block?.kind === 'workflow' && isWorkflowBrowserSizeItemBindingV1(block.input[WORKFLOW_BROWSER_SIZE_INPUT_V1])
+      ? readWorkflowBrowserSizeItemV1(items.value[iteration.index]) : undefined;
+    const rowLabel = size && projectWorkflowLoopItemDisplayLabelV1(size.name);
     const test = tests.get(key) ?? { testId: record.blockId, ...(title === undefined ? {} : { title }),
-      ...(row === undefined ? {} : { row }), attempts: [] };
+      ...(iteration === undefined ? {} : { row: iteration.index }),
+      ...(rowLabel === undefined ? {} : { rowLabel }), attempts: [] };
     tests.set(key, test);
     test.attempts.push({ recordId: record.recordId, index: { lifecycle: record.lifecycle },
       progress: { reason: record.reason ? { code: record.reason } : undefined } });
@@ -166,8 +181,9 @@ const testWords = {
   failed: 'failed', not_set_up: 'couldn’t be set up', not_run: 'not run', flaky: 'passed on a second try',
 } satisfies Record<(typeof attention)[number], string>;
 
-const testTitle = (test: Pick<TestFact, 'testId' | 'title' | 'row'>) =>
-  plainMarkdown(test.title ?? test.testId) + (test.row === undefined ? '' : `, row ${test.row + 1}`);
+const testTitle = (test: Pick<TestFact, 'testId' | 'title' | 'row' | 'rowLabel'>) =>
+  plainMarkdown(test.title ?? test.testId)
+    + (test.rowLabel !== undefined ? `, ${plainMarkdown(test.rowLabel)}` : test.row === undefined ? '' : `, row ${test.row + 1}`);
 
 /** The tests whose picture the suite lets the pull request show. A test's own Run is that test. */
 export function listWorkflowPullRequestPictures(report: PullRequestReport, policy: WorkflowDefinitionV1['pullRequests']):

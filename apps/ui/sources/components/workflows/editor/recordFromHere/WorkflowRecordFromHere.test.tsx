@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import * as React from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { findWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { WorkflowProgressEnvelopeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowBlock, WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
@@ -151,11 +152,17 @@ it('runs the steps up to the chosen one, records a click and a check, and adds t
 });
 
 it('finds what was pressed when the picture is smaller than the size the page was given', async () => {
-  machine.appliedSize = { width: 1280, height: 800, deviceScaleFactor: 3 };
-  const { screen, press } = await record();
+  machine.appliedSize = { width: 1360, height: 820, deviceScaleFactor: 3 };
+  const { screen, store, onKept, press } = await record();
   await vi.waitFor(() => expect(screen.findHostByTestId('rec-hint')).not.toBeNull());
-  await press(5, { width: 640, height: 400 });
+  await press(5, { width: 680, height: 410 });
   await vi.waitFor(() => expect(screen.getTextContent()).toContain('Click “Save”'));
+  await screen.pressByTestIdAsync('rec-keep');
+  await vi.waitFor(() => expect(onKept).toHaveBeenCalled());
+  expect(store.get().inputs).toContainEqual({
+    name: 'browser_size', valueType: 'json', required: false, default: { kind: 'custom', width: 1360, height: 820 },
+  });
+  expect(findWorkflowBlock(store.get(), 'open_page')).toMatchObject({ input: { emulation: { kind: 'input', name: 'browser_size' } } });
   await screen.unmount();
 });
 

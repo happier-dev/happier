@@ -119,6 +119,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         size: '瀏覽器尺寸',
         own: '每個測試使用自己的尺寸',
         another: '其他尺寸…',
+        each: '每個瀏覽器尺寸各一次',
         anotherTitle: '其他尺寸',
         anotherLead: '瀏覽器視窗的尺寸，以像素為單位。',
         width: '寬度',

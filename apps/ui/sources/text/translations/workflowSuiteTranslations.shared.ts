@@ -119,7 +119,7 @@ export type WorkflowSuiteCopy = Readonly<{
         title: string; size: string;
         /** No size chosen: every test keeps the size it was saved with. */
         own: string;
-        another: string; anotherTitle: string; anotherLead: string; width: string; height: string; use: string; wholeNumber: string;
+        each: string; another: string; anotherTitle: string; anotherLead: string; width: string; height: string; use: string; wholeNumber: string;
         /** Names the change in the history. */
         change: string;
         /** Stands for a test's own size while the suite decides it. */
