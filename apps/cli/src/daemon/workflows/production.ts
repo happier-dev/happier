@@ -3313,7 +3313,13 @@ export function createWorkflowClaimStopBoundary(
   drain: DaemonAdmissionDrain | undefined,
   parentSignal: AbortSignal | undefined,
   getStore: () => DurableWorkflowCoordinatorStore | undefined,
-) {
+): Readonly<{
+  detachForStop: AbortController;
+  starts: Map<string, { dispatched: boolean }>;
+  execute: StorageClient['execute'];
+  signal: AbortSignal;
+  dispose: () => void;
+}> {
   const detachForStop = new AbortController();
   const starts = new Map<string, { dispatched: boolean }>();
   const unregisterStop = drain?.registerWorkflowStop((sessionIds, signal, endsSessions) => {
