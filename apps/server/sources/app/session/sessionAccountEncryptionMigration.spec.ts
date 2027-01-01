@@ -232,17 +232,23 @@ describe("migrateSessionAccountEncryptionInTx", () => {
             ownerMetadata: plainTarget,
         };
 
-        for (const items of [
-            [],
-            [baseItem, baseItem],
-            [{ ...baseItem, expectedOwnerMetadata: { ...encryptedSource, c: encryptedSource.c.replace("WVR7", "XVR7") } }],
-            [{
-                ...baseItem,
-                ownerMetadata: {
-                    t: "encrypted",
-                    c: "wrong-target-mode",
-                } as const,
-            }],
+        for (const { items, expected } of [
+            {
+                items: [],
+                expected: { status: "migration_incomplete", check: "sessions.census" },
+            },
+            {
+                items: [baseItem, baseItem],
+                expected: { status: "migration_incomplete", check: "sessions.census" },
+            },
+            {
+                items: [{ ...baseItem, expectedOwnerMetadata: { ...encryptedSource, c: encryptedSource.c.replace("WVR7", "XVR7") } }],
+                expected: { status: "migration_incomplete", check: "sessions.source-tuple" },
+            },
+            {
+                items: [{ ...baseItem, ownerMetadata: { t: "encrypted", c: "wrong-target-mode" } as const }],
+                expected: { status: "invalid_content" },
+            },
         ]) {
             const tx = createTx({ rows: [row] });
             const result =
@@ -257,14 +263,7 @@ describe("migrateSessionAccountEncryptionInTx", () => {
                         },
                     });
 
-            expect(result).toEqual({
-                status:
-                    items.length === 1
-                    && items[0]?.ownerMetadata.t
-                        === "encrypted"
-                        ? "invalid_content"
-                        : "migration_incomplete",
-            });
+            expect(result).toEqual(expected);
             expect(tx.session.updateMany).not.toHaveBeenCalled();
         }
     });
