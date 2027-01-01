@@ -35,8 +35,7 @@ import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useDetachedExecutionRunProtocolSupport } from './useDetachedExecutionRunProtocolSupport';
 import { admitExecutionRunLaunchTarget, isExecutionRunSessionProfileReady } from './executionRunLaunchAdmission';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
-import { readAppliedModelSelection } from '@/sync/domains/models/describeEffectiveModelMode';
-import { resolveSessionModelSelectionDisposition } from '@/sync/domains/models/resolveSessionModelSelectionDisposition';
+import { readInheritedRunSelection } from './inheritedRunSelection';
 import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
 import { sessionModelSelectionKey } from '@/components/sessions/modelPicker/sessionModelSelectionKey';
 import { resolveSessionModelLabel } from '@/sync/domains/models/modelOptions';
@@ -86,24 +85,7 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
     const backendTarget = React.useMemo(() => resolveSessionActionDefaultTarget(defaultBackend), [defaultBackend]);
     const inheritedSelection = React.useMemo(() => {
         if (!session || !backendTarget || !defaultBackend?.defaultAgentId) return null;
-        const metadata = readSessionOwnerMetadataView(session);
-        const target = { agentId: defaultBackend.defaultAgentId, agentTargetKey: buildBackendTargetKeyV2(backendTarget), metadata };
-        // This is presentation, not current-runner authority: the host still admits inheritance. It reads the
-        // facts the Session's own model control reads, as they stand for the Session's next launch.
-        const disposition = resolveSessionModelSelectionDisposition({ ...target, sessionActive: false, currentRunnerProcessIdentity: null });
-        const { boundProviderModel, proposedSelectionV2, proposedIntent } = disposition;
-        // Retained 0.2 metadata can carry only its legacy applied model; it cannot assert a Team source.
-        const legacy = metadata?.sessionModelsV1?.activeSelectionV1 === undefined ? readAppliedModelSelection(target) : null;
-        const applied = disposition.lastAppliedRouteSelection
-            ? { model: disposition.lastAppliedSelection, route: disposition.lastAppliedRouteSelection }
-            : legacy ? { model: legacy, route: legacy } : null;
-        const chosen = proposedSelectionV2 || proposedIntent
-            ? { model: disposition.proposedSelection, route: proposedIntent?.selection === null && !proposedSelectionV2 ? null : disposition.contextRouteSelection }
-            : null;
-        // A running Session stays on what its runner confirmed; waking a stopped one applies its own choice.
-        const settled = (session.active === true ? applied ?? chosen : chosen ?? applied)
-            ?? { model: disposition.reportedSelection, route: disposition.contextRouteSelection };
-        return { ...settled, boundProviderModel };
+        return readInheritedRunSelection(session, { agentId: defaultBackend.defaultAgentId, backendTarget });
     }, [session, backendTarget, defaultBackend?.defaultAgentId]);
     const inheritedModelSelection = inheritedSelection?.model ?? null;
     const inheritedRouteSelection = inheritedSelection?.route ?? null;

@@ -132,6 +132,8 @@ import { MachineSelector } from '@/components/sessions/new/components/MachineSel
 import { PathSelectionList } from '@/components/ui/pathPicker/PathSelectionList';
 import { SessionParticipantComposer } from '@/components/sessions/participants/composer/SessionParticipantComposer';
 import { SessionInteractiveExecutionRunDraftView } from './SessionInteractiveExecutionRunDraftView';
+import { useSessionAgentLauncher, type SessionAgentLauncher } from '@/components/sessions/agents/launch/useSessionAgentLauncher';
+import { SessionViewerSourceAccountScopeProvider } from '@/components/sessions/viewer/SessionViewerSourceAccountScope';
 import { ActionInputFields, MarkedActionChoice } from '@/components/sessions/actions/ActionInputFields';
 import { ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { ReviewEngineListItemSchema } from '@happier-dev/protocol/reviews/reviewEngines';
@@ -2749,6 +2751,94 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                 await footerScreen.unmount();
             }
         });
+    describe('starts pressed beside a Session', () => {
+        const restricted = { isShared: true, accessClass: 'restricted' as const,
+            access: { custodian: { accountId: 'ada', displayName: 'Ada' }, role: 'use' as const, resourceMode: 'plain' as const, accessState: 'ready' as const } };
+        async function pressStart(press: (launcher: SessionAgentLauncher) => void, machine: Partial<Parameters<typeof createMachineFixture>[0]>) {
+            await publishMachineInventoryForTest({ serverId, accountId: 'account_1' },
+                [createMachineFixture({ id: 'machine_1', activeAt: Date.now(), storageMode: 'plain', ...machine })]);
+            const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+            const { AppPaneContext } = await import('@/components/appShell/panes/AppPaneContext');
+            const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+            let launcher!: SessionAgentLauncher;
+            let readTabs!: () => readonly DetailsTabState[];
+            function Work() {
+                const panes = React.useContext(AppPaneContext);
+                readTabs = () => Object.values(panes?.getSnapshot().getReadState().scopes['session:session_1']?.details.tabsByKey ?? {});
+                launcher = useSessionAgentLauncher({ sessionId: 'session_1', serverId, scopeId: 'session:session_1',
+                    session: getStorage().getState().sessions.session_1!, subagents: [] });
+                return null;
+            }
+            const work = await renderScreen(<AppPaneProvider>
+                <SessionViewerSourceAccountScopeProvider accountLifetime={captureActiveServerAccountScopeLifetime()}><Work /></SessionViewerSourceAccountScopeProvider>
+            </AppPaneProvider>);
+            await act(async () => press(launcher));
+            const [tab] = readTabs();
+            await work.unmount();
+            if (!tab) throw new Error('The start opened no draft');
+            return tab;
+        }
+        const asDelegate = (launcher: SessionAgentLauncher) => launcher.openRun('delegate');
+
+        it.each([
+            { name: 'Hand off a task', press: asDelegate },
+            { name: 'a side conversation', press: (launcher: SessionAgentLauncher) => launcher.openConversation() },
+        ])('runs $name in the background on a Restricted computer somebody shared, and takes a second message', async ({ press }) => {
+            getStorage().setState(state => ({ sessions: { session_1: { ...state.sessions.session_1!,
+                metadata: { ...state.sessions.session_1!.metadata!, path: '/repo/invoices' } } } }));
+            const tab = await pressStart(press, restricted);
+            const scope = { kind: 'project' as const, workspaceRefId: 'workspace_1', serverId, machineId: 'machine_1', rootPath: '/repo', activeRootPath: '/repo' };
+            const opened = vi.fn();
+            const surfaceInput = { tab, scope, region: 'details' as const, active: true,
+                descriptor: { surfaceId: 'session:session_1:details:run-draft', resourceKey: tab.key, scope, region: 'details' as const, status: 'available' as const },
+                callbacks: { replaceTab: (_key: string, next: { resource?: unknown }) => opened(next.resource) } };
+            const renderer = sessionRunSurfaces.createSessionDetailsSurfaceRenderers({
+                scopeId: 'session:session_1', sessionId: 'session_1', serverId, openFileTab: vi.fn(),
+                getStartEditingFileHandler: () => vi.fn(), sessionScreenTestIdsEnabled: false, closeDetailsTab: vi.fn(),
+            }).find(candidate => candidate.canRender(surfaceInput));
+            screen = await renderScreen(<>{renderer?.render(surfaceInput)}</>);
+            await send('Check the invoices');
+            await waitFor(() => expect(opened).toHaveBeenCalled());
+            expect(emittedStarts).toEqual([expect.objectContaining({ sessionId: null, cwd: '/repo/invoices', instructions: 'Check the invoices' })]);
+            expect(detachedStartRequestIds).toHaveLength(1);
+            const run = opened.mock.calls[0]![0];
+            expect(run).toMatchObject({ kind: 'executionRun', runId: 'run_1', sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo/invoices' } });
+
+            expect(await createDefaultActionExecutor().execute('execution.run.send', { sessionId: run.sessionId, runId: run.runId, message: 'And the credit notes' }, {
+                serverId, expectedAccountId: 'account_1', surface: 'ui', executionRunTargetMachineId: run.workspace.machineId,
+                externalActionTarget: { kind: 'machine', machineId: run.workspace.machineId },
+            })).toMatchObject({ ok: true });
+            expect(detachedInputs).toEqual([{ machineId: 'machine_1', input: expect.objectContaining({ sessionId: null, runId: 'run_1', message: 'And the credit notes' }) }]);
+        });
+
+        it.each([
+            { name: 'the person\'s own computer', machine: {} },
+            { name: 'a Full computer somebody shared', machine: { ...restricted, accessClass: 'full' as const } },
+            { name: 'a Session on a Team model', machine: restricted, metadata: { flavor: 'codex', sessionModelsV1: {
+                v: 1 as const, agentId: 'codex', updatedAt: 2, currentModelId: teamModel.modelId,
+                availableModels: [{ id: teamModel.modelId, name: teamModel.modelId }], activeSelectionV1: {
+                    v: 2 as const, source: 'runtime_apply' as const, runner: { pid: 42, processStartTimeMs: 1 },
+                    selection: { agentTargetKey: teamModel.agentTargetKey, providerConnectionId: null, modelId: teamModel.modelId },
+                    teamCredentialModel: { ...teamModel, expectedResourceRevision: 0 },
+                },
+            } } },
+            { name: 'a Session on a Team sign-in', machine: restricted, metadata: { flavor: 'codex',
+                connectedServices: ConnectedServiceBindingsV2Schema.parse({ v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': {
+                    source: 'team_resource', resourceId: teamModel.resourceId, deliveryMode: 'brokered' } } }) } },
+        ])('keeps the task in the Session: $name', async ({ machine, metadata }) => {
+            getStorage().setState(state => ({ sessions: { session_1: { ...state.sessions.session_1!,
+                metadata: { ...state.sessions.session_1!.metadata!, ...metadata } } } }));
+            const { resource } = await pressStart(asDelegate, machine);
+            expect(resource).toMatchObject({ kind: 'executionRunLauncher', intent: 'delegate' });
+            expect(resource).not.toHaveProperty('workspace');
+        });
+
+        it('opens text already written for the Session where it is kept', async () => {
+            writeExistingSessionDraft({ scope: { serverId, accountId: 'account_1' }, sessionId: 'session_1',
+                patch: { executionRunLauncher: { key: 'delegate', patch: { text: 'Half a task' } } } });
+            expect((await pressStart(asDelegate, restricted)).resource).toMatchObject({ intent: 'delegate' });
+        });
+    });
     it('opened while the network is away, never says the computer offers nothing, and starts by itself once its Home answers', async () => {
         let asked = 0;
         let lose!: () => void;

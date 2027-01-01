@@ -2,6 +2,7 @@ import { prepareExecutionRunLauncherDraft } from '@/components/sessions/runs/lau
 import * as React from 'react';
 import type { WorkflowPluginSourceV1 } from '@happier-dev/protocol/workflows/workflowPluginSourceContractV1';
 
+import { executionRunLauncherDraftKey } from './agentStartDrafts';
 import { useSessionAgentStartOpener } from './useSessionAgentStartOpener';
 import {
     createExecutionRunLauncherDetailsTab,
@@ -20,10 +21,16 @@ import {
     type SessionExecutionRunLaunchUnavailableReason,
 } from '@/hooks/session/useSessionExecutionRunLaunchability';
 import { resolveExecutionRunAvailableBackends } from '@/sync/domains/executionRuns/resolveExecutionRunAvailableBackends';
+import { isForeignMachineRestricted } from '@/sync/domains/machines/canManageMachine';
+import { resolveMachineTerminalTargetForSessionFromState } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
+import { getStorage } from '@/sync/domains/state/storage';
+import { getSessionDraftSnapshot, readSessionLauncherDraftPreviewFromDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import { resolveMachineForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
+import { inheritsSessionTeamSignIn } from '@/components/sessions/runs/launcher/inheritedRunSelection';
 import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import type { SessionSubagent } from '@/sync/domains/session/subagents/types';
 import type { Session } from '@/sync/domains/state/storageTypes';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useSessionViewerSourceAccountLifetime } from '@/components/sessions/viewer/SessionViewerSourceAccountScope';
 import type { DetailsTab } from '@/components/appShell/panes/model/appPaneReducer';
 import type { WorkflowStartSource } from '@/components/workflows/run/workflowStartDetailsModel';
@@ -58,6 +65,23 @@ export type SessionAgentLauncher = Readonly<{
     /** The Agent's own launch surface (a team, a teammate), when it contributes one. */
     providerLaunch: Readonly<{ title: string; subtitle: string | null; open: () => void }> | null;
 }>;
+
+/**
+ * Somebody else's Restricted computer gets nothing of this person's Account through a Run inside their Session; a
+ * background Run there, in the Session's folder, brings its own sign-in. A Run on the Session's Team sign-in needs none
+ * of this, and text already written for the Session stays in its own draft.
+ */
+function readBackgroundRunWorkspace(session: Session | null, scope: ServerAccountScope | undefined,
+    intent: ExecutionRunIntent | null): Readonly<{ machineId: string; cwd: string }> | null {
+    if (!session || !scope || isSessionAccessRecipient(session.access, session.accessLevel)) return null;
+    const state = getStorage().getState();
+    const target = resolveMachineTerminalTargetForSessionFromState({ state, sessionId: session.id, serverId: scope.serverId });
+    if (!target?.basePath || !isForeignMachineRestricted(resolveMachineForActiveServerFromState(state, target.machineId, scope), scope.accountId)
+        || inheritsSessionTeamSignIn(session)) return null;
+    const draft = getSessionDraftSnapshot(scope, { kind: 'session', sessionId: session.id })?.document;
+    return readSessionLauncherDraftPreviewFromDraft(draft, executionRunLauncherDraftKey({ intent })) ? null
+        : { machineId: target.machineId, cwd: target.basePath };
+}
 
 /** One command for Agents starts; the Details owner chooses their responsive placement. */
 export function useSessionAgentLauncher(params: Readonly<{
@@ -97,12 +121,16 @@ export function useSessionAgentLauncher(params: Readonly<{
     }, [openStart, params.scopeId]);
 
     const openConversation = React.useCallback(() => {
-        openDetails(createInteractiveExecutionRunDraftDetailsTab());
-    }, [openDetails]);
+        const detachedWorkspace = readBackgroundRunWorkspace(params.session, lifetime?.scope, null);
+        openDetails(createInteractiveExecutionRunDraftDetailsTab(detachedWorkspace ? { detachedWorkspace } : undefined));
+    }, [lifetime?.scope, openDetails, params.session]);
 
     const openRun = React.useCallback<SessionAgentLauncher['openRun']>((intent, preset, seed) => {
-        openDetails(seed ? prepareExecutionRunLauncherDraft(seed) : createExecutionRunLauncherDetailsTab(intent, preset));
-    }, [openDetails]);
+        const detachedWorkspace = intent === 'delegate' && !preset && !seed
+            ? readBackgroundRunWorkspace(params.session, lifetime?.scope, intent) : null;
+        openDetails(detachedWorkspace ? createInteractiveExecutionRunDraftDetailsTab({ detachedWorkspace })
+            : seed ? prepareExecutionRunLauncherDraft(seed) : createExecutionRunLauncherDetailsTab(intent, preset));
+    }, [lifetime?.scope, openDetails, params.session]);
 
     const openStartDraft = openDetails;
 
