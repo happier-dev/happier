@@ -117,21 +117,25 @@ function readPropertyChain(source: string, startIndex: number) {
 }
 
 function readCallSelectors(text: string, codeOnly: string, start: number) {
-  const selector = /\s*(?:(source|tool)|(['"])(source|tool)\2)\s*:\s*/y;
+  const property = /\s*(?:([A-Za-z_$][\w$]*)|(['"])([^'"\\]*)\2)\s*:\s*/y;
+  const emptyOrUnrelatedShorthand = /^\s*(?:(?!source\b)[A-Za-z_$][\w$]*)?\s*$/;
   const literal = /(?:(['"])([^'"\\]+)\1|`((?:[^`\\$]|\$(?!\{))+)`)\s*(?=[,}])/y;
-  const values: { source?: string; tool?: string } = {};
+  const values: { source?: string; tool?: string } = { source: 'happier' };
   let propertyStart = start;
   let depth = 0;
   for (let cursor = start; cursor < codeOnly.length; cursor += 1) {
     const char = codeOnly[cursor];
     if (depth === 0 && (char === ',' || char === '}')) {
-      selector.lastIndex = propertyStart;
-      const match = selector.exec(text);
-      if (match) {
-        literal.lastIndex = selector.lastIndex;
-        const key = (match[1] ?? match[3]) === 'source' ? 'source' : 'tool';
+      property.lastIndex = propertyStart;
+      const match = property.exec(text);
+      const key = match?.[1] ?? match?.[3];
+      if (key === 'source' || key === 'tool') {
+        literal.lastIndex = property.lastIndex;
         const value = literal.exec(text);
         values[key] = value?.[2] ?? value?.[3];
+      } else if (!match && !emptyOrUnrelatedShorthand.test(text.slice(propertyStart, cursor))) {
+        // A computed property, spread or source shorthand can supply a source.
+        values.source = undefined;
       }
       if (char === '}') return values;
       propertyStart = cursor + 1;
@@ -146,7 +150,7 @@ function readCallSelectors(text: string, codeOnly: string, start: number) {
 
 /**
  * Visibility-only static extractor for `happier.*`, `mcp.<server>.<tool>`, and
- * literal `tools.call({ source, tool })` references in Workflow `kind: 'code'` scripts.
+ * literal `tools.call({ source, tool })` references, including the default Happier source, in Workflow `kind: 'code'` scripts.
  *
  * Per PLAN-D1 r2 §9, this is strictly for UI transparency and never acts as an
  * enforcement allowlist or frozen-tool gate.

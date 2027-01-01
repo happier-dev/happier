@@ -70,3 +70,18 @@ it('reads plain template selectors and ignores interpolation', () => {
 
   expect(references.all).toEqual(['mcp.weather.forecast']);
 });
+
+it('detects an omitted source as Happier without guessing sources supplied by expressions', () => {
+  const references = extractCodeModeToolReferences(`
+    await tools.call({ tool: 'session.status.get', args: { source: 'nested' } });
+    await tools.call({ source: 'happier', tool: 'session.status.get' });
+    await tools.call({ source: selected, tool: 'session.list' });
+    await tools.call({ source, tool: 'session.list' });
+    await tools.call({ ...selectors, tool: 'session.list' });
+    await tools.call({ [selector]: selected, tool: 'session.list' });
+  `);
+
+  expect(references.all).toEqual(['happier.session.status.get']);
+  expect(extractCodeModeToolReferences("await tools.call({ tool: 'session.status.get' })").all)
+    .toEqual(references.all);
+});
