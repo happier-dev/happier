@@ -36,7 +36,13 @@ type ActivePluginCollectionChangeWatch = Readonly<{
     readBasis?: Readonly<{ owner: object; key: string }>;
     contractDigest?: string;
     indexSelection?: Readonly<{ indexId: string; prefixes: readonly string[] }>;
-}> & { lastObservedCursor: number | null; acquiringReads: number; pendingInvalidation: number | 'reconnect' | null };
+}> & {
+    lastObservedCursor: number | null;
+    acquiringReads: number;
+    pendingInvalidation: number | 'reconnect' | null;
+    reconnectRevision: number;
+    notifiedReconnectRevision: number;
+};
 
 const activeWatches = new Set<ActivePluginCollectionChangeWatch>();
 
@@ -62,6 +68,7 @@ export function registerActivePluginCollectionChangeWatch(input: Readonly<{
 }>): PluginCollectionChangeWatchV1 {
     const watch: ActivePluginCollectionChangeWatch = {
         ...input, lastObservedCursor: input.acquisitionCursor ?? null, acquiringReads: 0, pendingInvalidation: null,
+        reconnectRevision: 0, notifiedReconnectRevision: 0,
     };
     let disposed = false;
     let retirement: Readonly<{ dispose(): void }> | null = null;
@@ -86,7 +93,8 @@ export function registerActivePluginCollectionChangeWatch(input: Readonly<{
             // and reconnects. On the primary Home the feed covers changes, and
             // the reconnect only wakes a read the observation missed.
             if (event.source === 'connected' && event.changesCatchUp) {
-                notifyWatches([watch]);
+                watch.reconnectRevision++;
+                if (watch.pendingInvalidation === 'reconnect') notifyWatches([watch]);
                 return;
             }
             if ((event.source !== 'socket' && event.source !== 'connected') || event.changesCatchUp) return;
@@ -98,7 +106,7 @@ export function registerActivePluginCollectionChangeWatch(input: Readonly<{
             })) return;
             notifyWatches([watch]);
         }, { serverIds: [watch.lifetime.scope.serverId],
-            reconnect: { readNotCurrent: () => watch.pendingInvalidation === 'reconnect' } });
+            reconnect: { readNotCurrent: () => true } });
     }
     retirement = input.lifetime.onRetire(dispose);
     if (!input.lifetime.isCurrent()) dispose();
@@ -111,6 +119,16 @@ type CollectionReadSelection =
 
 type CollectionReadSettlement = number | 'complete' | 'reconnect';
 
+function settleWatchReadUnavailable(watch: ActivePluginCollectionChangeWatch, startedAt: number): void {
+    if (watch.reconnectRevision === startedAt) {
+        if (watch.pendingInvalidation === null) watch.pendingInvalidation = 'reconnect';
+        return;
+    }
+    // A socket can return before the failed request settles. Spend that wake
+    // once, including when several reads feed the same broad observation.
+    if (watch.notifiedReconnectRevision < watch.reconnectRevision) notifyWatches([watch]);
+}
+
 /** A first-page snapshot covers its exact selectors. Broad watches only receive invalidations. */
 export function captureActivePluginCollectionRead(input: Readonly<{
     pluginId: string;
@@ -118,39 +136,56 @@ export function captureActivePluginCollectionRead(input: Readonly<{
     lifetime: ActiveServerAccountScopeLifetime;
 }> & CollectionReadSelection): (result?: CollectionReadSettlement) => void {
     const owner = readServerAccountScopeOwnerLifetime(input.lifetime);
+    const broadRevisions = new Map<ActivePluginCollectionChangeWatch, number>();
     const watches = [...activeWatches].flatMap((watch): Readonly<{
-        watch: ActivePluginCollectionChangeWatch; broad: boolean; acquiring: boolean;
+        watch: ActivePluginCollectionChangeWatch; startedAt: number; acquiring: boolean;
     }>[] => {
         if (watch.pluginId !== input.pluginId || watch.collectionId !== input.collectionId) return [];
-        const broad = watch.readBasis === undefined && watch.rowId === undefined;
-        if (broad) return readServerAccountScopeOwnerLifetime(watch.lifetime) === owner ? [{ watch, broad, acquiring: false }] : [];
+        const startedAt = watch.reconnectRevision;
+        if (watch.readBasis === undefined && watch.rowId === undefined) {
+            if (readServerAccountScopeOwnerLifetime(watch.lifetime) === owner) broadRevisions.set(watch, startedAt);
+            return [];
+        }
         if (watch.lifetime !== input.lifetime) return [];
         if ('rowId' in input) {
-            return watch.rowId === input.rowId ? [{ watch, broad, acquiring: false }] : [];
+            return watch.rowId === input.rowId ? [{ watch, startedAt, acquiring: false }] : [];
         }
         if (watch.readBasis?.owner !== input.readBasis.owner || watch.readBasis.key !== input.readBasis.key) return [];
         const acquiring = input.firstPage && watch.lastObservedCursor === null;
         if (acquiring) watch.acquiringReads++;
-        return [{ watch, broad, acquiring }];
+        return [{ watch, startedAt, acquiring }];
     });
     let settled = false;
     return result => {
         if (settled) return;
         settled = true;
-        for (const { watch, broad, acquiring } of watches) {
+        if (result === 'reconnect' && input.lifetime.isCurrent()) {
+            // Broad observers can mount while the opening read is in flight.
+            for (const watch of activeWatches) {
+                if (watch.pluginId === input.pluginId && watch.collectionId === input.collectionId
+                    && watch.readBasis === undefined && watch.rowId === undefined && watch.lifetime.isCurrent()
+                    && readServerAccountScopeOwnerLifetime(watch.lifetime) === owner) {
+                    settleWatchReadUnavailable(watch, broadRevisions.get(watch) ?? 0);
+                }
+            }
+        }
+        for (const { watch, startedAt, acquiring } of watches) {
             if (!activeWatches.has(watch) || !watch.lifetime.isCurrent()) continue;
-            if (!broad && typeof result === 'number') watch.lastObservedCursor = Math.max(watch.lastObservedCursor ?? 0, result);
+            if (typeof result === 'number') watch.lastObservedCursor = Math.max(watch.lastObservedCursor ?? 0, result);
             if (acquiring) watch.acquiringReads--;
-            if (result === 'reconnect' && watch.pendingInvalidation === null) watch.pendingInvalidation = 'reconnect';
-            if (!broad && result !== undefined && result !== 'reconnect' && watch.pendingInvalidation === 'reconnect') {
+            if (result !== undefined && result !== 'reconnect' && watch.pendingInvalidation === 'reconnect') {
                 watch.pendingInvalidation = null;
             }
-            if ((watch.acquiringReads !== 0 && watch.lastObservedCursor === null) || typeof watch.pendingInvalidation !== 'number') continue;
-            const pendingCursor = watch.pendingInvalidation;
-            watch.pendingInvalidation = null;
-            if (watch.lastObservedCursor !== null && pendingCursor <= watch.lastObservedCursor) continue;
-            watch.lastObservedCursor = pendingCursor;
-            notifyWatches([watch], Object.freeze({ kind: 'changed', changeCursor: pendingCursor }));
+            if ((watch.acquiringReads === 0 || watch.lastObservedCursor !== null) && typeof watch.pendingInvalidation === 'number') {
+                const pendingCursor = watch.pendingInvalidation;
+                watch.pendingInvalidation = null;
+                if (watch.lastObservedCursor === null || pendingCursor > watch.lastObservedCursor) {
+                    watch.lastObservedCursor = pendingCursor;
+                    notifyWatches([watch], Object.freeze({ kind: 'changed', changeCursor: pendingCursor }));
+                    continue;
+                }
+            }
+            if (result === 'reconnect') settleWatchReadUnavailable(watch, startedAt);
         }
     };
 }
@@ -167,6 +202,7 @@ function notifyWatches(watches: Iterable<ActivePluginCollectionChangeWatch>, inv
         if (!activeWatches.has(watch) || !watch.lifetime.isCurrent()) continue;
         // A feed change or reset satisfies the same pending read demand.
         if (watch.pendingInvalidation === 'reconnect') watch.pendingInvalidation = null;
+        watch.notifiedReconnectRevision = watch.reconnectRevision;
         try {
             watch.onInvalidated(invalidation, change);
         } catch {

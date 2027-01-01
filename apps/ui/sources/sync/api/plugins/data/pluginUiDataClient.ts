@@ -3,6 +3,7 @@ import { PluginAccountCollectionContributionV1Schema } from '@happier-dev/protoc
 import { PluginCollectionRowIdV1Schema } from '@happier-dev/protocol/plugins/data/collectionUiQueryWireV1';
 import type { PluginCollectionContractRefV1 } from '@happier-dev/protocol/plugins/data/collectionContractRefV1';
 import {
+    isPluginError,
     PluginError,
     type JsonValue,
 } from '@happier-dev/plugin-sdk';
@@ -408,9 +409,19 @@ function createPluginUiDataBindings(input: PluginUiDataBindingInput) {
         requested: PluginCollectionContractRefV1, contract: NonNullable<PreparedCollectionDefinition>['contract'],
     ): PluginAccountCollectionForDefinition<TDefinition> => {
         let rowReader: Pick<ActivePluginCollectionClientV1<PluginAccountCollectionValue<TDefinition>>, 'get' | 'query'> | undefined;
-        const acquireRowReader = async (signal?: AbortSignal) => {
-            await ensureCollectionAdmitted({ ref: requested }, signal);
-            admit(requested, signal);
+        const acquireRowReader = async (
+            settle: ReturnType<typeof captureActivePluginCollectionRead>,
+            signal?: AbortSignal,
+        ) => {
+            try {
+                await ensureCollectionAdmitted({ ref: requested }, signal);
+                admit(requested, signal);
+            } catch (error) {
+                if (isPluginError(error) && error.code === ACCOUNT_STORAGE_UNAVAILABLE_CODE && error.retryable === true) {
+                    settle('reconnect');
+                }
+                throw error;
+            }
             // The exact get/query endpoint decides reader compatibility in its
             // row snapshot. The compiled definition supplies only the decoder.
             return rowReader ??= createActivePluginCollectionClient<PluginAccountCollectionValue<TDefinition>>({
@@ -551,16 +562,18 @@ function createPluginUiDataBindings(input: PluginUiDataBindingInput) {
                 const settle = captureActivePluginCollectionRead({
                     ...requested, lifetime: input.accountLifetime, rowId,
                 });
-                const reader = await acquireRowReader(options?.signal);
-                const outcome = await reader.get(rowId, options);
-                admit(requested, options?.signal);
-                if (outcome.status === 'unavailable') {
-                    settleActivePluginCollectionReadUnavailable(settle, outcome);
-                    throw unavailableError(outcome.reason, outcome.currentnessReadRetryable);
-                }
-                settle('complete');
-                if (outcome.status === 'rejected') throw rejectedError(outcome);
-                return outcome.row;
+                try {
+                    const reader = await acquireRowReader(settle, options?.signal);
+                    const outcome = await reader.get(rowId, options);
+                    admit(requested, options?.signal);
+                    if (outcome.status === 'unavailable') {
+                        settleActivePluginCollectionReadUnavailable(settle, outcome);
+                        throw unavailableError(outcome.reason, outcome.currentnessReadRetryable);
+                    }
+                    settle('complete');
+                    if (outcome.status === 'rejected') throw rejectedError(outcome);
+                    return outcome.row;
+                } finally { settle(); }
             },
             ...rowWrites<PluginAccountCollectionValue<TDefinition>>(requested),
             async query(request, options) {
@@ -569,7 +582,7 @@ function createPluginUiDataBindings(input: PluginUiDataBindingInput) {
                     ...requested, lifetime: input.accountLifetime, readBasis: queryReadBasis(request), firstPage,
                 });
                 try {
-                    const reader = await acquireRowReader(options?.signal);
+                    const reader = await acquireRowReader(settle, options?.signal);
                     const outcome = await reader.query({
                         indexId: request.index,
                         ...(request.prefix ? { prefix: request.prefix } : {}),

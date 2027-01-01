@@ -23,6 +23,7 @@ const { createCanonicalPluginReactNativeHostApiAdapter } = await import('@/compo
 const { createBoundPluginSurfaceController } = await import('@/components/plugins/surfaces/boundPluginSurfaceController');
 const { getPluginUiEphemeralSharedScope } = await import('@/components/plugins/surfaces/pluginUiEphemeralSharedScope');
 const { createPluginSurfaceContextFixture } = await import('@/dev/testkit/fixtures/pluginSurfaceContextFixture');
+const { publishActivePluginCollectionChanges } = await import('@/sync/api/plugins/data/pluginCollectionChangeWatch');
 const { createPluginUiDataClient } = await import('@/sync/api/plugins/data/pluginUiDataClient');
 const { createPluginUiProjectedActionResolver } = await import('@/sync/domains/plugins/ui/projection');
 const { scopedHomeActionExecutor } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
@@ -53,7 +54,7 @@ type HomeSocket = Parameters<NonNullable<Parameters<typeof account.restore>[0]['
 
 async function mountTasksWithHomeFailure(failure?: 403 | 503 | 'disconnect' | Promise<void>,
     originProbe?: { module: typeof tasksModule; installReads: (manifest: import('@happier-dev/protocol/plugins/manifest').ParsedPluginManifestV2) => void },
-    collectionFault?: { kind: 'transport' | 'forbidden' | 'bad-query'; whileOpening?: boolean }) {
+    collectionFault?: { kind: 'transport' | 'forbidden' | 'bad-query'; target?: 'pins'; whileOpening?: boolean; duringReread?: boolean }) {
     const { Platform } = await import('react-native');
     const previousPlatform = Platform.OS;
     Object.assign(Platform, { OS: 'ios' });
@@ -87,18 +88,23 @@ async function mountTasksWithHomeFailure(failure?: 403 | 503 | 'disconnect' | Pr
     const { scope } = lifetime;
     const declaration = BUNDLED_PLUGIN_UI_APP_DECLARATIONS[0]!;
     account.home.answer(account.serverId, `GET /v1/account/plugin-storage/${encodeURIComponent(declaration.pluginId)}`, { body: { status: 'absent' } });
-    let collectionFaultEnabled = collectionFault !== undefined;
+    let collectionFaultEnabled = collectionFault !== undefined && !collectionFault.duringReread;
+    let recoveryAnswer: Promise<void> | undefined;
     const rosterQuery = vi.fn<(request: PluginCollectionQueryRequestV1) => void>();
+    const pinsQuery = vi.fn<(request: PluginCollectionQueryRequestV1) => void>();
     const query = vi.fn((body: unknown) => {
         const request = PluginCollectionQueryRequestV1Schema.safeParse(body);
         const roster = request.success && request.data.collectionId === 'source-instances'
             && request.data.indexId === 'by-lifecycle';
+        const pins = request.success && request.data.collectionId === 'user-marks'
+            && request.data.indexId === 'by-pinned';
         if (roster) rosterQuery(request.data);
-        if (roster && collectionFaultEnabled && collectionFault) {
+        if (pins) pinsQuery(request.data);
+        if ((collectionFault?.target === 'pins' ? pins : roster) && collectionFaultEnabled && collectionFault) {
             if (collectionFault.kind === 'forbidden') return { status: 403, body: { error: 'collection_access_forbidden' } };
             if (collectionFault.kind === 'bad-query') return { status: 400, body: { error: 'collection_query_invalid' } };
-            if (!homeAway) disconnectHome();
-            return { dispatchThenFail: true };
+            if (!homeAway && recoveryAnswer === undefined) disconnectHome();
+            return { dispatchThenFail: true, respondAfter: recoveryAnswer };
         }
         return { body: { rows: [], changeCursor: 1 } };
     });
@@ -205,7 +211,7 @@ async function mountTasksWithHomeFailure(failure?: 403 | 503 | 'disconnect' | Pr
     const retry = () => screen.tree.root.findAll(node => node.props.title === 'Retry' && node.props.variant === 'secondary'
         && typeof node.props.onPress === 'function').at(-1);
     const setPageOpen = async (open: boolean) => { await screen.update(page(true, open)); };
-    const reconnectHome = async () => {
+    const reconnectHome = async (secondDrop?: Promise<void>) => {
         const { subscribeHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
         const connected = vi.fn();
         const unsubscribe = subscribeHomeAccountChange(event => {
@@ -214,18 +220,103 @@ async function mountTasksWithHomeFailure(failure?: 403 | 503 | 'disconnect' | Pr
         try {
             await act(async () => {
                 if (homeSocket().connected) disconnectHome();
-                collectionFaultEnabled = false;
+                collectionFaultEnabled = secondDrop !== undefined;
+                recoveryAnswer = secondDrop;
                 homeAway = false;
                 homeSocket().connect();
             });
             await waitForHomeGovernance(() => expect(connected).toHaveBeenCalled());
         } finally { unsubscribe(); }
     };
-    return { reconnectHome, rosterQuery, screen, failedHomeRead, query, retry, setFocus, diagnostic, setPageOpen, accountId: scope.accountId };
+    const invalidatePinsDuringOutage = async () => {
+        const collectionId = 'user-marks';
+        const contract = declaration.collectionContracts.find(entry => entry.collectionId === collectionId);
+        if (!contract) throw new Error('Expected the pinned marks Collection contract');
+        await act(async () => {
+            collectionFaultEnabled = true;
+            publishActivePluginCollectionChanges([{
+                kind: 'pluginDomain', cursor: 2, changedAt: 1,
+                entityId: `pluginDomain/${declaration.pluginId}/data-collection/${collectionId}`,
+                hint: { pluginDomain: 'dataCollection', pluginId: declaration.pluginId, collectionId,
+                    contractDigest: contract.contractDigest, revision: 2, full: true },
+            }], undefined, scope);
+        });
+    };
+    return { reconnectHome, invalidatePinsDuringOutage, rosterQuery, pinsQuery, screen, failedHomeRead, query, retry, setFocus, diagnostic, setPageOpen, accountId: scope.accountId };
 }
 
 const listFailure = 'The list could not be read';
 const lastingFailure = 'Trying again will not fix this';
+const pinsFailure = 'Happier cannot reach your account right now, so pins cannot be changed.';
+
+it('A: clears the opening pins failure with one read on Home return and stays quiet on the next reconnect', async () => {
+    const { screen, pinsQuery, reconnectHome, diagnostic } = await mountTasksWithHomeFailure(
+        undefined, undefined, { kind: 'transport', target: 'pins' });
+    await waitForHomeGovernance(() => expect(screen.getTextContent(), diagnostic()).toContain(pinsFailure));
+    expect(pinsQuery).toHaveBeenCalledOnce();
+    const [openingQuery] = pinsQuery.mock.calls[0]!;
+
+    await reconnectHome();
+    await waitForHomeGovernance(() => {
+        expect(pinsQuery.mock.calls).toEqual([[openingQuery], [openingQuery]]);
+        expect(screen.getTextContent(), diagnostic()).not.toContain(pinsFailure);
+    });
+
+    await reconnectHome();
+    expect(pinsQuery).toHaveBeenCalledTimes(2);
+});
+
+it('clears a pins reread failure after a brief outage without rereading on a later reconnect', async () => {
+    const { screen, pinsQuery, reconnectHome, invalidatePinsDuringOutage, diagnostic } = await mountTasksWithHomeFailure(
+        undefined, undefined, { kind: 'transport', target: 'pins', duringReread: true });
+    await waitForHomeGovernance(() => {
+        expect(screen.findHostByTestId('triage-tasks-first-run')).not.toBeNull();
+        expect(pinsQuery).toHaveBeenCalledOnce();
+        expect(screen.getTextContent(), diagnostic()).not.toContain(pinsFailure);
+    });
+    const [openingQuery] = pinsQuery.mock.calls[0]!;
+
+    await invalidatePinsDuringOutage();
+    await waitForHomeGovernance(() => {
+        expect(screen.getTextContent(), diagnostic()).toContain(pinsFailure);
+        expect(pinsQuery.mock.calls).toEqual([[openingQuery], [openingQuery]]);
+    });
+
+    await reconnectHome();
+    await waitForHomeGovernance(() => {
+        expect(screen.getTextContent(), diagnostic()).not.toContain(pinsFailure);
+        expect(pinsQuery.mock.calls).toEqual([[openingQuery], [openingQuery], [openingQuery]]);
+    });
+    await reconnectHome();
+    expect(pinsQuery).toHaveBeenCalledTimes(3);
+});
+
+it('rereads the mounted Tasks after a second Home return during the first recovery read', async () => {
+    const { screen, rosterQuery, reconnectHome, diagnostic } = await mountTasksWithHomeFailure(
+        undefined, undefined, { kind: 'transport' });
+    await waitForHomeGovernance(() => expect(screen.getTextContent(), diagnostic()).toContain(listFailure));
+    rosterQuery.mockClear();
+
+    let failRecovery!: () => void;
+    const recoveryAnswer = new Promise<void>(resolve => { failRecovery = resolve; });
+    let interruptedQuery: PluginCollectionQueryRequestV1;
+    try {
+        await reconnectHome(recoveryAnswer);
+        await waitForHomeGovernance(() => expect(rosterQuery).toHaveBeenCalled());
+        [interruptedQuery] = rosterQuery.mock.calls[0]!;
+        await reconnectHome();
+    } finally { failRecovery(); }
+
+    await waitForHomeGovernance(() => {
+        expect(screen.getTextContent(), diagnostic()).not.toContain(listFailure);
+        expect(screen.findHostByTestId('triage-tasks-first-run')).not.toBeNull();
+        expect(rosterQuery.mock.calls.filter(([request]) => request.limit === interruptedQuery.limit))
+            .toEqual([[interruptedQuery], [interruptedQuery]]);
+    });
+    const recovered = rosterQuery.mock.calls.length;
+    await reconnectHome();
+    expect(rosterQuery).toHaveBeenCalledTimes(recovered);
+});
 
 it.each([false, true])('repeats the mounted Collection read once when Home returns (already away at open: %s)', async whileOpening => {
     const { screen, rosterQuery, reconnectHome, diagnostic } = await mountTasksWithHomeFailure(undefined, undefined,
