@@ -12,7 +12,7 @@ import type { AccountEncryptionCurrentnessResponse, AccountEncryptionCurrentness
 
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { fetchServerFeaturesSnapshot, isOlderHome, OLDER_HOME_CODE, OLDER_HOME_MESSAGE } from '@/features/serverFeaturesClient';
 import { configuration } from '@/configuration';
 import { readStoredCredentials, type AccountE2eeCustodyHolder } from '@/persistence';
 import { ConfiguredHomeGatewayRefusal } from '@/server/homeClientCertificateFiles';
@@ -304,10 +304,11 @@ async function performConditionalCurrentnessGet(params: Readonly<{
   return { kind: 'response', response, cacheKey, sendUnconditional: () => send(undefined) };
 }
 
-function parseAndCacheCurrentnessResponse(
+async function parseAndCacheCurrentnessResponse(
   response: AccountEncryptionCurrentnessHttpResponse,
   cacheKey: string | null,
-): AccountEncryptionCurrentnessResponse {
+  home: Readonly<{ serverBaseUrl: string; bearerToken: string | null; signal?: AbortSignal }>,
+): Promise<AccountEncryptionCurrentnessResponse> {
   if (cacheKey && (response.status === 400 || response.status === 401 || response.status === 403 || response.status === 404)) {
     conditionalCurrentnessCache.delete(cacheKey);
   }
@@ -318,7 +319,22 @@ function parseAndCacheCurrentnessResponse(
     if (cacheKey && response.status === 200) {
       conditionalCurrentnessCache.delete(cacheKey);
     }
-    throw error;
+    if (response.status !== 404 || !(error instanceof AccountEncryptionCurrentnessUnavailableError)) throw error;
+
+    // Route-bound credentials cannot be reused for a feature read. Observe the public projection in that case.
+    const snapshot = await fetchServerFeaturesSnapshot({
+      serverUrl: home.serverBaseUrl,
+      ...(home.bearerToken ? { token: home.bearerToken } : {}),
+      ...(home.signal ? { signal: home.signal } : {}),
+    }).catch(() => null);
+    home.signal?.throwIfAborted();
+    if (!snapshot || !isOlderHome(snapshot)) throw error;
+
+    // The underlying 404 still drives predecessor fallbacks such as ordinary transcript reads.
+    throw new AccountEncryptionCurrentnessUnavailableError(OLDER_HOME_MESSAGE, undefined, {
+      cause: error.cause,
+      refusal: { ok: false, errorCode: OLDER_HOME_CODE, error: OLDER_HOME_MESSAGE, effectAttempted: false },
+    });
   }
   if (cacheKey) {
     const etag = readEtagHeader(response.headers);
@@ -358,17 +374,16 @@ export async function fetchAccountSealEncryptionCurrentness(params: Readonly<{
   if (result.kind === 'cached') {
     return result.value;
   }
-  if (params.beforeRequest) {
-    try {
-      return parseAndCacheCurrentnessResponse(result.response, result.cacheKey);
-    } catch (error) {
-      if (error instanceof AccountEncryptionCurrentnessUnavailableError && error.cause instanceof Error) {
-        carryServerRetryAfter(error.cause, { headers: result.response.headers });
-      }
-      throw error;
+  try {
+    return await parseAndCacheCurrentnessResponse(result.response, result.cacheKey, {
+      serverBaseUrl, bearerToken: cacheBearerToken, signal: params.signal,
+    });
+  } catch (error) {
+    if (params.beforeRequest && error instanceof AccountEncryptionCurrentnessUnavailableError && error.cause instanceof Error) {
+      carryServerRetryAfter(error.cause, { headers: result.response.headers });
     }
+    throw error;
   }
-  return parseAndCacheCurrentnessResponse(result.response, result.cacheKey);
 }
 
 async function fetchAccountEncryptionCurrentnessFromServerUncoalesced(
@@ -452,7 +467,9 @@ async function fetchAccountEncryptionCurrentnessFromServerUncoalesced(
       }
     }
   }
-  return parseAndCacheCurrentnessResponse(response, first.cacheKey);
+  return await parseAndCacheCurrentnessResponse(response, first.cacheKey, {
+    serverBaseUrl, bearerToken: cacheBearerToken, signal: params.signal,
+  });
 }
 
 /** Decode the Home response for readers that already carry write admission and their own transport. */

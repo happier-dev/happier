@@ -17,12 +17,15 @@ import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugi
 import { readRequestedIntentPluginIds } from '@/testkit/http/accountPluginAvailability';
 import { seedCurrentLocalPathPluginFixture } from '@/plugins/store/registry/currentState.testkit';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
+import { OLDER_HOME_CODE, OLDER_HOME_MESSAGE } from '@/features/serverFeaturesClient';
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { captureConsoleJsonOutput, captureConsoleLogAndMuteStdout } from '@/testkit/logger/captureOutput';
 
 describe('happier session list (integration)', () => {
   const envKeys = [
+    'HAPPIER_ACTIVE_SERVER_ID',
     'HAPPIER_SERVER_URL',
     'HAPPIER_WEBAPP_URL',
     'HAPPIER_HOME_DIR',
@@ -32,6 +35,7 @@ describe('happier session list (integration)', () => {
   let server: Server | null = null;
   let happyHomeDir = '';
   let queryRequests: unknown[] = [];
+  let savedHome: 'older' | 'current' | 'current without currentness' | undefined;
   let includeActivityFixtures = false;
   let includePluginFixture = false;
   let pluginEnabled = true;
@@ -46,6 +50,7 @@ describe('happier session list (integration)', () => {
 
   beforeEach(async () => {
     queryRequests = [];
+    savedHome = undefined;
     includeActivityFixtures = false;
     includePluginFixture = false;
     pluginEnabled = true;
@@ -134,7 +139,22 @@ describe('happier session list (integration)', () => {
 
     server = createServer((req, res) => {
       const url = new URL(req.url ?? '/', `http://${req.headers.host ?? '127.0.0.1'}`);
+      if (savedHome && req.method === 'GET' && url.pathname === '/v1/features/authenticated') {
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({
+          features: {},
+          capabilities: {
+            serverIdentity: { serverIdentityId: 'srv_saved_home' },
+            ...(savedHome === 'older' ? {} : CURRENT_HOME_CAPABILITIES),
+          },
+        }));
+        return;
+      }
       if (req.method === 'GET' && url.pathname === '/v1/account/encryption/currentness') {
+        if (savedHome === 'older' || savedHome === 'current without currentness') {
+          res.writeHead(404).end();
+          return;
+        }
         res.setHeader('content-type', 'application/json');
         res.end(JSON.stringify(AccountEncryptionCurrentnessResponseSchema.parse({
           mode: 'e2ee', version: 1, signingKeyFingerprint: null,
@@ -292,6 +312,43 @@ describe('happier session list (integration)', () => {
       publicKey: deriveBoxPublicKeyFromSeed(new Uint8Array(32).fill(8)),
       machineKey: new Uint8Array(32).fill(8),
     },
+  });
+
+  it.each([
+    {
+      home: 'older',
+      expected: { ok: false, error: { code: OLDER_HOME_CODE, message: OLDER_HOME_MESSAGE } },
+    },
+    {
+      home: 'current',
+      expected: { ok: true, data: { sessions: [{ id: normalSessionId, title: 'My Title' }] } },
+    },
+    {
+      home: 'current without currentness',
+      expected: { ok: false, error: { code: 'action_failed', message: expect.stringContaining('(404)') } },
+    },
+  ] as const)('reports compatibility when listing sessions on a saved $home Home', async ({ home, expected }) => {
+    savedHome = home;
+    const { reloadConfiguration } = await import('@/configuration');
+    const { addServerProfile } = await import('@/server/serverProfiles');
+    const { writeStoredCredentialsForServerId } = await import('@/persistence');
+    const { handleSessionCommand } = await import('./index');
+    const serverUrl = process.env.HAPPIER_SERVER_URL!;
+    envScope.patch({ HAPPIER_ACTIVE_SERVER_ID: undefined, HAPPIER_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined });
+    reloadConfiguration();
+    const profile = await addServerProfile({ name: 'Saved Home', serverUrl, webappUrl: serverUrl, use: true });
+    reloadConfiguration();
+    await writeStoredCredentialsForServerId(profile.id, await readListCredentials());
+
+    const output = captureConsoleJsonOutput();
+    const previousExitCode = process.exitCode;
+    try {
+      await handleSessionCommand(['list', '--json']);
+      expect(output.json()).toMatchObject({ kind: 'session_list', ...expected });
+    } finally {
+      output.restore();
+      process.exitCode = previousExitCode;
+    }
   });
 
   it('lists the same resumable plugin session as the resume picker', async () => {
