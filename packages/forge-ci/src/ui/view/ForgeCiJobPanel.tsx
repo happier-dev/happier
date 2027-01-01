@@ -301,7 +301,8 @@ function flatten(
           announced.add(groupId);
           rows.push({
             kind: 'group',
-            key: `g:${groupId}`,
+            // One group can reach over two open steps; each shows its own part.
+            key: `g:${segment.key}:${groupId}`,
             group,
             depth,
             count: groupCounts.get(groupId) ?? 0,
