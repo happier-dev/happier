@@ -18,6 +18,7 @@ import {
   TriageGetResultV1Schema,
 } from '@happier-dev/triage-protocol/v1';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { TriageActivityAgentProvider } from '@happier-dev/triage-sources/ui';
 import { StrictJsonValueSchema } from '@happier-dev/protocol';
 import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
@@ -296,6 +297,103 @@ async function mountRegisteredFiles(
   mounted.push(detail);
   return { detail, transport, producerResults, release, readSignals };
 }
+
+describe('mounted GitHub Activity recovery', () => {
+  it('retries a failed timeline refresh in place with its rows and the unsent comment', async () => {
+    const opening = launchInput();
+    const input = {
+      ...opening,
+      panel: 'activity',
+      observation: {
+        ...opening.observation,
+        entryRef: { ...opening.observation.entryRef, kindId: 'issue' },
+      },
+    };
+    const timelinePath = '/repos/octo-org/example-app/issues/1284/timeline';
+    const oldLabel = 'Previous timeline label';
+    const newLabel = 'Recovered timeline label';
+    let status = 200;
+    let label = oldLabel;
+    const transport = createStubGithubTransport({ respond(request) {
+      switch (new URL(request.url).pathname) {
+        case timelinePath:
+          return status === 503
+            ? { status, headers: { 'x-github-request-id': 'timeline-503' }, body: { message: 'Unavailable' } }
+            : { status, body: [{ id: 1, event: 'labeled', label: { name: label }, created_at: '2026-08-11T13:00:00Z' }] };
+        case '/graphql': return { status: 200, body: { data: { repository: {
+          databaseId: Number(GITHUB_FIXTURE_REPOSITORY_ID),
+          issue: { comments: { nodes: [], pageInfo: { hasPreviousPage: false } } },
+        } } } };
+        default: return undefined;
+      }
+    } });
+    const plugin = await createPluginTestkit({
+      manifest: PLUGIN_MANIFEST,
+      module: { activate, activateAccount },
+      services: { http: transport.context.services.http, connectedAccounts: transport.context.services.connectedAccounts },
+    });
+    plugins.push(plugin);
+    let refreshPage = () => {};
+    function MountedPage({ context }: { context: Parameters<typeof renderSurface>[0] }) {
+      const [generation, setGeneration] = React.useState(0);
+      refreshPage = () => setGeneration(value => value + 1);
+      const body = renderSurface(context);
+      if (!React.isValidElement(body)) throw new Error('Expected the mounted GitHub Activity');
+      return <TriageActivityAgentProvider value={{
+        events: [], tail: <Text value="Linked Session card" />, refreshGeneration: generation,
+      }}>{body}</TriageActivityAgentProvider>;
+    }
+    let detail!: PluginUiTestkit;
+    await act(async () => {
+      detail = await createPluginUiTestkit({
+        identity: { instanceId: 'github-activity-recovery', mountNonce: 'github-activity-recovery' },
+        authorPlugin: { id: GITHUB_PLUGIN_ID, version: '0.0.0' },
+        surface: defineUiSurface(context => <MountedPage context={context} />),
+        launchInput: input,
+        surfaceContext: createSurfaceContextFixture(),
+        adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+        handlers: {
+          executeAction: async ({ action, input: actionInput, signal }) => {
+            if (typeof action === 'string' || action.pluginId !== GITHUB_PLUGIN_ID || actionInput === undefined) {
+              throw new Error('Expected GitHub Action input');
+            }
+            return plugin.invokeAction(action.localId, actionInput, { surface: 'ui', signal });
+          },
+        },
+      });
+    });
+    mounted.push(detail);
+    await vi.waitFor(() => expect(document.body.textContent).toContain(oldLabel));
+    const currentEditor = () => document.querySelector<HTMLTextAreaElement>('[data-testid="triage-source-comment-card"] textarea');
+    const editor = currentEditor();
+    if (editor === null) throw new Error('The source comment editor did not open');
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(editor, 'Keep this timeline draft');
+      editor.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(currentEditor()?.value).toBe('Keep this timeline draft');
+    expect(document.body.textContent).not.toContain('The conversation is unavailable');
+    status = 503;
+    await act(async () => { refreshPage(); });
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Showing what was read so far'));
+    expect([...document.querySelectorAll('[role="alert"]')].map(alert => alert.textContent).join(' ')).not.toContain('Showing what was read so far');
+    expect(document.body.textContent).toContain(oldLabel);
+    expect(document.body.textContent).toContain('Linked Session card');
+    expect(currentEditor()?.value).toBe('Keep this timeline draft');
+    await act(async () => { await detail.press(await detail.getByRole('button', { name: 'Details' })); });
+    expect(document.body.textContent).toContain('timeline-503');
+
+    status = 200;
+    label = newLabel;
+    const readsBeforeRetry = transport.requests.filter(request => new URL(request.url).pathname === timelinePath).length;
+    await act(async () => { await detail.press(await detail.getByRole('button', { name: 'Retry' })); });
+    await vi.waitFor(() => expect(document.body.textContent).toContain(newLabel));
+    expect(transport.requests.filter(request => new URL(request.url).pathname === timelinePath)).toHaveLength(readsBeforeRetry + 1);
+    expect(document.body.textContent).not.toContain('Showing what was read so far');
+    expect(document.body.textContent).toContain('Linked Session card');
+    expect(currentEditor()?.value).toBe('Keep this timeline draft');
+  });
+});
 
 describe('mounted GitHub Overview authentication recovery', () => {
   const nativeCode = 'plugin_connected_account_native_unavailable';

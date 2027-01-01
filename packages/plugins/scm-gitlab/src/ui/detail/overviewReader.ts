@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useExecutePluginAction, useTabPanelActivity } from '@happier-dev/plugin-ui';
 import { useTriageDetailRequest } from '@happier-dev/triage-sources/ui';
-import type { TriageDetailSurfaceInputV1, TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
+import type { TriageSourceReadFailureV1 } from '@happier-dev/triage-sources/runtime';
+import type { TriageDetailSurfaceInputV1 } from '@happier-dev/triage-protocol/v1';
 import { GITLAB_PLUGIN_ID, GITLAB_TRIAGE_DETAIL_ACTION_IDS } from '../../triage/contribution.js';
 import { GitlabOpeningDetailV1Schema, GitlabOverviewResultV1Schema,
   type GitlabOverviewResultV1 } from '../../triage/detail/contracts.js';
@@ -12,7 +13,7 @@ export type GitlabOverviewValueV1 = Extract<GitlabOverviewResultV1, { kind: 'ove
 export type GitlabOverviewControllerV1 = Readonly<{
   value: GitlabOverviewValueV1 | null;
   refreshing: boolean;
-  failure: TriageSourceFailureV1 | null;
+  failure: TriageSourceReadFailureV1 | null;
   refresh: () => Promise<void>;
 }>;
 

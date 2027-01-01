@@ -6102,6 +6102,8 @@ ${pullRequestUrl}`);
             },
         });
         await vi.waitFor(() => expect(document.body.textContent).toContain(opened));
+        const entityLabel = () => published?.entity?.label;
+        expect.soft(entityLabel()).toBe(GITHUB_ISSUE_RESPONSE.title);
         const editor = document.querySelector<HTMLTextAreaElement>('[data-testid="triage-source-comment-card"] textarea');
         if (editor === null) throw new Error('The source comment editor did not open');
         await act(async () => {
@@ -6113,6 +6115,7 @@ ${pullRequestUrl}`);
         await vi.waitFor(() => expect(latestRead).toMatchObject({ kind: 'unresolved', failure: { code } }));
         const retry = await shell.findByRole('button', { name: 'Retry' });
         if (keepsDraft) {
+            expect.soft(entityLabel()).toBe(GITHUB_ISSUE_RESPONSE.title);
             expect.soft(document.body.textContent).toContain(opened);
             expect.soft(editor.isConnected).toBe(true);
             expect.soft(editor.value).toBe('Keep this unsent comment');

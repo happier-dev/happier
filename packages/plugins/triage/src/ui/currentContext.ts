@@ -42,8 +42,8 @@ type ContextDetailV1 = Readonly<{
 /**
  * Project complete data-only context for the mounted aggregate page.
  *
- * The action target comes from the aggregate selection. An opened Task can
- * name the detail from its own read even before the list acquires that entry.
+ * The action target comes from the aggregate selection. An opened entry can
+ * name the detail from its own read before the list acquires that entry.
  * Command locations are built and preflighted by the route owner. The resulting commands
  * are declarative `openSurface`/`executeAction` data; this module owns no callback, resolver,
  * navigation effect, Voice hook or currentness store.
@@ -51,14 +51,14 @@ type ContextDetailV1 = Readonly<{
 export function projectTriageCurrentUiContextV1(input: Readonly<{
   surface: Parameters<typeof readTriageRouteLensV1>[0];
   visibleRows: readonly TriageListRowV1[];
-  openTask?: Readonly<{ entryRef: TriageEntryRefV1; row: TriageListRowV1 | null; fallbackLabel: string }>;
+  openDetail?: Readonly<{ entryRef: TriageEntryRefV1; row: TriageListRowV1 | null; fallbackLabel?: string }>;
   formatOpenEntryTitle: (title: string) => string;
   mountedCommands?: readonly CurrentUiCommandDeclarationV1[];
   mountedAction?: Readonly<{ action: Readonly<{ pluginId: string; localId: string }>; mountId: string }>;
   linkedSessions?: Readonly<{ ids: readonly string[]; selectedId: string | null }>;
 }>): PluginUiContextEnrichmentV1 {
   const target = resolveTriageActionTargetV1(input.surface);
-  const entryRef = input.openTask?.entryRef ?? (target.kind === 'entry' ? target.entryRef : undefined);
+  const entryRef = input.openDetail?.entryRef ?? (target.kind === 'entry' ? target.entryRef : undefined);
   const selectedKey = entryRef === undefined ? null : triageEntryRowKey(entryRef);
   const displayedRows = input.visibleRows
     .filter((row) => row.selected.kind === 'selected')
@@ -66,20 +66,20 @@ export function projectTriageCurrentUiContextV1(input: Readonly<{
     .sort((left, right) => (
       left.display.key < right.display.key ? -1 : left.display.key > right.display.key ? 1 : 0
     ));
-  const taskRow = input.openTask?.row;
-  const taskSnapshot = taskRow == null
+  const detailRow = input.openDetail?.row;
+  const detailSnapshot = detailRow == null
     ? undefined
-    : readTriageSelectedObservationV1(taskRow)?.observation.snapshot;
-  const selected = input.openTask === undefined
+    : readTriageSelectedObservationV1(detailRow)?.observation.snapshot;
+  const selected = input.openDetail === undefined
     ? (selectedKey === null ? undefined : displayedRows.find(({ display }) => display.key === selectedKey)?.display)
-    : taskSnapshot;
+    : detailSnapshot;
   const selectionHasNoDisplay = entryRef !== undefined && selected === undefined;
-  const taskLabel = input.openTask?.fallbackLabel;
+  const fallbackLabel = input.openDetail?.fallbackLabel;
   const base = entryRef === undefined ? Object.freeze({}) : Object.freeze({
     entity: Object.freeze({
       kind: entryRef.kindId,
-      label: taskLabel !== undefined && (selected?.title === undefined || selected.title === entryRef.entryId)
-        ? taskLabel
+      label: fallbackLabel !== undefined && (selected?.title === undefined || selected.title === entryRef.entryId)
+        ? fallbackLabel
         : selected?.title ?? `${entryRef.kindId} ${entryRef.entryId}`,
       ...(selected?.summary == null ? {} : { summary: selected.summary }),
       reference: entryRef,

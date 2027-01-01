@@ -26,8 +26,7 @@ export function incompleteDescription(
 }
 
 /** The source and dispatch owners' exact codes stay behind the shared disclosure. */
-export function GithubReadFailureDetails({ failures }: Readonly<{ failures: readonly (GithubReadFailureV1 | null)[] }>): React.ReactElement | null {
-  const text = usePluginTranslation();
+function githubReadFailureLines(failures: readonly (GithubReadFailureV1 | null)[], text: PluginTranslate) {
   const requestIds = new Set(failures.flatMap(failure => failure?.requestId === undefined ? [] : [failure.requestId]));
   const lines = failures.flatMap(failure => failure === null ? [] : [{
     key: failure.code,
@@ -46,7 +45,12 @@ export function GithubReadFailureDetails({ failures }: Readonly<{ failures: read
     label: text('plugins.github.ui.readFailure.requestId', 'Request ID'),
     value: [...requestIds].join('\n'),
   });
-  return <TechnicalDetailsDisclosure title={text('plugins.github.ui.parity.details', 'Details')} lines={distinctLines} />;
+  return distinctLines;
+}
+
+export function GithubReadFailureDetails({ failures }: Readonly<{ failures: readonly (GithubReadFailureV1 | null)[] }>): React.ReactElement | null {
+  const text = usePluginTranslation();
+  return <TechnicalDetailsDisclosure title={text('plugins.github.ui.parity.details', 'Details')} lines={githubReadFailureLines(failures, text)} />;
 }
 
 export function isRetryableGithubReadFailure(failure: GithubReadFailureV1 | null): boolean {
@@ -67,22 +71,31 @@ export function describeGithubReadFailure(
   return describeTriageSourceFailureV1(failure, fallback, text);
 }
 
-/** One cold-read presentation shared by Activity, Overview, Files and Checks. */
+/** The shared read failure presentation for Activity, Overview, Files and Checks. */
 export function GithubReadFailure(props: Readonly<{
   title: string;
   titleKey?: string;
   failures: readonly (GithubReadFailureV1 | null)[];
+  layout?: 'line';
   refresh?: () => unknown;
+  /** A manual recovery the caller already offered, including after signing in again. */
+  onRetry?: () => unknown;
 }>): React.ReactElement {
   const text = usePluginTranslation();
+  const onRetry = props.onRetry ?? (props.failures.some(isRetryableGithubReadFailure) ? props.refresh : undefined);
+  const inline = props.layout === 'line';
+  const failure = <ErrorState title={props.title} titleKey={props.titleKey}
+    kind={inline ? 'unavailable' : undefined}
+    layout={props.layout}
+    description={describeGithubReadFailure(props.failures[0] ?? null,
+      text('plugins.github.ui.readFailed', 'GitHub could not complete this read.'), text)}
+    details={inline ? githubReadFailureLines(props.failures, text).map(({ label, value }) => `${label}: ${value}`).join('\n') : undefined}
+    onRetry={onRetry}
+    retryLabel={onRetry === undefined ? undefined : text('forgeCi.state.retry', 'Retry')}
+  />;
+  if (inline) return failure;
   return <Stack gap="small">
-    <ErrorState title={props.title} titleKey={props.titleKey}
-      description={describeGithubReadFailure(props.failures[0] ?? null,
-        text('plugins.github.ui.readFailed', 'GitHub could not complete this read.'), text)}
-      {...(props.failures.some(isRetryableGithubReadFailure) && props.refresh !== undefined ? {
-        onRetry: props.refresh, retryLabel: text('forgeCi.state.retry', 'Retry'),
-      } : {})}
-    />
+    {failure}
     <GithubReadFailureDetails failures={props.failures} />
   </Stack>;
 }

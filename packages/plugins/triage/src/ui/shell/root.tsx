@@ -2333,18 +2333,21 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     selectedViewId: surface.selectedViewId,
     search: { query: surface.search.query },
   }), [surface.selection, surface.order, surface.sort, surface.smartPolicy, surface.filters, surface.selectedViewId, surface.search.query]);
-  const openTaskRef = openEntry !== null && isInternalTaskReferenceV1(openEntry) ? openEntry : null;
   // A failed refresh keeps the read the page still shows, and so its name.
-  const taskDetailRow = openTaskRef === null || (readFailed && exactReadFailure?.stale !== true) ? null : selectedRow;
+  const publishedDetailRow = openEntryKey !== selectedKey || (readFailed && exactReadFailure?.stale !== true) ? null : selectedRow;
+  const detailUsesWindowRow = publishedDetailRow !== null && publishedDetailRow === selectedWindowRow;
   const projectCurrentContext = React.useCallback((
     visibleRows: readonly TriageListRowV1[], currentSelectedRow?: TriageListRowV1,
   ) => projectTriageCurrentUiContextV1({
     surface: currentContextSurface, visibleRows, mountedCommands,
-    ...(openTaskRef !== null ? { openTask: {
-      entryRef: openTaskRef,
-      row: taskDetailRow === null ? null : currentSelectedRow ?? taskDetailRow,
-      fallbackLabel: text('plugins.triage.text.task', 'Task'),
-    } } : {}),
+    // Without a read of its own, an outside entry keeps the name the list shows.
+    ...(openEntry === null || (!openInternalTask && publishedDetailRow === null) ? {} : { openDetail: {
+      entryRef: openEntry,
+      row: detailUsesWindowRow && currentSelectedRow?.selected.kind === 'selected'
+        && currentSelectedRow.selected.sourceInstanceId === currentContextSurface.selection?.sourceInstanceId
+        ? currentSelectedRow : publishedDetailRow,
+      ...(openInternalTask ? { fallbackLabel: text('plugins.triage.text.task', 'Task') } : {}),
+    } }),
     mountedAction: { action: { pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1 }, mountId },
     ...(detailSessions?.key !== selectedKey ? {} : { linkedSessions: {
       ids: detailSessions.sessions.map((session) => session.sessionId),
@@ -2352,7 +2355,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
         ?? detailSessions.sessions[0]?.sessionId ?? null,
     } }),
     formatOpenEntryTitle: (title) => text('plugins.triage.currentContext.openEntry', 'Open {title}', { title }),
-  }), [detailSessions, detailTab, selectedKey, mountId, mountedCommands, currentContextSurface, openTaskRef, taskDetailRow, text]);
+  }), [detailSessions, detailTab, selectedKey, mountId, mountedCommands, currentContextSurface, openEntry, openInternalTask, publishedDetailRow, detailUsesWindowRow, text]);
   const currentUiContext = React.useMemo(() => {
     if (window.readOwner !== null) return null;
     return projectCurrentContext(state.kind === 'window'

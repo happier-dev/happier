@@ -2054,7 +2054,8 @@ function githubOverviewEntries(
 
 function GithubOverviewReadFailure({
   controller,
-}: Readonly<{ controller: GithubOverviewControllerV1 }>): React.ReactElement | null {
+  refresh,
+}: Readonly<{ controller: GithubOverviewControllerV1; refresh: () => Promise<void> }>): React.ReactElement | null {
   const text = usePluginTranslation();
   if (controller.failure === null) return null;
   return controller.value === null
@@ -2069,17 +2070,13 @@ function GithubOverviewReadFailure({
       />
     )
     : (
-      <Stack gap="small"><Banner
-        tone="warning"
-        title={text(
-          'plugins.github.ui.overview.retained',
-          'Showing the last overview read',
-        )}
-        description={describeGithubReadFailure(
-          controller.failure,
-          text('plugins.github.ui.readFailed', 'GitHub could not complete this read.'), text,
-        )}
-      /><GithubReadFailureDetails failures={[controller.failure]} /></Stack>
+      <GithubReadFailure
+        layout="line"
+        title="Showing the last overview read"
+        titleKey="plugins.github.ui.overview.retained"
+        failures={[controller.failure]}
+        onRetry={refresh}
+      />
     );
 }
 
@@ -2135,15 +2132,15 @@ function OverviewPanel({
     <ScrollArea>
       <Stack gap="large">
         {kindId === 'pull-request' ? <TriageHappierReviewSummary admittedReview={input.admittedReview} observedHead={input.observation.snapshot.reviewRevision?.headSha} reviewSkip={input.reviewSkip} draft={exact?.kindId === 'pull-request' ? exact.draft : undefined} /> : null}
-        <RefreshRow
+        {overview.failure !== null && exact !== null ? null : <RefreshRow
           onRefresh={primaryController.refresh}
           pending={overview.refreshing}
           accessibilityLabel={text(
             'plugins.github.ui.overview.reread',
             'Re-read this overview from GitHub',
           )}
-        />
-        <GithubOverviewReadFailure controller={overview} />
+        />}
+        <GithubOverviewReadFailure controller={overview} refresh={primaryController.refresh} />
         {capabilities.kind === 'unavailable' ? <GithubReadFailureDetails failures={[capabilities.failure]} /> : null}
         <Text
           variant="heading"
@@ -2292,6 +2289,7 @@ type GithubActivityStreamV1 = Readonly<{
   settling: boolean;
   /** The read answered with nothing usable at all: a cold failure. */
   unavailable: Readonly<{ title: string; titleKey: string; failure: GithubReadFailureV1 | null }> | null;
+  failureLayout?: 'line';
   failedReads: readonly Readonly<{ failure: GithubReadFailureV1 | null; refresh: () => unknown }>[];
   header: React.ReactNode;
   /** The stream's own summary (who reviewed), as Activity's first entry rather than pinned above it. */
@@ -2316,13 +2314,25 @@ function useGithubTimelineStream(): GithubActivityStreamV1 {
   const controller = useGithubTimeline();
   const { state } = controller;
   const incomplete = incompleteDescription(text, state.incomplete, null);
+  const retryingCold = state.kind === 'loading' && state.refreshing;
   return {
-    settling: state.kind === 'idle' || state.kind === 'loading',
+    settling: state.kind === 'idle' || (state.kind === 'loading' && !retryingCold),
     unavailable: state.kind === 'unavailable'
       ? { title: 'The timeline is unavailable', titleKey: 'plugins.github.ui.timelineUnavailable', failure: state.failure }
       : null,
+    failureLayout: 'line',
     failedReads: [{ failure: state.failure, refresh: controller.refresh }],
-    header: <PageFailureBanner state={state} />,
+    header: retryingCold
+      ? <LoadingState layout="line" title="Reading this timeline from GitHub" titleKey="plugins.github.ui.readingTimeline" />
+      : state.kind !== 'ready' || state.failure === null ? null : (
+        <GithubReadFailure
+          layout="line"
+          title="Showing what was read so far"
+          titleKey="plugins.triage.readPartial"
+          failures={[state.failure]}
+          refresh={controller.refresh}
+        />
+      ),
     // Only the conversation read supplies comment bodies.
     events: state.rows.filter(row => row.kind !== 'commented').map((row) => {
       const headline = timelineHeadline(text, row);
@@ -2365,7 +2375,7 @@ function useGithubTimelineStream(): GithubActivityStreamV1 {
     ),
     refresh: controller.refresh,
     pending: state.pending,
-    empty: (
+    empty: retryingCold ? null : (
       <EmptyState
         title="No recorded events"
         titleKey="plugins.github.ui.noEvents"
@@ -2381,9 +2391,9 @@ function useGithubTimelineStream(): GithubActivityStreamV1 {
  * request's feedback, and Triage's Activity panel that merges them — rendered
  * through the one shared Activity owner.
  *
- * It is a loading state while any initial read is still settling, and a failure
- * only when every read failed; otherwise it shows what answered, beside a banner
- * naming each read that did not.
+ * The timeline holds the initial layout until its first answer. Once it
+ * settles, the rail stays mounted so another read cannot displace its rows,
+ * Session cards or composer.
  */
 function GithubActivityView({
   streams,
@@ -2408,35 +2418,36 @@ function GithubActivityView({
 }>): React.ReactElement {
   const text = usePluginTranslation();
   const readFailed = text('plugins.github.ui.readFailed', 'GitHub could not complete this read.');
-  if (streams.some((stream) => stream.settling)) {
+  const timeline = streams.find(stream => stream.failureLayout === 'line');
+  if (timeline?.settling ?? streams.some(stream => stream.settling)) {
     return <LoadingState title={loadingTitle} titleKey={loadingTitleKey} />;
   }
-  const cold = streams.every((stream) => stream.unavailable !== null) ? streams[0]?.unavailable ?? null : null;
-  if (cold !== null) {
-    return (
-      <GithubReadFailure
-        title={cold.title}
-        titleKey={cold.titleKey}
-        failures={streams.flatMap(stream => stream.failedReads.map(read => read.failure))}
-        refresh={() => { for (const read of streams.flatMap(stream => stream.failedReads)) {
-          if (isRetryableGithubReadFailure(read.failure)) read.refresh();
-        } }}
-      />
-    );
-  }
+  const cold = streams.every(stream => stream.unavailable !== null) ? (timeline ?? streams[0])?.unavailable : null;
+  const coldNotice = cold == null ? null : (
+    <GithubReadFailure
+      title={cold.title}
+      titleKey={cold.titleKey}
+      layout={timeline?.failureLayout}
+      failures={streams.flatMap(stream => stream.failedReads.map(read => read.failure))}
+      refresh={() => { for (const read of streams.flatMap(stream => stream.failedReads)) {
+        if (isRetryableGithubReadFailure(read.failure)) read.refresh();
+      } }}
+    />
+  );
+  if (coldNotice !== null && timeline === undefined) return coldNotice;
 
-  const answered = streams.filter((stream) => !stream.settling && stream.unavailable === null);
-  const reviewHrefs = new Set(answered
+  const available = streams.filter(stream => stream.unavailable === null);
+  const reviewHrefs = new Set(available
     .filter((stream) => stream.mirrorsReviews === undefined)
     .flatMap((stream) => stream.events)
     .filter((event) => event.kind === 'review')
     .flatMap((event) => (event.href === undefined || event.href === null ? [] : [event.href])));
-  const events = answered.flatMap((stream) => (stream.mirrorsReviews === undefined
+  const events = available.flatMap((stream) => (stream.mirrorsReviews === undefined
     ? stream.events
     : stream.events.filter((event) => !(event.kind === 'review'
       && event.href !== undefined && event.href !== null && reviewHrefs.has(event.href)))));
 
-  const lead = answered.find((stream) => stream.lead !== undefined)?.lead;
+  const lead = available.find((stream) => stream.lead !== undefined)?.lead;
 
   return (
     <TriageActivityTimeline
@@ -2448,11 +2459,15 @@ function GithubActivityView({
       accessibilityLabelKey={accessibilityLabelKey}
       header={(
         <Stack gap="medium">
-          {streams.map((stream, index) => (
+          {coldNotice ?? streams.map((stream, index) => (
             <React.Fragment key={index}>
               {stream.unavailable === null
                 ? stream.header
-                : (
+                : stream.failureLayout === 'line' ? (
+                  <GithubReadFailure layout={stream.failureLayout}
+                    title={stream.unavailable.title} titleKey={stream.unavailable.titleKey}
+                    failures={[stream.unavailable.failure]} refresh={stream.refresh} />
+                ) : (
                   <Stack gap="small"><Banner
                     tone="warning"
                     title={stream.unavailable.title}
@@ -2464,8 +2479,9 @@ function GithubActivityView({
           ))}
         </Stack>
       )}
-      empty={answered.length === streams.length ? answered[0]?.empty ?? null : null}
-      continuations={answered.flatMap((stream) => stream.continuations)}
+      empty={available.length === streams.length && !available.some(stream => stream.settling)
+        ? available[0]?.empty ?? null : null}
+      continuations={available.flatMap((stream) => stream.continuations)}
       refresh={{
         label: refreshLabel,
         labelKey: refreshLabelKey,
@@ -2475,7 +2491,7 @@ function GithubActivityView({
       footer={(
         <Stack gap="small">
           {streams.map((stream, index) => <React.Fragment key={index}>{stream.composer ?? null}</React.Fragment>)}
-          {answered.map((stream, index) => <React.Fragment key={index}>{stream.summary}</React.Fragment>)}
+          {available.map((stream, index) => <React.Fragment key={index}>{stream.summary}</React.Fragment>)}
         </Stack>
       )}
     />
@@ -4533,6 +4549,7 @@ function GithubStoryOverview({
   const text = usePluginTranslation();
   const exact = overview.value;
   const branchRulesFailure = exact?.kindId === 'pull-request' ? exact.pullRequestStatus?.merge?.branchRules?.failure : undefined;
+  const retained = overview.failure !== null && exact !== null;
   const readFailure = overview.failure ?? branchRulesFailure;
   // The observation's own summary is the ask until the reader re-reads the
   // current description; neither is invented when both are absent.
@@ -4550,15 +4567,13 @@ function GithubStoryOverview({
         checks={kindId === 'pull-request' ? <><GithubChecksStep /><GithubPullRequestPreviewStep input={input} closed={exact?.state === 'closed'}
           pullRequestId={exact === null && overview.failure === null ? undefined : readOverviewPullRequestId(exact)} /></> : null}
         trailing={byline.length === 0 ? undefined : <Text variant="micro" tone="secondary" value={byline.join(' · ')} />}
-        notice={readFailure === undefined ? undefined : (
+        notice={retained ? <GithubOverviewReadFailure controller={overview} refresh={refresh} /> : readFailure === undefined ? undefined : (
           <Stack gap="small">
             <Status
               tone="warning"
               label={overview.failure === null
                 ? text('plugins.github.ui.overview.branchRulesUnavailable', 'Base branch rules are unavailable.')
-                : exact === null
-                ? text('plugins.github.ui.overview.unavailable', 'The current overview is unavailable')
-                : text('plugins.github.ui.overview.retained', 'Showing the last overview read')}
+                : text('plugins.github.ui.overview.unavailable', 'The current overview is unavailable')}
               value={describeGithubReadFailure(readFailure, text('plugins.github.ui.readFailed', 'GitHub could not complete this read.'), text)}
               action={overview.failure === null ? undefined : (
                 <RefreshRow
