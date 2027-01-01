@@ -11,6 +11,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { designActions, openDesignWorkRevision } from '../../actions/designActions.js';
+import { designExportActions } from '../../actions/designExportActions.js';
 import { decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../../artifacts/designPackageV1.js';
 import { importDesignHtml } from '../../artifacts/designMarkup.js';
 import { DesignLayerEditV1Schema, DesignWorkV1Schema, editDesignWorkLayers } from '../../artifacts/designWorkV1.js';
@@ -1329,6 +1330,64 @@ describe('Design Fill', () => {
       return asset ? `data:${asset.mime};base64,${encodeBase64(asset.bytes)}` : undefined;
     });
     expect(savedImages).toEqual(previewImages);
+  });
+
+  it.each(['studio', 'touch'] as const)('Export (%s) shows and copies the filled design, and in Bulk the selected row', async chrome => {
+    const source = createFillTemplate();
+    source.assets = [];
+    source.parameters = source.parameters?.filter(parameter => parameter.kind !== 'image');
+    const context = {
+      signal: new AbortController().signal,
+      accountScope: { serverId: 'home', accountId: 'designer' },
+      services: { storage: { account: { kv: { async get() { return null; } } } }, actions: { async execute(id: string) {
+        if (id !== 'artifact.get') throw new Error(id);
+        return { artifact: { artifactId: 'kit', revision, body: JSON.stringify(source), header: { kind: source.kind, title: 'Launch kit' } } };
+      } } },
+    } as unknown as PluginAccountActionContext;
+    const copied = vi.fn(async (_text: string) => {});
+    vi.stubGlobal('navigator', Object.assign(Object.create(navigator) as Navigator, { clipboard: { writeText: copied } }));
+    const kit = await mountKit(chrome, work => Object.assign(work, source), { dispatch: (id, input) => {
+      if (id !== DESIGN_ACTION_IDS.exportCode) throw new Error(id);
+      return Promise.resolve(designExportActions[id].run(input, context));
+    } });
+    const openExport = async () => {
+      if (chrome === 'touch') await kit.press('More');
+      await kit.press('Export / Code');
+    };
+    const code = () => kit.host.querySelector('pre.dce-code')?.textContent ?? '';
+    const close = async () => {
+      if (chrome === 'touch') await kit.press('Close');
+      else await kit.press('Export / Code');
+    };
+
+    await kit.press('Fill');
+    await kit.type(kit.host.querySelector<HTMLInputElement>('[aria-label="Headline"]')!, 'Filled launch week');
+    await openExport();
+    await vi.waitFor(() => expect(code()).toContain('Filled launch week'));
+    expect(code()).not.toContain('Acme v0.3 is here');
+    await kit.press('Copy');
+    expect(copied.mock.lastCall?.[0]).toContain('Filled launch week');
+    // A Machine draws PDF pages from a saved design only.
+    await kit.press('Image');
+    expect([...kit.host.querySelectorAll('button')].map(button => button.textContent?.trim())).not.toContain('PDF');
+    await close();
+
+    await kit.press('Bulk');
+    await kit.press('Paste rows');
+    await kit.type(kit.host.querySelector<HTMLTextAreaElement>('[aria-label="Rows to paste"]')!,
+      'headline,subhead\nFirst row,One\nSecond row,Two\n,Three');
+    await kit.press('Use rows');
+    await kit.press('Slide 2');
+    await openExport();
+    await vi.waitFor(() => expect(code()).toContain('Second row'));
+    await kit.press('Copy');
+    expect(copied.mock.lastCall?.[0]).toContain('Second row');
+    expect(copied.mock.lastCall?.[0]).not.toContain('First row');
+    await close();
+    await kit.press('Slide 3');
+    if (chrome === 'touch') await kit.press('More');
+    expect([...kit.host.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Export / Code')?.disabled).toBe(true);
+    expect(kit.applied).toEqual([]);
   });
 
   it('sends the filled formats in preview order to Social with matching ALT and no new Design Work', async () => {

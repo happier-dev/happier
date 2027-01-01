@@ -675,6 +675,7 @@
   "plugins.design.ui.revision2": "· Version {revision}",
   "plugins.design.ui.copyWasBlockedSelectThe": "Das Kopieren wurde blockiert. Markiere den Code und kopiere ihn.",
   "plugins.design.ui.eachFileIsReadAt": "Jede Datei stammt aus dieser Version",
+  "plugins.design.ui.withYourFillValues": "Mit deinen ausgefüllten Werten",
   "plugins.design.ui.copy": "Kopieren",
   "plugins.design.ui.textWithoutLayer": "Die Ebene wurde gelöscht oder gesperrt, daher wurde dieser Text nicht gespeichert: „{text}“",
   "plugins.design.ui.reactVueSvelteHtmlSvg": "React, Vue, Svelte, HTML, SVG und Tokens",

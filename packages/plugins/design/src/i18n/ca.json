@@ -675,6 +675,7 @@
   "plugins.design.ui.revision2": "· versió {revision}",
   "plugins.design.ui.copyWasBlockedSelectThe": "S’ha bloquejat la còpia. Selecciona el codi i copia’l.",
   "plugins.design.ui.eachFileIsReadAt": "Cada fitxer ve d’aquesta versió",
+  "plugins.design.ui.withYourFillValues": "Amb els valors que has omplert",
   "plugins.design.ui.copy": "Copia",
   "plugins.design.ui.textWithoutLayer": "La capa s’ha suprimit o blocat, així que aquest text no s’ha desat: «{text}»",
   "plugins.design.ui.reactVueSvelteHtmlSvg": "React, Vue, Svelte, HTML, SVG i tokens",

@@ -33,7 +33,8 @@ import { DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1, fontFaceIdentityKey, mer
 import { designRepoBuildArtifactId, readDesignRepoBuildSource, requireEditableDesignArtifact, withoutRepoBuildHistory } from '../artifacts/designRepoBuildSource.js';
 import { decodeDesignWorkContent } from '../artifacts/decodeDesignWorkContent.js';
 import { openPinnedStoreDesign } from '../artifacts/publishedDesignContentV1.js';
-import { applyDesignParameters, designParameterBatchUpdatesWork, DesignParameterBatchInputSchema, type DesignParameterMedia } from '../artifacts/designParameters.js';
+import { applyDesignParameters, designParameterBatchUpdatesWork, DesignParameterBatchInputSchema, fillDesignFrames,
+    type DesignParameterBatchInput, type DesignParameterMedia } from '../artifacts/designParameters.js';
 import { findDesignLayers } from '../artifacts/designCode.js';
 import { exportDesignCode, type DesignCodeExportFormat } from '../artifacts/designExport.js';
 import { prepareDesignFrameCopy } from '../artifacts/designFrameCopy.js';
@@ -510,17 +511,20 @@ export function readWorkBreakpoints(
     });
 }
 
-export async function readDesignFrameCode(input: z.output<z.ZodObject<typeof designCodeFrameAddress>> & { format: DesignCodeExportFormat },
+export async function readDesignFrameCode(input: z.output<z.ZodObject<typeof designCodeFrameAddress>>
+    & { format: DesignCodeExportFormat; filledValues?: DesignParameterBatchInput['rows'][number]['values'] },
     context: PluginAccountActionContext) {
     const basis = await openSelectedWork(context, input.ref, input.revision, {
         repoAssetDemand: 'scene', repoSaveBasis: input.repoSaveBasis,
         ...(input.repoSaveBasis ? { requireSceneBasis: true } : {}),
     });
-    const { work, media } = basis;
+    const repoTokenModes = 'repoSaveBasis' in basis ? basis.repoTokenModes : undefined;
+    const { work, media } = input.filledValues
+        ? fillDesignFrames(designWorkWithEffectiveTokens(basis.work, repoTokenModes), basis.media, input.filledValues, [input.frameId])
+        : basis;
     const frame = readDesignFrame(work, input.frameId);
     const projection = frame.viewportId === undefined ? await readWorkBreakpoints(context, context.accountScope?.serverId ?? '', basis) : undefined;
-    const scene = resolveDesignRenderScene(work, { ...input, frameRevision: frame.frameRevision }, projection,
-        'repoSaveBasis' in basis ? basis.repoTokenModes : undefined);
+    const scene = resolveDesignRenderScene(work, { ...input, frameRevision: frame.frameRevision }, projection, repoTokenModes);
     if (!scene.ok) fail(scene.code, 'The selected Design viewport or mode is unavailable.');
     return exportDesignCode(input.format, {
         frame: scene.frame, viewport: scene.viewport, tokens: scene.tokens ?? {}, ...media, nodeId: input.nodeId,

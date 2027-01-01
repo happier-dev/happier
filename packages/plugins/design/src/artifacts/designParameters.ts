@@ -35,7 +35,7 @@ export const DesignParameterBatchInputSchema = z.strictObject({
     output: z.enum(['single-work', 'per-row']).optional(),
 });
 
-type DesignParameterBatchInput = z.input<typeof DesignParameterBatchInputSchema>;
+export type DesignParameterBatchInput = z.input<typeof DesignParameterBatchInputSchema>;
 export function designParameterBatchUpdatesWork(batch: {
     rows: readonly unknown[];
     output?: DesignParameterBatchInput['output'];
@@ -844,4 +844,12 @@ export function applyDesignParameters(work: DesignWorkV1, media: DesignParameter
         combined.work.parameters = includeDesignParameterControllers([...retained, ...copiedFields], selected);
     }
     return outputWorks;
+}
+
+/** The Work with these frames filled under their own ids, before a new design is made of it: what Fill shows. */
+export function fillDesignFrames(work: DesignWorkV1, media: DesignParameterMedia | undefined,
+    values: DesignParameterBatchInput['rows'][number]['values'], frameIds?: readonly string[]): DesignParameterWork {
+    const [filled] = applyDesignParameters(work, media, { rows: [{ values }], ...(frameIds ? { frameIds: [...frameIds] } : {}) },
+        undefined, undefined, { inPlace: true });
+    return filled!;
 }

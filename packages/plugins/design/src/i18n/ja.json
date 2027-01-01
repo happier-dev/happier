@@ -675,6 +675,7 @@
   "plugins.design.ui.revision2": "· バージョン {revision}",
   "plugins.design.ui.copyWasBlockedSelectThe": "コピーがブロックされました。コードを選択してコピーしてください。",
   "plugins.design.ui.eachFileIsReadAt": "各ファイルはこのバージョンのものです",
+  "plugins.design.ui.withYourFillValues": "入力した値で書き出します",
   "plugins.design.ui.copy": "コピー",
   "plugins.design.ui.textWithoutLayer": "レイヤーが削除またはロックされたため、このテキストは保存されませんでした：「{text}」",
   "plugins.design.ui.reactVueSvelteHtmlSvg": "React、Vue、Svelte、HTML、SVG、トークン",

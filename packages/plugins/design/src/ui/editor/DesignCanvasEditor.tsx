@@ -186,7 +186,7 @@ import {
 } from './designWorkProjection.js';
 import { designClearCamera, designFitCamera, designPinPoint, designPlayCamera, isPhoneDesignViewport, preferDesignViewport, type DesignCanvasInsets } from './designCanvasFit.js';
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
-import { DESIGN_EXPORT_CSS, DesignCodeSection, DesignExport, type DesignEditorExportFormat, type DesignRenderExports } from './DesignExport.js';
+import { DESIGN_EXPORT_CSS, DesignCodeSection, DesignExport, DesignExportMenu, type DesignEditorExportFormat, type DesignRenderExports } from './DesignExport.js';
 import { say, sayCount } from '../designText.js';
 
 import type { DesignImprovementRoundIdentity } from '../designDisplayedRevision.js';
@@ -764,6 +764,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     source: Readonly<{ frameId: string; nodeId: string; name: string }>;
   }> | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [fillExportSlot, setFillExportSlot] = useState<HTMLElement | null>(null);
   const [historySelection, setHistorySelection] = useState<DesignHistorySelection>();
   const historical = props.history && (chrome === 'touch' ? sheet === 'history' : historyOpen) ? historySelection : undefined;
   const [formatsOpen, setFormatsOpen] = useState(false);
@@ -2079,7 +2080,10 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_EFFECTS_CSS + DESIGN_EXPORT_CSS} />
         <DesignFill work={work} title={props.title} controls={props.fill!} chrome="touch" modeId={modeId} sourceFrameId={activeFrameId ?? undefined}
           {...(props.resolveAsset ? { resolveAsset: props.resolveAsset } : {})} {...(props.fonts ? { fonts: props.fonts } : {})}
-          modeSwitch={surfaceSwitch} onBack={() => pickSurface('design')} />
+          modeSwitch={surfaceSwitch} onBack={() => pickSurface('design')} {...(shareNow ? { onShare: () => shareNow() } : {})} />
+        {sheet === 'share' && share ? <DesignSheet label={say('plugins.design.ui.share', 'Share')} detent="fit" onClose={() => setSheet(null)}>
+          <DesignShareChoices choices={share} onChosen={() => setSheet(null)} />
+        </DesignSheet> : null}
       </div>
     );
   }
@@ -2445,13 +2449,9 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
               {playing ? say('plugins.design.ui.stop', 'Stop') : say('plugins.design.ui.play', 'Play')}
             </button>
           ) : null}
-          {live && !playing && !filling && !builtOpen ? (
-            <DesignMenu label={say('plugins.design.ui.export', 'Export')} triggerLabel={say('plugins.design.ui.exportCode', 'Export / Code')} role="dialog" align="end"
-              triggerClassName="dce-btn primary" menuClassName="dce-exportmenu" disabled={!shownExportPlacement}
-              trigger={<><DesignIcon name="code" />{say('plugins.design.ui.exportCode', 'Export / Code')}</>}>
-              {exportBody}
-            </DesignMenu>
-          ) : null}
+          {live && !playing && !filling && !builtOpen ? <DesignExportMenu disabled={!shownExportPlacement}>{exportBody}</DesignExportMenu> : null}
+          {/* Fill keeps its values and rows itself, so it puts its own Export here. */}
+          {live && filling ? <span ref={setFillExportSlot} style={{ display: 'contents' }} /> : null}
           </> : null}
         </header>
       ) : null}
@@ -2526,7 +2526,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         />
       ) : null}
       {builtPage ? null : filling ? (
-        <DesignFill work={work} title={props.title} controls={props.fill!} chrome="studio" modeId={modeId} sourceFrameId={activeFrameId ?? undefined}
+        <DesignFill work={work} title={props.title} controls={props.fill!} chrome="studio" modeId={modeId} sourceFrameId={activeFrameId ?? undefined} exportSlot={fillExportSlot}
           {...(props.resolveAsset ? { resolveAsset: props.resolveAsset } : {})} {...(props.fonts ? { fonts: props.fonts } : {})}
           modeSwitch={surfaceSwitch} onBack={() => pickSurface('design')} />
       ) : (

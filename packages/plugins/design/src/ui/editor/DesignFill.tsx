@@ -13,6 +13,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from 'react';
+import { createPortal } from 'react-dom';
 import { designFormatRows, designPresetName, type DesignCaptureAltScene } from '../designWorkIntents.js';
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
@@ -22,6 +23,7 @@ import { errorMessage, refusalText, readableDesignMessage } from '../designMessa
 import {
   applyDesignParameters,
   designFillParameters,
+  fillDesignFrames,
   designParameterIsShown,
   designParameterDefaultValue as defaultOf,
   type DesignParameterMedia,
@@ -54,9 +56,10 @@ import { DesignStylesheet } from '../DesignStylesheet.js';
 import { DesignSwitch, Segmented } from './designEffectControls.js';
 import { Field } from './designField.js';
 import { DesignIcon } from './designIcons.js';
+import { DesignExport, DesignExportMenu, type DesignRenderExports } from './DesignExport.js';
 import { DesignMenu } from './DesignMenu.js';
 import { useDesignRowWindow } from './designRowWindow.js';
-import { designFrameViewports, type DesignViewport } from './designWorkProjection.js';
+import { designFramePlacements, designFrameViewports, type DesignViewport } from './designWorkProjection.js';
 import { say, sayCount, inSentence } from '../designText.js';
 
 /** One `template/apply` call: the new Work's title, its rows and, for Bulk, the one format each row becomes. */
@@ -83,8 +86,15 @@ export type DesignFillControls = Readonly<{
   onAddFormat?(frameId: string, viewport: DesignWorkV1['viewports'][number]): Promise<void>;
   onSendToSocial?(source: DesignWorkV1, formats: readonly DesignFilledFormat[], values: DesignBulkRow['values']): Promise<void>;
   onAskAgent?(frameId: string): void;
+  /** What the Export panel reads for these values; `frameIds` are the filled frames, all of them when left out. */
+  filledExports(values: DesignBulkRow['values'], frameIds?: readonly string[]): FilledExports;
   onCreate(request: DesignFillCreateRequest): Promise<DesignFillBatch | void>;
 }>;
+
+type FilledExports = Readonly<{
+  renderExports: DesignRenderExports;
+  presentFailure(error: unknown): Promise<string | undefined>;
+}> & Pick<Parameters<typeof DesignExport>[0], 'readCode'>;
 
 type AppliedFrame = Readonly<{ sourceFrameId: string; frameId: string }>;
 type Applied =
@@ -236,6 +246,40 @@ function FramePreview(props: {
       />
     </div>
   );
+}
+
+/** The design Fill shows, in the Export panel of the Studio. In Bulk it is the selected row's one format. */
+function FilledExport({ work, media, values, frameId, viewportId, oneFrame, controls, modeId, resolveAsset, fonts }: {
+  work: DesignWorkV1;
+  media: DesignParameterMedia | undefined;
+  values: DesignBulkRow['values'];
+  frameId: string;
+  viewportId: string;
+  oneFrame: boolean;
+  controls: DesignFillControls;
+  modeId: string | null;
+  resolveAsset?: ((assetId: string) => string | null) | undefined;
+  fonts?: readonly DesignFontFace[] | undefined;
+}) {
+  const filled = useMemo(() => {
+    const result = fillDesignFrames(work, media, values, oneFrame ? [frameId] : undefined);
+    if (!oneFrame) return result;
+    return { ...result, work: { ...result.work, roots: [frameId],
+      nodes: { [frameId]: result.work.nodes[frameId]! }, frames: { [frameId]: result.work.frames[frameId]! } } };
+  }, [work, media, values, oneFrame, frameId]);
+  const { filledExports } = controls;
+  const exports = useMemo(() => filledExports(values, oneFrame ? [frameId] : undefined), [filledExports, values, oneFrame, frameId]);
+  const filledAsset = useMemo(() => filled.media && filled.media !== media ? designImageResolver(() => filled.media!.assets) : resolveAsset,
+    [filled, media, resolveAsset]);
+  const placement = filled.work.roots.flatMap(page => designFramePlacements(filled.work, page))
+    .find(candidate => candidate.frameId === frameId && candidate.viewport.id === viewportId);
+  return placement ? (
+    <DesignExport work={filled.work} placement={placement} modeForFrame={saved => saved ?? modeId ?? work.themeModes[0]?.id}
+      readCode={exports.readCode} presentFailure={exports.presentFailure} renderExports={exports.renderExports}
+      sourceNote={say('plugins.design.ui.withYourFillValues', 'With your Fill values')}
+      {...(filled.media ? { rasterMedia: filled.media } : {})}
+      {...(filledAsset ? { resolveAsset: filledAsset } : {})} {...(fonts ? { fonts } : {})} />
+  ) : null;
 }
 
 /** The slide of a row the owner refused, drawn only while the strip shows it. */
@@ -1514,6 +1558,9 @@ export function DesignFill(props: {
   modeSwitch: ReactNode;
   /** The phone's Back returns to Design. */
   onBack: () => void;
+  /** Where the Studio's header keeps Export / Code; the phone has it in More. */
+  exportSlot?: HTMLElement | null;
+  onShare?: (() => void) | undefined;
 }) {
   const { work, controls } = props;
   const { draft } = controls;
@@ -1522,6 +1569,7 @@ export function DesignFill(props: {
   const { kind, perRow, creating, formatKey, submitted: batch, values, fileNames, imageRead, sendingSocial, socialError } = fill;
   const readingImage = imageRead?.status === 'reading';
   const [addingFormat, setAddingFormat] = useState(false);
+  const [sheet, setSheet] = useState<'more' | 'export' | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState<string>();
   const [selected, setSelected] = useState(0);
@@ -1796,9 +1844,22 @@ export function DesignFill(props: {
           : say('plugins.design.ui.createSlides2', 'Create slides')}
     </button>
   );
+  const sourceFrameId = props.sourceFrameId ?? source[0]?.sourceFrameId;
   const frames = useMemo(() => shown ? fillPlacements(work, shown.frames) : sourcePlacements, [work, shown, sourcePlacements]);
   const preview = shown ?? { work };
-  const sourceFrameId = props.sourceFrameId ?? source[0]?.sourceFrameId;
+  // Export shows what Fill does: these values, or the selected row in the format of the strip. A refused value has no design.
+  const selectedEntry = bulk.entryAt(selected);
+  const exportsRow = kind === 'bulk';
+  const exportValues = exportsRow ? selectedEntry?.applied.ok && !bulk.readingPicture ? selectedEntry.row.values : undefined
+    : single.ok && !readingImage ? deferred : undefined;
+  const exportBody = (values: DesignBulkRow['values']) => {
+    // A phone shows one format at a time, so that one is exported.
+    const swipe = phoneFormats.current;
+    const swiped = phone && swipe?.clientWidth ? frames[Math.round(Math.abs(swipe.scrollLeft) / swipe.clientWidth)] : undefined;
+    const format = exportsRow ? bulkFormat : swiped ?? frames.find(frame => frame.sourceFrameId === sourceFrameId) ?? frames[0];
+    return format ? <FilledExport work={work} media={media} values={values} frameId={format.sourceFrameId} viewportId={format.viewport.id}
+      oneFrame={exportsRow} controls={controls} modeId={props.modeId} resolveAsset={props.resolveAsset} fonts={props.fonts} /> : null;
+  };
   const availableFormats = useMemo(() => {
     const formats = designFormatRows(work);
     if (sourceFrameId && work.frames[sourceFrameId]?.viewportId === undefined) {
@@ -1895,7 +1956,7 @@ export function DesignFill(props: {
     return (
       <div className="dcf dcf-phone">
         <DesignStylesheet css={DESIGN_FILL_CSS} />
-        <DesignTouchTopBar title={props.title} center={props.modeSwitch} onBack={props.onBack} />
+        <DesignTouchTopBar title={props.title} center={props.modeSwitch} onBack={props.onBack} onMore={() => setSheet('more')} />
         {kind === 'single' ? (
           <>
             <div className="dcf-hero">
@@ -2016,6 +2077,15 @@ export function DesignFill(props: {
             </DesignSheet>
           </>
         )}
+        {sheet === 'more' ? <DesignSheet label={say('plugins.design.ui.more', 'More')} title={say('plugins.design.ui.more', 'More')} detent="fit" onClose={() => setSheet(null)}>
+          <div className="dce-worksheet">
+            {props.onShare ? <button type="button" className="dce-mi2" onClick={() => { setSheet(null); props.onShare?.(); }}><DesignIcon name="share" />{say('plugins.design.ui.share', 'Share')}</button> : null}
+            <button type="button" className="dce-mi2" disabled={!exportValues} onClick={() => setSheet('export')}><DesignIcon name="code" />{say('plugins.design.ui.exportCode', 'Export / Code')}</button>
+          </div>
+        </DesignSheet> : null}
+        {sheet === 'export' && exportValues ? <DesignSheet label={say('plugins.design.ui.export', 'Export')} title={say('plugins.design.ui.export', 'Export')} detent="large" onClose={() => setSheet(null)}>
+          {exportBody(exportValues)}
+        </DesignSheet> : null}
       </div>
     );
   }
@@ -2023,6 +2093,9 @@ export function DesignFill(props: {
   return (
     <div className="dce-main dcf">
       <DesignStylesheet css={DESIGN_FILL_CSS} />
+      {props.exportSlot ? createPortal(
+        <DesignExportMenu disabled={!exportValues}>{() => exportValues ? exportBody(exportValues) : null}</DesignExportMenu>,
+        props.exportSlot) : null}
       <aside
         className="dcf-pane"
         aria-label={kind === 'single' ? say('plugins.design.ui.fillParameters', 'Fill parameters') : say('plugins.design.ui.bulkRows', 'Bulk rows')}

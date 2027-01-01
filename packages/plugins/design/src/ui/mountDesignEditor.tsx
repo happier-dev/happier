@@ -60,7 +60,7 @@ import {
   type DesignSvgImportMode,
 } from '../artifacts/designMediaImport.js';
 import { sameDesignInlineStyles, sameDesignLayerTree } from '../artifacts/designMarkup.js';
-import { designParameterBatchUpdatesWork, planDesignPlacementParameterEdit, planDesignPlacementParameterReset } from '../artifacts/designParameters.js';
+import { designParameterBatchUpdatesWork, fillDesignFrames, planDesignPlacementParameterEdit, planDesignPlacementParameterReset } from '../artifacts/designParameters.js';
 import type { DesignStudioVisitorImprovement } from './designStudioRoutes.js';
 import { designImproveSetup, designPanelEngineList, type ReadDesignSessionEngine } from './designImproveResults.js';
 import { designImageResolver } from './designPanelCard.js';
@@ -2995,6 +2995,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       ...(media ? { media: { assets: media.assets, fontFaces: media.fontFaces } } : {}),
       draft: fillDraft,
       onCreate: createFromTemplate,
+      filledExports,
       ...(addFormat ? { onAddFormat: addFillFormat } : {}),
       ...(!input.readOnly && openSurface ? { onSendToSocial: async (source: DesignWorkV1, formats: readonly DesignFilledFormat[], values: DesignBulkRow['values']) => {
         const saved = await exportBasis();
@@ -3140,7 +3141,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
 
   type RenderExports = NonNullable<Parameters<typeof DesignCanvasEditor>[0]['renderExports']>;
   type PreparedExports = Awaited<ReturnType<RenderExports['prepare']>>;
-  type ExportBasis = Pick<Awaited<ReturnType<typeof exportBasis>>, 'work' | 'exportTarget' | 'scene'>;
+  /** `filledValues`: the saved design as Fill shows it; the Actions fill their own read of that version with them. */
+  type ExportBasis = Pick<Awaited<ReturnType<typeof exportBasis>>, 'work' | 'exportTarget' | 'scene'> & { filledValues?: DesignBulkRow['values'] };
   type ExportTarget = Parameters<PreparedExports['preflight']>[0];
   const readCodeAtBasis = (saved: ExportBasis): PreparedExports['readCode'] => async (frameId, format, modeId, viewportId, nodeId) => {
     const frameFormat = DESIGN_CODE_EXPORT_FORMATS.some(candidate => candidate === format);
@@ -3148,7 +3150,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       frameFormat ? DESIGN_ACTION_IDS.exportCode : DESIGN_ACTION_IDS.exportTokens,
       {
         ...saved.exportTarget, format,
-        ...(frameFormat ? { frameId, ...(modeId ? { modeId } : {}), ...(viewportId ? { viewportId } : {}), ...(nodeId ? { nodeId } : {}) } : {}),
+        ...(frameFormat ? { frameId, ...(modeId ? { modeId } : {}), ...(viewportId ? { viewportId } : {}), ...(nodeId ? { nodeId } : {}),
+          ...(saved.filledValues ? { filledValues: projectNativeJsonValueForTransport(saved.filledValues) } : {}) } : {}),
       },
       options,
     );
@@ -3253,20 +3256,33 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       }
     },
     async preflight(target, scale) {
-      const result = await checkFrame(addressedExport(saved, target), scale);
+      const result = await checkFrame(addressedExport(saved, target), scale, saved.filledValues);
       return { checks: result.checks, issues: result.issues.map(issue => ({ issue, viewportId: target.viewportId })) };
     },
     ...(canSaveImage ? { saveImage: async (target: ExportTarget) => {
       const addressed = addressedExport(saved, target);
-      const check = await checkedFrame(addressed);
-      if (!readDesignCaptureReceipt(await captureImage(addressed))) {
+      const check = saved.filledValues ? await checkFrame(addressed, 1, saved.filledValues) : await checkedFrame(addressed);
+      if (!readDesignCaptureReceipt(await captureImage(addressed, saved.filledValues))) {
         throw new Error(say('plugins.design.ui.theSavedImageReceiptIs', 'The saved image receipt is unavailable.'));
       }
       return check.issues.map(issue => ({ issue, viewportId: target.viewportId }));
     } } : {}),
     ...(canSendToSocial ? { sendToSocial: (targets: readonly ExportTarget[]) =>
-      sendFormatsToSocial(saved, targets.map(target => ({ target }))) } : {}),
+      sendFormatsToSocial(saved, targets.map(target => ({ target })), saved.filledValues) } : {}),
   });
+  /** Export of what Fill shows: the same panel and Actions over the saved version, filled and not yet created. */
+  const filledExports: DesignFillControls['filledExports'] = (values, frameIds) => {
+    const basis = async (): Promise<ExportBasis> => {
+      const saved = await exportBasis();
+      const { work, media } = fillDesignFrames(saved.scene.work, saved.scene.rasterMedia, values, frameIds);
+      return { ...saved, work, filledValues: values, scene: { ...saved.scene, work, rasterMedia: media } };
+    };
+    return {
+      readCode: async (...target) => readCodeAtBasis(await basis())(...target),
+      renderExports: { ...renderExports, canExportPdf: false, async prepare() { return prepareExports(await basis()); } },
+      presentFailure: presentExportFailure,
+    };
+  };
 
   const history: DesignHistoryActions = {
     async list(signal) {
