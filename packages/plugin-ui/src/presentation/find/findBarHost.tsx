@@ -5,6 +5,7 @@ import { TextInput, type TextStyle } from 'react-native';
 import { PluginUiIconGlyph, type IconName } from '../../components/Icon.js';
 import { HappierChevron } from '../collection/DisclosureChevron.js';
 import { HappierSpinner } from '../feedback/Spinner.js';
+import { HAPPIER_TEXT_INPUT_FOCUS_RESET_STYLE, HAPPIER_TEXT_INPUT_WEB_MARKER } from '../interaction/focusVisible.js';
 import { HappierText, useHappierTextPresentation } from '../text/Text.js';
 import { scaleTextStyleMetrics } from '../text/textStyleScale.js';
 import type { HappierFindBarGlyph, HappierFindBarHost, HappierFindBarInputProps } from './FindBar.js';
@@ -15,9 +16,9 @@ function FindInput({ ref, style, ...props }: HappierFindBarInputProps) {
     if (typeof ref === 'function') ref(value);
     else if (ref) ref.current = value;
   }, [ref]);
-  return <TextInput {...props} ref={bindRef} allowFontScaling={presentation.allowHostFontScaling}
+  return <TextInput {...props} {...HAPPIER_TEXT_INPUT_WEB_MARKER} ref={bindRef} allowFontScaling={presentation.allowHostFontScaling}
     // The portable Find style crosses the native TextInput style boundary here.
-    style={scaleTextStyleMetrics(style, presentation.styleScale) as TextStyle} />;
+    style={[scaleTextStyleMetrics(style, presentation.styleScale) as TextStyle, HAPPIER_TEXT_INPUT_FOCUS_RESET_STYLE]} />;
 }
 
 const ICONS = {
