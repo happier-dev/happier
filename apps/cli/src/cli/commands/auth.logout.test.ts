@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { readMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdir, mkdtemp, readdir, rm, writeFile, readFile, symlink, stat } from 'node:fs/promises';
@@ -452,14 +453,20 @@ describe('happier auth logout', () => {
 
   describe('after a day, when only the renewal credential still works', () => {
     const now = Math.floor(Date.now() / 1000);
-    const signInToken = (exp: number) => `e30.${Buffer.from(JSON.stringify({ sub: 'account', sid: 'sign-in', session: 'paired', exp,
-      provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
-    const expired = signInToken(now - 3_600);
+    function issueSignIn() {
+      const signInId = randomUUID();
+      const signInToken = (exp: number) => `e30.${Buffer.from(JSON.stringify({ sub: 'account', sid: signInId, session: 'paired', exp,
+        provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
+      const renewalCredential = (revision: number) => `hpr1.${signInId}.${revision}`;
+      return { signInToken, renewalCredential,
+        credentials: { token: signInToken(now - 3_600), refreshCredential: renewalCredential(0), encryption: null } };
+    }
 
     /** A Home that accepts only the current token and each renewal credential once. */
     async function openHome(renewable = true) {
+      const { signInToken, renewalCredential, credentials } = issueSignIn();
       let current = '';
-      let renewal = 'hpr1.sign-in.0';
+      let renewal = credentials.refreshCredential;
       let renewals = 0;
       let signedIn = true;
       const app = fastify();
@@ -468,7 +475,7 @@ describe('happier auth logout', () => {
         if (!renewable || request.body.refreshCredential !== renewal) return await reply.code(401).send({ error: 'invalid_refresh_credential' });
         renewals += 1;
         current = signInToken(now + 86_400 + renewals);
-        renewal = `hpr1.sign-in.${renewals}`;
+        renewal = renewalCredential(renewals);
         return { token: current, refreshCredential: renewal };
       });
       app.addHook('preHandler', async (request, reply) => {
@@ -481,7 +488,7 @@ describe('happier auth logout', () => {
         signedIn = false;
         return { status: 'signed_out' };
       });
-      return { url: await app.listen({ host: '127.0.0.1', port: 0 }), signedIn: () => signedIn, close: () => app.close() };
+      return { url: await app.listen({ host: '127.0.0.1', port: 0 }), signedIn: () => signedIn, credentials, close: () => app.close() };
     }
 
     it.each([
@@ -494,7 +501,7 @@ describe('happier auth logout', () => {
         await withConfiguredDaemonTestHome({ prefix: 'auth-logout-expired-', env: { HAPPIER_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined } }, async () => {
           await setServerProfileEndpointsById({ id: 'saved', serverUrl: home.url, webappUrl: home.url, use: true });
           reloadConfiguration();
-          await writeStoredCredentialsForServerId(configuration.activeServerId, { token: expired, refreshCredential: 'hpr1.sign-in.0',
+          await writeStoredCredentialsForServerId(configuration.activeServerId, { ...home.credentials,
             encryption: { type: 'legacy', secret: new Uint8Array(32).fill(7) } });
           const keyFile = configuration.privateKeyFile;
           const output = captureConsoleText();
@@ -514,11 +521,11 @@ describe('happier auth logout', () => {
       try {
         await withConfiguredDaemonTestHome({ prefix: 'auth-logout-unsaved-home-' }, async () => {
           await setServerProfileEndpointsById({ id: 'saved', serverUrl: saved.url, webappUrl: saved.url, use: true });
-          await writeStoredCredentialsForServerId('saved', { token: expired, refreshCredential: 'hpr1.sign-in.0', encryption: null });
+          await writeStoredCredentialsForServerId('saved', saved.credentials);
           reloadConfiguration();
           const { selection } = await resolveServerSelectionFromArgs(['--server-url', unsaved.url, '--no-persist', 'auth', 'logout']);
           if (!selection) throw new Error('Expected an unsaved Home selection');
-          await writeStoredCredentialsForServerId(selection.activeServerId, { token: expired, refreshCredential: 'hpr1.sign-in.0', encryption: null });
+          await writeStoredCredentialsForServerId(selection.activeServerId, unsaved.credentials);
           expect((await listServerProfiles()).map(profile => profile.id)).toEqual(['saved']);
           if (selected) await applyResolvedServerSelection(selection);
           const output = captureConsoleText();
@@ -539,10 +546,10 @@ describe('happier auth logout', () => {
       const other = await openHome();
       try {
         await withConfiguredDaemonTestHome({ prefix: 'auth-logout-local-address-', env: { HAPPIER_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined } }, async () => {
-          for (const [id, localServerUrl] of [['active', active.url], ['other', other.url], ['gone', 'http://127.0.0.1:9']] as const) {
+          for (const [id, localServerUrl, credentials] of [['active', active.url, active.credentials], ['other', other.url, other.credentials], ['gone', 'http://127.0.0.1:9', issueSignIn().credentials]] as const) {
             const serverUrl = `https://${id}.example.test`;
             await setServerProfileEndpointsById({ id, serverUrl, webappUrl: serverUrl, localServerUrl, use: id === 'active' });
-            await writeStoredCredentialsForServerId(id, { token: expired, refreshCredential: 'hpr1.sign-in.0', encryption: null });
+            await writeStoredCredentialsForServerId(id, credentials);
           }
           reloadConfiguration();
           const output = captureConsoleText();
