@@ -159,6 +159,15 @@ describe('Agent CLI compiled install jobs', () => {
     } finally { output.restore(); }
   });
 
+  it('asks a person who is not signed in to sign in, instead of naming a missing field', async () => {
+    const output = captureConsoleLogAndMuteStdout();
+    try {
+      expect(await tryHandleAgentCliCommand({ argv: ['agents', 'install', 'codex', '--yes', '--json'],
+        actionExecutionDeps: { readCredentialsFn: async () => null } })).toBe(true);
+      expect(JSON.parse(output.logs.join('\n'))).toMatchObject({ ok: false, kind: 'agents_install', error: { code: 'not_authenticated' } });
+    } finally { output.restore(); }
+  });
+
   it('keeps default CLI approval in front of every job', async () => {
     const owner = fixture(true); const output = captureConsoleLogAndMuteStdout();
     vi.spyOn(console, 'error').mockImplementation(() => {});

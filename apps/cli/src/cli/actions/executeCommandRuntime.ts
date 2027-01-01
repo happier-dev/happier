@@ -254,6 +254,11 @@ async function reportFailure(params: Readonly<{
   process.exitCode = params.unexpected ? 2 : 1;
 }
 
+/** What a command says when nobody is signed in to the selected Home. */
+export async function describeNotAuthenticated(): Promise<string> {
+  return configuration.serverUrl ? NOT_AUTHENTICATED_MESSAGE : describeNoActiveHome();
+}
+
 export async function runParsedActionCliCommand(params: Readonly<{
   command: CompiledActionCliCommand;
   argv: readonly string[];
@@ -471,9 +476,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
       kind,
       failure: {
         errorCode: 'not_authenticated',
-        errorMessage: configuration.serverUrl
-          ? NOT_AUTHENTICATED_MESSAGE
-          : await describeNoActiveHome(),
+        errorMessage: await describeNotAuthenticated(),
       },
       extraFields: presentation?.failureFields?.({ errorCode: 'not_authenticated' }, context) ?? null,
       humanSuffix: null,

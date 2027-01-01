@@ -114,7 +114,10 @@ export async function tryHandleAgentCliCommand(params: AgentCliOptions): Promise
   } });
   const capturedCredentials = captured.credentials;
   if (!capturedCredentials) {
-    await runCompiledActionCliCommand({ command, argv, signal: params.signal, deps });
+    // Said here: the computer is filled in from the sign-in, so the shared input check would only name that missing field.
+    const { describeNotAuthenticated } = await import('../executeCommandRuntime');
+    await reportActionCliInputFailure({ command, json: options.includes('--json'), code: 'not_authenticated',
+      message: await describeNotAuthenticated(), help: null });
     return true;
   }
   const capturedHomeId = captured.fixedServer?.serverId ?? configuration.activeServerId;
