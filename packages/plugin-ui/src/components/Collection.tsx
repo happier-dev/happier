@@ -388,6 +388,7 @@ export type CollectionAnatomy<Item> = Readonly<{
   /**
    * The row needs the person: the person's opt-in needs-you highlight (a bar or a sweep) under its content, only
    * while `unopened` for the moving forms. Omit it for rows in a Needs you shelf; the row already says so there.
+   * A dense Board's card has an edge in the same colour.
    */
   needsYou?: (item: Item) => Readonly<{ unopened: boolean }> | null;
   /** Where the item lives ("payments-api"): the table's Where column. */

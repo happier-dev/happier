@@ -6794,6 +6794,24 @@ describe('board', () => {
     } finally { view.unmount(); }
   });
 
+  it('gives only the dense Board card that needs the person an edge in the attention colour', async () => {
+    const view = mount({
+      presentation: 'board', boardLayout: 'columns', detail: 'none',
+      anatomy: { ...anatomy, card: { dense: true }, needsYou: entry => entry.group === 'needs' ? { unopened: true } : null },
+      grouping: { axis: ['needs', 'rest'].map(key => ({ key, title: key })), groupOf: entry => entry.group, retainEmpty: true },
+    });
+    const edge = (id: string) => view.query(`row:${id}:chrome`)!.style.borderTopColor;
+    try {
+      await act(async () => { view.measure(1030); });
+      const calm = entries.filter(entry => entry.group !== 'needs').map(entry => edge(entry.id));
+      const asking = entries.filter(entry => entry.group === 'needs').map(entry => edge(entry.id));
+      expect(new Set(asking).size).toBe(1);
+      expect(new Set(calm).size).toBe(1);
+      expect(asking[0]).toBeTruthy();
+      expect(asking[0]).not.toBe(calm[0]);
+    } finally { view.unmount(); }
+  });
+
   it('mounts an assignable empty column through the real DropTarget transport and leaves derived columns read-only', async () => {
     const requests: import('@happier-dev/plugin-sdk/ui').PluginUiUpdateEntityDragDropRequestV1[] = [];
     const view = mount({

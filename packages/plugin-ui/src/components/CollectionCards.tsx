@@ -33,7 +33,7 @@ import { HAPPIER_WIDGET_FRAME_METRICS, HappierWidgetFrame } from '../presentatio
 import type { HappierFocusable, HappierLayoutChangeEvent, HappierPortableStyle, HappierStyleProp } from '../presentation/portableTypes.js';
 import { HappierText } from '../presentation/text/Text.js';
 import { resolveHappierToneTextColor } from '../presentation/semantics.js';
-import { HAPPIER_WORK_STATUS_SEMANTIC_TONE } from '../presentation/work/workStatus.js';
+import { HAPPIER_WORK_STATUS_SEMANTIC_TONE, softenHappierWorkColor } from '../presentation/work/workStatus.js';
 import { resolveHappierTypeRoleStyle } from '../presentation/text/typeRole.js';
 import { scaleTextStyleMetrics } from '../presentation/text/textStyleScale.js';
 import type { CollectionAnatomy, CollectionGroupAction, CollectionProps } from './Collection.js';
@@ -440,8 +440,10 @@ function DenseBoardCard<Item>(props: Readonly<{ item: Item; anatomy: CollectionA
   useEffect(() => { if (hovered) onHovered?.(); }, [hovered, onHovered]);
   const cardRef = useRef<View>(null);
   const help = hovered ? anatomy.card?.help?.(item) : undefined;
+  const edgeColor = (anatomy.needsYou?.(item) ?? null) === null ? palette.sheetBorder
+    : softenHappierWorkColor(theme.colors.attention, 0.55, palette.sheet) ?? palette.sheetBorder;
   const card = <View ref={cardRef} {...(testID === undefined ? {} : { testID: `${testID}:chrome` })}
-    style={[denseCardStyle, { backgroundColor: chosen ? palette.navigationSelected : hovered ? palette.navigationHover : palette.sheet, borderColor: palette.sheetBorder },
+    style={[denseCardStyle, { backgroundColor: chosen ? palette.navigationSelected : hovered ? palette.navigationHover : palette.sheet, borderColor: edgeColor },
       props.minHeight === undefined ? null : { minHeight: props.minHeight }]}>
     <View style={[denseTitleStyle, actionsAtRest ? { paddingEnd: actionsCorner?.height } : checkAtRest && !ownControl ? { paddingEnd: 28 } : null]}>
       {present(mark) ? <View style={[boardMarkStyle, { height: text.description }]}>{mark}</View> : null}
