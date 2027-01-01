@@ -48,6 +48,7 @@ import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/aut
 import { AutomationSourceSelectorIdV1Schema, buildAutomationPluginEventOccurrenceEvidenceV1,
     deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
+import { MACHINE_ACCESS_GRANT_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machine/accessActionIdsV1';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1,
@@ -110,6 +111,7 @@ import { readDatabaseTransactionTimeoutsFromEnv } from '../../../../../server/so
 import { SERVER_IDENTITY_CACHE_KEY } from '../../../../../server/sources/app/serverIdentity/serverIdentity';
 import { createSignedAccountContentBinding } from '../../../../../server/sources/testkit/accountEncryption';
 import { createRotatedE2eeAccount } from '../../../../../server/sources/testkit/rotatedAccount';
+import { makeShareEligibleForTest } from '../../../../../server/sources/testkit/shareEligibility.testkit';
 import { setEligibleMachineAccessGrantInTx } from '../../../../../server/sources/testkit/machineAccessGrant.testkit';
 import { scopedPluginSettingsStorageAdapterForTests } from '@/sync/domains/plugins/settings/scopedPluginSettingsRuntime';
 import { CLAUDE_AGENT_SETTINGS_CONTRIBUTION } from '../../../../../../packages/plugins/claude/src/agentSettings/definition';
@@ -192,6 +194,7 @@ const { createAutomationDefinition, getAutomationDefinition } = await import('@/
 const { createUiConnectedAccountContent } = await import('@/sync/ops/connectedAccounts/connectedAccountContent');
 const { getQualifiedConnectedAccountCredentialV4 } = await import('@/sync/api/account/apiQualifiedConnectedAccountsV4');
 const { sync } = await import('@/sync/sync');
+const { executeMachineAccessHttpAction } = await import('@/sync/api/machines/machineAccessApi');
 const { sessionDraftPhysicalKey } = await import('../../../../../server/sources/app/account/sessionDrafts/sessionDraftPhysicalKey');
 const { decodeSessionDraftContentFromKv } = await import('../../../../../server/sources/app/account/sessionDrafts/sessionDraftService');
 const { AES256Encryption } = await import('@/sync/encryption/encryptor');
@@ -865,11 +868,11 @@ it('explains an unreachable Home when turning encryption off cannot read Account
 });
 
 it.each([
-    ['Task inventory', 'todos', 403, 'present_user_required', 'settingsActions.reasons.presentUserRequired'],
-    ['Discussion inventory', 'discussions', 403, 'present_user_required', 'settingsActions.reasons.presentUserRequired'],
-    ['managed Preset inventory', 'managed-machine-presets', 403, 'present_user_required', 'settingsActions.reasons.presentUserRequired'],
+    ['Task inventory', 'todos', 403, 'present_user_required', 'askSomebody.needsPerson.action'],
+    ['Discussion inventory', 'discussions', 403, 'present_user_required', 'askSomebody.needsPerson.action'],
+    ['managed Preset inventory', 'managed-machine-presets', 403, 'present_user_required', 'askSomebody.needsPerson.action'],
     ['Review Comment inventory', 'review-comments', 500, 'internal', 'settingsAccount.encryptionUpdateFailed'],
-    ['plugin storage inventory', 'plugin-records', 403, 'present_user_required', 'settingsActions.reasons.presentUserRequired'],
+    ['plugin storage inventory', 'plugin-records', 403, 'present_user_required', 'askSomebody.needsPerson.action'],
 ] as const)('shows the Home refusal for %s when turning encryption off', async (_label, inventory, status, code, messageKey) => {
     await withCurrentAccount(async fixture => {
         await withEncryptionSettings(fixture, async (toggle, alert) => {
@@ -998,7 +1001,7 @@ it('turns encryption off from Settings for an enrolled Account with purposes', a
 });
 
 it.each([
-    { status: 403, body: { error: 'present_user_required' }, message: 'settingsActions.reasons.presentUserRequired' },
+    { status: 403, body: { error: 'present_user_required' }, message: 'askSomebody.needsPerson.action' },
     { status: 500, body: { error: 'internal' }, message: 'settingsAccount.encryptionUpdateFailed' },
     { status: 400, body: { error: 'invalid-params', reason: 'migration_inventory_changed' }, message: 'settingsAccount.encryptionInventoryChanged' },
     { status: 400, body: { error: 'migration_too_large' }, message: 'settingsAccount.encryptionRequestTooLarge' },
@@ -2894,6 +2897,107 @@ async function createEnrolledComputerFixture(accountId: string) {
         dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)),
     } });
 }
+
+it.each(['Full', 'Restricted', 'Team', 'Group', 'other device', 'off and on again', 'not registered'] as const)(
+    'continues a Machine share made before turning encryption on (%s)', async scenario => {
+        await withCurrentAccount(async fixture => {
+            const { scope } = fixture;
+            const machine = await createEnrolledComputerFixture(scope.accountId);
+            const guest = await createRotatedE2eeAccount();
+            await makeShareEligibleForTest(scope.accountId, guest.accountId);
+            const principal = await (async () => {
+                if (scenario !== 'Team' && scenario !== 'Group') return { kind: 'account', accountId: guest.accountId } as const;
+                const team = await db.team.create({ data: { name: 'Build Team' } });
+                await db.teamMembership.create({ data: { teamId: team.id, accountId: scope.accountId, role: 'owner' } });
+                const member = await db.teamMembership.create({ data: { teamId: team.id, accountId: guest.accountId, role: 'member' } });
+                if (scenario === 'Team') return { kind: 'team', teamId: team.id } as const;
+                const group = await db.teamGroup.create({ data: { teamId: team.id, name: 'Build Group' } });
+                await db.teamGroupMembership.create({ data: { teamId: team.id, teamGroupId: group.id,
+                    teamMembershipId: member.id, nativeContribution: true } });
+                return { kind: 'group', teamId: team.id, groupId: group.id } as const;
+            })();
+            const accessPath = `/v1/machines/${machine.id}/access`;
+            const envelopePath = `/v1/machines/${machine.id}/data-key-envelopes`;
+            const envelopes = () => db.machineKeyEnvelope.findMany({ where: { machineId: machine.id },
+                select: { recipientAccountId: true } });
+            const accessClass = scenario === 'Restricted' ? 'restricted' : 'full';
+            const readGuestAccess = async (accountId: string) => {
+                const token = await serverAuth.createToken(accountId, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+                const access = await homeFetch(new URL(`${accessPath}?includeAccessClass=1`, homeUrl), { headers: { authorization: `Bearer ${token}` } });
+                return access.json();
+            };
+            const refreshAndCheck = async (serverId: string) => {
+                const beforeRefresh = homeRequests.length;
+                await sync.refreshMachines({ serverId, machineId: machine.id });
+                await vi.waitFor(() => expect(homeRequests.slice(beforeRefresh)).toContain(`GET ${envelopePath} 200`), { timeout: 5000 });
+                await vi.waitFor(async () => expect(await envelopes()).toEqual([{ recipientAccountId: guest.accountId }]), { timeout: 5000 });
+                expect(await readGuestAccess(guest.accountId)).toMatchObject({ access: { accessState: 'ready', effectiveAccessClass: accessClass } });
+            };
+
+            if (scenario === 'Full') await db.machine.update({ where: { id: machine.id }, data: { active: true } });
+            await expect(executeMachineAccessHttpAction({ scope, actionId: MACHINE_ACCESS_GRANT_SET_ACTION_ID_V1,
+                input: { serverId: scope.serverId, machineId: machine.id, principal, level: 'view', accessClass },
+            })).resolves.toMatchObject({ kind: 'saved', grant: { principal } });
+            expect(await envelopes()).toEqual([]);
+            if (scenario === 'not registered') await db.machine.update({ where: { id: machine.id }, data: { installationId: null } });
+
+            const homeOnly = scenario === 'Full' ? await createRotatedE2eeAccount() : null;
+            if (homeOnly) await makeShareEligibleForTest(scope.accountId, homeOnly.accountId);
+            if (scenario === 'other device') {
+                // The first App closes before it can read the recipient census.
+                setRuntimeFetch((input, init) => new URL(String(input)).pathname === envelopePath
+                    ? Promise.resolve(new Response(null, { status: 503 })) : homeFetch(input, init));
+            }
+            try {
+                await withEncryptionSettings(fixture, async (toggle, alert) => {
+                    await toggle(true);
+                    expect(migrations, JSON.stringify(alert.mock.calls)).toEqual([200]);
+                    if (scenario === 'other device' || scenario === 'not registered') return;
+                    if (homeOnly) {
+                        const granted = await fixture.request(accessPath, { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ principal: { kind: 'account', accountId: homeOnly.accountId }, level: 'view' }) });
+                        expect(await granted.json()).toMatchObject({ kind: 'saved', readiness: 'key_pending' });
+                    }
+                    await refreshAndCheck(scope.serverId);
+                    if (homeOnly) {
+                        expect(await readGuestAccess(homeOnly.accountId)).toMatchObject({ access: { accessState: 'key_pending' } });
+                    }
+                    if (scenario === 'off and on again') {
+                        const readGuestEnvelope = () => db.machineKeyEnvelope.findUniqueOrThrow({
+                            where: { machineId_recipientAccountId: { machineId: machine.id, recipientAccountId: guest.accountId } },
+                            select: { machineOwnerEnvelopeFingerprint: true },
+                        });
+                        const first = await readGuestEnvelope();
+                        await toggle(false);
+                        expect(migrations, JSON.stringify(alert.mock.calls)).toEqual([200, 200]);
+                        const plain = await db.machine.findUniqueOrThrow({ where: { id: machine.id }, select: { dataEncryptionKey: true } });
+                        expect(plain.dataEncryptionKey).toEqual(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER));
+                        await toggle(true);
+                        expect(migrations, JSON.stringify(alert.mock.calls)).toEqual([200, 200, 200]);
+                        await refreshAndCheck(scope.serverId);
+                        expect((await readGuestEnvelope()).machineOwnerEnvelopeFingerprint).not.toBe(first.machineOwnerEnvelopeFingerprint);
+                    }
+                });
+            } finally {
+                setRuntimeFetch(homeFetch);
+            }
+            if (scenario === 'other device') {
+                expect(await envelopes()).toEqual([]);
+                if (!isLegacyAuthCredentials(fixture.credentials)) throw new Error('Expected the original Recovery Key');
+                const secret = decodeBase64(fixture.credentials.secret, 'base64url');
+                try {
+                    const { token } = await authGetTokenAtEndpoint({ endpointUrl: homeUrl, serverId: scope.serverId,
+                        serverIdentityId: homeId, expectedAccountId: scope.accountId, requireExistingAccount: true, secret });
+                    const reopened = await restoreServerAccountForTest({ serverUrl: homeUrl, serverIdentityId: homeId,
+                        accountId: scope.accountId, credentials: withAccountE2eeCustody({ token, secret: fixture.credentials.secret }, 'active'),
+                        request: homeFetch, configureSocket: configureConnectedServerSocketBoundaryWithoutInitialCurrentness });
+                    try { await refreshAndCheck(reopened.serverId); } finally { await reopened.dispose(); }
+                } finally {
+                    secret.fill(0);
+                }
+            }
+        }, 'plain-created');
+    });
 
 /** A readable Account and one computer its Home provides, with the page open. The Home's worker, which deletes it at the provider, is `settle`. */
 async function withHomeComputer(run: (view: Readonly<{

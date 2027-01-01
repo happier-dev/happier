@@ -1,3 +1,6 @@
+import { bindMachineAccessActionHttpRequestV1 } from '@happier-dev/protocol/actions';
+import { MACHINE_ACCESS_GRANTS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machine/accessActionIdsV1';
+import { readMachineOwnerShareRemainingV1, sealMachineOwnerShareStatementFromGrantsV1 } from '@happier-dev/protocol/machines/machineOwnerShareStatementV1';
 import { listAutomationDefinitions } from '@/sync/api/automations/apiAutomations';
 import { AccountEncryptionMigrationItemReadError } from './accountEncryptionMigrationItemReadError';
 import { getConnectedMetadataCatalog } from '@/sync/store/settings/connectedMetadataCatalogSnapshot';
@@ -951,6 +954,29 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 targetWritePolicy,
                 ...targetRecipient,
                 machines: machineRows,
+                createMachineOwnerShareStatement: async row => {
+                    const { path, method } = bindMachineAccessActionHttpRequestV1(MACHINE_ACCESS_GRANTS_LIST_ACTION_ID_V1, {
+                        serverId: target.serverId, machineId: row.id,
+                    });
+                    const response = await homeRequest(path, { method, signal: params.signal });
+                    const payload: unknown = await response.json().catch(() => null);
+                    requireCurrentScope();
+                    if (!response.ok) throw accountEncryptionMigrationResponseError(response.status, payload, response.headers.get('x-request-id') ?? undefined);
+                    const grants = readMachineOwnerShareRemainingV1(payload, row.id, accountId);
+                    if (!grants) throw accountEncryptionMigrationResponseError(400, { error: 'invalid-params', reason: 'migration_inventory_changed' });
+                    if (grants.use.length === 0 && grants.manage.length === 0) return undefined;
+                    // A computer that never registered an installation can't be named in the record. Its shares
+                    // wait for the owner to share it again, and the switch goes on.
+                    if (!row.installationId) return undefined;
+                    const { targetRecipientHomeId: homeId } = targetRecipient;
+                    const contentRoot = targetMaterial?.contentRoot;
+                    if (!homeId || !contentRoot) throw new AccountEncryptionMachineKeyUnavailableError(row.id);
+                    // The Plain machine's current grants seed its first sealed owner statement.
+                    return sealMachineOwnerShareStatementFromGrantsV1(grants, {
+                        identity: { homeId, accountId, machineId: row.id, installationId: row.installationId },
+                        contentRoot, randomBytes: getRandomBytes,
+                    });
+                },
                 todos: todoRows,
                 workspace: workspaceRows,
                 artifacts: artifactRows,

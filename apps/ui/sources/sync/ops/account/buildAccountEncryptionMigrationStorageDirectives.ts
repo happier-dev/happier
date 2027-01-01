@@ -6,6 +6,7 @@ import { AccountRecipientKeyUnavailableError, sealAccountRecipientDataKey, type 
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent, isPlainArtifactDataKeyMarker } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, decodePlainMachineStoredContent, encodePlainMachineStoredContent, isPlainMachineDataKeyMarker } from '@happier-dev/protocol/machines/machineStoredContent';
+import type { MachineOwnerShareStatementEnvelopeV1 } from '@happier-dev/protocol/machines/machineOwnerShareStatementSchemaV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { StoredMachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { createPlainSessionOwnerMetadataEnvelopeV1, encodeSessionOwnerMetadataEnvelopeV1, resolveSessionOwnerMetadataModeV1, SessionOwnerMetadataEnvelopeV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -105,6 +106,7 @@ export type AccountEncryptionMigrationMachineRow = Readonly<{
     id: string;
     metadata: string | null;
     metadataVersion: number;
+    installationId?: string | null;
     daemonState?: string | null;
     daemonStateVersion?: number;
     dataEncryptionKey?: string | null;
@@ -263,12 +265,16 @@ async function openMachineRows(params: Readonly<{
     }
 }
 
+type CreateMachineOwnerShareStatement = (row: AccountEncryptionMigrationMachineRow) =>
+    Promise<MachineOwnerShareStatementEnvelopeV1 | undefined>;
+
 async function buildMachineDirective(params: Readonly<{
     toMode: 'plain' | 'e2ee';
     rows: readonly AccountEncryptionMigrationMachineRow[];
     sourceEncryption: Encryption | null;
     targetEncryption: Encryption | null;
     targetAccountRecipient?: VerifiedOtherResourceRecipientV1;
+    createMachineOwnerShareStatement?: CreateMachineOwnerShareStatement;
     scope: AccountEncryptionMigrationScope;
 }>): Promise<AccountEncryptionMigrateMachinesDirective> {
     if (params.rows.length === 0) return { action: 'assert_empty' };
@@ -276,7 +282,7 @@ async function buildMachineDirective(params: Readonly<{
     if (params.toMode === 'plain') {
         return {
             action: 'migrate',
-            items: opened.map(({ row, metadata, daemonState }) => ({
+            items: opened.map(({ row, metadata: { ownerShareStatement: _previous, ...metadata }, daemonState }) => ({
                 machineId: row.id,
                 expectedDataEncryptionKey: row.dataEncryptionKey ?? null,
                 expectedMetadataVersion: row.metadataVersion,
@@ -306,7 +312,9 @@ async function buildMachineDirective(params: Readonly<{
     await targetEncryption.initializeMachines(targetKeys);
     const contentPublicKeyFingerprint =
         computeContentPublicKeyFingerprint(recipient.publicKey);
-    const items = await mapAsyncCryptoBatchWithYield(opened, async ({ row, metadata, daemonState }) => {
+    const items = await mapAsyncCryptoBatchWithYield(opened, async ({
+        row, metadata: { ownerShareStatement: _previous, ...metadata }, daemonState,
+    }) => {
         const dataKey = targetKeys.get(row.id);
         const machineEncryption =
             targetEncryption.getMachineEncryption(row.id);
@@ -315,13 +323,13 @@ async function buildMachineDirective(params: Readonly<{
                 `Target Machine encryption is unavailable (${row.id})`,
             );
         }
+        const ownerShareStatement = await params.createMachineOwnerShareStatement?.(row);
         return {
             machineId: row.id,
             expectedDataEncryptionKey: row.dataEncryptionKey ?? null,
             expectedMetadataVersion: row.metadataVersion,
             expectedDaemonStateVersion: row.daemonStateVersion ?? 0,
-            metadata:
-                await machineEncryption.encryptRaw(metadata),
+            metadata: await machineEncryption.encryptRaw(ownerShareStatement ? { ...metadata, ownerShareStatement } : metadata),
             daemonState: daemonState === null
                 ? null
                 : await machineEncryption.encryptRaw(daemonState),
@@ -915,6 +923,7 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
         sourceEncryption: Encryption | null;
         targetEncryption: Encryption | null;
         machines: readonly AccountEncryptionMigrationMachineRow[];
+        createMachineOwnerShareStatement?: CreateMachineOwnerShareStatement;
         todos: readonly AccountEncryptionMigrationKvRow[];
         workspace?: readonly AccountEncryptionMigrationKvRow[];
         artifacts: readonly AccountEncryptionMigrationArtifactRow[];
@@ -971,6 +980,7 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
         sourceEncryption: params.sourceEncryption,
         targetEncryption: params.targetEncryption,
         targetAccountRecipient: params.targetAccountRecipient,
+        createMachineOwnerShareStatement: params.createMachineOwnerShareStatement,
         scope: params.scope,
     });
     assertAccountEncryptionMigrationScopeCurrent(params.scope);

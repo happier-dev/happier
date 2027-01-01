@@ -56,6 +56,38 @@ export function readMachineOwnerShareRemainingV1(input: unknown, machineId: stri
     manage: grants.grants.filter(grant => grant.level === 'admin').map(grant => grant.principal) };
 }
 
+export function sealMachineOwnerShareStatementFromGrantsV1(
+  grants: Readonly<Record<MachineAccessRoleV1, readonly PrincipalRefV1[]>>,
+  params: MachineOwnerShareSealParamsV1,
+): MachineOwnerShareStatementEnvelopeV1 | undefined {
+  return sealMachineOwnerShareStatementV1({
+    ...params,
+    use: addRecipientsToShareStatementV1(null, grants.use.map(readShareStatementRecipientV1)),
+    manage: addRecipientsToShareStatementV1(null, grants.manage.map(readShareStatementRecipientV1)),
+  });
+}
+
+type MachineOwnerShareSealParamsV1 = Readonly<{
+  identity: MachineOwnerShareIdentityV1;
+  contentRoot: Uint8Array;
+  randomBytes: (length: number) => Uint8Array;
+}>;
+
+function sealMachineOwnerShareStatementV1(
+  { identity, contentRoot, randomBytes, use, manage }: MachineOwnerShareSealParamsV1
+    & Pick<MachineOwnerShareStatementV1, 'use' | 'manage'>,
+): MachineOwnerShareStatementEnvelopeV1 | undefined {
+  if (!use && !manage) return undefined;
+  return {
+    t: 'encrypted',
+    c: sealAccountScopedJsonFrameV2({
+      kind: KIND, key: deriveAccountScopedCipherKeyV2(contentRoot, KIND),
+      serialized: JSON.stringify(MachineOwnerShareStatementV1Schema.parse({ v: 1, ...identity, use, manage })),
+      randomBytes,
+    }),
+  };
+}
+
 export async function openMachineOwnerShareStatementV1(
   value: unknown, identity: MachineOwnerShareIdentityV1, contentRoot: Uint8Array,
   readHistory?: ReadAccountScopedPredecessorHistory,
@@ -126,14 +158,7 @@ export async function updateMachineOwnerShareStatementV1(params: Readonly<{
     const use = edit('use');
     const manage = edit('manage');
     if (!use && !manage && !record) return 'unchanged';
-    const next = use || manage ? {
-      t: 'encrypted',
-      c: sealAccountScopedJsonFrameV2({
-        kind: KIND, key: deriveAccountScopedCipherKeyV2(params.contentRoot, KIND),
-        serialized: JSON.stringify(MachineOwnerShareStatementV1Schema.parse({ v: 1, ...params.identity, use, manage })),
-        randomBytes: params.randomBytes,
-      }),
-    } satisfies MachineOwnerShareStatementEnvelopeV1 : undefined;
+    const next = sealMachineOwnerShareStatementV1({ ...params, use, manage });
     // The edit basis is already open. Re-observe through the port only after an uncertain write.
     let initial = true;
     const result = await mutateMachineMetadataFieldV1({
