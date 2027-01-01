@@ -1,3 +1,4 @@
+import { createAnswerReadSchema, exactAnswerPart } from '../json/storedReadSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { StoredJsonContentEnvelopeSchema, TaskResourceStoredJsonContentEnvelopeSchema } from '../storage/storedJsonContentEnvelope.js';
@@ -27,7 +28,7 @@ export const TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1 = 'resource_encryption_m
 export const TaskResourceVersionV1Schema = z.number().check(z.int(), z.nonnegative());
 export const TaskResourceV1Schema = lazyZodSchema(() => z.extend(TaskResourceAddressV1Schema, {
   version: TaskResourceVersionV1Schema,
-  content: TaskResourceContentV1Schema,
+  content: exactAnswerPart(TaskResourceContentV1Schema),
   access: ResourceCallerAccessV1Schema,
   encryptionMode: z.enum(['plain', 'e2ee']),
   encryptedDataKey: z.nullable(SessionDataKeyEnvelopeBytesV1Schema),
@@ -42,11 +43,11 @@ export const TaskResourceUnavailableV1Schema = lazyZodSchema(() => z.extend(Task
     z.enum(['recipient_key_pending', 'resource_encryption_material_unavailable', 'task_content_invalid'])]),
 }));
 export type TaskResourceUnavailableV1 = z.infer<typeof TaskResourceUnavailableV1Schema>;
-export const TaskResourcesListResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const TaskResourcesListResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   tasks: z.array(TaskResourceV1Schema),
   unavailableTasks: z.optional(z.array(TaskResourceUnavailableV1Schema)),
   selectionApplied: z.optional(z.literal(true)),
-}));
+})));
 export type TaskResourcesListResponseV1 = z.infer<typeof TaskResourcesListResponseV1Schema>;
 const taskResourceWriteFields = { expectedVersion: TaskResourceVersionV1Schema, content: TaskResourceContentV1Schema };
 export const TaskResourceAskEventV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [

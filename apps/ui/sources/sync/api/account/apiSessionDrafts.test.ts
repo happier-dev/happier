@@ -3,7 +3,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
     createSessionDraftPrivatePayloadV2,
-    SessionDraftMutateResponseV2Schema,
 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import {
     SessionDraftMutateResponseV1Schema,
@@ -22,7 +21,7 @@ const prKey = 'repo:feature';
 describe('apiSessionDrafts', () => {
     beforeEach(() => { request.mockReset(); });
 
-    it('projects stored plaintext draft content without relaxing the HTTP record envelope', async () => {
+    it('projects stored plaintext draft content and additive response fields', async () => {
         const { createApiSessionDraftsTransport } = await import('./apiSessionDrafts');
         const field = <T>(value: T) => ({ mutationId: '20000000-0000-4000-8000-000000000001', value });
         const payload = createSessionDraftPrivatePayloadV2(address, { v: 1,
@@ -32,14 +31,35 @@ describe('apiSessionDrafts', () => {
         });
         const record = { address, revision: 1, createdAt: 1, updatedAt: 1,
             content: { t: 'plain', v: { ...payload, retired: true, document: { ...payload.document, retired: true } } } };
-        request.mockResolvedValueOnce(jsonResponse({ status: 'present', record }))
-            .mockResolvedValueOnce(jsonResponse({ items: [record] }))
-            .mockResolvedValueOnce(jsonResponse({ status: 'present', record: { ...record, retired: true } }));
+        const responseRecord = { ...record, annotation: 'draft' };
+        request.mockResolvedValueOnce(jsonResponse({ status: 'present', record: responseRecord, annotation: 'read' }))
+            .mockResolvedValueOnce(jsonResponse({ items: [responseRecord], annotation: 'list' }));
         const transport = createApiSessionDraftsTransport({ request });
         await expect(transport.read(address)).resolves.toEqual({ status: 'present', record: { ...record,
             content: { t: 'plain', v: payload } } });
         await expect(transport.list({})).resolves.toEqual({ items: [{ ...record, content: { t: 'plain', v: payload } }] });
+    });
+
+    it.each(['updated', 'conflict'] as const)('reads a draft %s reply with additive response fields', async status => {
+        const { createApiSessionDraftsTransport } = await import('./apiSessionDrafts');
+        const record = { address, revision: 1, createdAt: 1, updatedAt: 1, content: { t: 'encrypted', c: 'cipher' } };
+        const key = status === 'conflict' ? 'current' : 'record';
+        request.mockResolvedValueOnce(jsonResponse({ status, [key]: { ...record, annotation: 'draft' }, annotation: 'mutation' }));
+
+        await expect(createApiSessionDraftsTransport({ request }).mutate({ address, expectedRevision: 'absent', content: null }))
+            .resolves.toEqual({ status, [key]: record });
+    });
+
+    it('rejects additive fields inside encrypted draft content', async () => {
+        const { createApiSessionDraftsTransport } = await import('./apiSessionDrafts');
+        const record = { address, revision: 1, createdAt: 1, updatedAt: 1, content: { t: 'encrypted', c: 'cipher', annotation: 'content' } };
+        request.mockResolvedValueOnce(jsonResponse({ status: 'present', record }))
+            .mockResolvedValueOnce(jsonResponse({ items: [record] }))
+            .mockResolvedValueOnce(jsonResponse({ status: 'updated', record }));
+        const transport = createApiSessionDraftsTransport({ request });
         await expect(transport.read(address)).rejects.toThrow('Invalid session draft response');
+        await expect(transport.list({})).rejects.toThrow('Invalid session draft response');
+        await expect(transport.mutate({ address, expectedRevision: 'absent', content: null })).rejects.toThrow('Invalid session draft response');
     });
 
     it('continues a predecessor census through a page of Session-bound drafts', async () => {

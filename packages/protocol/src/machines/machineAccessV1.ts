@@ -204,7 +204,7 @@ export const MachineOfflineAvailabilityDiagnosticV1Schema = lazyZodSchema(() => 
 }));
 
 /** Content-free availability facts decided by Machine admission, with matching recovery. */
-export const MachineAvailabilityDiagnosticV1Schema = lazyZodSchema(() => z.union([
+export const MachineAvailabilityDiagnosticV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({ reason: z.literal('machine_setup_requires_manage'), requiredFact: z.literal('machine_manage_role'), remedy: z.literal('request_machine_manage_access') }),
   MachineOfflineAvailabilityDiagnosticV1Schema,
   z.strictObject({ reason: z.literal('machine_operation_capability_unconfirmed'), requiredFact: z.literal('machine_operation_capability'), remedy: z.literal('reconnect_machine') }),
@@ -214,7 +214,7 @@ export const MachineAvailabilityDiagnosticV1Schema = lazyZodSchema(() => z.union
   z.strictObject({ reason: z.literal('machine_revoked'), requiredFact: z.literal('machine_registration'), remedy: z.literal('register_machine') }),
   z.strictObject({ reason: z.literal('machine_replaced'), requiredFact: z.literal('current_machine'), remedy: z.literal('select_current_machine') }),
   z.strictObject({ reason: z.literal('machine_serves_run_only'), requiredFact: z.literal('admitted_run'), remedy: z.literal('start_from_run') }),
-]));
+])));
 export type MachineAvailabilityDiagnosticV1 = z.infer<typeof MachineAvailabilityDiagnosticV1Schema>;
 
 export function readMachineAvailabilityDiagnosticV1(details: unknown): MachineAvailabilityDiagnosticV1 | undefined {

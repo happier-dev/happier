@@ -49,7 +49,7 @@ async function open(ciphertext: string, key: Uint8Array): Promise<unknown> {
   const cipher = createDecipheriv('aes-256-gcm', key, parsed.nonce); cipher.setAuthTag(parsed.authTag);
   return JSON.parse(Buffer.concat([cipher.update(parsed.ciphertext), cipher.final()]).toString());
 }
-function fixture(mode: 'plain' | 'e2ee', enrollment: 'current' | 'predecessor' = 'current', storedExtensions?: object) {
+function fixture(mode: 'plain' | 'e2ee', enrollment: 'current' | 'predecessor' = 'current', storedExtensions?: object, listExtensions = false) {
   const accounts = mode === 'e2ee' ? Promise.all([recipient('owner'), recipient('peer'), recipient('listed')]) : null;
   const accountKey = randomBytes(32);
   const todo = createTodoItemV1({ id: 'task', title: 'Original', notes: 'Private notes', links: [{ url: 'https://example.com' }] }, 1);
@@ -103,13 +103,24 @@ function fixture(mode: 'plain' | 'e2ee', enrollment: 'current' | 'predecessor' =
         if (body.expectedVersion !== row.version) return { status: 409, body: { error: 'task_version_conflict' } };
         row = TaskResourceV1Schema.parse({ ...row, version: row.version + 1, content: body.content });
       }
-      if (request.path === '/v1/tasks') return { status: 200, body: { tasks: [TaskResourceV1Schema.parse({ ...row,
-        access: accountId === 'owner' ? 'owner' : 'edit', encryptedDataKey: envelopes.get(accountId) ?? null })] } };
+      if (request.path === '/v1/tasks') {
+        const task = TaskResourceV1Schema.parse({ ...row, access: accountId === 'owner' ? 'owner' : 'edit',
+          encryptedDataKey: envelopes.get(accountId) ?? null });
+        const extension = listExtensions ? { displayHint: 'inbox' } : {};
+        return { status: 200, body: { ...extension, tasks: [{ ...task, ...extension }] } };
+      }
       return { status: 200, body: TaskResourceV1Schema.parse({ ...row, access: accountId === 'owner' ? 'owner' : 'edit', encryptedDataKey: envelopes.get(accountId) ?? null }) };
     },
   });
   return { options, writes, requests, envelopes, todo, getRow: async () => { await initialized; return row; } };
 }
+
+it('opens Inbox Tasks when the list and its rows contain extra fields', async () => {
+  const { options, todo } = fixture('plain', 'current', undefined, true);
+  await expect(createTaskResourceClientV1(options('owner')).list()).resolves.toMatchObject({
+    tasks: [{ todo, resource: { taskId: 'task' } }], unavailableTasks: [],
+  });
+});
 
 const nobody: ItemShareAudienceV1 = { accountIds: [], teamIds: [], groupIds: [] };
 /** What the owner recorded for one Task, as the press step and the App's repair hand it over. */

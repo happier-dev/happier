@@ -1257,13 +1257,13 @@ export const AutomationSavedHealthWatchersRequestV1Schema = lazyZodSchema(() => 
   }),
   cursor: z.optional(AutomationTriggerIdSchema),
 }));
-export const AutomationSavedHealthWatchersResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const AutomationSavedHealthWatchersResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   savedHealthWatchers: z.array(z.strictObject({
     triggerId: AutomationTriggerIdSchema, machineId: IDENTIFIER_SCHEMA, installationId: IDENTIFIER_SCHEMA,
     authorAccountId: IDENTIFIER_SCHEMA, environmentId: DeploymentEnvironmentRefV1Schema.shape.environmentId,
   })),
   nextCursor: z.nullable(AutomationTriggerIdSchema),
-}));
+})));
 
 /** Current declarations for unsaved Event source locators; the caller supplies no schema. */
 export const AutomationTriggerEventDeclarationsRequestSchema = lazyZodSchema(() => z.strictObject({

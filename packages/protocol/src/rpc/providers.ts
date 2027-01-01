@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { TeamCredentialRequestPolicyV1Schema } from '../teams/credentials/resourceV1.js';
 import { ActionFailureCauseV1Schema } from '../actions/actionExecutionResult.js';
@@ -1281,7 +1282,7 @@ export const DaemonProviderCombinedModelProjectionV1Schema = lazyZodSchema(() =>
 }));
 export type DaemonProviderCombinedModelProjectionV1 = z.infer<typeof DaemonProviderCombinedModelProjectionV1Schema>;
 
-export const DaemonProviderModelProjectionResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+export const DaemonProviderModelProjectionResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({
     status: z.literal('success'),
     agentTargetKey: BackendTargetKeyV2Schema,
@@ -1302,7 +1303,7 @@ export const DaemonProviderModelProjectionResponseV1Schema = lazyZodSchema(() =>
     error: ProviderErrorV1Schema,
     teamCredentialReadiness: z.optional(TeamCredentialModelReadinessV1Schema),
   }),
-]));
+])));
 export type DaemonProviderModelProjectionResponseV1 = z.infer<typeof DaemonProviderModelProjectionResponseV1Schema>;
 export const DaemonProviderModelRefreshResponseV1Schema = lazyZodSchema(() => z.union([
   DaemonProviderModelProjectionResponseV1Schema, DaemonProviderModelsResponseV1Schema,

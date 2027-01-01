@@ -1,7 +1,7 @@
 import {
     MachineVitalsGetInputV1Schema,
     MachineVitalsHistoryGetInputV1Schema,
-    MachineVitalsSnapshotV1Schema,
+    MachineVitalsSnapshotV1AnswerSchema,
     MachineVitalsWatchInputV1Schema,
     MachineVitalsWatchResultV1Schema,
     type MachineVitalsSnapshotV1,
@@ -63,7 +63,7 @@ async function read<T>(input: MachineResourceKey & Readonly<{ signal?: AbortSign
 
 export function fetchMachineVitalsViaMachineRpc(input: MachineVitalsReadInput): Promise<MachineResourceRpcResult<MachineVitalsSnapshotV1>> {
     const payload = MachineVitalsGetInputV1Schema.parse({ machineId: input.machineId, view: input.view === 'summary' ? 'summary' : 'overview' });
-    return read(input, () => execute(input, 'machines.vitals.get', payload), (raw) => MachineVitalsSnapshotV1Schema.safeParse(raw));
+    return read(input, () => execute(input, 'machines.vitals.get', payload), (raw) => MachineVitalsSnapshotV1AnswerSchema.safeParse(raw));
 }
 
 export function watchMachineVitalsViaMachineRpc(input: MachineVitalsWatchInput): Promise<MachineResourceRpcResult<MachineVitalsWatchResultV1>> {

@@ -12,6 +12,23 @@ import type { HealthCheckDefinitionV1 } from '../deployments/healthCheckSourceV1
 import { AutomationRunReplyHandoffStateV1Schema } from './automationEventV1.js';
 import { MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES } from './automationStoredContentEnvelopeV1.js';
 
+import { AutomationSchedulePreviewRequestSchema, AutomationSchedulePreviewResultSchema, AutomationSchedulePreviewResultV2Schema } from './automationSchedule.js';
+
+it('reads schedule previews without accepting unknown result states or request fields', () => {
+  const ready = { status: 'ready', nextRunAt: 1000 };
+  const invalid = { status: 'invalid_schedule' };
+  const proposedSchedule = { kind: 'once', scheduledAt: 1000 };
+  for (const [schema, result] of [
+    [AutomationSchedulePreviewResultSchema, ready],
+    [AutomationSchedulePreviewResultV2Schema, { ...ready, nextRunAts: [1000, 2000] }],
+  ] as const) {
+    expect(schema.parse({ ...result, displayHint: 'tomorrow' })).toEqual(result);
+    expect(schema.parse({ ...invalid, displayHint: 'tomorrow' })).toEqual(invalid);
+    expect(schema.safeParse({ ...result, status: 'unknown' }).success).toBe(false);
+  }
+  expect(AutomationSchedulePreviewRequestSchema.safeParse({ proposedSchedule: { ...proposedSchedule, displayHint: 'tomorrow' } }).success).toBe(false);
+});
+
 const timestamp = 1_786_257_600_000;
 const occurrenceKey = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
 const templateCiphertext = '{"kind":"happier_automation_template_plain_v1"}';

@@ -19,9 +19,17 @@ describe('operation and retained output Actions', () => {
   });
 
   it('exposes abort delivery without reporting completion or accepting a negative receipt', () => {
-    const receipt = { requested: true };
-    expect(settleActionOutput('session.turn.cancel', { ok: true, result: receipt }))
+    const receipt = { requested: true, continuingHelperCount: 1 };
+    expect(settleActionOutput('session.turn.cancel', { ok: true, result: { ...receipt, displayHint: 'pending' } }))
       .toEqual({ ok: true, result: receipt });
+    const target = { serverId: 'home', sessionId: 'session' };
+    const fanout = { kind: 'fanout', results: [{ target, result: { ok: true, result: receipt } }] };
+    expect(settleActionOutput('session.turn.cancel', { ok: true, result: {
+      ...fanout, displayHint: 'pending', results: [{
+        target: { ...target, displayHint: 'current' },
+        result: { ok: true, result: { ...receipt, displayHint: 'pending' } },
+      }],
+    } })).toEqual({ ok: true, result: fanout });
     expect(settleActionOutput('session.turn.cancel', { ok: true, result: { requested: false } }))
       .toMatchObject({ ok: false, errorCode: 'invalid_action_output' });
   });

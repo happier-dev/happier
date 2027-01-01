@@ -1,5 +1,5 @@
 import { SESSION_DRAFT_ROUTE_LIST, SessionDraftListRequestV1Schema, SESSION_DRAFT_ROUTE_MUTATE, SESSION_DRAFT_ROUTE_READ, SessionDraftMutateRequestV1Schema, SessionDraftReadRequestV1Schema, SessionDraftRouteErrorResponseV1Schema } from '@happier-dev/protocol/drafts/sessionDrafts';
-import { ACCOUNT_OWNED_DRAFT_ADDRESS_KINDS_V2, SESSION_DRAFT_LIST_MAX_COUNT_V2, SESSION_DRAFT_V2_ROUTE_LIST, SESSION_DRAFT_V2_ROUTE_MUTATE, SESSION_DRAFT_V2_ROUTE_READ, SessionDraftEpochUnavailableResponseV2Schema, SessionDraftListRequestV2Schema, SessionDraftListResponseV2StoredContentSchema, SessionDraftMutateRequestV2Schema, SessionDraftMutateResponseV2Schema, SessionDraftReadRequestV2Schema, SessionDraftReadResponseV2StoredContentSchema, isSessionDraftAddressV1, isSessionDraftContentV1, type SessionDraftAddressV2, type SessionDraftListRequestV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
+import { ACCOUNT_OWNED_DRAFT_ADDRESS_KINDS_V2, SESSION_DRAFT_LIST_MAX_COUNT_V2, SESSION_DRAFT_V2_ROUTE_LIST, SESSION_DRAFT_V2_ROUTE_MUTATE, SESSION_DRAFT_V2_ROUTE_READ, SessionDraftEpochUnavailableResponseV2Schema, SessionDraftListRequestV2Schema, SessionDraftListResponseV2Schema, SessionDraftListResponseV2StoredContentSchema, SessionDraftMutateRequestV2Schema, SessionDraftMutateResponseV2Schema, SessionDraftReadRequestV2Schema, SessionDraftReadResponseV2Schema, isSessionDraftAddressV1, isSessionDraftContentV1, type SessionDraftAddressV2, type SessionDraftListRequestV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 
 import type { SessionDraftRepositoryTransport } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { SessionDraftEpochUnavailableError, isSessionDraftEpochUnavailableError } from '@/sync/ops/sessionDrafts/sessionDraftEpochError';
@@ -84,7 +84,8 @@ async function listDrafts(request: ServerFetch, input: SessionDraftListRequestV2
         const v1Body = SessionDraftListRequestV1Schema.parse({ after: body.after, limit: body.limit });
         raw = await postJson({ request, path: SESSION_DRAFT_ROUTE_LIST, body: v1Body, epoch: 'v1', accountCensus });
     }
-    const parsed = SessionDraftListResponseV2StoredContentSchema.safeParse(raw);
+    const schema = accountCensus ? SessionDraftListResponseV2StoredContentSchema : SessionDraftListResponseV2Schema;
+    const parsed = schema.safeParse(raw);
     if (!parsed.success) throw new Error('Invalid session draft response');
     return parsed.data;
 }
@@ -134,7 +135,7 @@ export function createApiSessionDraftsTransport(params: Readonly<{
                     epoch: 'v1',
                 });
             }
-            const parsed = SessionDraftReadResponseV2StoredContentSchema.safeParse(raw);
+            const parsed = SessionDraftReadResponseV2Schema.safeParse(raw);
             if (!parsed.success) throw new Error('Invalid session draft response');
             return parsed.data;
         },

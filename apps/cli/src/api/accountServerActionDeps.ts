@@ -155,7 +155,6 @@ import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { readVerifiedDaemonReplayHome } from '@happier-dev/protocol/actions/actionExecutor';
 import { withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 
-const machinePresetListAnswer = answerReader(ManagedMachinePresetListResultV1Schema);
 const publicProfileOwnerAnswer = answerReader(PublicProfileOwnerReadV1Schema);
 const machineBatchAnswer = answerReader(MachineReadBatchResponseV1Schema);
 const accountProfileAnswer = answerReader(AccountProfileResponseSchema);
@@ -1956,9 +1955,8 @@ export function createAccountServerActionDeps(input: Readonly<{
           return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
         }
         const outputSchema = MachinePresetWireOutputSchemasV1[actionId];
-        const reader = outputSchema === ManagedMachinePresetListResultV1Schema ? machinePresetListAnswer : outputSchema;
         if (response.status < 200 || response.status >= 300) {
-          const output = reader.safeParse(response.data);
+          const output = outputSchema.safeParse(response.data);
           if (output.success && (output.data.kind === 'conflict' || output.data.kind === 'refused')) return output.data;
           if (isAuthenticationStatus(response.status)) {
             throw createAuthenticationHttpStatusError(response.status, 'Machine preset Action authentication failed', response.data);
@@ -1968,7 +1966,7 @@ export function createAccountServerActionDeps(input: Readonly<{
           }
           throw createHttpStatusError(response.status, 'Machine preset Action request failed');
         }
-        if (reader === machinePresetListAnswer) return reader.parse(response.data);
+        if (outputSchema === ManagedMachinePresetListResultV1Schema) return outputSchema.parse(response.data);
         return settleAccountServerActionHttpOutput({ data: response.data, outputSchema, sideEffectClass });
       };
       if ('capture' in actionInput) {

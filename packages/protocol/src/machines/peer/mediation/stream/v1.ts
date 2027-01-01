@@ -1,3 +1,4 @@
+import { exactAnswerPart } from '../../../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../../../lazyZodSchema.js';
 import { z } from '../../../../zodRuntimePolicy.js';
 
@@ -315,8 +316,8 @@ export const MachineLiveStreamControlV1Schema = lazyZodSchema(() => z.discrimina
 ]));
 
 const MachineLiveStreamPublicMessageSchemas = [
-  z.looseObject({ kind: z.literal('start'), startRequest: MachineLiveStreamStartRequestV1Schema }),
-  z.strictObject({ kind: z.literal('renew'), startRequest: MachineLiveStreamStartRequestV1Schema }),
+  z.looseObject({ kind: z.literal('start'), startRequest: exactAnswerPart(MachineLiveStreamStartRequestV1Schema) }),
+  z.strictObject({ kind: z.literal('renew'), startRequest: exactAnswerPart(MachineLiveStreamStartRequestV1Schema) }),
   z.looseObject({ kind: z.literal('start_response'), startResponse: MachineLiveStreamStartResponseV1Schema }),
   z.looseObject({ kind: z.literal('control'), control: MachineLiveStreamControlV1Schema }),
   z.looseObject({ kind: z.literal('receipt'), receipt: z.unknown() }),

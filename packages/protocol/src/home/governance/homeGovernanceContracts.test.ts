@@ -15,7 +15,7 @@ import {
 import { HomeAccountListResultV1Schema, HomeAccountSearchInputV1Schema, HomeAccountRowV1Schema } from './accounts.js';
 import { isActiveHomeAccountStatus } from './roles.js';
 import { HomeGovernanceEligibilityGetInputV1Schema } from './actionsV1.js';
-import { HomeGovernanceEligibilityV1Schema } from './projection.js';
+import { HomeGovernanceEligibilityV1Schema, HomeSessionDefaultsProjectionV1Schema } from './projection.js';
 import { HomeGovernanceErrorV1Schema, homeGovernanceErrorHttpStatusV1 } from './errors.js';
 import { HomeAdministrationEventV1Schema, parseHomeAdministrationEventDetailV1 } from './audit.js';
 
@@ -273,6 +273,18 @@ describe('Home policy mutation input', () => {
 });
 
 describe('Home account projections', () => {
+  it('projects added Session defaults fields and rejects an unknown placement choice', () => {
+    const placement = { kind: 'machine', target: { machineId: 'machine-a', serverId: 'home-a' } };
+    expect(HomeSessionDefaultsProjectionV1Schema.parse({
+      annotation: true,
+      homeDefaults: { annotation: true, placement: { ...placement, annotation: true } },
+    })).toEqual({ homeDefaults: { placement } });
+    expect(HomeSessionDefaultsProjectionV1Schema.safeParse({
+      annotation: true,
+      homeDefaults: { placement: { ...placement, kind: 'unrecognized' } },
+    }).success).toBe(false);
+  });
+
   it('uses the canonical page result shape without retaining an unreleased accounts arm', () => {
     expect(HomeAccountListResultV1Schema.safeParse({ items: [], nextCursor: null }).success).toBe(true);
     expect(HomeAccountListResultV1Schema.safeParse({ items: [], nextCursor: null, total: 0 }).success).toBe(true);

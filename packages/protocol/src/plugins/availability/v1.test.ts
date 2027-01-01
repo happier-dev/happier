@@ -1033,6 +1033,36 @@ describe('Plugin Account availability v1', () => {
       .toBe(false);
   });
 
+  it('reads additive materialization fields and keeps compared artifact slot facts exact', () => {
+    const { parse } = availability.PluginAccountAvailabilityMaterializationsReadAnswerV1;
+    const owner = { serverIdentityId: 'srv_availability_fixture', machineId: 'machine-1' };
+    const slot = { contributionId: 'ui', artifactId: 'artifact', tier: 'hostedWeb', platform: 'web',
+      artifactDigest: `sha256:${'a'.repeat(64)}`, hostUiApiRange: '^1.0.0' } as const;
+    const row = { ...owner, materializationId: 'installation', pluginId: 'com.acme.fixture', version: '2.0.0',
+      sourceClass: 'bundledFirstParty', portableRelease: false, enabled: true, trustState: 'trusted',
+      observedAt: 1, uiArtifacts: [slot] } as const;
+    const snapshot = { ...owner, materializations: [row] };
+    const release = { ref: { pluginId: row.pluginId, version: row.version },
+      archiveDigestSha256: `sha256:${'b'.repeat(64)}`, normalizedManifest: manifest({ version: row.version }),
+      collectionContracts: [], uiSlots: [], packageAssetArchive: packageAssetArchive() };
+    const answer = { availabilityCursor: 12, snapshots: [snapshot], releases: [release] };
+    const annotation = { displayHint: 'current' };
+    const current = parse(answer);
+    expect(parse({ ...answer, ...annotation, snapshots: [{ ...snapshot, ...annotation,
+      materializations: [{ ...row, ...annotation }] }], releases: [{
+        ...release, ...annotation, ref: { ...release.ref, ...annotation },
+        packageAssetArchive: { ...release.packageAssetArchive, ...annotation },
+      }] })).toEqual(current);
+    const compact = availability.encodePluginAccountAvailabilityMaterializationsReadV1(answer, { compactCensus: true });
+    const [template] = compact.materializationTemplates as Record<string, unknown>[];
+    const [machine] = compact.snapshots as Record<string, unknown>[];
+    expect(parse({ ...compact, ...annotation, snapshots: [{ ...machine, ...annotation }],
+      materializationTemplates: [{ ...template, ...annotation }] })).toEqual(parse(compact));
+    expect(() => parse({ ...answer, snapshots: [{ ...snapshot, materializations: [{
+      ...row, uiArtifacts: [{ ...slot, ...annotation }],
+    }] }] })).toThrow();
+  });
+
   it('shares repeated census row facts while preserving every Machine installation and observation', () => {
     const schema = availability.PluginAvailabilityMaterializationsReadActionOutputV1Schema;
     const serverIdentityId = 'srv_availability_fixture';

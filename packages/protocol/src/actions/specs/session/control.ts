@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../../json/storedReadSchema.js';
 import { SESSION_PENDING_SEND_NOW_ACTION_ID_V1 } from '../../actionIds.js';
 import { lazyActionSpecArray } from '../../lazyActionSpecValue.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
@@ -109,10 +110,10 @@ function createSessionLifetimeControlActionSpecs() {
       fields: [{ path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text', required: true }],
     },
     inputSchema: SessionTurnCancelInputSchema,
-    outputSchema: lazyZodSchema(() => withSessionTargetFanoutResultV1(z.strictObject({
+    outputSchema: createAnswerReadSchema(lazyZodSchema(() => withSessionTargetFanoutResultV1(z.strictObject({
       requested: z.literal(true),
       continuingHelperCount: z.optional(z.int().check(z.nonnegative())),
-    }))),
+    })))),
     cli: { commands: [{ path: ['session', 'turn', 'cancel'], positionals: ['sessionId'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
   {

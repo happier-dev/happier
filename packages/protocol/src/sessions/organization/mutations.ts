@@ -57,9 +57,9 @@ export const ReorderSessionOrganizationRequestSchema = lazyZodSchema(() => z.str
   }));
 export type ReorderSessionOrganizationRequest = z.infer<typeof ReorderSessionOrganizationRequestSchema>;
 
-export const ReorderSessionOrganizationResponseSchema = lazyZodSchema(() => z.strictObject({
+export const ReorderSessionOrganizationResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
     orderEntries: z.array(SessionOrganizationOrderEntrySchema),
-  }));
+  })));
 export type ReorderSessionOrganizationResponse = z.infer<typeof ReorderSessionOrganizationResponseSchema>;
 
 export const CreateOrUpdateSessionOrganizationFolderRequestSchema = lazyZodSchema(() => z.strictObject({
@@ -98,11 +98,11 @@ export const DeleteSessionOrganizationFolderRequestSchema = lazyZodSchema(() => 
   }));
 export type DeleteSessionOrganizationFolderRequest = z.infer<typeof DeleteSessionOrganizationFolderRequestSchema>;
 
-export const DeleteSessionOrganizationFolderResponseSchema = lazyZodSchema(() => z.strictObject({
+export const DeleteSessionOrganizationFolderResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
     deletedFolderIds: z.array(SessionOrganizationIdSchema),
     assignmentTargetFolderId: z.nullable(SessionOrganizationIdSchema),
     affectedAssignmentCount: z.number().check(z.int(), z.nonnegative()),
-  }));
+  })));
 export type DeleteSessionOrganizationFolderResponse = z.infer<typeof DeleteSessionOrganizationFolderResponseSchema>;
 
 export type SetSessionFolderAssignmentRequest = z.infer<typeof SetSessionFolderAssignmentRequestSchema>;
@@ -123,11 +123,11 @@ export const MoveSessionFolderAssignmentsRequestSchema = lazyZodSchema(() => z.s
   }));
 export type MoveSessionFolderAssignmentsRequest = z.infer<typeof MoveSessionFolderAssignmentsRequestSchema>;
 
-export const MoveSessionFolderAssignmentsResponseSchema = lazyZodSchema(() => z.strictObject({
+export const MoveSessionFolderAssignmentsResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
     assignments: z.array(SessionFolderAssignmentMutationResultSchema),
     affectedCount: z.number().check(z.int(), z.nonnegative()),
     toFolderId: z.nullable(SessionOrganizationIdSchema),
-  }));
+  })));
 export type MoveSessionFolderAssignmentsResponse = z.infer<typeof MoveSessionFolderAssignmentsResponseSchema>;
 
 export const SessionFolderAssignmentListRequestSchema = lazyZodSchema(() => z.strictObject({
@@ -190,10 +190,10 @@ export const DeleteSessionOrganizationTagRequestSchema = lazyZodSchema(() => z.s
   }));
 export type DeleteSessionOrganizationTagRequest = z.infer<typeof DeleteSessionOrganizationTagRequestSchema>;
 
-export const DeleteSessionOrganizationTagResponseSchema = lazyZodSchema(() => z.strictObject({
+export const DeleteSessionOrganizationTagResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
     tagId: SessionOrganizationIdSchema,
     removedAssignmentCount: z.number().check(z.int(), z.nonnegative()),
-  }));
+  })));
 export type DeleteSessionOrganizationTagResponse = z.infer<typeof DeleteSessionOrganizationTagResponseSchema>;
 
 export const SetSessionTagAssignmentsRequestSchema = lazyZodSchema(() => z.strictObject({
@@ -232,11 +232,11 @@ export const DeleteSessionOrganizationLabelRequestSchema = lazyZodSchema(() => z
   }));
 export type DeleteSessionOrganizationLabelRequest = z.infer<typeof DeleteSessionOrganizationLabelRequestSchema>;
 
-export const DeleteSessionOrganizationLabelResponseSchema = lazyZodSchema(() => z.strictObject({
+export const DeleteSessionOrganizationLabelResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
     labelKind: SessionOrganizationLabelKindSchema,
     scopeKey: SessionOrganizationKeySchema,
     archived: z.boolean(),
-  }));
+  })));
 export type DeleteSessionOrganizationLabelResponse = z.infer<typeof DeleteSessionOrganizationLabelResponseSchema>;
 
 const ImportLegacySessionOrganizationPinSchema = lazyZodSchema(() => z.strictObject({

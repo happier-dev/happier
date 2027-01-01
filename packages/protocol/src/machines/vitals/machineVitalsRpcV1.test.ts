@@ -20,9 +20,9 @@ describe('Machine vitals V1 transport', () => {
             expect(resolveMachineRpcRoutePolicy(method)).toMatchObject({ routeClass: 'direct_ephemeral', sharedMachineAccess: 'use' });
         }
     });
-    it('rejects extra authority or unbounded provider bags at every payload boundary', () => {
+    it('keeps requests and protected snapshots exact and projects watch replies', () => {
         expect(MachineVitalsGetInputV1Schema.safeParse({ machineId: 'm', accountId: 'other' }).success).toBe(false);
-        expect(MachineVitalsWatchResultV1Schema.safeParse({ changed: false, data: {} }).success).toBe(false);
+        expect(MachineVitalsWatchResultV1Schema.parse({ changed: false, annotation: {} })).toEqual({ changed: false });
         expect(MachineVitalsSnapshotV1Schema.safeParse({ state: 'reporting', sample: null,
             series5m: { cpu: [{ t: 0, y: null, native: {} }], memory: [], networkRx: [], networkTx: [] } }).success).toBe(false);
     });

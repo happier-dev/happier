@@ -5,9 +5,27 @@ import { computeContentPublicKeyFingerprint } from '../machines/identity/content
 import { ArtifactAccessActionOutputSchemasV1, ArtifactAccessGrantMutationResponseV1Schema, ArtifactAccessGrantRowV1Schema, ArtifactAccessGrantSetInputV1Schema, ArtifactAccessGrantsListResponseV1Schema,
   ArtifactRecipientKeyEnvelopeInputV1Schema, ArtifactReadBatchInputV1Schema, ArtifactReadBatchResponseV1Schema,
   ArtifactHttpReadV1Schema, ArtifactHttpHeaderReadV1Schema, ArtifactReadBatchHttpInputV1Schema, ArtifactReadHeadersBatchResponseV1Schema } from './artifactAccessV1.js';
+import { completeArtifactAccessMutationPreparationV1 } from './artifactRecipientKeyPreparationV1.js';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '../storage/artifactStoredContent.js';
 
 describe('Artifact grant mutation contract', () => {
+  it('reads extra grant answer and row fields with closed access and principal values', () => {
+    const row = { principal: { kind: 'account', accountId: 'recipient' }, accessLevel: 'view',
+      createdByAccountId: 'owner', createdAt: 1, display: { name: null } };
+    const list = { artifactId: 'artifact', access: 'owner', grants: [row] };
+    const extra = { annotation: 'display' };
+    const extendedRow = { ...row, ...extra, principal: { ...row.principal, ...extra } };
+    for (const [schema, answer] of [
+      [ArtifactAccessGrantsListResponseV1Schema, list],
+      [ArtifactAccessGrantMutationResponseV1Schema, { ...list, changed: true }],
+    ] as const) {
+      expect(schema.parse({ ...answer, ...extra, grants: [extendedRow] })).toEqual(answer);
+      expect(schema.safeParse({ ...answer, ...extra, access: 'unknown' }).success).toBe(false);
+      expect(schema.safeParse({ ...answer, grants: [{ ...extendedRow, accessLevel: 'unknown' }] }).success).toBe(false);
+      expect(schema.safeParse({ ...answer, grants: [{ ...extendedRow, principal: { kind: 'unknown' } }] }).success).toBe(false);
+    }
+  });
+
   it('accepts private-copy-free accepted version summaries on Artifact grant rows', () => {
     const row = { principal: { kind: 'account', accountId: 'recipient' }, accessLevel: 'view', createdByAccountId: 'owner',
       createdAt: 1, display: { name: null }, acceptedVersions: [{ version: '1.0.0', copies: 2, reportedAt: 1 }] };
@@ -17,15 +35,34 @@ describe('Artifact grant mutation contract', () => {
     expect(ArtifactAccessGrantRowV1Schema.safeParse({ ...row,
       acceptedVersions: [{ version: '1.0.0', copies: 2, reportedAt: 1, copyId: 'private' }] }).success).toBe(false);
   });
-  it('retains a committed mutation receipt with pending recipient preparation through the Action output', () => {
-    const receipt = { artifactId: 'artifact', ownerAccountId: 'owner', access: 'owner', grants: [], changed: true,
-      preparation: { status: 'pending' } };
+  it('projects added owner fields while refusing competing owner identifiers', () => {
+    const owner = { kind: 'team', teamId: 'team' };
+    const roster = { artifactId: 'artifact', owner, access: 'owner', grants: [] };
+    const mutation = { ...roster, changed: true };
+    const annotation = { ...owner, displayHint: 'current' };
+    expect(ArtifactAccessGrantsListResponseV1Schema.parse({ ...roster, owner: annotation })).toEqual(roster);
+    expect(ArtifactAccessGrantMutationResponseV1Schema.parse({ ...mutation, owner: annotation })).toEqual(mutation);
+    const ambiguous = { ...annotation, accountId: 'account' };
+    expect(ArtifactAccessGrantsListResponseV1Schema.safeParse({ ...roster, owner: ambiguous }).success).toBe(false);
+    expect(ArtifactAccessGrantMutationResponseV1Schema.safeParse({ ...mutation, owner: ambiguous }).success).toBe(false);
+  });
+
+  it('returns a pending receipt without exposing the preparation failure', async () => {
+    const list = { artifactId: 'artifact', ownerAccountId: 'owner', access: 'owner', grants: [] } as const;
+    const mutation = { ...list, grants: [], changed: true };
+    const receipt = { ...mutation, preparation: { status: 'pending' } };
+    const result = await completeArtifactAccessMutationPreparationV1({
+      result: mutation,
+      onKeyRefusal: 'keep_receipt',
+      prepare: async () => { throw Object.assign(new Error('Preparation failed'), { content: 'private detail' }); },
+    });
+    expect(result).toEqual(receipt);
     for (const action of ['artifact.access.grants.set', 'artifact.access.grants.remove'] as const) {
       expect(ArtifactAccessActionOutputSchemasV1[action].parse(receipt)).toEqual(receipt);
-      expect(ArtifactAccessActionOutputSchemasV1[action].safeParse({ ...receipt,
-        preparation: { status: 'pending', content: 'must not disclose a failed read' } }).success).toBe(false);
+      expect(ArtifactAccessActionOutputSchemasV1[action].parse({ ...receipt,
+        preparation: { status: 'pending', annotation: 'in progress' } })).toEqual(receipt);
     }
-    expect(ArtifactAccessGrantsListResponseV1Schema.safeParse(receipt).success).toBe(false);
+    expect(ArtifactAccessGrantsListResponseV1Schema.parse(receipt)).toEqual(list);
   });
   it('preserves the canonical nullable display label of an unnamed Account', () => {
     const grant = {

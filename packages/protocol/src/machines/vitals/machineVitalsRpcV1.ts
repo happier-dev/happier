@@ -1,10 +1,10 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { MachineResourceAttentionV1Schema } from '../resources/machineResourceSummaryV1.js';
 import { MachineVitalsSampleV1Schema } from './machineVitalsSampleV1.js';
 
-// V1 Machine RPC inputs and envelopes are closed. The sample owner classifies
-// optional presentation leaves separately (GPU facts are additive-open/drop).
+// Machine RPC inputs and protected stream updates use closed shapes.
 const target = () => ({ serverId: z.optional(z.string().check(z.minLength(1))), machineId: z.string().check(z.minLength(1)) });
 export const MachineVitalsGetInputV1Schema = lazyZodSchema(() => z.strictObject({
     ...target(), view: z.optional(z.enum(['summary', 'overview'])),
@@ -35,10 +35,12 @@ export const MachineVitalsSnapshotV1Schema = lazyZodSchema(() => z.strictObject(
     attention: z.optional(MachineResourceAttentionV1Schema),
 }));
 export type MachineVitalsSnapshotV1 = z.infer<typeof MachineVitalsSnapshotV1Schema>;
-export const MachineVitalsWatchResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('changed', [
+export const MachineVitalsSnapshotV1AnswerSchema = createAnswerReadSchema(MachineVitalsSnapshotV1Schema);
+
+export const MachineVitalsWatchResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('changed', [
     z.strictObject({ changed: z.literal(true), samples: z.array(MachineVitalsSampleV1Schema) }),
     z.strictObject({ changed: z.literal(false), reason: z.optional(z.literal('monitoring_off')) }),
-]));
+])));
 export type MachineVitalsWatchResultV1 = z.infer<typeof MachineVitalsWatchResultV1Schema>;
 
 export const MACHINE_VITALS_STREAM_FAMILY = 'machine.vitals';

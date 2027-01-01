@@ -1414,11 +1414,39 @@ it('retires same-Home Account reads and never selects another Account’s retain
     });
 });
 
+it('reads a Guard watch answer with additive fields over the Machine route', async () => {
+    await withMachineHome(async home => {
+        const { watchMachineGuardViaMachineRpc } = await import('../guard/machineGuardRpc');
+        home.setAnswer(async call => { await call.reply({ changed: false, displayHint: 'current' }); });
+        await expect(watchMachineGuardViaMachineRpc({ machineId: 'shared-machine', serverId: home.serverId,
+            expectedAccountId: 'owner' })).resolves.toEqual({ ok: true, value: { changed: false } });
+
+        const view = MachineGuardViewV1Schema.parse(createMachineGuardViewFixture());
+        home.setAnswer(async call => { await call.reply({
+            changed: true, since: 2, displayHint: 'current', view: { ...view, displayHint: 'current' },
+        }); });
+        await expect(watchMachineGuardViaMachineRpc({ machineId: 'shared-machine', serverId: home.serverId,
+            expectedAccountId: 'owner' })).resolves.toEqual({ ok: true, value: { changed: true, since: 2, view } });
+    });
+});
+
+it('reads a Vitals watch reply with extra response and sample fields', async () => {
+    await withMachineHome(async home => {
+        const sample = vitals().sample!;
+        home.setAnswer(async call => {
+            await call.reply({ changed: true, annotation: true, samples: [{ ...sample, annotation: true }] });
+        });
+        expect(await watchMachineVitalsViaMachineRpc({
+            serverId: home.serverId, machineId: 'shared-machine', expectedAccountId: 'owner', view: 'overview',
+        })).toEqual({ ok: true, value: { changed: true, samples: [sample] } });
+    });
+});
+
 it('reads a newly registered reachable machine through the Action and real Socket.IO route', async () => {
     await withMachineHome(async home => {
         const snapshot = MachineVitalsSnapshotV1Schema.parse({ state: 'reporting', sample: null,
             series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] } });
-        home.setAnswer(async call => { await call.reply(snapshot); });
+        home.setAnswer(async call => { await call.reply({ ...snapshot, annotation: true }); });
         expect(await fetchMachineVitalsViaMachineRpc({ serverId: home.serverId, machineId: 'shared-machine', view: 'summary' }))
             .toEqual({ ok: true, value: snapshot });
         expect(home.calls.map(call => ({ method: call.method, input: MachineVitalsGetInputV1Schema.parse(call.params) })))

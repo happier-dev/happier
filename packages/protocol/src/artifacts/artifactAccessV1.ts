@@ -73,7 +73,7 @@ export const ArtifactTemplateAcceptedVersionInputV1Schema = lazyZodSchema(() => 
   acceptedVersion: BotTemplateVersionV1Schema,
 }));
 export type ArtifactTemplateAcceptedVersionInputV1 = z.infer<typeof ArtifactTemplateAcceptedVersionInputV1Schema>;
-export const ArtifactTemplateAcceptedVersionResponseV1Schema = lazyZodSchema(() => z.strictObject({ changed: z.boolean() }));
+export const ArtifactTemplateAcceptedVersionResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({ changed: z.boolean() })));
 export const ArtifactTemplateAcceptedVersionSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   version: BotTemplateVersionV1Schema,
   copies: z.number().check(z.int(), z.minimum(1)),
@@ -89,17 +89,29 @@ export const ArtifactAccessGrantRowV1Schema = lazyZodSchema(() => z.extend(Resou
 }));
 export type ArtifactAccessGrantRowV1 = z.infer<typeof ArtifactAccessGrantRowV1Schema>;
 
+// A response owner may carry new presentation fields while remaining unambiguous.
+const artifactHttpOwnerSchema = defineStoredReadProjection(
+  lazyZodSchema(() => z.optional(ArtifactOwnerV1Schema)),
+  () => {
+    const [account, team] = ArtifactOwnerV1Schema.def.options;
+    return z.optional(z.discriminatedUnion('kind', [
+      z.object({ ...account.shape, teamId: z.optional(z.never()) }),
+      z.object({ ...team.shape, accountId: z.optional(z.never()) }),
+    ]));
+  },
+);
+
 const ArtifactAccessGrantsSnapshotV1Schema = lazyZodSchema(() => z.strictObject({
   artifactId: z.string().check(z.minLength(1)),
   /** Older personal projections carry this convenience field; Team ownership uses `owner`. */
   ownerAccountId: z.optional(z.string().check(z.minLength(1))),
-  owner: z.optional(ArtifactOwnerV1Schema),
+  owner: artifactHttpOwnerSchema,
   access: ArtifactCallerAccessV1Schema,
   canManageGrants: z.optional(z.boolean()),
   canDelete: z.optional(z.boolean()),
   grants: z.array(ArtifactAccessGrantRowV1Schema),
 }));
-export const ArtifactAccessGrantsListResponseV1Schema = lazyZodSchema(() => z.extend(ArtifactAccessGrantsSnapshotV1Schema, {
+export const ArtifactAccessGrantsListResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.extend(ArtifactAccessGrantsSnapshotV1Schema, {
   /**
    * On a Team's Artifact, the caller's own Teams that reach it: the owning Team and Teams it is shared with.
    * A Team where the caller is a guest is left out, and no other share is named here.
@@ -114,15 +126,15 @@ export const ArtifactAccessGrantsListResponseV1Schema = lazyZodSchema(() => z.ex
    * Readers count a missing value as true.
    */
   writtenByOthers: z.optional(z.boolean()),
-}));
-export const ArtifactAccessGrantMutationResponseV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ArtifactAccessGrantsSnapshotV1Schema, {
+})));
+export const ArtifactAccessGrantMutationResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ArtifactAccessGrantsSnapshotV1Schema, {
   access: z.nullable(ArtifactCallerAccessV1Schema),
   changed: z.boolean(),
   /** The grant receipt is committed; a fresh Artifact read retries key preparation. */
   preparation: z.optional(z.strictObject({ status: z.literal('pending') })),
 })).check(z.refine((response) => response.access !== null || response.grants.length === 0, {
   message: 'A revoked caller cannot receive the grant roster', path: ['grants'],
-})));
+}))));
 export type ArtifactAccessGrantsListResponseV1 = z.infer<typeof ArtifactAccessGrantsListResponseV1Schema>;
 export type ArtifactAccessGrantMutationResponseV1 = z.infer<typeof ArtifactAccessGrantMutationResponseV1Schema>;
 
@@ -237,18 +249,6 @@ export const ArtifactAcceptedVersionsV1Schema = lazyZodSchema(() => z.array(z.st
   ...ArtifactRevisionAcceptanceV1Schema.shape,
 })));
 export type ArtifactAcceptedVersionsV1 = z.infer<typeof ArtifactAcceptedVersionsV1Schema>;
-
-// A response owner may carry new presentation fields while remaining unambiguous.
-const artifactHttpOwnerSchema = defineStoredReadProjection(
-  lazyZodSchema(() => z.optional(ArtifactOwnerV1Schema)),
-  () => {
-    const [account, team] = ArtifactOwnerV1Schema.def.options;
-    return z.optional(z.discriminatedUnion('kind', [
-      z.object({ ...account.shape, teamId: z.optional(z.never()) }),
-      z.object({ ...team.shape, accountId: z.optional(z.never()) }),
-    ]));
-  },
-);
 
 /** Exact authenticated HTTP read, shared by single and selected batch reads. Closed V1 objects;
  * header/body/provenance strings remain opaque content owned by their existing codecs. */

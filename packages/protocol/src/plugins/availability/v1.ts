@@ -14,7 +14,7 @@ export { PluginAccountPluginIntentV1Schema, type PluginAccountPluginIntentV1 } f
 export { normalizePluginProjectScopeV1, resolvePluginProjectScopeRefusalV1, resolveSessionPluginProjectAdmissionV1, type PluginProjectAdmissionRefusalV1, type PluginProjectScopeV1 } from './accountIntentV1.js';
 import { PluginPortableReleaseManifestV1Schema, type PluginPortableReleaseManifestV1 } from './compatibilityProjectionV1.js';
 import { PluginManifestV2LoadSchema } from '../manifest/load.js';
-import { answerReader, createStoredReadSchema, defineStoredReadProjection, exactAnswerPart } from '../../json/storedReadSchema.js';
+import { answerReader, createAnswerReadSchema, createStoredReadSchema, defineStoredReadProjection, exactAnswerPart } from '../../json/storedReadSchema.js';
 import {
   PluginAccountAvailabilityMaterializationsReadWireEnvelopeV1Schema,
   PluginMachineMaterializationSnapshotV1LoadSchema,
@@ -126,7 +126,7 @@ export const PluginUiReleaseSlotV1Schema = lazyZodSchema(() => z.strictObject({
   artifactDigest: PluginUiArtifactDigestV1Schema,
   hostUiApiRange: z.string().check(z.trim(), z.minLength(1)),
   /** Exact compiler graph for portable activation without a projecting Machine. */
-  artifactGraph: z.optional(PluginUiArtifactsManifestEntryV2Schema),
+  artifactGraph: z.optional(exactAnswerPart(PluginUiArtifactsManifestEntryV2Schema)),
 }).check(z.superRefine((value, context) => {
   if (value.artifactGraph && (value.artifactGraph.artifactId !== value.artifactId
     || value.artifactGraph.tier !== value.tier
@@ -432,7 +432,8 @@ export const PluginMachineMaterializationV1Schema: z.ZodMiniType<PluginMachineMa
   portableRelease: z.boolean(),
   /** Admitted installed declaration for discovery; never an execution grant. */
   declaredManifest: zMini.optional(PluginPortableReleaseManifestV1Schema),
-  declaredUiEntries: zMini.optional(PluginDeclaredUiEntriesV1Schema),
+  // The App compares the complete installed declaration between reads.
+  declaredUiEntries: zMini.optional(exactAnswerPart(PluginDeclaredUiEntriesV1Schema)),
   archiveDigestSha256: zMini.optional(PluginUiArtifactDigestV1Schema),
   uiArtifacts: z.readonly(z.array(PluginMachineUiArtifactV1Schema)),
   enabled: z.boolean(),
@@ -735,31 +736,29 @@ export type PluginAccountAvailabilityMaterializationsReadResponseV1 = Readonly<{
  * admitted once. In-process Action results also use this canonical schema.
  */
 export const PluginAccountAvailabilityMaterializationsReadResponseV1Schema: z.ZodMiniType<PluginAccountAvailabilityMaterializationsReadResponseV1> = lazyZodSchema(() => z.pipe(
-  z.pipe(exactAnswerPart(PluginAccountAvailabilityMaterializationsReadWireEnvelopeV1Schema), z.transform(expandPluginAccountAvailabilitySnapshotsV1)),
-  z.strictObject({
+  z.pipe(PluginAccountAvailabilityMaterializationsReadWireEnvelopeV1Schema, z.transform(expandPluginAccountAvailabilitySnapshotsV1)),
+  createAnswerReadSchema(z.strictObject({
     availabilityCursor: MachineMaterializationRevisionSchema,
-    snapshots: exactAnswerPart(z.readonly(z.array(PluginMachineMaterializationSnapshotV1ReadSchema))),
+    snapshots: z.readonly(z.array(PluginMachineMaterializationSnapshotV1ReadSchema)),
     /** Omitted machine rows are unknown if any complete machine snapshot could not be read. */
     inventoryComplete: z.optional(z.boolean()),
     /** Immutable facts for reported portable coordinates, independent of enabled selection intent. */
-    releases: z.optional(z.readonly(z.array(exactAnswerPart(PluginReleaseFactsV1LoadSchema)))),
+    releases: z.optional(z.readonly(z.array(PluginReleaseFactsV1LoadSchema))),
     /** Present only for a client that negotiated the cold census with intents. */
     intentCensus: z.optional(PluginAccountAvailabilityIntentsListResponseV1Schema),
-  }),
+  })),
 ));
-
-const materializationsAnswer = answerReader(PluginAccountAvailabilityMaterializationsReadResponseV1Schema);
 
 /** The first intent page can be embedded in the materialization inventory at cold start. */
 export const PluginAccountAvailabilityMaterializationsReadAnswerV1 = {
   parse(value: unknown): PluginAccountAvailabilityMaterializationsReadResponseV1 {
-    const current = materializationsAnswer.safeParse(value);
+    const current = PluginAccountAvailabilityMaterializationsReadResponseV1Schema.safeParse(value);
     if (current.success) return current.data;
     if (!value || typeof value !== 'object' || !('intentCensus' in value) || value.intentCensus === undefined) {
       throw current.error;
     }
     const intentCensus = PluginAccountAvailabilityIntentsListAnswerV1.parse(value.intentCensus);
-    return materializationsAnswer.parse({ ...value, intentCensus });
+    return PluginAccountAvailabilityMaterializationsReadResponseV1Schema.parse({ ...value, intentCensus });
   },
 };
 

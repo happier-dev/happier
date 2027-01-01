@@ -22,7 +22,7 @@ describe('Machine access V1 admission boundaries', () => {
     const diagnostic = { reason: 'machine_setup_requires_manage', requiredFact: 'machine_manage_role',
       remedy: 'request_machine_manage_access' };
     expect(MachineAvailabilityDiagnosticV1Schema.parse(diagnostic)).toEqual(diagnostic);
-    expect(MachineAvailabilityDiagnosticV1Schema.safeParse({ ...diagnostic, role: 'manage' }).success).toBe(false);
+    expect(MachineAvailabilityDiagnosticV1Schema.parse({ ...diagnostic, role: 'manage' })).toEqual(diagnostic);
     expect(MachineAvailabilityDiagnosticV1Schema.safeParse({ ...diagnostic, remedy: 'reconnect_machine' }).success).toBe(false);
   });
   it('preserves the exact destination installation in the existing admission response without adding a grant', () => {

@@ -210,10 +210,6 @@ export const exactAnswers: Readonly<Record<string, ExactAnswer>> = {
         file: 'packages/protocol/src/connect/connectedAccountDaemonRpcV1.ts',
         reason: "The response settles authenticated configuration CAS and exposes admitted credential custody.",
     },
-    DaemonProviderModelProjectionResponseV1Schema: {
-        file: 'packages/protocol/src/rpc/providers.ts',
-        reason: "The Machine reads source authority, authorization and request policy from this projection.",
-    },
     DeploymentPublishPrepareResultV1Schema: {
         file: 'packages/protocol/src/deployments/deploymentPublishPreparationV1.ts',
         reason: "Publish preparation identifies the Account or Team that owns the Project.",

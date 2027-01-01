@@ -378,17 +378,19 @@ export function createSessionDraftPrivatePayloadV2(
   });
 }
 
+const SessionDraftPlainContentV2Schema = z.strictObject({
+  t: z.literal('plain'),
+  v: SessionDraftPrivatePayloadV2Schema,
+});
+const SessionDraftEncryptedContentV2Schema = z.strictObject({
+  t: z.literal('encrypted'),
+  /** Visible content epoch protects opaque newSession rows from V1 writers. */
+  v: z.optional(z.literal(2)),
+  c: z.string().check(z.minLength(1), z.maxLength(SESSION_DRAFT_MAX_CIPHERTEXT_LENGTH)),
+});
 export const SessionDraftStoredContentEnvelopeV2Schema = z.discriminatedUnion('t', [
-  z.strictObject({
-    t: z.literal('plain'),
-    v: SessionDraftPrivatePayloadV2Schema,
-  }),
-  z.strictObject({
-    t: z.literal('encrypted'),
-    /** Visible content epoch protects opaque newSession rows from V1 writers. */
-    v: z.optional(z.literal(2)),
-    c: z.string().check(z.minLength(1), z.maxLength(SESSION_DRAFT_MAX_CIPHERTEXT_LENGTH)),
-  }),
+  SessionDraftPlainContentV2Schema,
+  exactAnswerPart(SessionDraftEncryptedContentV2Schema),
 ]);
 export type SessionDraftStoredContentEnvelopeV2 = z.infer<typeof SessionDraftStoredContentEnvelopeV2Schema>;
 export const SessionDraftStoredContentEnvelopeV2StoredSchema: typeof SessionDraftStoredContentEnvelopeV2Schema = createStoredReadSchema(SessionDraftStoredContentEnvelopeV2Schema);
@@ -443,11 +445,11 @@ export const SessionDraftReadResponseV2Schema: z.ZodMiniDiscriminatedUnion<[
     z.ZodMiniObject<{
         status: z.ZodMiniLiteral<"absent">;
     }, z.core.$strict>,
-], "status"> = z.discriminatedUnion('status', [
+], "status"> = createAnswerReadSchema(z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('present'), record: SessionDraftRecordV2Schema }),
   z.strictObject({ status: z.literal('deleted'), record: SessionDraftRecordV2Schema }),
   z.strictObject({ status: z.literal('absent') }),
-]);
+]));
 export type SessionDraftReadResponseV2 = z.infer<typeof SessionDraftReadResponseV2Schema>;
 
 /**
@@ -501,10 +503,10 @@ export type SessionDraftListRequestV2 = z.infer<typeof SessionDraftListRequestV2
 export const SessionDraftListResponseV2Schema: z.ZodMiniObject<{
     items: z.ZodMiniArray<typeof SessionDraftRecordV2Schema>;
     nextAfter: z.ZodMiniOptional<typeof CanonicalSessionDraftAddressV2Schema>;
-}, z.core.$strict> = z.strictObject({
+}, z.core.$strict> = createAnswerReadSchema(z.strictObject({
   items: z.array(SessionDraftRecordV2Schema),
   nextAfter: z.optional(CanonicalSessionDraftAddressV2Schema),
-});
+}));
 export type SessionDraftListResponseV2 = z.infer<typeof SessionDraftListResponseV2Schema>;
 export const SessionDraftListResponseV2StoredContentSchema: z.ZodMiniObject<{
     items: z.ZodMiniArray<typeof SessionDraftRecordV2StoredContentSchema>;
@@ -538,7 +540,7 @@ export const SessionDraftMutateResponseV2Schema: z.ZodMiniDiscriminatedUnion<[
             }, z.core.$strict>,
         ]>;
     }, z.core.$strict>,
-], "status"> = z.discriminatedUnion('status', [
+], "status"> = createAnswerReadSchema(z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('updated'), record: SessionDraftRecordV2Schema }),
   z.strictObject({
     status: z.literal('conflict'),
@@ -547,7 +549,7 @@ export const SessionDraftMutateResponseV2Schema: z.ZodMiniDiscriminatedUnion<[
       z.strictObject({ status: z.literal('absent') }),
     ]),
   }),
-]);
+]));
 export type SessionDraftMutateResponseV2 = z.infer<typeof SessionDraftMutateResponseV2Schema>;
 
 /**

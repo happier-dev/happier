@@ -14,7 +14,7 @@ import type { setSessionMode } from '@/session/services/setSessionMode';
 import { buildSessionRunnerRuntimeRefreshRequestV1, projectSessionRunnerReadFailureV1, RestartSessionRunnerResultV1Schema } from '@happier-dev/protocol/sessions/control/sessionRunnerRestartV1';
 import { buildSessionRunnerProviderBindingRestartRequestV2, buildSessionRunnerRuntimeRefreshRequestV2 } from '@happier-dev/protocol/sessions/control/sessionRunnerRestartV2';
 import { SessionRunnerRuntimeStatusV2Schema } from '@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV2';
-import { readSessionRunnerRuntimeStateForRestartV1, SessionRunnerRuntimeStateV1Schema, type SessionRunnerRuntimeStateV1 } from '@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV1';
+import { readSessionRunnerRuntimeStateForRestartV1, SessionRunnerRuntimeStateV1AnswerSchema, type SessionRunnerRuntimeStateV1 } from '@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV1';
 import type { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
@@ -241,7 +241,7 @@ export function createCliControlActionDeps(
         const refusal = projectSessionRunnerReadFailureV1(sessionId, rawStatus);
         if (mode === 'force_current_cli' || refusal.status !== 'unsupported_daemon') return refusal;
         const rawLegacyStatus = await readStatus(RPC_METHODS.DAEMON_SESSION_RUNNER_STATUS_GET);
-        const legacyStatus = SessionRunnerRuntimeStateV1Schema.safeParse(rawLegacyStatus);
+        const legacyStatus = SessionRunnerRuntimeStateV1AnswerSchema.safeParse(rawLegacyStatus);
         if (!legacyStatus.success) return projectSessionRunnerReadFailureV1(sessionId, rawLegacyStatus);
         runtimeState = legacyStatus.data;
       }

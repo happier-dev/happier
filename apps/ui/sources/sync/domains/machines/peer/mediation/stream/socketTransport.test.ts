@@ -15,6 +15,22 @@ function cipher(keyByte: number) {
     return new MachineEncryption('source', new AES256Encryption(new Uint8Array(32).fill(keyByte)), new EncryptionCache());
 }
 describe('live-stream viewer transport', () => {
+    it('receives public controls with additive fields and keeps protected frames exact', async () => {
+        const deliver = vi.fn();
+        const onError = vi.fn();
+        const transport = createMachineLiveStreamSocketTransport({ emit: vi.fn(), deliver, onError,
+            resolveContent: async () => ({ mode: 'plain' }), isCurrent: () => true });
+        const { message: _message, ...route } = frame;
+        const stop = { ...route, message: { kind: 'control', control: { v: 1, streamId: 'stream', kind: 'stop' } } };
+        transport.receive({ ...stop, displayHint: 'closed' });
+        expect(deliver).toHaveBeenCalledWith(stop);
+        const sealed = await sealMachineLiveStreamEnvelopeV1(frame, { mode: 'plain' });
+        if (!sealed.ok) throw new Error(sealed.code);
+        transport.receive({ ...sealed.value, displayHint: 'closed' });
+        await vi.waitFor(() => expect(onError).toHaveBeenCalledWith(expect.objectContaining({ code: 'stream_payload_invalid' })));
+        expect(deliver.mock.calls.some(([value]) => value.message.kind === 'frame')).toBe(false);
+    });
+
     it('opens pixels with the real Machine cipher and seals input before network emission', async () => {
         const machine = cipher(7);
         const content = { mode: 'e2ee' as const, cipher: machine };

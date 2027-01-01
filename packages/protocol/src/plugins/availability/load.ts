@@ -1,3 +1,4 @@
+import { exactAnswerPart } from '../../json/storedReadSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { computeSha256HexDigest } from '../../crypto/canonicalDigest.js';
 
@@ -25,13 +26,14 @@ function replaceReadFields<T>(schema: z.ZodMiniType<T>, fields: Readonly<Record<
 /** Read-only variants preserve the canonical output; new publication stays strict. */
 export const PluginReleaseFactsV1LoadSchema: z.ZodMiniType<PluginReleaseFactsV1> = lazyZodSchema(() => (
   replaceReadFields(PluginReleaseFactsV1Schema, {
-    normalizedManifest: PluginManifestV2LoadSchema,
+    normalizedManifest: exactAnswerPart(PluginManifestV2LoadSchema),
   })
 ));
 
 export const PluginMachineMaterializationV1LoadSchema: z.ZodMiniType<PluginMachineMaterializationV1> = lazyZodSchema(() => (
   replaceReadFields(PluginMachineMaterializationV1Schema, {
-    declaredManifest: z.optional(PluginManifestV2LoadSchema),
+    // The App compares the complete loaded declaration between reads.
+    declaredManifest: z.optional(exactAnswerPart(PluginManifestV2LoadSchema)),
   })
 ));
 

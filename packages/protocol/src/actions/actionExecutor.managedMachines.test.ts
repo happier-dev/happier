@@ -34,10 +34,10 @@ describe('unexpected Action failure diagnostics', () => {
     const details = { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' };
     const failure = normalizeActionExecutorThrownError(createRpcCallError({ error: 'target_unavailable', errorCode: 'target_unavailable', details }));
     expect(failure).toMatchObject({ errorCode: 'target_unavailable', details });
-    const malformed = normalizeActionExecutorThrownError(createRpcCallError({ error: 'target_unavailable', errorCode: 'target_unavailable',
+    const extended = normalizeActionExecutorThrownError(createRpcCallError({ error: 'target_unavailable', errorCode: 'target_unavailable',
       details: { ...details, token: 'PRIVATE_TOKEN' } }));
-    expect(malformed).not.toHaveProperty('details');
-    expect(JSON.stringify(malformed)).not.toContain('PRIVATE_TOKEN');
+    expect(extended).toHaveProperty('details', details);
+    expect(JSON.stringify(extended)).not.toContain('PRIVATE_TOKEN');
   });
   it('does not give arbitrary RpcError details public diagnostic authority', () => {
     const failure = normalizeActionExecutorThrownError(Object.assign(new RpcError('token=PRIVATE_TOKEN', 'RPC_FORBIDDEN'), {

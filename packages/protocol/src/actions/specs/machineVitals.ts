@@ -3,7 +3,7 @@ import { MACHINE_VITALS_ACTION_IDS } from './machineVitalsActionIdsV1.js';
 export { MACHINE_VITALS_ACTION_IDS } from './machineVitalsActionIdsV1.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { MachineVitalsGetInputV1Schema, MachineVitalsHistoryGetInputV1Schema, MachineVitalsSnapshotV1Schema } from '../../machines/vitals/machineVitalsRpcV1.js';
+import { MachineVitalsGetInputV1Schema, MachineVitalsHistoryGetInputV1Schema, MachineVitalsSnapshotV1AnswerSchema } from '../../machines/vitals/machineVitalsRpcV1.js';
 import { MachineVitalsHistoryResultV1Schema } from '../../machines/vitals/machineVitalsHistoryV1.js';
 import { MachineResourceAttentionV1Schema, MachineResourceSummaryV1Schema } from '../../machines/resources/machineResourceSummaryV1.js';
 import { RPC_METHODS } from '../../rpc/methods.js';
@@ -41,7 +41,7 @@ function createMachineVitalsActionSpecs() {
     executionPlacement: 'machine',
     surfaces: { ...surfaces, rpc: true },
     bindings: { mcpToolName: 'machines_vitals_get', voiceClientToolName: 'getMachineVitals', rpcMethod: RPC_METHODS.MACHINES_VITALS_GET },
-    inputSchema: MACHINE_VITALS_ACTION_INPUT_SCHEMAS['machines.vitals.get'], outputSchema: MachineVitalsSnapshotV1Schema,
+    inputSchema: MACHINE_VITALS_ACTION_INPUT_SCHEMAS['machines.vitals.get'], outputSchema: MachineVitalsSnapshotV1AnswerSchema,
     invocationServerIdForInput: actionInputServerId(MACHINE_VITALS_ACTION_INPUT_SCHEMAS['machines.vitals.get'], input => input.serverId),
     cli: { acceptsServerId: true, commands: [{ path: ['machines', 'vitals', 'get'], visibility: 'canonical' }] },
     inputHints: { description: 'CPU, memory pressure, disk and network of a machine, now and over the last five minutes.', fields: [...fields, { path: 'view', title: 'View', widget: 'select', options: [{ value: 'summary', label: 'Summary' }, { value: 'overview', label: 'Overview' }] }] },
