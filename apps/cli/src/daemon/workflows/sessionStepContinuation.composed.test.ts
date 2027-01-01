@@ -1647,7 +1647,7 @@ describe('a guest Workflow step on a restricted computer', () => {
       } : undefined;
       await writeSessionMarker({
         trackingKey, pid: runner?.pid ?? process.pid, happySessionId: sessionId,
-        respawn: { version: 1, directory: '/repo' },
+        respawn: { version: 1, directory: '/repo', connectedServices: metadata.connectedServices },
         scopedSessionRequester,
         ...runnerIdentity,
       });
