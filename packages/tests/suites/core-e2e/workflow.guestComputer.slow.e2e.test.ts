@@ -372,8 +372,7 @@ it.each(['restricted', 'full'] as const)('finishes a pressed encrypted guest Wor
       definitionId: randomUUID(), metadata: { title: prompt }, definition: {
         version: 1, inputs: [], defaults: { agentTarget: openCode, permissionMode: 'read-only' }, blocks: [{
           kind: 'step', id: 'answer', document: document(prompt), input: [],
-          execution: { conversation: { kind: 'fresh' }, ...(accessClass === 'full'
-            ? { modelSelection: { v: 2, updatedAt: Date.now(), ref: { source: 'account_provider_connection', ...modelRef } } } : {}) }, result: { kind: 'text' },
+          execution: { conversation: { kind: 'fresh' }, modelSelection: { v: 2, updatedAt: Date.now(), ref: { source: 'account_provider_connection', ...modelRef } } }, result: { kind: 'text' },
         }],
       },
     }));
@@ -415,6 +414,21 @@ it.each(['restricted', 'full'] as const)('finishes a pressed encrypted guest Wor
         expect(await act(cli.execute, 'execution.run.wait', { sessionId: null, runId, timeoutSeconds: 120 }, onMachine))
           .toMatchObject({ ok: true, status: 'succeeded', result: { run: { runId } } });
         expect(await readFile(join(agentDir, 'native-opencode-prompts.log'), 'utf8')).toContain(marker);
+        const accountCli = await guest.actionsFromAccountCli();
+        cliRunId = await finishWorkflow(async (id, args, context = {}) => {
+          if (id !== 'workflow.run.start') return accountCli.execute(id, args, context);
+          const actionContext = { ...context, actionRequestId: randomUUID(), runtimeAccountId: accountIdOf(guest),
+            surface: 'cli' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const },
+            serverId: fixture.serverId, serverIdentityId: fixture.serverId };
+          const preview = await accountCli.execute(id, args, actionContext);
+          expect(preview).toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
+          if (preview.ok) throw new Error('Workflow bypassed the guest launch preview');
+          const digest = preview.details && (preview.details as Record<string, unknown>).reviewDigest;
+          if (typeof digest !== 'string') throw new Error('CLI did not present a Workflow launch confirmation');
+          const { bindPresentUserActionConfirmationV1 } = await import('@happier-dev/protocol/actions/executor/approvalReview');
+          const confirmed = bindPresentUserActionConfirmationV1(id, args, actionContext, digest);
+          return await accountCli.executeReviewed(id, args, confirmed, execute);
+        }, 'CLI');
       }
     } catch (cause) {
       failures.push(new Error('Recovery-signed CLI launch failed', { cause }));

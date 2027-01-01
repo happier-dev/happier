@@ -787,6 +787,29 @@ describe('requester HTTP authority on the existing external Action carrier', () 
         headers: { Authorization: 'Bearer installed-account-token' } });
   });
 
+  it('signs an enrolled Review result read without the custodian bearer', () => {
+    const { principalId: _principalId, credentialId: _credentialId, grant: _grant, ...reviewBinding } = authorization.binding as
+      Extract<typeof authorization.binding, { credentialId: string }>;
+    const root = ExternalActionExecutionAuthorizationV1Schema.parse({ ...authorization, binding: {
+      ...reviewBinding, actionId: 'review.get', requestId: 'workflow:review-run:result-step',
+      authentication: { kind: 'account', tokenEpoch: 7 }, admittedMachineRole: 'use', restrictedTarget: true,
+      enrolledWorkflowRunStep: { runId: 'review-run', creationKey: 'workflow:review-run:result-step', pressed: true },
+    } });
+    const body = { reviewId: 'review' };
+    const request = { effectActionId: 'review.get', method: 'POST', path: '/v1/reviews/get', body,
+      daemonToken: 'custodian-token', serverIdentityId: 'srv_bob_home',
+      installationId: 'alice-installation', privateKey: keys.secretKey };
+    const signed = executionAuthorizationOwner.resolveExternalActionServerRequestHeaders({
+      ...request, context: { externalActionTarget: target, externalActionExecutionAuthorization: root },
+    });
+    if (!signed.ok) throw new Error('Review result read did not receive a machine signature');
+    expect(signed.headers).not.toHaveProperty('Authorization');
+    expect(signed.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]).toBe(root.token);
+    expect(verifyExternalActionMachineRequestV1({ ...request, authorizationToken: root.token, target,
+      requestId: root.binding.requestId, signature: signed.headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER],
+      publicKey: keys.publicKey })).toBe(true);
+  });
+
   it('uses the installed Account bearer for an admitted same-Account template Release share child', async () => {
     const actionId = 'template.release' as const;
     const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'account-release-root', installationRecipient: installationRecipientAnswerFixture(keys, 'alice-installation'), binding: {
