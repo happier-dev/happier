@@ -13,6 +13,7 @@ import {
     deploymentVersionTargetsExistV1,
     projectDeploymentVersionAudiencesV1,
     type DeploymentVersionDraftV1,
+    type DeploymentVersionPageEventV1,
     type DeploymentVersionReadableItemV1,
     type DeploymentVersionSaveInputV1,
     type DeploymentVersionServingV1,
@@ -88,6 +89,28 @@ function preparePrivateDraft(
     };
 }
 
+function preparePublishedPageEvents(
+    { name, pageAddress, versions }: PageEditorRecordDraft,
+    existing: DeploymentVersionDraftV1 | undefined,
+    serving: Serving,
+): DeploymentVersionPageEventV1[] {
+    const editedIds = new Set(versions.map(version => version.id));
+    for (const version of existing?.pageEditor?.versions ?? []) editedIds.add(version.id);
+    const pageIds = new Set(serving.versions.filter(version => version.value.kind === 'page').map(version => version.id));
+    const events = (existing?.pageEvents ?? []).filter(event => !editedIds.has(event.versionId));
+    for (const { id: versionId, entries } of versions) {
+        if (!pageIds.has(versionId)) continue;
+        const shown = entries.filter(entry => !entry.hidden);
+        // Only a change that does nothing but count is named after what it counts.
+        const meaning = shown.every(({ payload }) => payload.kind === 'event') ? name : null;
+        for (const { id: ruleId, payload } of shown) {
+            if (payload.kind !== 'event') continue;
+            events.push({ versionId, ruleId, name: payload.rule.name, meaning, address: pageAddress, pathIndex: 0 });
+        }
+    }
+    return events;
+}
+
 function pagePublication(audience: Audience, serving: DeploymentVersionServingV1 | null, revision: number | undefined): PageEditorRecordSnapshot['publication'] {
     if (!audience || revision === undefined) return null;
     const test = serving?.test;
@@ -157,7 +180,10 @@ export function createPageEditorRecordTransport(
         const publication = preparedPublication.result;
         if (publication && isApproval(publication)) return { ok: true as const, result: publication };
 
-        return { ok: true as const, result: { current, merged, draft: parsed.data, publication } };
+        if (!publication) return { ok: true as const, result: { current, merged, draft: parsed.data, publication } };
+
+        const pageEvents = preparePublishedPageEvents(draft, current?.draft, publication.serving);
+        return { ok: true as const, result: { current, merged: { ...merged, pageEvents }, draft: { ...parsed.data, pageEvents }, publication } };
     }
 
     async function write(input: Parameters<NonNullable<PageEditorRecordPorts['save']>>[0], publish?: PublicationRequest) {

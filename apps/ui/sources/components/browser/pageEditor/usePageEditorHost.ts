@@ -124,8 +124,12 @@ function webOrigin(address: string | null): string | null {
     }
 }
 
+function requestedChangeKey({ key, from, visitorTest }: OpenPageEditorRequest): string | undefined {
+    return key ?? (visitorTest ? from?.key : undefined);
+}
+
 function openDraft(active: ActiveView, request: OpenPageEditorRequest): OpenDraft {
-    const savedKey = request.event?.key ?? request.key ?? (request.visitorTest ? request.from?.key : undefined);
+    const savedKey = request.event?.key ?? requestedChangeKey(request);
     const source = createPageEditorVersions();
     source.addVersion();
     return { ...active, request: { ...request, key: savedKey ?? randomUUID() }, reopen: savedKey !== undefined, asked: request, source };
@@ -143,7 +147,9 @@ function keepWaiting(draft: OpenDraft): void {
 }
 
 /** What the person changed on this page and the Home doesn't have. A change it doesn't have at all has no key to ask for. */
-function readWaitingDraft(lifetime: ServerAccountScopeLifetime, { projectSourceId, environmentId, address, key, from, flag }: OpenPageEditorRequest): OpenDraft | undefined {
+function readWaitingDraft(lifetime: ServerAccountScopeLifetime, incoming: OpenPageEditorRequest): OpenDraft | undefined {
+    const { projectSourceId, environmentId, address, from, flag } = incoming;
+    const key = requestedChangeKey(incoming);
     return findLast([...waitingDrafts.values()], ({ request, source, asked, lifetime: { scope } }) => {
         if (!areServerAccountScopesEqual(scope, lifetime.scope) || request.projectSourceId !== projectSourceId
             || request.environmentId !== environmentId || request.address !== address) return false;
@@ -228,15 +234,17 @@ export function usePageEditorHost(input: PageEditorHostInput): PageEditorHost {
             if (!origin) return;
             setOpening(null);
             const owner = { ...identity, lifetime, origin, mode: request.event ? 'count' : request.look ? 'look' : 'change' } as const;
-            const waiting = owner.mode === 'change' && !request.visitorTest ? readWaitingDraft(lifetime, request) : undefined;
+            const waiting = owner.mode === 'change' ? readWaitingDraft(lifetime, request) : undefined;
             setDraft(current => {
                 if (current && current.draft.lifetime === lifetime && current.draft.browserSessionId === browserSessionId
                     && current.draft.viewId === viewId) {
                     // A recovered page has new delivery handlers and keeps the editor's draft.
                     if (reopened) return { draft: current.draft, deliveryControl };
-                    if (waiting?.source === current.draft.source && current.draft.request.goalEvent === request.goalEvent) return current;
+                    if (waiting?.source === current.draft.source && current.draft.request.goalEvent === request.goalEvent
+                        && current.draft.request.visitorTest === request.visitorTest) return current;
                 }
-                const draft = waiting ? { ...waiting, ...owner, request: { ...waiting.request, from: undefined, goalEvent: request.goalEvent }, reopen: false }
+                const draft = waiting ? { ...waiting, ...owner, reopen: false,
+                    request: { ...waiting.request, from: undefined, goalEvent: request.goalEvent, visitorTest: request.visitorTest } }
                     : openDraft(owner, request);
                 return { draft, deliveryControl };
             });
@@ -450,7 +458,10 @@ export function usePageEditorHost(input: PageEditorHostInput): PageEditorHost {
     const { picture } = editor;
     const { stageRoundPicture, removeRoundPicture } = say;
     const awaitingPreview = Boolean(previewInput && currentUrl && origin === active?.origin && generation !== undefined && !preview);
-    const prepareRound = initialResult?.kind === 'ok' && (!awaitingPreview || preparedRound?.draft === active);
+    // A waiting draft already has its entries and selection. Its fresh round comes from this request.
+    const retainedRound = canReopen && initialResult === null && visitorTest && active?.reopen === false && !active.asked.visitorTest;
+    const roundReady = initialResult?.kind === 'ok' || retainedRound;
+    const prepareRound = roundReady && (!awaitingPreview || preparedRound?.draft === active);
     useEffect(() => {
         if (!active || !visitorTest || !prepareRound) return;
         const { source } = active;
@@ -483,7 +494,7 @@ export function usePageEditorHost(input: PageEditorHostInput): PageEditorHost {
     }, [active, picture, prepareRound, removeRoundPicture, stageRoundPicture, visitorTest]);
 
     const finishingOpen = (initialResult === null && (active?.reopen ? record : seed) && canReopen)
-        || Boolean(visitorTest && initialResult?.kind === 'ok' && preparedRound?.draft !== active);
+        || Boolean(visitorTest && roundReady && editor.activeVersionId === visitorTest.comparisonVersionId && preparedRound?.draft !== active);
     const presented = active !== null && !finishingOpen;
     const press = usePageEditorPress(async (point): Promise<PageEditorPick | PageEditorResult> => {
         if (active?.mode === 'change' && editor.selectedPart?.words) {

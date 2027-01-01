@@ -2,9 +2,13 @@ import { DeploymentVersionSaveInputV1Schema } from '@happier-dev/protocol/deploy
 import { DEPLOYMENT_VERSION_ORIGIN_UNVERIFIED_REASON_V1 } from '@happier-dev/protocol/deployments/deploymentVersionRefusalsV1';
 import { describe, expect, it } from 'vitest';
 
+import { projectDeploymentVersionReadRow } from '@/components/projects/deployments/versions/deploymentVersionReadRow';
+import { deploymentVersionEvents, projectDeploymentEvents } from '@/components/projects/deployments/versions/projectDeploymentEvents';
+
+import { preparePageEditorPages, preparePageEditorServing } from './publication';
 import type { PageEditorRecordDraft } from './record';
 import type { PageEditorPublishInput } from './types';
-import { createPageEditorRecordTransport, type AdmittedPageEditorVersionActions } from './recordTransport';
+import { createPageEditorRecordTransport, type AdmittedPageEditorVersionActions, type PreparePageEditorPublication } from './recordTransport';
 
 const target = { key: 'checkout-event', environmentId: 'staging' };
 const pageAddress = 'https://shop.example/checkout';
@@ -42,6 +46,7 @@ function createHomeBoundary(
     const cause = { phase: 'deployment.artifact.revision', errorClass: 'TypeError', errorCode: 'deployment_conflict', httpStatus: null } as const;
     let ignoreVersion = false;
     const actions: AdmittedPageEditorVersionActions = {
+        readComparisonAddress: async () => ({ ok: true, result: { environmentName: 'Staging', production: false } }),
         read: async input => ({ ok: true, result: input.key === target.key && input.environmentId === target.environmentId ? row : null }),
         prepareDraft: async (_environmentId, content) => {
             privateCopy = structuredClone(content);
@@ -58,14 +63,17 @@ function createHomeBoundary(
                 return { ok: false, error: 'invalid_parameters', errorCode: 'invalid_parameters' };
             }
             if (input.key !== target.key || input.environmentId !== target.environmentId ||
-                input.pageFiles || input.serving || input.content?.artifactId !== updated.artifactId) {
+                input.content?.artifactId !== updated.artifactId) {
                 return { ok: false, error: 'Wrong effect', errorCode: 'deployment_invalid' };
             }
             if (input.expectedRevision !== (row?.revision ?? priorPublication?.revision ?? null)) {
                 return { ok: false, error: 'Stale draft', errorCode: 'deployment_conflict' };
             }
             const revision = (row?.revision ?? priorPublication?.revision ?? 0) + 1;
-            row = { revision, content: updated, latestPublication: priorPublication, audience, serving: null };
+            row = { revision, content: updated, audience,
+                latestPublication: input.serving ? { revision, accountId: 'publisher', publishedAtMs: 54321 } : row?.latestPublication,
+                serving: input.serving ? { ...input.serving, test: null } : row?.serving ?? null,
+            };
             return { ok: true, result: { ...target, revision } };
         },
         turnOff: async () => ({ ok: false, error: 'Denied', errorCode: 'deployment_access_denied' }),
@@ -141,6 +149,73 @@ const existing: Prepared = {
         },
     },
 };
+
+const preparePublication: PreparePageEditorPublication = async (input, current) => {
+    const pages = preparePageEditorPages({ ...input, homeUrl: 'https://home.example' });
+    if (!pages) throw new Error('Expected published page files');
+    return { ok: true, result: preparePageEditorServing({ ...input, pages, current, domainId: 'shop-domain' }) };
+};
+const publicationInput: PageEditorPublishInput = { name: 'Checkout opened', audience: 'everybody', share: null, compareWithToday: false };
+const checkoutEvent = { versionId: 'a', ruleId: 'checkout', name: 'checkout', meaning: publicationInput.name, address: pageAddress, pathIndex: 0 };
+const outsideEvent = { ...checkoutEvent, versionId: 'outside-editor', ruleId: 'outside-rule', name: 'outside', address: 'https://shop.example/other' };
+const withOtherVersion: PageEditorRecordDraft = { ...draft, versions: [
+    { ...draft.versions[0]!, entries: [...draft.versions[0]!.entries, {
+        ...draft.versions[0]!.entries[0]!, hidden: true, id: 'hidden-rule', payload: { kind: 'event', rule: { kind: 'pageOpen', name: 'hidden' } },
+    }] },
+    { id: 'b', entries: [{ ...draft.versions[0]!.entries[0]!, id: 'confirm-rule', payload: { kind: 'event', rule: { kind: 'pageOpen', name: 'confirm' } } }] },
+] };
+const otherVersionEvent = { ...checkoutEvent, versionId: 'b', ruleId: 'confirm-rule', name: 'confirm' };
+
+it('updates declarations only when publishing and keeps events from versions outside the editor', async () => {
+    const { actions, storedDraft } = createHomeBoundary(null, { ...existing,
+        pageEvents: [outsideEvent, otherVersionEvent],
+        pageEditor: { ...existing.pageEditor!, versions: withOtherVersion.versions.map(version => ({ ...version, entries: [...version.entries] })) },
+    });
+    const editor = createPageEditorRecordTransport(target, actions, preparePublication);
+    expect(await editor.publish(1, withOtherVersion, 'a', publicationInput)).toMatchObject({ kind: 'ok', value: { revision: 2 } });
+    expect.soft(storedDraft()?.pageEvents).toEqual([outsideEvent, checkoutEvent]);
+
+    const withoutEvents = { ...withOtherVersion, versions: withOtherVersion.versions.map(version => ({ ...version, entries: [] })) };
+    expect(await editor.save(2, withoutEvents)).toMatchObject({ kind: 'ok', value: { revision: 3 } });
+    expect.soft(storedDraft()?.pageEvents).toEqual([outsideEvent, checkoutEvent]);
+    expect(await editor.publish(3, withoutEvents, 'a', publicationInput)).toMatchObject({ kind: 'ok', value: { revision: 4 } });
+    expect(storedDraft()?.pageEvents).toEqual([outsideEvent]);
+});
+
+it('does not name an event after a change that also rewrites the page', async () => {
+    const { actions, storedDraft } = createHomeBoundary(null);
+    const editor = createPageEditorRecordTransport(target, actions, preparePublication);
+    const rewritten = { ...draft, versions: [{ ...draft.versions[0]!, entries: [...draft.versions[0]!.entries, {
+        ...draft.versions[0]!.entries[0]!, id: 'accent', payload: { kind: 'css' as const, text: 'button { color: red }' } }] }] };
+    expect(await editor.publish(null, rewritten, 'a', { ...publicationInput, name: 'Winter checkout' })).toMatchObject({ kind: 'ok' });
+    expect(storedDraft()?.pageEvents).toEqual([{ ...checkoutEvent, meaning: null }]);
+});
+
+it('prepares declarations for each comparison page without saving them', async () => {
+    const { actions, storedDraft } = createHomeBoundary(null);
+    const editor = createPageEditorRecordTransport(target, actions, preparePublication);
+    const prepared = await editor.prepareComparison(null, withOtherVersion, 'a', { ...publicationInput, compareWithToday: true });
+    expect(prepared).toMatchObject({ kind: 'ok', value: { draft: { pageEvents: [checkoutEvent, otherVersionEvent] } } });
+    expect(storedDraft()).toBeUndefined();
+});
+
+it('lists a published page event with zero arrivals', async () => {
+    const { actions, storedDraft } = createHomeBoundary(null);
+    const editor = createPageEditorRecordTransport(target, actions, preparePublication);
+    expect(await editor.publish(null, draft, 'a', publicationInput)).toMatchObject({ kind: 'ok' });
+    const read = await actions.read(target);
+    if (!read.ok || !read.result || 'kind' in read.result || !read.result.serving) throw new Error('Expected a published row');
+    const serving = read.result.serving;
+    const projected = projectDeploymentVersionReadRow({
+        ...read.result, ...target, environmentName: 'Staging', production: false, mayChange: true,
+        changedAtMs: 1, lastAskedOnDay: null, serving,
+    }, serving, storedDraft() ?? null);
+    const { references, declarations } = deploymentVersionEvents([{ projectSourceId: 'shop', key: target.key,
+        title: projected.title, sentence: projected.sentence, environments: [projected.environment] }], target.environmentId);
+    expect(projectDeploymentEvents([], [], references, declarations)).toMatchObject([{
+        name: 'checkout', meaning: publicationInput.name, source: 'page', total: 0, waitsForFirst: true, place: { address: pageAddress, key: target.key },
+    }]);
+});
 
 it('preserves the rest of the draft when saving reopened editor changes', async () => {
     const { actions, storedDraft } = createHomeBoundary(null, existing);

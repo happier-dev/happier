@@ -11,9 +11,9 @@ import {
     DeploymentVersionServingV1Schema, DeploymentVersionStartResultV1Schema, DeploymentVersionWriteResultV1Schema,
 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
-import { DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_VERSION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import {
     ACCOUNT_API_TOKEN_CHILDREN_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1,
@@ -29,6 +29,7 @@ import { registerAccountApiTokenManagementRoutes } from '@/app/api/routes/auth/r
 import { createEnrolledE2eeFixtureAccount } from '@/testkit/accountEncryption';
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
+import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { auth } from '@/app/auth/auth';
 import { prepareCurrentE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabel, storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
@@ -255,10 +256,13 @@ describe('Deployment wording versions through the Home', () => {
             const environment = await db.deploymentEnvironment.create({ data: { ...scope, id: 'flag-test-environment' } });
             const other = await db.deploymentEnvironment.create({ data: { ...scope, id: 'flag-other-environment' } });
             const token = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user' });
-            const action = async (id: DeploymentVersionWriteActionIdV1 | typeof DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, input: object) => {
+            const request = (id: DeploymentVersionWriteActionIdV1 | typeof DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, input: object) => {
                 const bound = bindHomeDomainActionHttpRequestV1(id, { serverId, ...input });
-                const result = await app.inject({ method: 'POST', url: bound.path,
+                return app.inject({ method: 'POST', url: bound.path,
                     headers: { authorization: `Bearer ${token}` }, payload: bound.body as object });
+            };
+            const action = async (...args: Parameters<typeof request>) => {
+                const result = await request(...args);
                 expect(result.statusCode, result.body).toBe(200);
                 return result.json();
             };
@@ -287,17 +291,42 @@ describe('Deployment wording versions through the Home', () => {
             const timed = await db.deploymentEnvironment.create({ data: { ...scope, id: 'flag-timed-environment' } });
             const timedRevision = await write(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, { expectedRevision: null, serving }, timed.id);
             const dayMs = 86_400_000;
-            const relativeStart = { environmentId: timed.id, key, expectedRevision: timedRevision, ruleId: 'rest',
+            const stageDraft = async () => {
+                const title = 'Checkout comparison';
+                const encode = (value: object) => Buffer.from(encodePlainArtifactStoredContent(value), 'base64');
+                const result = await createArtifact({ artifactId: randomUUID(), actorUserId: owner.id,
+                    header: encode({ kind: DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, environmentId: timed.id, title }),
+                    body: encode({ body: JSON.stringify({ title, sentence: null, choices: [] }) }),
+                    dataEncryptionKey: Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64'),
+                });
+                if (!result.ok) throw new Error(result.error);
+                const { id: artifactId, headerVersion, bodyVersion } = result.artifact;
+                return { artifactId, headerVersion, bodyVersion };
+            };
+            const content = await stageDraft();
+            const relativeStart = { environmentId: timed.id, key, expectedRevision: timedRevision + 1, ruleId: 'rest',
+                publication: { expectedRevision: timedRevision, serving },
                 shares: [{ versionId: 'original', percent: 90 }, { versionId: 'new', percent: 10 }],
                 newVisitorsUntilMs: null, resultOnMs: null,
                 firstRoundDuration: { enrollmentMs: dayMs, readingDelayMs: 0, totalMs: dayMs },
             };
-            const first = DeploymentVersionStartResultV1Schema.parse(await action(DEPLOYMENT_VERSION_START_ACTION_ID_V1, relativeStart));
+            const first = DeploymentVersionStartResultV1Schema.parse(await action(DEPLOYMENT_VERSION_START_ACTION_ID_V1, { ...relativeStart, content }));
             const test = (await read(timed.id)).serving.test!;
             expect(test).toMatchObject({ resultOnMs: test.startedAtMs + dayMs,
                 newVisitorsUntilMs: test.startedAtMs + dayMs, endsAtMs: test.startedAtMs + dayMs });
             expect(first).toMatchObject({ endsAtMs: test.startedAtMs + dayMs, readingAt: new Date(test.startedAtMs + dayMs).toISOString() });
-            expect(await action(DEPLOYMENT_VERSION_START_ACTION_ID_V1, relativeStart)).toEqual(first);
+            const replay = await request(DEPLOYMENT_VERSION_START_ACTION_ID_V1, { ...relativeStart, content: await stageDraft() });
+            expect.soft(replay.statusCode, replay.body).toBe(200);
+            expect.soft(DeploymentVersionStartResultV1Schema.safeParse(replay.json())).toMatchObject({ success: true, data: first });
+            const differentShare = await request(DEPLOYMENT_VERSION_START_ACTION_ID_V1, {
+                ...relativeStart, content: await stageDraft(),
+                shares: [{ versionId: 'original', percent: 80 }, { versionId: 'new', percent: 20 }],
+            });
+            expect(differentShare.statusCode, differentShare.body).toBe(409);
+            expect(differentShare.json()).toMatchObject({ error: 'deployment_conflict' });
+            const retained = await db.deploymentVersion.findUniqueOrThrow({ where: { environmentId_key: { environmentId: timed.id, key } } });
+            expect(retained).toMatchObject({ revision: first.revision, contentArtifactId: content.artifactId,
+                serving: { test: { id: test.id, round: 1, state: 'running', allocationRevision: first.revision, shares: relativeStart.shares } } });
             await write(DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, { expectedRevision: first.revision, allocationRevision: first.allocationRevision }, timed.id);
             expect((await read(timed.id)).serving.test?.state).toBe('stopped');
             const visit = (visitorId: string) => ({ path: '/', consent: 'allowed' as const, visitorId, pins: [] });

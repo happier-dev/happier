@@ -74,8 +74,8 @@ const part: PageEditorPart = {
     matchCount: 1, parents: [], previous: null, next: null, pageColors: [], linkAddress: null, imageAddress: null, sameParts: 0,
 };
 
-async function show(request: OpenPageEditorRequest) {
-    return openPageEditor(request, { lifetime, open: async (_target, { onOpened }) => {
+async function show(request: OpenPageEditorRequest, owner = lifetime) {
+    return openPageEditor(request, { lifetime: owner, open: async (_target, { onOpened }) => {
         onOpened(view);
         return { ok: true, result: { v: 1, commandId: 'open', status: 'dispatched', adapterKind: 'chromiumSidecar',
             events: [], outcome: 'workspaceTab' } };
@@ -708,12 +708,25 @@ async function liveRound(style: boolean, lifetime: ServerAccountScopeLifetime = 
     });
     let textOnPage = 'Original checkout';
     const captures: string[] = [];
+    let recordsRead = 0;
+    let revision = 3;
+    let savedDraft: PageEditorRecordDraft = {
+        name: 'Checkout', where: 'thisPage', pageAddress: request.address, versions: [{ id: 'a', entries: [] }, { id: 'b',
+            entries: [style ? { ...roundEntry, payload: { kind: 'css', text: 'button { color: red }' } } : roundEntry] }],
+    };
     const record: PageEditorHostInput['record'] = (_lifetime, entry) => ({
         key: entry.key, pageAddress: entry.address, owner: createPageEditorRecord(entry, {
-            reopen: async ({ key }) => ({ ok: true, result: key === roundVersion.key ? { revision: 3, publication: null, draft: {
-                name: 'Checkout', where: 'thisPage', pageAddress: request.address, versions: [{ id: 'a', entries: [] }, { id: 'b',
-                    entries: [style ? { ...roundEntry, payload: { kind: 'css', text: 'button { color: red }' } } : roundEntry] }],
-            } } : null }),
+            reopen: async ({ key }) => {
+                recordsRead++;
+                return { ok: true, result: key === roundVersion.key ? { revision, publication: null, draft: savedDraft } : null };
+            },
+            save: async ({ key, expectedRevision, draft }) => {
+                if (key !== roundVersion.key || expectedRevision !== revision) {
+                    return { ok: false, error: 'deployment_conflict', errorCode: 'deployment_conflict' };
+                }
+                savedDraft = draft;
+                return { ok: true, result: { revision: ++revision } };
+            },
         }),
     });
     const diagnostics: PageEditorHostInput['diagnostics'] = { preview: {
@@ -742,13 +755,12 @@ async function liveRound(style: boolean, lifetime: ServerAccountScopeLifetime = 
         return { active, screen: usePageEditorScreenOf(active?.editor ?? null, active?.request ?? null, undefined, undefined, active?.preparedWish ?? '') };
     });
     const active = () => hook.getCurrent().active!;
-    try {
+    const open = async () => {
         const round = prepareDeploymentAnotherRound({ lifetime, address: roundAddress, version: roundVersion, versionId: 'b' },
-            { execute: transport.execute, openPageEditor: (pending: OpenPageEditorRequest) => show(pending) });
-        expect(round.kind).toBe('livePage');
+            { execute: transport.execute, openPageEditor: (pending: OpenPageEditorRequest) => show(pending, lifetime) });
         if (round.kind !== 'livePage') throw new Error('Expected the live page editor');
         await act(async () => { await expect(round.open()).resolves.toEqual({ kind: 'ok' }); });
-        await vi.waitFor(() => expect(active()?.editor.activeVersionId).toBe('b'));
+        await vi.waitFor(() => expect(active()).toBeTruthy());
         const authoring = active().sessionAuthoring!;
         expect(authoring).toBeTruthy();
         await act(async () => authoring.onChange({ lifetime, draftIdentity: authoring.draftIdentity, agent: null,
@@ -757,7 +769,11 @@ async function liveRound(style: boolean, lifetime: ServerAccountScopeLifetime = 
                 options.onAfterCreatedSettled?.({ status: 'accepted', sessionId: 'checkout-session' });
             }, input),
         }));
-        return { hook, active, firstInputs, messages, captures,
+    };
+    try {
+        await open();
+        expect(active().editor.activeVersionId).toBe('b');
+        return { hook, active, firstInputs, messages, captures, open, recordsRead: () => recordsRead,
             send: async (words: string) => { await act(async () => { await active().editor.say(words); }); },
             async dispose() { await hook.unmount(); storage.setState(before, true); deleteServerFeaturesSnapshot({ serverId: lifetime.scope.serverId }); transport.execute.mockReset(); } };
     } catch (error) {
@@ -778,6 +794,44 @@ it('prepares B and sends its staged picture with the comparison facts in the fir
         expect(round.messages).toMatchObject([{ input: { sessionId: 'checkout-session', message: 'Draw a quieter checkout',
             structuredInput: { composerAttachments: [{ value: { visitorTest: roundFacts } }] } } }]);
         expect(new TextDecoder().decode(round.messages[0]?.picture)).toBe('Checkout in B');
+    } finally { await round.dispose(); }
+});
+
+it.each(['b', 'a'] as const)('restores unsaved edits on version %s when opening another round again', async chosen => {
+    const reader = newLifetime();
+    const round = await liveRound(false, { ...reader, scope: { ...reader.scope, accountId: `waiting-on-${chosen}` } });
+    try {
+        await act(async () => {
+            const { editor } = round.active();
+            editor.selectVersion(chosen);
+        });
+        const headline = { ...roundEntry, payload: { ...roundEntry.payload, text: 'A new checkout' } };
+        const size = { ...roundEntry, id: 'heading-size', payload: { kind: 'style' as const, target, property: 'font-size', value: '28px' } };
+        await act(async () => {
+            const { editor } = round.active();
+            editor.change({ kind: 'put', entry: headline });
+            editor.change({ kind: 'put', entry: size });
+        });
+        await act(async () => round.active().close());
+        expect(round.hook.getCurrent().active).toBeNull();
+
+        await round.open();
+        expect.soft(round.recordsRead()).toBe(1);
+        expect.soft(round.active().editor.activeVersionId).toBe(chosen);
+        expect(round.active().editor.draft.entries).toMatchObject([headline, size]);
+        await round.send('Keep my edits');
+        if (chosen === 'b') {
+            expect(round.messages).toMatchObject([{ input: { message: 'Keep my edits',
+                structuredInput: { composerAttachments: [{ value: { visitorTest: roundFacts } }] } } }]);
+            expect(new TextDecoder().decode(round.messages[0]?.picture)).toBe('A new checkout');
+        } else {
+            expect(round.firstInputs).toMatchObject([{ inputTextOverride: 'Keep my edits' }]);
+            expect(round.firstInputs[0]).not.toMatchObject({ initialInputStructuredInput: {
+                composerAttachments: expect.arrayContaining([expect.objectContaining({
+                    value: expect.objectContaining({ visitorTest: expect.anything() }),
+                })]),
+            } });
+        }
     } finally { await round.dispose(); }
 });
 

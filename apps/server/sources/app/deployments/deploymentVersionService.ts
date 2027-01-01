@@ -83,7 +83,11 @@ type VersionTest = NonNullable<DeploymentVersionServingV1['test']>;
 const deploymentVersionAskerBits = { website: 1, phone: 2, server: 4 } satisfies Record<DeploymentVersionAskerV1, number>;
 
 function startOperandsDigest(input: z.infer<typeof DeploymentVersionStartInputV1Schema>): string {
-    return createHash('sha256').update(createCanonicalJsonSigningInput(JSON.parse(JSON.stringify(input)))).digest('hex');
+    // Another press can stage the same private draft in a fresh Artifact.
+    const { content: _content, counted, ...operands } = input;
+    const { content: _countedContent, ...plan } = counted ?? { content: undefined };
+    const start = counted ? { ...operands, counted: plan } : operands;
+    return createHash('sha256').update(createCanonicalJsonSigningInput(JSON.parse(JSON.stringify(start)))).digest('hex');
 }
 
 function projectDeploymentVersionTest(test: VersionTest) {

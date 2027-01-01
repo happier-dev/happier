@@ -27,7 +27,7 @@ import { sealSessionDataKeyBundleV0, openSessionDataKeyBundleV0 } from '@happier
 import { encodeBase64, decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deploymentPageFileAddress, prepareDeploymentPageFiles } from '@happier-dev/protocol/deployments/deploymentPageFilesV1';
 import { readDeploymentArtifactContentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
-import { type DeploymentVersionDraftV1, DeploymentVersionDraftV1Schema, DeploymentVersionHostedCountedPlanV1Schema, DeploymentVersionListResultV1Schema, DeploymentVersionServingV1Schema, DeploymentVersionWriteResultV1Schema, DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1, DEPLOYMENT_VERSION_ONLY_US_OPEN_HTTP_PATH_V1, DeploymentVersionOnlyUsOpenResultV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import { type DeploymentVersionDraftV1, DeploymentVersionDraftV1Schema, DeploymentVersionHostedCountedPlanV1Schema, DeploymentVersionStartResultV1Schema, DeploymentVersionListResultV1Schema, DeploymentVersionServingV1Schema, DeploymentVersionWriteResultV1Schema, DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1, DEPLOYMENT_VERSION_ONLY_US_OPEN_HTTP_PATH_V1, DeploymentVersionOnlyUsOpenResultV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { enablePublicFiles } from '@/app/api/utils/enablePublicFiles';
 import { redactHttpRequestUrlForLog } from '@/utils/logging/redactHttpRequestUrlForLog';
 import { redactSentryEvent } from '@/app/monitoring/sentryLogRedaction';
@@ -684,11 +684,12 @@ describe('Deployment page publication', () => {
                 goal: { id: 'goal', kind: 'rate', unit: 'rate', direction: 'higher', windowMs: 60_000, step: { event: 'signed_up' } },
                 furtherGoals: [], limits: [],
             } as const;
-            const countedContent = await storeEncrypted(DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1, {
+            const stageCountedContent = () => storeEncrypted(DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1, {
                 header: { ...encoded.header, title: 'Private comparison' },
                 body: JSON.stringify({ title: 'Private comparison', sentence: null, choices: [], pages: edited.pageFiles,
                     testReading: { decision: 'manual', comparison, measures: { goal: { title: 'Sign-ups', kind: 'rate' } }, allocationRevision: revision } }),
             });
+            const countedContent = await stageCountedContent();
             const counted = { kind: 'hosted', decision: 'manual', content: countedContent, comparison } as const;
             const startComparison = (key: string, expectedRevision: number, publication: ReturnType<typeof comparisonPublication>,
                 plan?: object) =>
@@ -721,14 +722,17 @@ describe('Deployment page publication', () => {
             const comparisonTest = DeploymentVersionServingV1Schema.parse(runningComparison.serving).test!;
             // The answer was lost and the same request comes again: it is told about the test it started.
             const startedHistory = await history();
-            const repeated = await startComparison(comparisonKey, live.revision + 1, edit, counted);
+            const repeated = await startComparison(comparisonKey, live.revision + 1, edit, { ...counted, content: await stageCountedContent() });
             expect.soft(repeated.statusCode, repeated.body).toBe(200);
-            expect.soft(repeated.json()).toEqual(started.json());
-            const otherShares = await action(DEPLOYMENT_VERSION_START_ACTION_ID_V1, {
-                environmentId: environment.id, key: comparisonKey, expectedRevision: live.revision + 1, publication: edit,
-                shares: [{ versionId: 'today', percent: 50 }, { versionId: 'b', percent: 50 }], newVisitorsUntilMs: null, resultOnMs: null,
+            expect.soft(DeploymentVersionStartResultV1Schema.safeParse(repeated.json())).toMatchObject({
+                success: true, data: DeploymentVersionStartResultV1Schema.parse(started.json()),
             });
-            expect(otherShares.statusCode, otherShares.body).toBe(409);
+            const otherGoal = await startComparison(comparisonKey, live.revision + 1, edit, {
+                ...counted, content: await stageCountedContent(),
+                comparison: { ...comparison, goal: { ...comparison.goal, step: { event: 'paid' } } },
+            });
+            expect(otherGoal.statusCode, otherGoal.body).toBe(409);
+            expect(otherGoal.json()).toMatchObject({ error: 'deployment_conflict' });
             expect(await readComparison()).toEqual(runningComparison);
             expect(await history()).toEqual(startedHistory);
             expect(DeploymentVersionHostedCountedPlanV1Schema.parse(runningComparison.countedPlan)).toMatchObject({
