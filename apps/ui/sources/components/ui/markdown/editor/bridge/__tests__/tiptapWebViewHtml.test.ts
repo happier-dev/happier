@@ -3,12 +3,12 @@ import { describe, expect, it, vi } from 'vitest';
 import type { TiptapWebViewTheme } from '../tiptapWebViewHtml';
 
 /**
- * F9 / Lane F: `buildTiptapWebViewHtml` inlines the generated bundle + CSS and —
+ * F9 / Lane F: `buildTiptapWebViewHtml` inlines the loaded bundle + CSS and —
  * critically — FAILS CLOSED with no CDN fallback (D9). When the embedded bundle
  * is empty/absent it must still emit an HTML document that posts an `error`
  * envelope on boot so the native surface falls back to raw mode.
  *
- * Pure string builder -> node environment. The generated bundle module is mocked
+ * Pure string builder -> node environment. The generated CSS module is mocked
  * per-test (mirrors `code/editor/bridge/codemirrorWebViewHtml.test.ts`).
  */
 
@@ -37,15 +37,18 @@ const BASE_PARAMS = {
 };
 
 describe('buildTiptapWebViewHtml (bundle present)', () => {
-    it('inlines the generated bundle JS and the ProseMirror CSS', async () => {
+    it('inlines the loaded bundle JS and the ProseMirror CSS', async () => {
         vi.resetModules();
         vi.doMock('../tiptapWebViewBundle.generated', () => ({
-            TIPTAP_WEBVIEW_BUNDLE_JS: '/* bundled-tiptap */ globalThis.HAPPIER_TIPTAP_WEBVIEW = { createRuntime() {} };',
             TIPTAP_WEBVIEW_CSS: '.ProseMirror { color: red; }',
         }));
 
         const { buildTiptapWebViewHtml } = await import('../tiptapWebViewHtml');
-        const html = buildTiptapWebViewHtml({ theme: createTiptapWebViewTheme(), ...BASE_PARAMS });
+        const html = buildTiptapWebViewHtml({
+            theme: createTiptapWebViewTheme(),
+            ...BASE_PARAMS,
+            embeddedBundle: '/* bundled-tiptap */ globalThis.HAPPIER_TIPTAP_WEBVIEW = { createRuntime() {} };',
+        });
 
         expect(html).toContain('/* bundled-tiptap */');
         expect(html).toContain('.ProseMirror { color: red; }');
@@ -54,12 +57,15 @@ describe('buildTiptapWebViewHtml (bundle present)', () => {
     it('never references a CDN (no CDN fallback, D9)', async () => {
         vi.resetModules();
         vi.doMock('../tiptapWebViewBundle.generated', () => ({
-            TIPTAP_WEBVIEW_BUNDLE_JS: '/* bundled-tiptap */ globalThis.HAPPIER_TIPTAP_WEBVIEW = {};',
             TIPTAP_WEBVIEW_CSS: '',
         }));
 
         const { buildTiptapWebViewHtml } = await import('../tiptapWebViewHtml');
-        const html = buildTiptapWebViewHtml({ theme: createTiptapWebViewTheme(), ...BASE_PARAMS });
+        const html = buildTiptapWebViewHtml({
+            theme: createTiptapWebViewTheme(),
+            ...BASE_PARAMS,
+            embeddedBundle: '/* bundled-tiptap */ globalThis.HAPPIER_TIPTAP_WEBVIEW = {};',
+        });
 
         expect(html).not.toContain('cdn.jsdelivr.net');
         expect(html).not.toContain('unpkg.com');
@@ -69,12 +75,15 @@ describe('buildTiptapWebViewHtml (bundle present)', () => {
     it('marks HAS_BUNDLE true so boot proceeds to create the runtime', async () => {
         vi.resetModules();
         vi.doMock('../tiptapWebViewBundle.generated', () => ({
-            TIPTAP_WEBVIEW_BUNDLE_JS: '/* bundled-tiptap */ x;',
             TIPTAP_WEBVIEW_CSS: '',
         }));
 
         const { buildTiptapWebViewHtml } = await import('../tiptapWebViewHtml');
-        const html = buildTiptapWebViewHtml({ theme: createTiptapWebViewTheme(), ...BASE_PARAMS });
+        const html = buildTiptapWebViewHtml({
+            theme: createTiptapWebViewTheme(),
+            ...BASE_PARAMS,
+            embeddedBundle: '/* bundled-tiptap */ x;',
+        });
 
         expect(html).toContain('const HAS_BUNDLE = true;');
         expect(html).toContain('HAPPIER_TIPTAP_WEBVIEW');
@@ -83,12 +92,15 @@ describe('buildTiptapWebViewHtml (bundle present)', () => {
     it('emits an error envelope path so a missing runtime still fails closed', async () => {
         vi.resetModules();
         vi.doMock('../tiptapWebViewBundle.generated', () => ({
-            TIPTAP_WEBVIEW_BUNDLE_JS: '/* bundled-tiptap */ x;',
             TIPTAP_WEBVIEW_CSS: '',
         }));
 
         const { buildTiptapWebViewHtml } = await import('../tiptapWebViewHtml');
-        const html = buildTiptapWebViewHtml({ theme: createTiptapWebViewTheme(), ...BASE_PARAMS });
+        const html = buildTiptapWebViewHtml({
+            theme: createTiptapWebViewTheme(),
+            ...BASE_PARAMS,
+            embeddedBundle: '/* bundled-tiptap */ x;',
+        });
 
         // Even with a bundle present, the boot guard throws (and emits `error`)
         // when the runtime API is missing — there is no silent CDN fallback.
@@ -101,12 +113,11 @@ describe('buildTiptapWebViewHtml (bundle absent — fails closed)', () => {
     it('does not inline a <script> bundle tag when the bundle is empty', async () => {
         vi.resetModules();
         vi.doMock('../tiptapWebViewBundle.generated', () => ({
-            TIPTAP_WEBVIEW_BUNDLE_JS: '',
             TIPTAP_WEBVIEW_CSS: '',
         }));
 
         const { buildTiptapWebViewHtml } = await import('../tiptapWebViewHtml');
-        const html = buildTiptapWebViewHtml({ theme: createTiptapWebViewTheme(), ...BASE_PARAMS });
+        const html = buildTiptapWebViewHtml({ theme: createTiptapWebViewTheme(), ...BASE_PARAMS, embeddedBundle: '' });
 
         expect(html).toContain('const HAS_BUNDLE = false;');
         expect(html).not.toContain('cdn.jsdelivr.net');
@@ -115,12 +126,11 @@ describe('buildTiptapWebViewHtml (bundle absent — fails closed)', () => {
     it('emits an error envelope on boot when the bundle is missing (fail closed, no CDN)', async () => {
         vi.resetModules();
         vi.doMock('../tiptapWebViewBundle.generated', () => ({
-            TIPTAP_WEBVIEW_BUNDLE_JS: '',
             TIPTAP_WEBVIEW_CSS: '',
         }));
 
         const { buildTiptapWebViewHtml } = await import('../tiptapWebViewHtml');
-        const html = buildTiptapWebViewHtml({ theme: createTiptapWebViewTheme(), ...BASE_PARAMS });
+        const html = buildTiptapWebViewHtml({ theme: createTiptapWebViewTheme(), ...BASE_PARAMS, embeddedBundle: '' });
 
         // The boot guard throws when there is no runtime, and the catch posts an
         // `error` envelope so the native surface falls back to raw mode (D9/R-A4).
@@ -132,7 +142,6 @@ describe('buildTiptapWebViewHtml theming + config', () => {
     it('applies theme colors into the inline CSS', async () => {
         vi.resetModules();
         vi.doMock('../tiptapWebViewBundle.generated', () => ({
-            TIPTAP_WEBVIEW_BUNDLE_JS: '/* b */',
             TIPTAP_WEBVIEW_CSS: '',
         }));
 
@@ -140,6 +149,7 @@ describe('buildTiptapWebViewHtml theming + config', () => {
         const html = buildTiptapWebViewHtml({
             theme: createTiptapWebViewTheme({ backgroundColor: '#abc123', linkColor: '#beef00' }),
             ...BASE_PARAMS,
+            embeddedBundle: '/* b */',
         });
 
         expect(html).toContain('#abc123');
@@ -149,7 +159,6 @@ describe('buildTiptapWebViewHtml theming + config', () => {
     it('defines CSS variables for ProseMirror selection chrome from the active theme', async () => {
         vi.resetModules();
         vi.doMock('../tiptapWebViewBundle.generated', () => ({
-            TIPTAP_WEBVIEW_BUNDLE_JS: '/* b */',
             TIPTAP_WEBVIEW_CSS: '',
         }));
 
@@ -161,6 +170,7 @@ describe('buildTiptapWebViewHtml theming + config', () => {
                 selectionAccentColor: '#445566',
             }),
             ...BASE_PARAMS,
+            embeddedBundle: '/* b */',
         });
 
         expect(html).toContain('--happier-tiptap-selection-background-color: #11223344;');
@@ -174,7 +184,6 @@ describe('buildTiptapWebViewHtml theming + config', () => {
     it('scales the prose base font via uiFontScale (16 * scale, MarkdownView spec)', async () => {
         vi.resetModules();
         vi.doMock('../tiptapWebViewBundle.generated', () => ({
-            TIPTAP_WEBVIEW_BUNDLE_JS: '/* b */',
             TIPTAP_WEBVIEW_CSS: '',
         }));
 
@@ -184,6 +193,7 @@ describe('buildTiptapWebViewHtml theming + config', () => {
             ...BASE_PARAMS,
             uiFontScale: 2,
             osFontScale: 1,
+            embeddedBundle: '/* b */',
         });
 
         // Prose base is now 16/24 (MarkdownView's buildEnrichedMarkdownStyle), NOT
@@ -197,7 +207,6 @@ describe('buildTiptapWebViewHtml theming + config', () => {
     it('folds OS Dynamic Type into the prose scale (uiFontScale * osFontScale)', async () => {
         vi.resetModules();
         vi.doMock('../tiptapWebViewBundle.generated', () => ({
-            TIPTAP_WEBVIEW_BUNDLE_JS: '/* b */',
             TIPTAP_WEBVIEW_CSS: '',
         }));
 
@@ -207,6 +216,7 @@ describe('buildTiptapWebViewHtml theming + config', () => {
             ...BASE_PARAMS,
             uiFontScale: 1.5,
             osFontScale: 2,
+            embeddedBundle: '/* b */',
         });
 
         // proseScale = 1.5 * 2 = 3 -> base font-size = 48px (the WebView can't stack
@@ -217,7 +227,6 @@ describe('buildTiptapWebViewHtml theming + config', () => {
     it('styles headings and inline code via the shared prose builder', async () => {
         vi.resetModules();
         vi.doMock('../tiptapWebViewBundle.generated', () => ({
-            TIPTAP_WEBVIEW_BUNDLE_JS: '/* b */',
             TIPTAP_WEBVIEW_CSS: '',
         }));
 
@@ -227,6 +236,7 @@ describe('buildTiptapWebViewHtml theming + config', () => {
             ...BASE_PARAMS,
             uiFontScale: 1,
             osFontScale: 1,
+            embeddedBundle: '/* b */',
         });
 
         // Headings used to fall back to browser defaults (no rules at all). They are
@@ -249,7 +259,6 @@ describe('buildTiptapWebViewHtml theming + config', () => {
     it('passes the change debounce + readOnly flags into the boot script', async () => {
         vi.resetModules();
         vi.doMock('../tiptapWebViewBundle.generated', () => ({
-            TIPTAP_WEBVIEW_BUNDLE_JS: '/* b */',
             TIPTAP_WEBVIEW_CSS: '',
         }));
 
@@ -259,6 +268,7 @@ describe('buildTiptapWebViewHtml theming + config', () => {
             ...BASE_PARAMS,
             changeDebounceMs: 175,
             readOnly: true,
+            embeddedBundle: '/* b */',
         });
 
         expect(html).toContain('const CHANGE_DEBOUNCE_MS = 175;');
@@ -268,12 +278,11 @@ describe('buildTiptapWebViewHtml theming + config', () => {
     it('supports the requestDoc/docSnapshot flush protocol references', async () => {
         vi.resetModules();
         vi.doMock('../tiptapWebViewBundle.generated', () => ({
-            TIPTAP_WEBVIEW_BUNDLE_JS: '/* b */',
             TIPTAP_WEBVIEW_CSS: '',
         }));
 
         const { buildTiptapWebViewHtml } = await import('../tiptapWebViewHtml');
-        const html = buildTiptapWebViewHtml({ theme: createTiptapWebViewTheme(), ...BASE_PARAMS });
+        const html = buildTiptapWebViewHtml({ theme: createTiptapWebViewTheme(), ...BASE_PARAMS, embeddedBundle: '/* b */' });
 
         expect(html).toContain('ready');
     });

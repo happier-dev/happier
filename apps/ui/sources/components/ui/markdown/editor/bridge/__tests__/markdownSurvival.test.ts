@@ -12,9 +12,12 @@ import { resolveEnrichedMarkdownMd4cFlags } from '@/components/markdown/enriched
 import type { MarkdownEditorSurfaceRef } from '../../MarkdownEditor';
 import { extractFrontMatter, reattachFrontMatter } from '../../core/eligibility/markdownFrontmatter';
 import { evaluateMarkdownRichEligibility, RICH_MARKDOWN_MAX_BYTES, RICH_MARKDOWN_HTML_ROUND_TRIP_MAX_BYTES } from '../../core/eligibility/markdownRichEligibility';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { getRichMarkdownRoundTripOutput } from '../../core/tiptap/markdownRoundTrip.web';
-import { TIPTAP_WEBVIEW_BUNDLE_JS } from '../tiptapWebViewBundle.generated';
 import type { TiptapWebViewApi } from '../tiptapWebViewEntry';
+
+const TIPTAP_WEBVIEW_BUNDLE_JS = readFileSync(resolve(__dirname, '../tiptapWebViewBundle.generated.bundle'), 'utf8');
 
 vi.mock('react-native', async () => import('react-native-web'));
 vi.mock('react-native-unistyles', async () => {

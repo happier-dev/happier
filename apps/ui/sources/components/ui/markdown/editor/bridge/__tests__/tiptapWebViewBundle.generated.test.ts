@@ -1,32 +1,48 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 import {
-    TIPTAP_WEBVIEW_BUNDLE_JS,
+    TIPTAP_WEBVIEW_BUNDLE_BYTES,
     TIPTAP_WEBVIEW_CSS,
+    requireTiptapWebViewBundleAsset,
 } from '../tiptapWebViewBundle.generated';
 
+const BRIDGE_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const WRAPPER_PATH = path.join(BRIDGE_DIR, 'tiptapWebViewBundle.generated.ts');
+const ASSET_PATH = path.join(BRIDGE_DIR, 'tiptapWebViewBundle.generated.bundle');
+
 /**
- * R6 / D9: the committed native WebView bundle is load-bearing — there is NO CDN
- * fallback. If the generated bundle regresses to empty/placeholder, the native
- * rich editor silently fails closed to raw for everyone. This guard fails the
- * suite the moment the committed bundle is empty, catching that regression in CI
- * (the build step also asserts non-empty, F8; this is the runtime backstop).
+ * R6 / D9: the committed native WebView bundle asset is load-bearing — there is NO CDN
+ * fallback. If the generated bundle asset regresses to empty/placeholder, the native
+ * rich editor fails closed to raw for everyone. At the same time, the TypeScript wrapper
+ * must stay small so the ~475 KB runtime stays out of the app's JS/Hermes bundle.
  */
 
-describe('TIPTAP_WEBVIEW_BUNDLE_JS', () => {
-    it('is a non-empty string (the bundle was actually built + committed)', () => {
-        expect(typeof TIPTAP_WEBVIEW_BUNDLE_JS).toBe('string');
-        expect(TIPTAP_WEBVIEW_BUNDLE_JS.length).toBeGreaterThan(0);
+describe('tiptapWebViewBundle.generated', () => {
+    it('keeps the generated TypeScript wrapper tiny and ships the runtime as a sibling packaged asset', () => {
+        const wrapperSource = fs.readFileSync(WRAPPER_PATH, 'utf8');
+        expect(wrapperSource).not.toContain('TIPTAP_WEBVIEW_BUNDLE_CHUNKS');
+        expect(wrapperSource).not.toContain('TIPTAP_WEBVIEW_BUNDLE_JS');
+        expect(Buffer.byteLength(wrapperSource, 'utf8')).toBeLessThan(16 * 1024);
+        expect(typeof requireTiptapWebViewBundleAsset).toBe('function');
+
+        const bundleJs = fs.readFileSync(ASSET_PATH, 'utf8');
+        expect(bundleJs.length).toBeGreaterThan(0);
+        expect(Buffer.byteLength(bundleJs, 'utf8')).toBe(TIPTAP_WEBVIEW_BUNDLE_BYTES);
     });
 
-    it('embeds the headless WebView runtime global assignment', () => {
+    it('embeds the headless WebView runtime global assignment in the sibling asset', () => {
+        const bundleJs = fs.readFileSync(ASSET_PATH, 'utf8');
         // The esbuild entry assigns `globalThis.HAPPIER_TIPTAP_WEBVIEW`; a real
         // build contains that identifier (a placeholder would not).
-        expect(TIPTAP_WEBVIEW_BUNDLE_JS).toContain('HAPPIER_TIPTAP_WEBVIEW');
+        expect(bundleJs).toContain('HAPPIER_TIPTAP_WEBVIEW');
     });
 
     it('does not dispatch raw bridge command names by spreading arbitrary args', () => {
-        expect(TIPTAP_WEBVIEW_BUNDLE_JS).not.toMatch(/kind:[A-Za-z_$][\w$]*,\.\.\.[A-Za-z_$][\w$]*/);
+        const bundleJs = fs.readFileSync(ASSET_PATH, 'utf8');
+        expect(bundleJs).not.toMatch(/kind:[A-Za-z_$][\w$]*,\.\.\.[A-Za-z_$][\w$]*/);
     });
 
     it('exports the ProseMirror CSS as a string', () => {

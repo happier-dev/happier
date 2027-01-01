@@ -459,9 +459,9 @@ export async function ensureUiWorkspacePackagesBuilt({
     const retainLastGreen = env[WORKSPACE_BUILD_MODE_ENV] !== 'strict';
     const { buildUiSourceAsset } = await import('../tools/sourceAsset.mjs');
     if (tasks.includes('vendor-tiptap-webview-bundle')) {
-      const { buildTiptapWebViewBundle } = await import('../tools/tiptap/buildTiptapWebViewBundle.mjs');
+      const { buildTiptapWebViewBundle, TIPTAP_WEBVIEW_BUNDLE_OUTPUT_RELATIVE_PATHS } = await import('../tools/tiptap/buildTiptapWebViewBundle.mjs');
       await buildUiSourceAsset({ retainLastGreen,
-        outputs: [resolve(uiPackageDir, 'sources/components/ui/markdown/editor/bridge/tiptapWebViewBundle.generated.ts')],
+        outputs: TIPTAP_WEBVIEW_BUNDLE_OUTPUT_RELATIVE_PATHS.map(output => resolve(uiPackageDir, output)),
         build: () => buildTiptapWebViewBundle({ expoAppDir: uiPackageDir, repoRootDir: repoRoot }) });
     }
     if (tasks.includes('vendor-mermaid-webview-bundle')) {
