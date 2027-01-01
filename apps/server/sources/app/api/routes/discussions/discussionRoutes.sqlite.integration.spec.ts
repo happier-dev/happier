@@ -470,7 +470,10 @@ describe("Session discussion HTTP transport (SQLite)", () => {
             for (const id of ids) {
                 const exact = await app.inject({ method: 'GET', url: `/v1/discussions/${id}` });
                 expect(exact.statusCode).toBe(200);
-                expect(discussions.find(row => row.id === id)).toEqual(exact.json().discussion);
+                // Who reads as a guest is a fact of the detail read only.
+                const { publicReviewHasGuestReaders, ...summary } = exact.json().discussion;
+                expect(publicReviewHasGuestReaders).toBe(false);
+                expect(discussions.find(row => row.id === id)).toEqual(summary);
             }
             const refused = await app.inject({ method: 'GET', url: `/v1/discussions/${privateId}` });
             expect(refused.statusCode).toBe(404);
