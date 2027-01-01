@@ -193,6 +193,9 @@ export async function changePolarAccountPlanSubscription(
     }
     const confirmChange = (write: () => Promise<PolarSubscription | undefined>) =>
         writeConfirmedPolarAccountPlanChange(accountId, subscription, env, write);
+    const reviewedNextPlan = reviewedSource?.nextPlan;
+    if (reviewedNextPlan && (renews || intervalChange !== undefined
+        || targetPlan?.id !== current.planId || targetPrice?.interval !== current.interval)) return { status: 'plan_changed' };
     if (intervalChange === 'keep') {
         if (keepsInterval) await confirmChange(() => writePolarSubscriptionChange(() => polar.clearPendingSubscriptionUpdate(subscription.id)));
         return { status: keepsInterval ? 'changed' : 'unchanged', subscriptionId: subscription.id };
@@ -205,11 +208,20 @@ export async function changePolarAccountPlanSubscription(
     if (!renews && !mayRenew) return { status: 'renewal_not_agreed' };
     // Without the shown payer and term, only Keep and a request that leaves billing as it is can settle.
     if (!reviewedSource && (!renews || (!holdsProduct && !alreadyPending))) return { status: 'plan_changed' };
+    if (!renews && (reviewedNextPlan || holdsProduct || alreadyPending)) {
+        const nextPlan = current.nextPlan
+            ?? (current.nextInterval && { planId: current.planId, interval: current.nextInterval });
+        // Uncancel keeps the pending product. Selecting that product already reviews it.
+        if (reviewedNextPlan || (!alreadyPending && subscription.pending_update?.product_id)) {
+            if (!nextPlan || !reviewedNextPlan || nextPlan.planId !== reviewedNextPlan.planId
+                || nextPlan.interval !== reviewedNextPlan.interval) return { status: 'plan_changed' };
+        }
+        await confirmChange(() => writePolarSubscriptionChange(() => polar.resumeSubscription(subscription.id)));
+        return { status: 'changed', subscriptionId: subscription.id };
+    }
     if (holdsProduct || alreadyPending) {
-        const resumes = !renews;
-        if (resumes) await confirmChange(() => writePolarSubscriptionChange(() => polar.resumeSubscription(subscription.id)));
         if (keepsInterval) await confirmChange(() => writePolarSubscriptionChange(() => polar.clearPendingSubscriptionUpdate(subscription.id)));
-        return { status: resumes || keepsInterval ? 'changed' : 'unchanged', subscriptionId: subscription.id };
+        return { status: keepsInterval ? 'changed' : 'unchanged', subscriptionId: subscription.id };
     }
     if (admitIntake && !await admitIntake(current.planId)) return { status: 'capacity_reached' };
     // A dearer plan is paid for when it starts; otherwise ending it before the next bill would leave it unpaid.

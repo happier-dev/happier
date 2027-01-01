@@ -453,12 +453,16 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
         const webPlan = subscription ?? (effectiveWebPlan?.graceEndsAt === null ? effectiveWebPlan : null);
         const subscriptionId = webPlan?.subscriptionId;
         const offers = data?.offers?.plans;
-        // Keeping asks the Home for the plan it already has. That only turns renewal back on for a monthly plan: a yearly one
-        // can run on a product the Home no longer sells, where the same request bills the new one. It would also drop a waiting
-        // switch of the billing period. "Move to" (no target) never asks to keep the plan.
+        const currentInterval = webPlan?.interval ?? 'month';
+        const pending = webPlan?.nextPlan ?? (webPlan?.nextInterval
+            ? { planId: webPlan.id, interval: webPlan.nextInterval } : undefined);
+        const renewalOffer = offers?.find(offer => offer.id === (pending?.planId ?? webPlan?.id));
+        // A legacy yearly product can differ from the current offer. Only a reviewed pending change
+        // explicitly asks the Home to resume that subscription. "Move to" never asks to keep it.
         const keepable = target !== undefined && webPlan?.renews === false && webPlan.endsAt !== null
-            && (webPlan.interval ?? 'month') === 'month' && webPlan.nextInterval === undefined
-            && offers?.some(offer => offer.id === webPlan.id && offer.prices.some(price => price.interval === 'month'));
+            && (currentInterval === 'month' || pending !== undefined)
+            && offers?.some(offer => offer.id === webPlan.id && offer.prices.some(price => price.interval === currentInterval))
+            && renewalOffer?.prices.some(price => price.interval === (pending?.interval ?? currentInterval));
         if (!noCustomer || !webPlan || !subscriptionId || !(webPlan.renews || keepable) || !scope?.isCurrent()) {
             report(t(noCustomer ? 'planSurface.manageNoBillingPage' : 'planSurface.manageOpenFailed'));
             return;
@@ -466,12 +470,13 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
         if (!webPlan.renews) {
             const keep = await Modal.confirm(t('planSurface.keepPlanTitle', { plan: webPlan.name }), [
                 t('planSurface.keepPlanBody'),
-                formatPlanPeriod({ ...webPlan, via: 'account', graceEndsAt: null, renews: true },
-                    offers?.find(offer => offer.id === (webPlan.nextPlan?.planId ?? webPlan.id))),
+                formatPlanPeriod({ ...webPlan, via: 'account', graceEndsAt: null, renews: true }, renewalOffer),
             ].filter(Boolean).join('\n\n'), { confirmText: t('planSurface.keepPlan'), cancelText: t('common.close') });
             if (!keep || !scope.isCurrent()) return;
             const kept = await actions.executeConfirmed(BILLING_PLAN_CHANGE_ACTION_ID_V1, {
-                offerId: webPlan.id, renewalShown: true, reviewedSource: billingPlanChangeSourceV1({ ...webPlan, planId: webPlan.id }),
+                offerId: webPlan.id, ...(currentInterval === 'year' && { interval: currentInterval }), renewalShown: true,
+                reviewedSource: { subscriptionId, planId: webPlan.id, interval: currentInterval, endsAt: webPlan.endsAt,
+                    renews: false, ...(pending && { nextPlan: pending }) },
             }, { surface: 'ui', serverId: scope.scope.serverId, expectedAccountId: scope.scope.accountId });
             if (!scope.isCurrent()) return;
             if (!kept.ok) report({ kind: 'resume', subscriptionId, scope, message: formatPlanKeepActionError(kept.errorCode) });
@@ -797,7 +802,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     };
     const planBilling = {
         interval: billedInterval,
-        ...(data.plan?.nextInterval && data.plan.nextInterval !== billedInterval && data.plan.endsAt !== null
+        ...(data.plan?.renews && data.plan.nextInterval && data.plan.nextInterval !== billedInterval && data.plan.endsAt !== null
             ? { next: { interval: data.plan.nextInterval, date: formatPlanDate(data.plan.endsAt) } } : {}),
     };
     const isMember = currentPlan !== null;

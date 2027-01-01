@@ -3362,7 +3362,10 @@ describe('PlanSupporterScreen', () => {
         const manageRow = hidden ? 'plan-manage-personal-web-entry' : 'plan-manage';
         const endsAt = Date.UTC(2027, 0, 12);
         const member: AccountPlanResponseV1 = {
-            ...freeOnCloud([{ id: 'plus', name: 'Plus', limits: limits(365, 30, 500), prices: [price(699)] }]),
+            ...freeOnCloud([
+                { id: 'plus', name: 'Plus', limits: limits(365, 30, 500), prices: [price(699), { ...price(6900), interval: 'year' }] },
+                { id: 'pro', name: 'Pro', limits: limits(365, 90, 1000), prices: [price(1900)] },
+            ]),
             plan: { id: 'plus', name: 'Plus', via: 'account', source: 'polar', endsAt: Date.UTC(2027, 0, 12), renews: true, graceEndsAt: null, overdue: false },
         };
         let cancelled = false;
@@ -3462,13 +3465,10 @@ describe('PlanSupporterScreen', () => {
                 expect.objectContaining({ serverId, method: 'POST', input: { subscriptionId } })));
             expect(screen.findHostByTestId('plan-inline-error')).toBeNull();
 
-            // Keeping a yearly plan can bill, and keeping the period would drop a waiting switch: both keep the plain line.
-            for (const term of [{ interval: 'year' }, { nextInterval: 'year' }] as const) {
-                waiting = term;
-                await act(async () => refreshAccountPlan());
-                await screen.pressByTestIdAsync(manageRow);
-                await vi.waitFor(() => expect(texts(screen.root)).toContain(t('planSurface.manageNoBillingPage')));
-            }
+            waiting = { nextPlan: { planId: 'retired', interval: 'month' } };
+            await act(async () => refreshAccountPlan());
+            await screen.pressByTestIdAsync(manageRow);
+            await vi.waitFor(() => expect(texts(screen.root)).toContain(t('planSurface.manageNoBillingPage')));
             waiting = {};
             await act(async () => refreshAccountPlan());
             if (!hidden) {
@@ -3490,15 +3490,29 @@ describe('PlanSupporterScreen', () => {
             await flush();
             expect(changes()).toHaveLength(0);
 
-            // A plan waiting to change at renewal stays waiting, so the dialog names it.
-            waiting = { nextPlan: { planId: hidden ? 'plus' : 'pro', interval: 'month' } };
-            await act(async () => refreshAccountPlan());
-            modal.confirm!.mockResolvedValueOnce(false);
-            await screen.pressByTestIdAsync(manageRow);
-            await vi.waitFor(() => expect(modal.confirm).toHaveBeenCalledTimes(5));
-            expect(modal.confirm!.mock.calls.at(-1)?.[1]).toContain(t('homeGovernance.billing.person.thenPlan', {
-                plan: hidden ? `Plus · ${t('homeGovernance.billing.sheets.perMonth', { price: '$6.99' })}` : `pro · ${t('planInterval.monthly')}`,
-            }));
+            // Review exactly the term the Home will keep, and carry it through the Action.
+            const baseReview = { subscriptionId: 'sub_running', planId: offerId, interval: 'month', endsAt, renews: false };
+            const nextPlan = { planId: hidden ? 'plus' : 'pro', interval: 'month' } as const;
+            const pendingCases = [{
+                waiting: { nextPlan }, nextPlan,
+                line: t('homeGovernance.billing.person.thenPlan', {
+                    plan: [hidden ? 'Plus' : 'Pro', t('homeGovernance.billing.sheets.perMonth', { price: hidden ? '$6.99' : '$19' })].join(' · '),
+                }),
+            }, ...(!hidden ? [{
+                waiting: { nextInterval: 'year' } as const, nextPlan: { planId: 'plus', interval: 'year' } as const,
+                line: t('planInterval.renewsLine', { date, price: '$69' }),
+            }] : [])];
+            homes.answer(serverId, 'POST /v1/billing/plan-switch', { body: { status: 'changed' } });
+            for (const [index, pending] of pendingCases.entries()) {
+                waiting = pending.waiting;
+                await act(async () => refreshAccountPlan());
+                modal.confirm!.mockResolvedValueOnce(true);
+                await screen.pressByTestIdAsync(manageRow);
+                await vi.waitFor(() => expect(changes()).toHaveLength(index + 1));
+                expect(modal.confirm!.mock.calls.at(-1)?.[1]).toContain(pending.line);
+                expect(changes().at(-1)?.input).toEqual({ offerId, renewalShown: true,
+                    reviewedSource: { ...baseReview, nextPlan: pending.nextPlan } });
+            }
             waiting = {};
             await act(async () => refreshAccountPlan());
 
@@ -3529,11 +3543,10 @@ describe('PlanSupporterScreen', () => {
                 expect(hidden ? current?.personalSubscriptions?.[0]?.renews : current?.plan?.renews).toBe(true);
             });
             expect(screen.findHostByTestId('plan-inline-error')).toBeNull();
-            expect(changes()).toHaveLength(3);
+            expect(changes()).toHaveLength(pendingCases.length + 3);
             for (const change of changes()) expect(change).toMatchObject({ serverId, method: 'POST' });
-            expect(changes().map(change => change.input)).toEqual(Array(3).fill({
-                offerId, renewalShown: true,
-                reviewedSource: { subscriptionId: 'sub_running', planId: offerId, interval: 'month', endsAt, renews: false },
+            expect(changes().slice(pendingCases.length).map(change => change.input)).toEqual(Array(3).fill({
+                offerId, renewalShown: true, reviewedSource: baseReview,
             }));
             expect(cancels()).toHaveLength(2);
             expect(openBrowser).not.toHaveBeenCalled();

@@ -295,6 +295,59 @@ describe("Polar billing end to end on a real database", () => {
         }
     });
 
+    it.each(["plan", "interval"] as const)("reviews the pending %s before resuming an ending plan", async pending => {
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const polar = createFakePolar();
+        const monthly = randomUUID();
+        const future = randomUUID();
+        const target = pending === "plan" ? { planId: "pro", interval: "month" } : { planId: "plus", interval: "year" };
+        const targetPrice = { interval: target.interval, amountMinor: 1900, currency: "usd", polarProductId: future };
+        const plusPrice = { ...PLUS.prices[0], polarProductId: monthly };
+        const sub = subscription(account.id, "plus", {
+            product_id: monthly, recurring_interval_count: 1, pending_update: { product_id: future },
+        });
+        polar.state.subscriptions.push(sub);
+        const app = await buildApp({ ...CLOUD_ENV, HAPPIER_PLANS__CONFIG: JSON.stringify({
+            v: 1, graceDays: 0, supporter: null, teams: null, plans: [
+                { ...PLUS, prices: pending === "plan" ? [plusPrice] : [plusPrice, targetPrice] },
+                ...(pending === "plan" ? [{ ...PLUS, id: "pro", name: "Pro", prices: [targetPrice] }] : []),
+            ],
+        }) }, polar.fetchImpl);
+        const headers = { "x-test-user-id": account.id };
+        const post = (url: string, payload: object) => app.inject({ method: "POST", url, headers, payload });
+        try {
+            expect((await post("/v1/billing/refresh", {})).statusCode).toBe(200);
+            expect((await post(BILLING_PLAN_CANCEL_PATH_V1, { subscriptionId: sub.id })).json()).toEqual({ status: "scheduled" });
+            const shown = AccountPlanResponseV1Schema.parse((await app.inject({ url: "/v1/account/plan", headers })).json()).plan;
+            expect(shown).toMatchObject({ id: "plus", renews: false, subscriptionId: sub.id });
+            expect.soft(shown).toMatchObject(pending === "plan" ? { nextPlan: target } : { nextInterval: target.interval });
+            const reviewedSource = { subscriptionId: sub.id, planId: "plus", interval: "month", endsAt: shown?.endsAt, renews: false };
+            const oldReview = await post("/v1/billing/plan-switch", { offerId: "plus", renewalShown: true, reviewedSource });
+            expect.soft(oldReview.statusCode, oldReview.body).toBe(409);
+            expect(sub.cancel_at_period_end).toBe(true);
+
+            const resume = (nextPlan: object) => post("/v1/billing/plan-switch", {
+                offerId: "plus", renewalShown: true, reviewedSource: { ...reviewedSource, nextPlan },
+            });
+            const stale = await resume({ planId: "plus", interval: "month" });
+            expect(stale.statusCode, stale.body).toBe(409);
+            expect(stale.json()).toEqual({ error: "plan_changed" });
+            expect(polar.state.unitMutations.map(({ body }) => body)).toEqual([{ cancel_at_period_end: true }]);
+
+            const kept = await resume(target);
+            expect(kept.statusCode, kept.body).toBe(200);
+            expect(kept.json()).toEqual({ status: "changed" });
+            expect(polar.state.unitMutations.map(({ body }) => body)).toEqual([
+                { cancel_at_period_end: true }, { cancel_at_period_end: false },
+            ]);
+            expect(sub.pending_update).toEqual({ product_id: future });
+            expect(sub.cancel_at_period_end).toBe(false);
+        } finally {
+            await app.close();
+            await db.supporterRecord.deleteMany({ where: { accountId: account.id } });
+        }
+    });
+
     it.each(["keep", "renew", "cancel", "lookup failed", "payment declined"] as const)(
         "publishes the Account plan after %s only when the write is unconfirmed", async (operation) => {
             const account = await db.account.create({ data: { publicKey: randomUUID() } });

@@ -1361,8 +1361,16 @@ keeps the same input through approval replay. The Account read's optional interv
 on personal subscriptions is additive.
 
 A changed payer or term returns `409 plan_changed`. When the approved payer is
-still ending, `renewalShown: true` is required to renew it. `intervalChange: keep` can clear a pending interval
-change for the currently billed offer. The App sends the reviewed payer for Keep.
+still ending, `renewalShown: true` is required to renew it. The Account read can
+carry a verified pending tier or interval while the subscription is ending. The
+App sends the displayed target in `reviewedSource.nextPlan` when confirming that
+renewal. The Home compares the target with Polar before resuming the same
+subscription, preserving its pending change. Older Apps that omit the target
+and ask to keep the current offer receive `409 plan_changed` when resuming would
+retain a pending change. Explicitly selecting the pending offer still works. Earlier
+Homes omit pending terms from ending plans, so the App omits the strict input
+field when those terms are absent. `intervalChange: keep` can clear a pending
+interval change for the currently billed offer. The App sends the reviewed payer for Keep.
 A replacement payer returns `409 plan_changed` even with the same pending interval.
 Keep returns unchanged when the same subscription's switch has already completed.
 An older App can still clear a pending switch or receive an unchanged result. An older request without the payer binding cannot

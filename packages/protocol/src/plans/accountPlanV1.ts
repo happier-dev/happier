@@ -63,6 +63,8 @@ export const BillingPlanChangeSourceV1Schema = lazyZodSchema(() => z.strictObjec
   interval: PlanIntervalV1Schema,
   endsAt: z.nullable(z.int()),
   renews: z.boolean(),
+  /** The pending tier and billing interval shown when opting back into renewal. */
+  nextPlan: z.optional(AccountPlanRenewalTargetV1Schema),
 }));
 export type BillingPlanChangeSourceV1 = z.infer<typeof BillingPlanChangeSourceV1Schema>;
 
