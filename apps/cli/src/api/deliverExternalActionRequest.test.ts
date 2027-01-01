@@ -5,7 +5,7 @@ import { formatCliActionFailureText, normalizeActionExecuteResult } from '@/cli/
 import { deliverExternalActionRequest } from './externalActionExecutionAuthorization';
 import { formatOfflineActionMachineMessage } from './machine/formatOfflineActionMachineMessage';
 import { ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_GET_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
-import { EXTERNAL_ACTION_ENVELOPE_ADMISSION_PHASE_V1 } from '@happier-dev/protocol/actions/actionFailureCauseV1';
+import { EXTERNAL_ACTION_ENVELOPE_ADMISSION_PHASE_V1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionFailureCauseV1';
 import type { ExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { settleActionOutput } from '@happier-dev/protocol/actions/actionExecutor';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -53,7 +53,7 @@ it.each([
 it('retains the Home Run refusal and its diagnostic through added reply fields', async () => {
   const envelope = { v: 1 as const, requestId: 'run-wait', input: {} };
   const failureCause = { phase: EXTERNAL_ACTION_ENVELOPE_ADMISSION_PHASE_V1, errorClass: 'Error',
-    errorCode: 'invalid_encrypted_envelope', httpStatus: null };
+    errorCode: 'invalid_encrypted_envelope', httpStatus: null } satisfies ActionFailureCauseV1;
   const refusal = { error: 'invalid_request', code: 'invalid_encrypted_envelope',
     requestId: envelope.requestId, failureCause: { ...failureCause, zzNewField: true }, zzNewField: true };
   let body: unknown = refusal;
