@@ -1,11 +1,19 @@
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { ASSET_PACK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { COMMUNITY_INDEX_HTTP_PATH_V1, HAPPIER_COMMUNITY_SOURCE_ID, hashRegistryCopyContentV1, makeRegistryPublishedAssetPackIdV1 } from '@happier-dev/protocol/registries';
+import { DiscussionMessageContentV1StoredSchema, readDiscussionMessageExpressionV1, readDiscussionMessagePartsV1 } from '@happier-dev/protocol/discussions';
+import { MessageReactionV1Schema } from '@happier-dev/protocol/expressions/reactionsV1';
+import { COMMUNITY_INDEX_HTTP_PATH_V1, HAPPIER_COMMUNITY_SOURCE_ID, hashRegistryCopyContentV1, makeRegistryPublishedAssetPackIdV1,
+    materializeStoreItemCopyV1, parseHappierCatalogV1, projectRegistryAssetPackListingV1, readInlineHappierCatalogItemV1 } from '@happier-dev/protocol/registries';
 
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createArtifactStoreBoundary, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { hashArtifactBinaryContent, sealArtifactBinaryContent } from '@/sync/domains/artifacts/artifactBinaryContent';
 import { createRegistrySourcesUiHome } from '@/dev/testkit/harness/registrySourcesUiHarness';
+import { MAX_COMPOSER_ATTACHMENT_KEY_CODE_POINTS_V1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
+import { buildExpressionAttachment } from '@/components/expressions/expressionChoice';
+import { projectExpressionPackBrowse, projectQuickReactions, searchExpressions } from '@/components/expressions/expressionCatalog';
+import { parseInstalledAssetPackArtifact } from '@/components/store/catalog/resolveAssetPackPickerData';
+import { buildDiscussionContent, projectDiscussionEntryParts } from './discussionComposerDocument';
 import { readDiscussionAssetMembers } from './readDiscussionAssetMember';
 
 const privatePackId = '93e2e87b-df0d-4200-a3a6-f6223a48460d';
@@ -288,4 +296,85 @@ it('opens the exact member of an authorized inline private pack', async () => {
     expect(member?.mediaType).toBe('image/png');
     expect(Buffer.from(member?.bytes ?? []).toString('base64')).toBe(pngPrefix);
     expect(home.requests.filter(({ path }) => path.includes('/blobs/'))).toEqual([]);
+});
+
+it('reopens the exact emoji offered by browse, search and quick reactions without needing the installed copy', async () => {
+    const url = 'https://expression-catalog.test/catalog.json';
+    const sourceId = 'marketplace:expression-catalog';
+    const source = { id: sourceId, title: 'Expression catalog', format: 'happier-catalog',
+        kinds: ['asset'], url, enabled: true, addedAt: 1 } as const;
+    const pointer = { sourceId, itemId: 'Example.Pack', version: '3/beta' };
+    const catalogBody = (version: string, contentBase64: string) => {
+        const payload = { kind: 'asset' as const, itemType: 'emoji' as const, version,
+            items: [{ id: 'ship', label: 'Ship', mediaType: 'image/png' as const, contentBase64 }] };
+        return { v: 1, kind: 'happier-catalog', items: [{ summary: { ...pointer, version,
+            kind: 'asset', title: 'Example Pack', assetPackMetadata: projectRegistryAssetPackListingV1(payload) }, payload }] };
+    };
+    const original = catalogBody(pointer.version, pngPrefix);
+    let response: unknown = original;
+    const external = async (request: string) => request === url ? Response.json(response) : null;
+    const scopeFor = async (reader: string) => {
+        const { home } = await createRegistrySourcesUiHome(reader, { accountId: reader, source: { ...source, kinds: [...source.kinds] }, external });
+        const { getStorage } = await import('@/sync/domains/state/storageStore');
+        const scope = getStorage().getState().settingsScope;
+        if (!scope) throw new Error('Expected the signed-in Home');
+        return { home, scope };
+    };
+    const author = await scopeFor('exact-emoji-author');
+    const item = readInlineHappierCatalogItemV1(parseHappierCatalogV1(original), { ...pointer, kind: 'asset', fetchedAt: 1 });
+    const copy = materializeStoreItemCopyV1({ kind: 'asset', source: pointer, copyTitle: 'Renamed copy' },
+        item, privatePackId, author.scope);
+    if (!copy || !('body' in copy)) throw new Error('Expected an installed pack');
+    const pack = parseInstalledAssetPackArtifact({ id: privatePackId, title: 'Renamed copy',
+        rawHeader: copy.header, body: copy.body, access: 'owner' });
+    if (!pack) throw new Error('Expected an installed emoji');
+    const browse = projectExpressionPackBrowse([pack]).groups[0]!.items[0]!.ref;
+    const search = searchExpressions(':ship:', [pack], 3).customEmoji[0]!.ref;
+    const quick = projectQuickReactions([browse], [pack], ['👍'])[0]![1].reaction;
+    expect(quick).toEqual(browse);
+    const sent = [browse, search].map(ref => {
+        const entries = projectDiscussionEntryParts([buildExpressionAttachment(ref, 'Emoji', 'emoji')], author.scope.accountId);
+        if (!entries) throw new Error('Expected a sendable emoji');
+        const stored = DiscussionMessageContentV1StoredSchema.parse(JSON.parse(JSON.stringify(buildDiscussionContent(
+            'Ready', [], undefined, [], entries,
+        ))));
+        return readDiscussionMessagePartsV1(stored).flatMap(part => {
+            const expression = readDiscussionMessageExpressionV1(part);
+            return expression?.kind === 'pack_asset' ? [expression] : [];
+        })[0]!;
+    });
+    const reaction = MessageReactionV1Schema.parse(JSON.parse(JSON.stringify(quick)));
+    if (reaction.kind !== 'pack_asset') throw new Error('Expected a pack reaction');
+    const posted = [...sent, reaction];
+    const expected = { mediaType: 'image/png', bytes: Uint8Array.from(Buffer.from(pngPrefix, 'base64')) };
+    await expect(readDiscussionAssetMembers(author.scope, posted)).resolves.toEqual([expected, expected, expected]);
+    expect(posted).toEqual(Array(3).fill({ kind: 'pack_asset', packId: `${sourceId}/${pointer.itemId}`,
+        assetId: 'ship', version: pointer.version, label: 'Ship' }));
+    await author.home.dispose();
+
+    const reader = await scopeFor('exact-emoji-reader');
+    expect(reader.scope.accountId).not.toBe(author.scope.accountId);
+    await expect(readDiscussionAssetMembers(reader.scope, posted)).resolves.toEqual([expected, expected, expected]);
+    response = catalogBody('4', pngPrefix);
+    await expect(readDiscussionAssetMembers(reader.scope, posted)).resolves.toEqual([null, null, null]);
+});
+
+it('only offers pack emoji that fit in a composer attachment', () => {
+    const packId = 'marketplace:test/crew';
+    const version = '1';
+    const keyLength = 'pack:'.length + JSON.stringify([packId, '', version]).length;
+    const assetId = 'x'.repeat(MAX_COMPOSER_ATTACHMENT_KEY_CODE_POINTS_V1 - keyLength);
+    const entries = [{
+        packId: privatePackId,
+        publishedPackId: packId,
+        title: 'Crew',
+        pack: { kind: 'asset' as const, itemType: 'emoji' as const, version, items: [
+            { id: assetId, label: 'Ship', mediaType: 'image/png' as const, contentBase64: pngPrefix },
+            { id: assetId + 'x', label: 'Ship again', mediaType: 'image/png' as const, contentBase64: pngPrefix },
+        ] },
+    }];
+    const browse = projectExpressionPackBrowse(entries).groups.flatMap(group => group.items.map(({ ref }) => ref));
+    expect(browse.map(ref => ref.assetId)).toEqual([assetId]);
+    expect(searchExpressions(':ship:', entries, 3).customEmoji.map(({ ref }) => ref.assetId)).toEqual([assetId]);
+    expect(buildExpressionAttachment(browse[0]!, 'Emoji', 'emoji').key).toHaveLength(MAX_COMPOSER_ATTACHMENT_KEY_CODE_POINTS_V1);
 });

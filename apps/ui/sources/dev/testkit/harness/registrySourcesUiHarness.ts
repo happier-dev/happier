@@ -12,6 +12,7 @@ import { createPromptRegistrySkillFixture } from './promptMachineTransferBoundar
 
 /** Real registry Actions, Account CAS and adapters over the Home/GitHub HTTP boundaries. */
 export async function createRegistrySourcesUiHome(suffix: string, options: Readonly<{
+    accountId?: string;
     picks?: boolean;
     token?: RegistrySourceV1['token'];
     savedSecretResourceIds?: readonly string[];
@@ -42,6 +43,7 @@ export async function createRegistrySourcesUiHome(suffix: string, options: Reado
     let contentWrites = 0;
     let headCommit = payload.ref.commit;
     const homeFixture = await createPlainArtifactHomeFixture(`https://registry-ui-${suffix}.test`, {
+        accountId: options.accountId,
         handleRequest: async (path, init) => {
             const response = await options.handleRequest?.(path, init);
             if (response) return response;

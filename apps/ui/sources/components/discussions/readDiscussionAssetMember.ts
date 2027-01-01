@@ -2,7 +2,7 @@ import { ArtifactCreateIdV1Schema } from '@happier-dev/protocol/artifacts/artifa
 import { ASSET_PACK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import {
     HAPPIER_COMMUNITY_SOURCE_ID, isCommunityIndexCatalogUrlV1,
-    readRegistryPublishedAssetMemberAddressV1, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, type RegistrySourceDescriptorV1,
+    readRegistryPublishedAssetMemberAddressV1, readRegistryPublishedAssetReferenceV1, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, type RegistrySourceDescriptorV1,
     decodeRegistryAssetPackBodyV1, readRegistryAssetArtifactVersionV1, readRegistryAssetMemberBytesV1,
     parseHappierCatalogV1, readInlineHappierCatalogItemV1, RegistryAssetMediaTypeV1Schema, RegistryFetchErrorV1,
     type HappierCatalogV1, type RegistryAssetMemberBytesV1, type RegistryAssetMessageReferenceV1,
@@ -52,12 +52,11 @@ type ReadPublicCatalog = (url: string) => Promise<{ catalog: HappierCatalogV1; f
 async function readPublicMember(scope: ServerAccountScope, reference: RegistryAssetMessageReferenceV1,
     readSources: () => Promise<RegistrySourceDescriptorV1[]>,
     readCatalog: ReadPublicCatalog, signal?: AbortSignal) {
-    const publication = readRegistryPublishedAssetMemberAddressV1(reference);
+    const publication = readRegistryPublishedAssetReferenceV1(reference);
     if (!publication) return null;
     const transport = await captureActionAccountTransport(scope, signal);
     try {
-        const { path } = publication;
-        let response: Response;
+        let indexOrigin: string | null = null;
         if (publication.sourceId) {
             // The message names a catalog, never a request URL. Only a built-in or configured source can supply it.
             const source = publication.sourceId === HAPPIER_COMMUNITY_SOURCE_ID ? APP_HAPPIER_COMMUNITY_SOURCE
@@ -86,11 +85,13 @@ async function readPublicMember(scope: ServerAccountScope, reference: RegistryAs
                 });
                 return item.payload.kind === 'asset' ? readRegistryAssetMemberBytesV1(item.payload, reference) : null;
             }
-            response = await runtimeFetch(new URL(path, catalogUrl), { credentials: 'omit', redirect: 'error', signal });
-        } else {
-            // Existing short slugs address the message's own Home.
-            response = await transport.request(path, { signal }, { includeAuth: false });
+            indexOrigin = catalogUrl;
         }
+        const address = readRegistryPublishedAssetMemberAddressV1(reference);
+        if (!address) return null;
+        const response = indexOrigin
+            ? await runtimeFetch(new URL(address.path, indexOrigin), { credentials: 'omit', redirect: 'error', signal })
+            : await transport.request(address.path, { signal }, { includeAuth: false });
         if (response.status === 503) throw new RegistryFetchErrorV1({ state: 'unreachable' });
         if (!response.ok) return null;
         const mediaType = RegistryAssetMediaTypeV1Schema.safeParse(response.headers.get('content-type')?.split(';', 1)[0]);

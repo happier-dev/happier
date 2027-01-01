@@ -10,6 +10,10 @@ import {
   makeRegistryPublishedAssetPackIdV1,
   type RegistryAssetPackPayloadV1,
 } from '@happier-dev/protocol/registries';
+import {
+  buildComposerPackExpressionKeyV1, ComposerAttachmentKeyV1Schema,
+} from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
+import { RegistryExpressionItemTypeV1Schema } from '@happier-dev/protocol/registries/assetItemTypesV1';
 import { packAssetKey } from '@happier-dev/plugin-ui/presentation';
 import { readArtifactAccessCapabilities } from '@/sync/domains/artifacts/artifactAccessCapabilities';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
@@ -92,7 +96,7 @@ export function readInstalledAssetPacksFromArtifacts(
 
 /**
  * The one installed-member projection: the exact portable reference a picker shows, sends and remembers for a
- * member of an installed pack, or null when the member cannot be one (its label is blank once trimmed).
+ * member of an installed pack, or null when the member cannot be stored.
  */
 export function projectInstalledPackMember(
   { packId, publishedPackId, pack }: InstalledAssetPack,
@@ -105,7 +109,10 @@ export function projectInstalledPackMember(
     version: pack.version,
     label: member.label.trim(),
   });
-  return ref.success ? ref.data : null;
+  if (!ref.success) return null;
+  if (RegistryExpressionItemTypeV1Schema.safeParse(pack.itemType).success
+    && !ComposerAttachmentKeyV1Schema.safeParse(buildComposerPackExpressionKeyV1(ref.data)).success) return null;
+  return ref.data;
 }
 
 /** Projects the Store payloads already admitted to the Account's installed collection. */

@@ -5,7 +5,7 @@ import { asProtocolZod, projectZodProtocolSchema } from "../../plugins/actions/i
 import { defineProtocolString } from '../../plugins/actions/protocolComposableSchema.js';
 
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
-import { ExpressionRefV1Schema, type ExpressionRefV1 } from '../../expressions/expressionRefV1.js';
+import { ExpressionRefV1Schema, packAssetKey, type ExpressionRefV1, type PackAssetExpressionRefV1 } from '../../expressions/expressionRefV1.js';
 import { RegistryExpressionItemTypeV1Schema, type RegistryExpressionItemTypeV1 } from '../../registries/assetItemTypesV1.js';
 import {
   buildQualifiedPluginContributionKey,
@@ -220,6 +220,10 @@ export const PortableComposerAttachmentV1Schema = withComposerAttachmentRecordSi
 );
 export type PortableComposerAttachmentV1 = DeepReadonly<z.infer<typeof PortableComposerAttachmentV1Schema>>;
 
+export function buildComposerPackExpressionKeyV1(expression: PackAssetExpressionRefV1): string {
+  return `pack:${packAssetKey(expression)}`;
+}
+
 /** Builds the portable expression once for both the App and mounted composers. */
 export function buildComposerExpressionAttachmentV1(
   expression: ExpressionRefV1,
@@ -232,7 +236,7 @@ export function buildComposerExpressionAttachmentV1(
     ? expression.label
     : `${codePoints.slice(0, MAX_COMPOSER_ATTACHMENT_LABEL_CODE_POINTS_V1 - 1).join('').trimEnd()}…`;
   const key = expression.kind === 'pack_asset'
-    ? `pack:${JSON.stringify([expression.packId, expression.assetId, expression.version])}`
+    ? buildComposerPackExpressionKeyV1(expression)
     : `gif:${JSON.stringify([expression.providerId, expression.vendorId])}`;
   return PortableComposerAttachmentV1Schema.parse({
     v: 1, instanceId, attachment: COMPOSER_EXPRESSION_ATTACHMENT_V1,
