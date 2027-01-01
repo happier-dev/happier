@@ -133,6 +133,8 @@
   "plugins.triage.surface.session.creationFailed": "Nie udało się utworzyć tej sesji.",
   "plugins.triage.surface.session.workspaceUnavailable": "Nie udało się teraz przygotować obszaru roboczego przeglądu. Nic nie zostało utworzone.",
   "plugins.triage.surface.session.workspaceRefused": "Nie udało się przygotować obszaru roboczego przeglądu dla tego wpisu, więc nic nie zostało utworzone.",
+  "plugins.triage.surface.session.pullRequestMoved": "Ten pull request ma nowe commity, więc nic nie zostało uruchomione. Uruchom przegląd ponownie, aby je sprawdzić.",
+  "plugins.triage.surface.session.workspaceMismatch": "Ten folder nie jest kopią repozytorium pull requestu, więc nic nie zostało uruchomione. Wybierz inny folder.",
   "plugins.triage.surface.session.repositoryHostingSignInRequired": "Happier nie znajdzie kopii roboczej tego repozytorium, dopóki nie wybierzesz konta do dostępu do repozytoriów. Wybierz je, a potem zacznij ponownie.",
   "plugins.triage.surface.session.repositoryHostingSignIn": "Wybierz konto",
   "plugins.triage.surface.session.newSessionUnsupported": "Ten ekran nie może otworzyć okna nowej sesji, więc nic nie uruchomiono.",

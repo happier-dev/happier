@@ -131,7 +131,7 @@ import {
   type TriageEntryActionControlsPropsV1,
   type TriageReviewPreparationV1,
 } from '../header/entryActionControls.js';
-import { describeTriageEntrySessionPhaseV1, readTriageEntrySessionNoticeSessionV1, readTriageEntrySessionTaskChoicesV1, type TriageEntrySessionNoticeV1 } from '../header/sessionStartOutcome.js';
+import { describeTriageEntrySessionPhaseV1, isTriageReviewOfMovedPullRequestV1, readTriageEntrySessionNoticeSessionV1, readTriageEntrySessionTaskChoicesV1, type TriageEntrySessionNoticeV1 } from '../header/sessionStartOutcome.js';
 import {
   isTriageReviewChooserBusyV1,
   planTriageEntryTaskTakeV1,
@@ -587,6 +587,12 @@ function TriageEntryScopedActionRegion(props: Readonly<{
   React.useLayoutEffect(() => {
     if (props.taskWorkVersion !== undefined) controller.reconcileTaskStart(props.taskWorkVersion);
   }, [controller, props.taskWorkVersion]);
+  const moved = controller.phase.kind === 'settled' && isTriageReviewOfMovedPullRequestV1(controller.phase.result)
+    ? controller.phase.result : null;
+  const readAgain = React.useRef(props.onTaskUndone);
+  React.useLayoutEffect(() => { readAgain.current = props.onTaskUndone; }, [props.onTaskUndone]);
+  // The next press reviews the commits that are there now.
+  React.useEffect(() => { if (moved !== null) void readAgain.current().catch(() => undefined); }, [moved]);
   const startSession = React.useRef(controller.start);
   const fixBlock = React.useRef(props.fixBlock);
   React.useLayoutEffect(() => {

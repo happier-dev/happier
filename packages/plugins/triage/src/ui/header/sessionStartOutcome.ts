@@ -32,6 +32,11 @@ export function resolvesTriageUnknownSessionStartV1(result: TriageStartEntrySess
     || result.type === 'opened';
 }
 
+/** The source refused because the pull request got new commits after the page read it: the page reads it again. */
+export function isTriageReviewOfMovedPullRequestV1(result: TriageStartEntrySessionResultV1): boolean {
+  return result.type === 'workspacePreparationFailed' && result.failure?.codes[0] === 'observedHeadMoved';
+}
+
 /**
  * What a press is allowed to tell the reader, and the ONE place it is decided.
  *
@@ -229,6 +234,20 @@ function settledNotice(
       };
     }
     case 'workspacePreparationFailed':
+      if (isTriageReviewOfMovedPullRequestV1(result)) {
+        return notice(
+          'warning',
+          'plugins.triage.surface.session.pullRequestMoved',
+          'This pull request has new commits, so nothing was started. Start the review again to review them.',
+        );
+      }
+      if (result.failure?.codes[0] === 'workspaceMismatch') {
+        return notice(
+          'warning',
+          'plugins.triage.surface.session.workspaceMismatch',
+          'This folder is not a copy of the pull request’s repository, so nothing was started. Choose another folder.',
+        );
+      }
       // `retryable` asks one question: could this same request, repeated
       // unchanged, succeed later? Saying so is the difference between offering
       // a useful retry and offering one that re-sends known-stale facts.

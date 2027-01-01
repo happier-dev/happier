@@ -133,6 +133,8 @@
   "plugins.triage.surface.session.creationFailed": "Не удалось создать сессию.",
   "plugins.triage.surface.session.workspaceUnavailable": "Сейчас не удалось подготовить рабочую область для проверки. Ничего не создано.",
   "plugins.triage.surface.session.workspaceRefused": "Для этой записи не удалось подготовить рабочую область для проверки, поэтому ничего не создано.",
+  "plugins.triage.surface.session.pullRequestMoved": "В этом pull request появились новые коммиты, поэтому ничего не запущено. Запустите проверку ещё раз, чтобы проверить их.",
+  "plugins.triage.surface.session.workspaceMismatch": "Эта папка не является копией репозитория pull request, поэтому ничего не запущено. Выберите другую папку.",
   "plugins.triage.surface.session.repositoryHostingSignInRequired": "Happier не найдёт рабочую копию этого репозитория, пока вы не выберете аккаунт для доступа к репозиториям. Выберите его и начните снова.",
   "plugins.triage.surface.session.repositoryHostingSignIn": "Выбрать аккаунт",
   "plugins.triage.surface.session.newSessionUnsupported": "Этот экран не может открыть окно новой сессии, поэтому ничего не запущено.",

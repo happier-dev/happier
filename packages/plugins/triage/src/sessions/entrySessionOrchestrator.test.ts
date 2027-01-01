@@ -760,6 +760,7 @@ describe('startEntrySession', () => {
             type: 'workspacePreparationFailed',
             reason: 'refused',
             retryable: false,
+            failure: { codes: ['workspaceMismatch'] },
         });
         expect(invoker.calls).toEqual([]);
         const linkTag = await deriveSessionLinkTag(fixture.collections.sessionLinks, entryRef, 'session-a');

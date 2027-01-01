@@ -295,6 +295,8 @@ type Harness = Readonly<{
 function createHarness(options: Readonly<{
     formalReviewReady?: boolean;
     reviewRevisionOnlyOnGet?: boolean;
+    /** The pull request's newest commit, read again on every source read. */
+    headSha?: () => string;
     includeSecondEntry?: boolean;
     beforeCheckoutRead?: (action: string) => Promise<void>;
     issue?: boolean;
@@ -363,7 +365,7 @@ function createHarness(options: Readonly<{
                     ...(formalReviewReady && !options.reviewRevisionOnlyOnGet ? {
                         reviewRevision: {
                             baseSha: 'a'.repeat(40),
-                            headSha: 'b'.repeat(40),
+                            headSha: options.headSha?.() ?? 'b'.repeat(40),
                             nativeRevision: 'revision-1',
                         },
                     } : {}),
@@ -403,7 +405,7 @@ function createHarness(options: Readonly<{
                     kind: 'present', localRef: input.localRef, locator: testkitLocator(),
                     snapshot: testkitSnapshot({ title: input.localRef.entryId === '18' ? SECOND_ENTRY_TITLE : ENTRY_TITLE,
                         ...(formalReviewReady ? {
-                            reviewRevision: { baseSha: 'a'.repeat(40), headSha: 'b'.repeat(40), nativeRevision: 'revision-1' },
+                            reviewRevision: { baseSha: 'a'.repeat(40), headSha: options.headSha?.() ?? 'b'.repeat(40), nativeRevision: 'revision-1' },
                         } : {}) }),
                     viewer: testkitViewer(options.involvement === undefined ? {} : { involvement: [...options.involvement] }),
                     repository: REPOSITORY,
@@ -1316,6 +1318,37 @@ describe('the entry action controls on the mounted detail header', () => {
             directory: { kind: 'path', path: '/workspaces/example-review' },
         }) })]);
         await expect.poll(() => reviewForms).toHaveLength(1);
+    });
+
+    it.each(['observedHeadMoved', 'workspaceMismatch'] as const)('says why a Review was refused (%s) and lets the next press start it', async reason => {
+        let head = 'b'.repeat(40);
+        const source = createTestkitPrepareReviewWorkspace({ results: [
+            reason === 'workspaceMismatch' ? { kind: reason } : { kind: 'refused', reason },
+            { kind: 'prepared', repositoryPath: '/workspaces/example-review', branch: 'pr-17', created: true,
+                pullRequest: { number: 17 }, currentness: { kind: 'currentAtObservedHead' } },
+        ] });
+        const invoker = createTestkitActionInvoker({ spawn: [spawnSuccess({ sessionId: 'session-review' })] });
+        const harness = createHarness({ formalReviewReady: true, headSha: () => head, sessionBoundary: {
+            execute: invoker.execute, prepareReviewWorkspace: source.deps,
+        } });
+        harness.setActions([{
+            actionId: 'formal-review', label: 'Formal review', enabled: true, appliesTo: ['pullRequest'],
+            profileId: 'profile-1', workspaceMode: 'pull_request',
+            target: { kind: 'reviewStart', promptInvocationId: 'review-prompt' },
+        }]);
+        resolveDirectStart(harness);
+        const shell = await mountShell(harness);
+        await openTheRow(shell);
+        if (reason === 'observedHeadMoved') head = 'd'.repeat(40);
+
+        await pressAction(shell, 'Formal review');
+        expect(document.body.textContent).toMatch(reason === 'observedHeadMoved'
+            ? /This pull request has new commits, so nothing was started/ : /not a copy of the pull request’s repository/);
+        expect(invoker.callsFor('session.spawn_new')).toHaveLength(0);
+
+        await pressAction(shell, 'Formal review');
+        expect(source.calls.map(call => (call.input as { observed: { headSha: string } }).observed.headSha)).toEqual(['b'.repeat(40), head]);
+        expect(invoker.callsFor('session.spawn_new')).toHaveLength(1);
     });
 
     it('opens a selected pull request Review with its returned Task address', async () => {
