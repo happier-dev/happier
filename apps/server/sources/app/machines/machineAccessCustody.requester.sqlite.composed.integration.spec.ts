@@ -1359,7 +1359,7 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
                 principal: { kind: 'account', accountId: requester.id }, level: 'view' }))).toMatchObject({ kind: 'saved' });
             const beforeFreshRead = forwarded.length;
             const beforeFreshAdmission = homeVerifications.length;
-            expect(await executePreviewViaMcp()).toMatchObject({ errorCode: 'credential_scope_denied' });
+            expect(await executePreviewViaMcp()).toMatchObject({ errorCode: 'machine_manage_required' });
             expect(forwarded.slice(beforeFreshRead)).toEqual([]);
             expect(homeVerifications.slice(beforeFreshAdmission)).toContainEqual(expect.objectContaining({
                 path: '/v1/actions/projects.worker.copy.inspect/execution-authorization', status: 403, errorCode: 'credential_scope_denied',
