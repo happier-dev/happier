@@ -14,7 +14,7 @@ import { DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protoco
 import { SessionHumanPresenceVisibleReplaceV1Schema } from '@happier-dev/protocol/sessions';
 import { attachSessionHumanPresenceSocket } from '@/sync/domains/session/humanPresence/sessionHumanPresenceRuntime';
 
-import { flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainSessionByIdResponseFixture, createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -47,6 +47,7 @@ const network = vi.hoisted(() => ({ client: null as null | Record<string, unknow
 const sourceSessionReads = vi.hoisted(() => vi.fn());
 const transcriptProps = vi.hoisted(() => ({ current: null as null | Record<string, unknown> }));
 const scrollToIndex = vi.hoisted(() => vi.fn());
+const scrollToEnd = vi.hoisted(() => vi.fn());
 type ComposerProps = Pick<Parameters<typeof import('./DiscussionComposer').DiscussionComposer>[0], 'onSend' | 'isSendDisabled'>;
 const composerProps = vi.hoisted(() => ({ current: null as ComposerProps | null }));
 const exactHomeBinding = { accountId: 'viewer', scope: { serverId: 'server-a', accountId: 'viewer' } };
@@ -112,7 +113,7 @@ vi.mock('@/components/discussions/DiscussionComposer', () => ({ DiscussionCompos
 vi.mock('@/components/sessions/transcript/viewport/shell/TranscriptListShell', () => ({
     TranscriptListShell: (props: { ref?: React.Ref<unknown>; data: readonly unknown[]; footer?: React.ReactNode; renderItem: (input: { item: unknown }) => React.ReactNode }) => {
         transcriptProps.current = props;
-        React.useImperativeHandle(props.ref, () => ({ scrollToIndex }), []);
+        React.useImperativeHandle(props.ref, () => ({ scrollToIndex, scrollToEnd }), []);
         return <>{props.data.map((item, index) => <React.Fragment key={index}>{props.renderItem({ item })}</React.Fragment>)}{props.footer}</>;
     },
 }));
@@ -221,6 +222,7 @@ describe('DiscussionDetailsView visible read', () => {
         clearDiscussionRepositoryRegistryForTests();
         transcriptProps.current = null;
         scrollToIndex.mockClear();
+        scrollToEnd.mockReset();
         composerProps.current = null;
         draftState.title = '';
         draftState.text = '';
@@ -559,9 +561,9 @@ describe('DiscussionDetailsView visible read', () => {
     });
 
     it.each([
-        { name: 'a recent message', focus: 30, shown: [28, 29, 30], reveals: [] },
-        { name: 'a message above the loaded page', focus: 5, shown: [5, 28, 29, 30], reveals: [0] },
-    ])('opens the conversation around $name', async ({ focus, shown, reveals }) => {
+        { name: 'a recent message', focus: 29, shown: [28, 29, 30], reveals: [1], older: 30 },
+        { name: 'a message above the loaded page', focus: 5, shown: [5], reveals: [], older: 5 },
+    ])('opens the conversation around $name', async ({ focus, shown, reveals, older }) => {
         const rows = Array.from({ length: 30 }, (_, index) => message(index + 1, true));
         installNetwork(() => rows);
         const page = (messages: readonly DiscussionOpenedMessageV1[], hasMoreOlder: boolean) => ({ kind: 'succeeded', value: {
@@ -577,8 +579,99 @@ describe('DiscussionDetailsView visible read', () => {
         await vi.waitFor(() => expect(shownSeqs()).toEqual(shown));
         expect(scrollToIndex.mock.calls.map(([input]) => input.index)).toEqual(reveals);
         await act(async () => { (transcriptProps.current!.onStartReached as () => void)(); });
-        await vi.waitFor(() => expect(shownSeqs()).toEqual(rows.map(row => row.seq)));
+        await vi.waitFor(() => expect(shownSeqs()).toEqual(rows.slice(0, older).map(row => row.seq)));
         expect(scrollToIndex).toHaveBeenCalledTimes(reveals.length);
+    });
+
+    it('reads down from an old comment one page at a time until it joins the newest page', async () => {
+        const rows = Array.from({ length: 16 }, (_, index) => message(index + 1, true));
+        const pageSize = 3;
+        installNetwork(() => rows, rows.length);
+        const read = vi.fn(async (_discussionId: string, input: { afterSeq?: number; beforeSeq?: number; throughSeq?: number; messageId?: string } = {}) => {
+            const readable = rows.filter(row => row.seq <= (input.throughSeq ?? rows.length));
+            const messages = input.messageId ? readable.filter(row => row.id === input.messageId)
+                : input.afterSeq !== undefined ? readable.filter(row => row.seq > input.afterSeq!).slice(0, pageSize)
+                : readable.filter(row => row.seq < (input.beforeSeq ?? Infinity)).slice(-pageSize);
+            return { kind: 'succeeded' as const, value: {
+                v: 1, serverId: address.serverId, discussionId: 'discussion-a', messages,
+                hasMoreOlder: !input.messageId && (messages[0]?.seq ?? 1) > 1, messageSeq: readable.length, incomplete: false,
+            } };
+        });
+        network.client!.read = read;
+        const shownSeqs = () => viewableHumanMessages().map(({ item }) => (item as { message: { seq: number } }).message.seq);
+        await renderScreen(<DiscussionDetailsView target={{ ...target, messageId: 'message-3' }} active standaloneSurface />);
+        await vi.waitFor(() => expect(shownSeqs()).toContain(3));
+        expect(shownSeqs()).toEqual([3]);
+        expect(read).toHaveBeenCalledTimes(2);
+
+        for (const end of [6, 9, 12, 16]) {
+            await act(async () => { (transcriptProps.current?.onEndReached as (() => void) | undefined)?.(); });
+            expect(shownSeqs()).toEqual(rows.slice(2, end).map(row => row.seq));
+        }
+        expect(read).toHaveBeenCalledTimes(6);
+        expect(transcriptProps.current?.onEndReached).toBeUndefined();
+        await act(async () => { (transcriptProps.current!.onStartReached as () => void)(); });
+        expect(shownSeqs()).toEqual(rows.map(row => row.seq));
+    });
+
+    it('jumps to the newest comments across a linked gap and opens the old comment again on a fresh visit', async () => {
+        const recent = [14, 15, 16].map(seq => message(seq, true));
+        installNetwork(() => recent, 16, null, [message(3, true)]);
+        const read = network.client!.read;
+        const linked = <DiscussionDetailsView target={{ ...target, messageId: 'message-3' }} active standaloneSurface />;
+        const shownSeqs = () => viewableHumanMessages().map(({ item }) => (item as { message: DiscussionOpenedMessageV1 }).message.seq);
+        const screen = await renderScreen(linked);
+        await vi.waitFor(() => expect(shownSeqs()).toEqual([3]));
+
+        const jump = transcriptProps.current?.jumpToBottom as { onPress: () => void } | null | undefined;
+        expect(jump?.onPress).toBeTypeOf('function');
+        scrollToEnd.mockImplementation(() => expect(shownSeqs()).toEqual([14, 15, 16]));
+        await act(async () => { jump!.onPress(); });
+        expect(shownSeqs()).toEqual([14, 15, 16]);
+        expect(transcriptProps.current?.onEndReached).toBeUndefined();
+        expect(scrollToEnd).toHaveBeenCalled();
+        expect(read).toHaveBeenCalledTimes(2);
+
+        await screen.unmount();
+        await renderScreen(linked);
+        await vi.waitFor(() => expect(shownSeqs()).toEqual([3]));
+    });
+
+    it.each(['sent', 'failed'] as const)('shows a new post at the newest end across a linked gap as it sends and when it is %s', async (outcome) => {
+        const recent = [14, 15, 16].map(seq => message(seq, true));
+        const { post } = installNetwork(() => recent, 16, null, [message(3, true)]);
+        const response = createDeferred<void>();
+        post.mockImplementationOnce(async ({ localId, content }) => {
+            await response.promise;
+            if (outcome === 'failed') return { kind: 'failed', errorCode: 'discussion_invalid_mention' };
+            const committed = { ...message(17, true), localId, content, authorAccountId: 'viewer' };
+            recent.push(committed);
+            return { kind: 'succeeded', value: { v: 1, serverId: address.serverId, message: committed, messageSeq: 17 } };
+        });
+        const screen = await renderScreen(<DiscussionDetailsView target={{ ...target, messageId: 'message-3' }} active standaloneSurface />);
+        const shownMessages = () => viewableHumanMessages().map(({ item }) => (item as { message: DiscussionOpenedMessageV1 }).message);
+        await vi.waitFor(() => expect(shownMessages().map(row => row.seq)).toEqual([3]));
+        const content = buildDiscussionContentFromPendingText({ previousText: '', pendingText: 'A new comment', mentions: [] });
+        try {
+            await act(async () => { composerProps.current!.onSend(content); });
+            await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+            const localId = post.mock.calls[0]![0].localId;
+            expect(shownMessages().map(row => row.id)).toEqual(['message-14', 'message-15', 'message-16', localId]);
+            expect(shownMessages().at(-1)?.content).toEqual(content);
+            expect(screen.findHostByTestId(`session-discussion-message-status-${localId}`)).not.toBeNull();
+            expect(scrollToEnd).toHaveBeenCalled();
+
+            await act(async () => { response.resolve(); });
+            if (outcome === 'failed') {
+                await vi.waitFor(() => expect(screen.findByTestId('session-discussion-mutation-dismiss')).not.toBeNull());
+                expect(shownMessages().at(-1)).toMatchObject({ id: localId, content });
+            } else {
+                await vi.waitFor(() => expect(shownMessages().at(-1)).toMatchObject({ id: 'message-17', content }));
+                expect(screen.findHostByTestId(`session-discussion-message-status-${localId}`)).toBeNull();
+            }
+        } finally {
+            await act(async () => { response.resolve(); });
+        }
     });
 
     it('names a readable Session in the waiting preview of a submitted post', async () => {

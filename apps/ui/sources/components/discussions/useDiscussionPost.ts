@@ -23,6 +23,8 @@ export function useDiscussionPost(input: Readonly<{
     draftAddress: DiscussionDraftAddress;
     canPost: boolean;
     threadStatus?: DiscussionRepositoryStatus;
+    /** A new post has entered the repository's send lifecycle. */
+    onPostStarted?: () => void;
     /** The person's post was committed and observed in the thread (its draft has been cleared). */
     onObservedSuccess?: () => void;
     recipientSelection: Pick<DiscussionRecipientSelection, 'prepareContent' | 'waitingDefault'>;
@@ -30,7 +32,7 @@ export function useDiscussionPost(input: Readonly<{
     publicReviewName?: string;
     keepComposerOnReconnect?: true;
 }>) {
-    const { scope, discussionId, repository, mutations, messages, draft, draftAddress, canPost, recipientSelection, publicReviewName, keepComposerOnReconnect } = input;
+    const { scope, discussionId, repository, mutations, messages, draft, draftAddress, canPost, recipientSelection, publicReviewName, keepComposerOnReconnect, onPostStarted } = input;
     const [localId, setLocalId] = React.useState<string | null>(null);
     const [notice, setNotice] = React.useState<Readonly<{ repository: DiscussionRepository; draftKey: string; localId: string;
         waitingDefault?: Readonly<{ kind: 'awaitingInviter'; participantSlotId: string; memberName: string | null; inviterName: string | null }> }> | null>(null);
@@ -115,11 +117,13 @@ export function useDiscussionPost(input: Readonly<{
         latestSubmission.current = id;
         waitingAtSubmission.current = recipientSelection.waitingDefault;
         setLocalId(id);
-        await repository.post({ discussionId, localId: id, content, onDefaultResponderUnavailable, ...readDiscussionMentionedParticipantIdsV1(content),
+        const posted = repository.post({ discussionId, localId: id, content, onDefaultResponderUnavailable, ...readDiscussionMentionedParticipantIdsV1(content),
             ...(reviewedAudience === undefined ? {} : { reviewedAudience }),
             ...(replyTarget ? { replyTarget } : {}), draftSubmission: { ...draftSubmission, keepComposerOnReconnect },
             ...(attachments ? { attachmentSources: attachments.sources, settleAttachments: attachments.settle } : {}) });
-    }, [canPost, sendDisabled, discussionId, dismissDefaultResponderNotice, dismissRefusal, draft, keepComposerOnReconnect, messages, mutation, onDefaultResponderUnavailable, publicReviewName, recipientSelection, repository]);
+        onPostStarted?.();
+        await posted;
+    }, [canPost, sendDisabled, discussionId, dismissDefaultResponderNotice, dismissRefusal, draft, keepComposerOnReconnect, messages, mutation, onDefaultResponderUnavailable, onPostStarted, publicReviewName, recipientSelection, repository]);
     const isSending = mutation?.status === 'sending' || mutation?.status === 'checking';
     const matchingNotice = notice && notice.repository === repository && notice.draftKey === draftKey
         && notice.localId === latestSubmission.current ? notice : null;

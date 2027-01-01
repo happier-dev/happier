@@ -147,7 +147,7 @@ import { useMachineListForServer, useSetting } from '@/sync/domains/state/storag
 import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { isForeignMachineRestricted } from '@/sync/domains/machines/canManageMachine';
 import { appendSessionDraftText } from '@/components/sessions/composer/sessionDraftAppendAction';
-import type { DiscussionRepository, DiscussionRepositoryMutation } from '@/sync/ops/discussions/discussionRepository';
+import { selectDiscussionHistory, type DiscussionRepository, type DiscussionRepositoryMutation } from '@/sync/ops/discussions/discussionRepository';
 import { captureDiscussionGuestPassOn, describeDiscussionGuestReply, prepareDiscussionGuestPassOn, useDiscussionGuestComposer, type DiscussionGuestPassOnDraft } from './discussionGuestReply';
 import { useDiscussionPost } from './useDiscussionPost';
 import { useDiscussionComposerSnapshot } from '@/sync/ops/discussions/useDiscussionRepositorySnapshot';
@@ -881,7 +881,11 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     phoneDetailsPresented: boolean;
 }>) {
     const discussionId = props.target.kind === 'discussion' ? props.target.discussionId : null;
-    const messageId = props.target.kind === 'discussion' ? props.target.messageId : undefined;
+    const routeMessageId = props.target.kind === 'discussion' ? props.target.messageId : undefined;
+    const linkedTarget = React.useMemo(() => ({ discussionId, messageId: routeMessageId }), [discussionId, routeMessageId]);
+    const [exitedLinkedTarget, setExitedLinkedTarget] = React.useState<typeof linkedTarget | null>(null);
+    const returnedToNewest = linkedTarget === exitedLinkedTarget;
+    const messageId = returnedToNewest ? undefined : routeMessageId;
     const drafting = props.target.kind === 'new';
     const router = useRouter();
     const device = useDeviceType();
@@ -1059,6 +1063,11 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const anchorDocIds = React.useMemo(() => anchorDocId ? [anchorDocId] : [], [anchorDocId]);
     const anchorDocTitle = useArtifactTitleProjections(props.scope, anchorDocIds, props.active, undefined, props.accountLifetime)[0] ?? null;
     const embeddedItemThread = props.itemThread === true;
+    const history = React.useMemo(() => selectDiscussionHistory(thread, embeddedItemThread ? undefined : messageId),
+        [embeddedItemThread, messageId, messages, thread]);
+    const { hasMoreOlder, hasMoreNewer } = history;
+    const historyMessages = embeddedItemThread && messageId ? messages : history.messages;
+    const returnToNewest = React.useCallback(() => setExitedLinkedTarget(linkedTarget), [linkedTarget]);
     // A guest's words go from their review into another Discussion, which opens with them waiting for this person's yes.
     const passOnGuest = React.useCallback((draft: DiscussionGuestPassOnDraft, destinationId: string) => {
         if (reviewedDocId) offerGuestPassOn(props.scope, destinationId, { draft, review: { artifactId: reviewedDocId } });
@@ -1366,12 +1375,12 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         const seeded = initialSummaryRef.current?.id === discussionId ? initialSummaryRef.current : undefined;
         const opened = repository.refreshDiscussion(discussionId, undefined, seeded ? { initialSummary: seeded } : undefined);
         // A link to one message opens the conversation; only a message above the loaded page needs its own read.
-        if (messageId) void opened.then(() => {
+        if (routeMessageId) void opened.then(() => {
             const thread = repository.getSnapshot().threads[discussionId];
-            if (!thread || thread.errorCode !== null || thread.messages.some(row => row.id === messageId)) return;
-            return repository.openMessage({ kind: 'discussion', discussion: { serverId, discussionId }, messageId });
+            if (!thread || thread.errorCode !== null || thread.messages.some(row => row.id === routeMessageId)) return;
+            return repository.openMessage({ kind: 'discussion', discussion: { serverId, discussionId }, messageId: routeMessageId });
         });
-    }, [props.active, props.target.address.serverId, discussionId, messageId, repository]);
+    }, [props.active, props.target.address.serverId, discussionId, routeMessageId, repository]);
     const threadRoot = draft.replyTarget?.kind === 'message' ? messageById.get(draft.replyTarget.messageId) : null;
     // Reply is a deliberate per-message choice held in the draft; a focused route only navigates.
     const { setReplyTarget, setRecipients } = draft;
@@ -1434,7 +1443,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         discussionId, repository, mutations: snapshot.mutations, messages, draft, draftAddress,
         canPost: discussion?.capabilities.postMessages === true && !replyDestinationUnavailable, threadStatus: thread?.status, recipientSelection,
         publicReviewName: formatAccountDisplayName(viewerProfile ?? {}) ?? t('teams.role.owner'),
-        onObservedSuccess: onPosted });
+        onPostStarted: hasMoreNewer ? returnToNewest : undefined, onObservedSuccess: onPosted });
     // Files and an excerpt can reach readers their writer didn't think of: who that is stands by the composer, and a post
     // the Home refused because more people can read it now is reviewed again where it waits.
     const [draftCarriesMaterial, setDraftCarriesMaterial] = React.useState(false);
@@ -1539,9 +1548,11 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const storageSource = React.useMemo<DiscussionStorageSource | null>(() => discussionId ? { scope: props.scope, discussionId,
         ownerAccountId: discussion?.ownerAccountId ?? null, title: discussion?.title ?? null, messages, authorLabel: storageAuthorLabel } : null,
     [discussion?.ownerAccountId, discussion?.title, discussionId, messages, props.scope, storageAuthorLabel]);
+
     const displayMessages = React.useMemo<readonly DiscussionDisplayMessage[]>(() => {
-        if (!discussionId || !mutation?.content || mutation.status === 'observed_success' || messages.some((message) => message.localId === mutation.localId)) return messages;
-        return [...messages, {
+        if (hasMoreNewer || !discussionId || !mutation?.content || mutation.status === 'observed_success'
+            || messages.some(message => message.localId === mutation.localId)) return historyMessages;
+        return [...historyMessages, {
             id: mutation.localId,
             discussionId,
             localId: mutation.localId,
@@ -1554,7 +1565,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             mentionedAccountIds: [...(mutation.mentionedAccountIds ?? [])],
             createdAt: 0,
         }];
-    }, [messages, mutation, props.scope.accountId, discussionId, thread?.messageSeq, viewerProfile]);
+    }, [hasMoreNewer, historyMessages, messages, mutation, props.scope.accountId, discussionId, thread?.messageSeq, viewerProfile]);
     const sourceSubagents = props.source?.activity.subagents ?? NO_SOURCE_SUBAGENTS;
     const readSourceExecutionRunEntry = props.source?.activity.readExecutionRunEntry ?? readNoSourceExecutionRunEntry;
     const [previousMessageLabels] = React.useState<{ current: ReadonlyMap<string, DiscussionMessageLabelProjection> }>(() => ({ current: new Map<string, DiscussionMessageLabelProjection>() }));
@@ -1608,6 +1619,10 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     // As a Session's transcript does: when the composer's inset under the thread changes (it measures after the
     // thread first settles on a phone), the list re-holds its end, so the last message clears the composer.
     const transcriptListRef = React.useRef<TranscriptListShellRef<DiscussionTimelineItem<DiscussionDisplayMessage>> | null>(null);
+    // Take over the renderer's end hold after the newest history has replaced the linked window.
+    React.useLayoutEffect(() => {
+        if (returnedToNewest) void transcriptListRef.current?.scrollToEnd?.({ animated: false });
+    }, [returnedToNewest]);
     const composerInsetChanged = React.useCallback(() => { transcriptListRef.current?.notifyViewportGeometryChanged?.(); }, []);
     const previousTimelineItems = React.useRef<Readonly<{ dataKey: string; items: readonly DiscussionTimelineItem<DiscussionDisplayMessage>[] }> | null>(null);
     const threadItems = React.useMemo(() => {
@@ -1616,9 +1631,8 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         previousTimelineItems.current = { dataKey, items: next };
         return next;
     }, [dataKey, displayMessages, managedRuns.runs, workflowRounds, messageLabels, props.target.address.serverId, discussionId, publishedByRun, readSourceExecutionRunEntry, sourceSubagents]);
-    const hasMoreOlder = thread?.hasMoreOlder === true;
-    const crewInvitations = React.useMemo(() => roster ? projectDiscussionCrewInvitations({ participants: roster.participants, messages, hasMoreOlder }) : [],
-        [hasMoreOlder, messages, roster]);
+    const crewInvitations = React.useMemo(() => roster ? projectDiscussionCrewInvitations({ participants: roster.participants, messages: historyMessages, hasMoreOlder }) : [],
+        [hasMoreOlder, historyMessages, roster]);
     // Participants can arrive when the thread is on screen already. The header names the agents then, and their line waits
     // for the thread's next change, so nothing a person reads moves. Whoever just invited them sees it at once.
     const lastSeq = messages.at(-1)?.seq ?? null;
@@ -1661,8 +1675,12 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const revealedMessage = React.useRef<Readonly<{ id: string; inRound: boolean }> | null>(null);
     React.useEffect(() => {
         if (embeddedItemThread) return;
+        if (!messageId) {
+            revealedMessage.current = null;
+            return;
+        }
         const revealed = revealedMessage.current?.id === messageId ? revealedMessage.current : null;
-        if (!messageId || revealed?.inRound || !linkedItem) return;
+        if (revealed?.inRound || !linkedItem) return;
         const index = linkedItemIndex;
         const item = linkedItem;
         const round = item.kind === 'workflow_round' ? item : null;
@@ -2014,7 +2032,11 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         }
         pane.closeDetails();
     }, [pane, props.onClose, props.target]);
-    const retryDiscussion = React.useCallback(() => discussionId ? repository.refreshDiscussion(discussionId) : Promise.resolve(), [discussionId, repository]);
+    const retryDiscussion = React.useCallback(async () => {
+        if (!discussionId) return;
+        await repository.refreshDiscussion(discussionId);
+        if (hasMoreNewer && messageId) await repository.loadNewerMessages(discussionId, messageId);
+    }, [discussionId, hasMoreNewer, messageId, repository]);
     const presentAccountIds = React.useMemo(() => new Set(presentViewers.map((viewer) => viewer.account.accountId)), [presentViewers]);
     const leaveDiscussion = React.useCallback(() => {
         void participantManagement.requestLeave().then((outcome) => { if (outcome?.kind === 'succeeded') closeSurface(); });
@@ -2082,8 +2104,12 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const loadOlderMessages = React.useCallback(() => {
         if (!discussionId) return;
         setOlderAskedOf(discussionId);
-        void repository.loadOlderMessages(discussionId);
-    }, [discussionId, repository]);
+        if (!embeddedItemThread && messageId) void repository.loadOlderMessages(discussionId, undefined, messageId);
+        else void repository.loadOlderMessages(discussionId);
+    }, [discussionId, embeddedItemThread, messageId, repository]);
+    const loadNewerMessages = React.useCallback(() => {
+        if (threadViewed && discussionId && messageId) void repository.loadNewerMessages(discussionId, messageId);
+    }, [discussionId, messageId, repository, threadViewed]);
     const selectionRoleLabels = React.useMemo(() => ({
         user: t('session.collaboration.discussion.collaborator'),
         assistant: t('voiceActivity.format.assistant'),
@@ -2443,11 +2469,15 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                     keyExtractor={extractDiscussionTimelineItemKey}
                     onViewableItemsChanged={embeddedItemThread ? undefined : onVisible}
                     viewabilityConfig={VIEWABILITY}
-                    onStartReached={!embeddedItemThread && thread.hasMoreOlder ? loadOlderMessages : undefined}
+                    onStartReached={!embeddedItemThread && hasMoreOlder ? loadOlderMessages : undefined}
                     onStartReachedThreshold={0.2}
+                    onEndReached={threadViewed && hasMoreNewer ? loadNewerMessages : undefined}
+                    onEndReachedThreshold={0.2}
+                    targetWindowHasMoreNewer={hasMoreNewer}
+                    jumpToBottom={hasMoreNewer ? { count: 0, onPress: returnToNewest } : undefined}
                     // Load older stands above the first message and the composer's clearance below the last one.
                     {...transcriptEdgeSlotProps(frame, embeddedItemThread,
-                        thread.hasMoreOlder || managedRuns.phase === 'failed' ? <View style={styles.threadEdge}>{thread.hasMoreOlder ? <View style={[styles.stateLine, threadColumn, styles.threadFirst]}>
+                        hasMoreOlder || managedRuns.phase === 'failed' ? <View style={styles.threadEdge}>{hasMoreOlder ? <View style={[styles.stateLine, threadColumn, styles.threadFirst]}>
                             {/* The thread's first item, on its column: the transcript's one Load older continuation. */}
                             <OlderLoadContinuationBanner onContinue={loadOlderMessages} />
                         </View> : null}
