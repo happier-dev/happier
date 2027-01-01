@@ -66,6 +66,8 @@ function createInput<TInput, TOutput>(instance: ProtocolComposableSchema<TInput,
         placeId: TriageSourceScopeUnitIdV1Schema.optional(),
         /** A source-owned initialStatuses id; omission retains the source's default. */
         initialStatusId: TriageIdentifierV1ProtocolSchema.optional(),
+        /** Caller-generated issue UUID for sources that support exact create recovery. */
+        requestedId: defineProtocolString({ pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' }).optional(),
     }, { policy: 'closed' });
 }
 const taskVersionPrecondition = { expectedVersion: TriageTaskVersionV1Schema.optional() };

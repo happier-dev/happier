@@ -54,6 +54,7 @@ export function createExternalActionRuntime(
     runAccount?: PluginAccountActionHandler;
     readLocalObservationAccount?: Parameters<typeof buildTargetActionInvocationRegistry>[0]['readLocalObservationAccount'];
     readAccountScope?: Parameters<typeof buildTargetActionInvocationRegistry>[0]['readAccountScope'];
+    readOtherPluginOccurrenceId?: (pluginId: string) => PluginRuntimeOccurrenceId | null;
     confirmationWhen?: PluginActionContributionV2['confirmationWhen'];
     confirmation?: PluginActionContributionV2['confirmation'];
     sessionTarget?: PluginActionContributionV2['sessionTarget'];
@@ -188,7 +189,7 @@ export function createExternalActionRuntime(
       },
     })),
     readCurrentPluginOccurrenceId: (currentPluginId) => (
-      currentPluginId === pluginId ? fixtureOccurrenceId : null
+      currentPluginId === pluginId ? fixtureOccurrenceId : actionOptions.readOtherPluginOccurrenceId?.(currentPluginId) ?? null
     ),
     readCurrentPluginSourceCustody: (currentPluginId) => (
       currentPluginId === pluginId ? sourceCustody : null

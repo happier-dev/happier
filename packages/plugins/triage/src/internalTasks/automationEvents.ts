@@ -357,7 +357,10 @@ export function createTaskEventSourceAdapter(
         type Fact = { occurredAt: number; version: number; about?: TaskLifecycleEventPayloadV1['about'] };
         let fact: Fact | undefined;
         if (event === taskCreated) {
-          if (item.about === undefined) fact = { occurredAt: item.createdAt, version: 0 };
+          const intent = 'creationIntent' in item ? item.creationIntent : undefined;
+          if ((intent ?? (item.about === undefined ? 'ordinary' : 'adopted')) === 'ordinary') {
+            fact = { occurredAt: item.createdAt, version: 0 };
+          }
         }
         else if (event === taskLabeled) {
           if (!workExisting || (item.state === 'unstarted' && ready === true)) fact = item.labelChange;

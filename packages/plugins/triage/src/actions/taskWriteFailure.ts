@@ -8,10 +8,17 @@ export function triageTaskWriteInvocationFailureV1(
     error: unknown,
 ): Exclude<TriageTaskWriteResultV1, { kind: 'applied' }> {
     const result = triageTaskLinkInvocationFailureV1(error);
+    if (result.kind !== 'refused') return result;
+    const request = result.requestId === undefined ? {} : { requestId: result.requestId };
+    // The host validates the targeted result after the source Action returns.
+    if (result.reason === 'plugin_targeted_operation_result_invalid') {
+        return { kind: 'uncertain', failure: { class: 'unknown', code: result.reason, ...request } };
+    }
     // The App's Action admission reports this code when the Home could not answer.
-    if (result.kind !== 'refused' || result.reason !== 'server_unreachable') return result;
-    return { kind: 'failed', failure: { class: 'transient', code: result.reason,
-        ...(result.requestId === undefined ? {} : { requestId: result.requestId }) } };
+    if (result.reason === 'server_unreachable') {
+        return { kind: 'failed', failure: { class: 'transient', code: result.reason, ...request } };
+    }
+    return result;
 }
 
 /** Relationship repairs use the link settlement envelope after the Task itself has landed. */

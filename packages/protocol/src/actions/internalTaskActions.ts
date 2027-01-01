@@ -4,7 +4,7 @@ import { lazyActionSpecArray } from './lazyActionSpecValue.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { readRecord } from '../inputs/inputRecords.js';
-import { InternalTaskGraphPreviewV1ProtocolSchema, TodoAskChangeV1Schema, TodoBeforeTakeV1ProtocolSchema, TodoClaimAttemptBindingV1ProtocolSchema, TodoClaimMutationV1ProtocolSchema, TodoCreateInputV1Schema, TodoItemPatchV1Schema, TodoItemV1Schema,
+import { InternalTaskGraphPreviewV1ProtocolSchema, TodoAskChangeV1Schema, TodoBeforeTakeV1ProtocolSchema, TodoClaimAttemptBindingV1ProtocolSchema, TodoClaimMutationV1ProtocolSchema, TodoCreateInputV1Schema, TodoItemPatchV1Schema, TodoItemV1Schema, TodoTrackerCopyAttemptV1Schema,
   TodoOutsideTakeClaimV1ProtocolSchema, TodoOutsideTakeSelectionV1ProtocolSchema, TodoOutsideTakeRefusalV1ProtocolSchema,
   TodoReadinessReasonV1ProtocolSchema, TodoReadinessV1ProtocolSchema, TodoStateV1Schema } from '../todos/todoSessionLinkV1.js';
 import type { PreNormalizedActionSpec } from './actionSpecs.js';
@@ -104,7 +104,10 @@ export const InternalTaskPlanCreateInputSchema = lazyZodSchema(() => z.strictObj
   title: z.optional(z.string().check(z.minLength(1))),
   /** Saves these Tasks once more beside a job that changed or was deleted. */
   copy: z.optional(z.literal(true)),
+  /** A request to create issues for the job and its parts through a tracker connection. */
+  trackerCopy: z.optional(z.literal(true)),
 }).check(z.refine(plan => validPlanMilestoneReferences(plan) && !(plan.copy && plan.revision)
+  && !(plan.trackerCopy && (plan.compare || plan.revision))
   && plan.tasks.every(task => (task.endedAttempt === undefined || (plan.source.kind === 'session_work' && task.work === undefined))
     && (plan.source.kind === 'session_work'
       || (task.representedBy === undefined && (task.about === undefined || !isInternalTaskReferenceV1(task.about))))))) }));
@@ -117,6 +120,17 @@ export const InternalTaskEditInputSchema = lazyZodSchema(() => z.union([z.strict
   expectedVersion: TaskResourceV1Schema.shape.version,
   expectedLeadSessionId: z.nullable(asProtocolZod(SessionIdSchema)),
   fields: z.strictObject({ assignee: z.strictObject({ kind: z.literal('session'), sessionId: asProtocolZod(SessionIdSchema) }) }),
+}), z.strictObject({
+  scope: z.optional(InternalTaskScopeSchema), ...taskAddress, expectedVersion: TaskResourceV1Schema.shape.version,
+  fields: z.optional(z.never()),
+  trackerCopy: z.discriminatedUnion('kind', [
+    z.strictObject({
+      kind: z.literal('begin'), attempt: z.omit(TodoTrackerCopyAttemptV1Schema, { refused: true }),
+      replacesAttemptId: z.optional(TodoTrackerCopyAttemptV1Schema.shape.id),
+    }),
+    z.strictObject({ kind: z.literal('refused'), id: TodoTrackerCopyAttemptV1Schema.shape.id }),
+    z.strictObject({ kind: z.literal('bind'), id: TodoTrackerCopyAttemptV1Schema.shape.id, entryRef: asProtocolZod(TriageEntryRefV1Schema) }),
+  ]),
 })]));
 export const InternalTaskTransitionInputSchema = lazyZodSchema(() => z.strictObject({ scope: z.optional(InternalTaskScopeSchema), ...taskAddress,
   expectedVersion, start: z.optional(z.strictObject({ base: z.optional(InternalTaskStartChoiceV1Schema) })),

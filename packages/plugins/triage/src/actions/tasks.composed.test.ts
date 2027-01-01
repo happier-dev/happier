@@ -1,3 +1,4 @@
+import { fixture as taskStoreFixture } from '../internalTasks/taskGraph.test-support.js';
 import { PluginError, type JsonValue, type PluginAccountApi, type PluginServices } from '@happier-dev/plugin-sdk';
 import { TASK_RETURNED_EVENT_REF_V1 } from '@happier-dev/plugin-sdk/events';
 import { createTriageTransitionTaskActionHandler } from './tasks.js';
@@ -27,6 +28,8 @@ import { buildTriageEntryRouteSegmentV1 } from '@happier-dev/triage-protocol/v1'
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { resolveTriageWorkItems, findLinkedTriageWorkItems, transitionTriageWorkItem, observeTriageWorkItems } from '../workItems/runtime.js';
 import { activate as activateTriageWorkClient, TRIAGE_ENTITY_DRAG_DROP_ARTIFACT_ID_V1 } from '../ui/list/entryDragDrop.js';
+import { TriageCopyJobResultV1Schema } from './tasksProtocol.js';
+import { projectTriageCopyJobPreviewV1 } from '../ui/detail/copyJobPreview.js';
 import { settleTriageTaskDropResult } from '../ui/list/taskDropOutcome.js';
 
 const { fixture, configured, source, instanceId, base, initialTask, entryRef } = externalTaskSourceFixture;
@@ -49,7 +52,7 @@ async function withExternalTaskSource(
         withContext: (run: (context: PluginAccountActionContext) => Promise<void>) => Promise<void>;
     }>) => Promise<void>,
     options: ExternalTaskSourceOptions & Readonly<{ retired?: boolean; secondInstance?: boolean; machineUnavailable?: boolean; accountTaskList?: TaskList;
-        linkTransport?: 'failed' | 'lost' | 'malformed' | 'notStarted'; originLinkTransport?: 'failed' | 'lost'; reviewLinkConflict?: boolean; reviewReadApproval?: boolean; sourceWriteTransport?: 'notStarted' | 'responseLost' | 'denied' | 'cancelled'; setupReadFailure?: boolean; sourceWriteGate?: () => Promise<void>; accountEncryptionMode?: 'plain' | 'e2ee'; accountTasksAvailable?: boolean; accountTasksUnavailable?: boolean }> = {},
+        linkTransport?: 'failed' | 'lost' | 'malformed' | 'notStarted'; originLinkTransport?: 'failed' | 'lost'; reviewLinkConflict?: boolean; reviewReadApproval?: boolean; sourceWriteTransport?: 'invalidResult' | 'notStarted' | 'responseLost' | 'denied' | 'cancelled'; setupReadFailure?: boolean; sourceWriteGate?: () => Promise<void>; accountEncryptionMode?: 'plain' | 'e2ee'; accountTasksAvailable?: boolean; accountTasksUnavailable?: boolean; hostTaskAction?: (id: string, input: unknown) => Promise<unknown> }> = {},
 ) {
     const { configured, definition, writes, readRequests, setWriteResult } = createExternalTaskSource(options);
     let accountTasksUnavailable = options.accountTasksUnavailable === true;
@@ -165,7 +168,11 @@ async function withExternalTaskSource(
                                 } }),
                                 ...(options.sourceWriteTransport === undefined ? {} : { actions: { ...context.services.actions,
                                     // Genuine Action RPC boundary: the aggregate admission and opaque source handles remain real.
-                                    executeAdmittedTargetedOperation: async () => {
+                                    executeAdmittedTargetedOperation: async (operation, sourceInput, executionOptions) => {
+                                        if (options.sourceWriteTransport === 'invalidResult') {
+                                            await context.services.actions.executeAdmittedTargetedOperation(operation, sourceInput, executionOptions);
+                                            throw new PluginError({ code: 'plugin_targeted_operation_result_invalid' });
+                                        }
                                         const error = new PluginError({ code: options.sourceWriteTransport === 'denied' || options.sourceWriteTransport === 'cancelled'
                                             ? options.sourceWriteTransport : 'unavailable', retryable: false,
                                             effectAttempted: options.sourceWriteTransport !== 'notStarted' });
@@ -197,7 +204,8 @@ async function withExternalTaskSource(
                     } } });
                 },
             }, targetedContributionContributors: [contributor],
-            services: { storage, ...(options.machineUnavailable || options.accountTasksAvailable || options.accountTasksUnavailable ? { actions: { execute: async (id: string) => {
+            services: { storage, ...(options.machineUnavailable || options.accountTasksAvailable || options.accountTasksUnavailable || options.hostTaskAction ? { actions: { execute: async (id: string, input: unknown) => {
+                if (options.hostTaskAction) return options.hostTaskAction(id, input);
                 if (id !== 'tasks.internal.list') throw new Error(`Unexpected host Action ${id}`);
                 if (accountTasksUnavailable) throw new Error('Account tasks unavailable at the host boundary');
                 return options.accountTaskList ?? { status: 'ok', scope: { serverId: 'home', accountId: 'account' },
@@ -1150,4 +1158,166 @@ describe('Tasks through a separately authored source and registered aggregate Ac
                 .toEqual({ v: 1, originReview });
         });
     });
+    it('saves the reviewed job and parts with copy intent on the same press that sends their issues', async () => {
+        const storage = await taskStoreFixture(undefined, new Map());
+        try {
+            await withExternalTaskSource(async ({ aggregate, writes }) => {
+                const input = {
+                    v: 1, destination: { source, sourceInstanceId: instanceId, kindId: 'issue' },
+                    draft: { plan: {
+                        source: { kind: 'plan_run', id: 'copy-plan' }, sessionId: 'lead', title: 'The job',
+                        tasks: [{ id: 'first', title: 'One part', blockedBy: [] }, { id: 'second', title: 'Two parts', blockedBy: [] }],
+                    } },
+                    jobFields: { title: 'The job' },
+                    items: [
+                        { taskId: 'first', fields: { title: 'One part' } },
+                        { taskId: 'second', fields: { title: 'Two parts' } },
+                    ],
+                };
+                const result = await aggregate.invokeAction('tasks/copy-job-v1', input, { surface: 'ui' });
+                expect(result).toMatchObject({ kind: 'copied', jobTaskId: expect.any(String),
+                    items: Array.from({ length: 3 }, () => ({ outcome: { kind: 'made' } })) });
+                expect(writes).toHaveLength(3);
+                expect(writes.map(write => write.input)).toEqual(expect.arrayContaining(
+                    ['The job', 'One part', 'Two parts'].map(title => expect.objectContaining({ fields: { title } })),
+                ));
+                expect([...storage.rows.entries()].filter(([key]) => key !== 'todo.index').map(([, row]) => row.value))
+                    .toMatchObject(Array.from({ length: 3 }, () => ({
+                        creationIntent: 'tracker_copy', about: { source },
+                    })));
+                expect(await aggregate.invokeAction('tasks/copy-job-v1', input, { surface: 'ui' })).toEqual(result);
+                expect(writes).toHaveLength(3);
+            }, { hostTaskAction: storage.execute, createOutcome: () => undefined });
+        } finally {
+            await storage.kit.dispose();
+        }
+    });
+
+    it('does not repeat a tracker create when the host rejects its result after dispatch', async () => {
+        const storage = await taskStoreFixture(undefined, new Map([
+            ['todo.job-1', { value: { id: 'job-1', title: 'The job', group: true, done: false, createdAt: 1, updatedAt: 1 }, version: 1 }],
+        ]));
+        try {
+            await withExternalTaskSource(async ({ aggregate, writes }) => {
+                const push = () => aggregate.invokeAction('tasks/copy-job-v1', {
+                    v: 1, destination: { source, sourceInstanceId: instanceId, kindId: 'issue' }, jobTaskId: 'job-1',
+                    items: [{ taskId: 'job-1', fields: { title: 'The job' } }],
+                }, { surface: 'ui' });
+                const first = await push();
+                const second = await push();
+                expect(writes).toHaveLength(1);
+                expect(first).toMatchObject({ kind: 'copied', items: [{ taskId: 'job-1',
+                    outcome: { kind: 'unknown', failure: { class: 'unknown', code: 'plugin_targeted_operation_result_invalid' } } }] });
+                expect(second).toMatchObject({ kind: 'copied', items: [{ taskId: 'job-1', outcome: { kind: 'unknown' } }] });
+            }, { hostTaskAction: storage.execute, createOutcome: () => undefined, sourceWriteTransport: 'invalidResult' });
+        } finally {
+            await storage.kit.dispose();
+        }
+    });
+
+    it.each([true, false])('reopens a partial tracker copy with exact recovery: %s', async (copyIssueByUuid) => {
+        const tasks = [
+            { id: 'job-1', title: 'The job', group: true },
+            { id: 'part-1', title: 'Will refuse', parentId: 'job-1' },
+            { id: 'part-2', title: 'Loses reply', parentId: 'job-1' },
+            { id: 'part-3', title: 'Makes an issue', parentId: 'job-1' },
+            { id: 'part-4', title: 'Also makes an issue', parentId: 'job-1' },
+        ];
+        const rows = new Map(tasks.map(task => [`todo.${task.id}`, {
+            value: { ...task, done: false, createdAt: 1, updatedAt: 1 }, version: 1,
+        }]));
+        const storage = await taskStoreFixture(undefined, rows);
+        const input = {
+            v: 1, destination: { source, sourceInstanceId: instanceId, kindId: 'issue' }, jobTaskId: 'job-1',
+            items: tasks.map(task => ({ taskId: task.id, fields: { title: task.title } })),
+        };
+        let refuse = true;
+        let loseReply = true;
+        try {
+            await withExternalTaskSource(async ({ aggregate, writes, readRequests }) => {
+                const push = () => aggregate.invokeAction('tasks/copy-job-v1', input, { surface: 'ui' });
+                const first = await push();
+                expect(first).toMatchObject({ kind: 'copied', items: expect.arrayContaining([
+                    { taskId: 'job-1', outcome: { kind: 'made' } },
+                    { taskId: 'part-1', outcome: { kind: 'refused', reason: 'providerRefused' } },
+                    { taskId: 'part-2', outcome: { kind: 'unknown' } },
+                ].map(item => expect.objectContaining({ taskId: item.taskId, outcome: expect.objectContaining(item.outcome) }))) });
+                expect(writes).toHaveLength(5);
+                const stored = await storage.execute('tasks.internal.read', { taskId: 'part-2' });
+                expect(stored).toMatchObject({ status: 'applied', todo: { trackerCopyAttempt: { id: expect.any(String) } } });
+                const recoverId = stored.status === 'applied' && 'todo' in stored ? stored.todo.trackerCopyAttempt?.id : undefined;
+
+                const reopened = await push();
+                expect(reopened).toMatchObject({ kind: 'copied', items: expect.arrayContaining([
+                    expect.objectContaining({ taskId: 'part-2', outcome: copyIssueByUuid
+                        ? { kind: 'made', entryRef: expect.objectContaining({ entryId: recoverId }) } : expect.objectContaining({ kind: 'unknown' }) }),
+                ]) });
+                expect(readRequests).toEqual(copyIssueByUuid ? [recoverId] : []);
+                expect(writes).toHaveLength(6);
+                if (copyIssueByUuid) expect(writes.map(write => write.input)).toEqual(
+                    Array.from({ length: 6 }, () => expect.objectContaining({ requestedId: expect.any(String) })),
+                );
+                refuse = false;
+
+                const settled = await push();
+                expect(settled).toMatchObject({ kind: 'copied', items: expect.arrayContaining([
+                    expect.objectContaining({ taskId: 'part-1', outcome: expect.objectContaining({ kind: 'made' }) }),
+                ]) });
+                expect(writes).toHaveLength(7);
+                expect(writes.slice(0, 5).map(write => write.input)).toEqual(expect.arrayContaining(
+                    tasks.map(task => expect.objectContaining({ fields: { title: task.title } })),
+                ));
+                expect(writes.slice(5).map(write => write.input)).toEqual(Array.from({ length: 2 },
+                    () => expect.objectContaining({ fields: { title: 'Will refuse' } })));
+                if (!copyIssueByUuid) {
+                    if (!('todo' in stored) || stored.todo.version === undefined) throw new Error('Expected the saved attempt version');
+                    const confirmed = { ...input, confirmMissingTasks: [{ taskId: 'part-2', expectedVersion: stored.todo.version }] };
+                    expect(await aggregate.invokeAction('tasks/copy-job-v1', confirmed, {
+                        surface: 'agent', agentCaller: true, authority: 'account_automation',
+                    })).toMatchObject({ kind: 'refused', reason: 'invalidCaller' });
+                    expect(writes).toHaveLength(7);
+                    const person = { surface: 'ui', agentCaller: false, authority: 'present_user' } as const;
+                    const retry = TriageCopyJobResultV1Schema.parse(await aggregate.invokeAction('tasks/copy-job-v1', confirmed, person));
+                    const text = (_key: string, fallback: string) => fallback;
+                    const previewOptions = { input, result: retry, placeLabel: 'Engineering', homeReadsPrivateCopy: false } as const;
+                    const placeUrl = 'https://tracker.example/engineering';
+                    const preview = projectTriageCopyJobPreviewV1({ ...previewOptions, placeUrl }, text);
+                    expect(preview.unknownParts).toEqual([
+                        { taskId: 'part-2', expectedVersion: expect.any(Number), placeLabel: 'Engineering', placeUrl },
+                    ]);
+                    expect(projectTriageCopyJobPreviewV1(previewOptions, text).unknownParts[0]).not.toHaveProperty('placeUrl');
+
+                    await expect(aggregate.invokeAction('tasks/copy-job-v1', confirmed, person))
+                        .resolves.toMatchObject({ kind: 'copied', items: expect.arrayContaining([
+                            expect.objectContaining({ taskId: 'part-2', outcome: expect.objectContaining({ kind: 'unknown' }) }),
+                        ]) });
+                    expect(writes).toHaveLength(8);
+                    const expectedVersion = preview.unknownParts[0]?.expectedVersion;
+                    if (expectedVersion === undefined) throw new Error('Expected the version of the latest Unknown part');
+                    const confirmedAgain = { ...input, confirmMissingTasks: [{ taskId: 'part-2', expectedVersion }] };
+                    loseReply = false;
+                    const copies = await Promise.all([
+                        aggregate.invokeAction('tasks/copy-job-v1', confirmedAgain, person),
+                        aggregate.invokeAction('tasks/copy-job-v1', confirmedAgain, person),
+                    ]);
+                    const made = await aggregate.invokeAction('tasks/copy-job-v1', confirmedAgain, person);
+                    expect(copies).toContainEqual(made);
+                    expect(made).toMatchObject({ kind: 'copied', items: expect.arrayContaining([
+                        expect.objectContaining({ taskId: 'part-2', outcome: expect.objectContaining({ kind: 'made' }) }),
+                    ]) });
+                    expect(writes).toHaveLength(9);
+                }
+                expect(await storage.execute('tasks.internal.read', { taskId: 'part-2' })).toMatchObject({
+                    status: 'applied', todo: copyIssueByUuid
+                        ? { about: expect.objectContaining({ entryId: recoverId }) } : { title: 'Loses reply', about: expect.objectContaining({ source }) },
+                });
+            }, {
+                hostTaskAction: storage.execute, copyIssueByUuid,
+                createOutcome: title => title === 'Loses reply' && loseReply ? 'uncertain' : title === 'Will refuse' && refuse ? 'refused' : undefined,
+            });
+        } finally {
+            await storage.kit.dispose();
+        }
+    });
+
 });

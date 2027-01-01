@@ -5,7 +5,7 @@ import {
   type TriageConfiguredSourceInstanceV1, type TriageSourceEntryLocalRefV1,
 } from '@happier-dev/triage-protocol/v1';
 import { settleAtMostOnceProviderWrite } from '@happier-dev/triage-sources/runtime';
-import { LINEAR_CREATE_FIELDS, LINEAR_EDIT_FIELDS, LINEAR_PLUGIN_ID, LINEAR_SOURCE_ID, LinearCommentInputSchema, linearIncludesTeam, type LinearIssue } from './contracts.js';
+import { LINEAR_ISSUE_COLLISION_SCOPE, LINEAR_CREATE_FIELDS, LINEAR_EDIT_FIELDS, LINEAR_PLUGIN_ID, LINEAR_SOURCE_ID, LinearCommentInputSchema, linearIncludesTeam, type LinearIssue } from './contracts.js';
 import { failureFrom, linearFailure, record, requestLinearGraphql } from './api.js';
 import { admitLinearInstance, collectLinearDetail, projectLinearIssue, readLinearIssue } from './source.js';
 
@@ -128,9 +128,16 @@ export async function createLinearIssue(input: unknown, context: LinearSourceCon
     if (record(data.team).id !== teamId) throw linearFailure('teamMismatch');
     return await settleWrite(() => dispatchMutation(parsed.instance, 'LinearCreate',
       'mutation LinearCreate($input: IssueCreateInput!) { issueCreate(input: $input) { success issue { id } } }',
-      { input: { teamId, ...nativeFields(parsed.fields), ...(parsed.fields.labelIds === undefined ? {} : { labelIds: parsed.fields.labelIds }) } }, 'issueCreate', 'issue', context),
-    async (result) => result.kind !== 'accepted' ? { kind: 'uncertain' }
-      : confirmIssue({ instance: parsed.instance, localRef: { kindId: 'issue', collisionScope: 'linear', entryId: result.id } }, { ...parsed.fields, scopeId: teamId }, context));
+      { input: { teamId, ...nativeFields(parsed.fields),
+        ...(parsed.fields.labelIds === undefined ? {} : { labelIds: parsed.fields.labelIds }),
+        ...(parsed.requestedId === undefined ? {} : { id: parsed.requestedId }),
+      } }, 'issueCreate', 'issue', context),
+    async (result) => {
+      const entryId = parsed.requestedId ?? (result.kind === 'accepted' ? result.id : undefined);
+      if (entryId === undefined) return { kind: 'uncertain' };
+      return confirmIssue({ instance: parsed.instance, localRef: { kindId: 'issue', collisionScope: LINEAR_ISSUE_COLLISION_SCOPE, entryId } },
+        { ...parsed.fields, scopeId: teamId }, context);
+    });
   } catch (error) { return { kind: 'failed', failure: failureFrom(error, context.signal) }; }
 }
 

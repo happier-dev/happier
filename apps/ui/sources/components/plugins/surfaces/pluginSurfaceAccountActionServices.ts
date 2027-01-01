@@ -1,3 +1,5 @@
+import { INTERNAL_TASK_EDIT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { PluginError, type JsonValue, type PluginContributionRef } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext, AdmittedTargetedOperationExecutionHandle, AdmittedTargetedOperationExecutionOptions, ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
 import type { TargetedContributionManifestDeclaration } from '@happier-dev/cli-common/plugins/registration';
@@ -71,6 +73,7 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
     sourceCustody?: PluginSourceCustodyV1;
     accountLifetime: ActiveServerAccountScopeLifetime;
     signal: AbortSignal;
+    taskEditSettlementSignal?: AbortSignal;
     retireReadObservation?(): void;
     onReadWatchResult?(failure: string | null): void;
     machine?: Readonly<{ machineId: string; serverId?: string | null }>;
@@ -101,7 +104,8 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
     const lifecycle = new AbortController();
     const invocation = mergeAbortSignals([input.signal, lifecycle.signal]);
     const availability = readPluginAccountAvailability(input.accountLifetime.scope);
-    const isCurrent = () => !invocation.signal.aborted && input.isCurrent() && input.accountLifetime.isCurrent();
+    const isOccurrenceCurrent = () => input.isCurrent() && input.accountLifetime.isCurrent();
+    const isCurrent = () => !invocation.signal.aborted && isOccurrenceCurrent();
     const assertCurrent = () => {
         if (!isCurrent()) throw new PluginError({ code: 'plugin_action_generation_retired' });
     };
@@ -155,6 +159,16 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
     const execute: PluginAccountActionContext['services']['actions']['execute'] = (async (
         action: string | PluginContributionRef, value: JsonValue, options?: ActionExecutionOptions,
     ) => {
+        // Copy can settle a known outcome using the live Account scope after Stop.
+        const taskCopyEdit = action === INTERNAL_TASK_EDIT_ACTION_ID_V1 && input.signal.aborted
+            ? readRecord(readRecord(value).trackerCopy).kind : undefined;
+        const settlementSignal = options?.signal === undefined && (taskCopyEdit === 'refused' || taskCopyEdit === 'bind')
+            ? input.taskEditSettlementSignal : undefined;
+        if (settlementSignal) {
+            const isSettlementCurrent = () => !lifecycle.signal.aborted && !settlementSignal.aborted && isOccurrenceCurrent();
+            if (!isSettlementCurrent()) throw new PluginError({ code: 'plugin_action_generation_retired' });
+            return await input.execute(action, value, { signal: settlementSignal, isCurrent: isSettlementCurrent });
+        }
         assertCurrent();
         const sourceCancellation = new AbortController();
         const sourceRetirement = options?.sessionAddress === undefined ? undefined

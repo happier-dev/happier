@@ -226,11 +226,22 @@ const TodoItemBodyV1Schema = lazyZodSchema(() => z.strictObject({
   workSpendingAllowedAmount: z.optional(z.number().check(z.nonnegative())),
   ...taskFields, ...taskCreateFacts, state: z.optional(TodoStateV1Schema), createdBy: z.optional(z.string().check(z.minLength(1))),
   changesRequested: z.optional(asProtocolZod(TaskLifecycleFactV1Schema)),
+  creationIntent: z.optional(z.enum(['ordinary', 'adopted', 'tracker_copy'])),
   labelChange: z.optional(z.strictObject({
     version: z.number().check(z.int(), z.nonnegative()), occurredAt: z.number().check(z.int(), z.nonnegative()),
   })),
 }));
+export const TodoTrackerCopyAttemptV1Schema = lazyZodSchema(() => z.strictObject({
+  id: z.uuid(),
+  source: z.strictObject({ pluginId: z.string().check(z.minLength(1)), localId: z.string().check(z.minLength(1)) }),
+  sourceInstanceId: z.string().check(z.minLength(1)),
+  kindId: z.string().check(z.minLength(1)),
+  recoveryScope: z.optional(z.string().check(z.minLength(1))),
+  refused: z.optional(z.literal(true)),
+}));
+
 export const TodoItemV1Schema = lazyZodSchema(() => z.extend(TodoItemBodyV1Schema, {
+  trackerCopyAttempt: z.optional(TodoTrackerCopyAttemptV1Schema),
   settledClaim: z.optional(z.strictObject({
     attempt: todoClaimAttempt, expectedVersion: z.optional(TaskResourceVersionV1Schema),
     returnReceipt: z.optional(z.strictObject({
@@ -815,6 +826,7 @@ export function createTodoItemV1(input: TodoCreateInputV1, now: number, complete
   const owner = responsibleFromInput(assignee, inputOwner) ?? undefined;
   const test = howTested?.trim();
   return transitionTodoItemV1({ ...fields, ...(owner === undefined ? {} : { owner }),
+    creationIntent: fields.about === undefined ? 'ordinary' : 'adopted',
     ...(test ? { howTested: test } : {}), state: 'unstarted', done: false,
     createdAt: now, updatedAt: now, linkedSessions: {} }, fields.state ?? 'unstarted', now, completedBy);
 }

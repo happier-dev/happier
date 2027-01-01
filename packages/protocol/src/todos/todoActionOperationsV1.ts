@@ -59,7 +59,7 @@ const project = (item: TodoItemV1, version: number, requesterAccountId: string |
   ownerDisplayName?: string | null) => {
   const savedLeadSessionId = requesterAccountId === ownerAccountId ? readSavedLead(item, ownerAccountId) : undefined;
   const { settledClaim, takeReceipt: _takeReceipt, planOrigin: _planOrigin, formerWorkers, workSpendingAllowedAmount: _allowedAmount,
-    workSaveEndedAttempt: _workSaveEndedAttempt, changesRequested,
+    workSaveEndedAttempt: _workSaveEndedAttempt, changesRequested, creationIntent, trackerCopyAttempt,
     ask: itemAsk,
     runLink, owner, assignee, completedBy, ...todo } = item;
   const ask = itemAsk?.by === requesterAccountId ? itemAsk : itemAsk === undefined ? undefined : (() => {
@@ -95,6 +95,8 @@ const project = (item: TodoItemV1, version: number, requesterAccountId: string |
   return { ...todo, state, version,
     ...(ask === undefined ? {} : { ask }),
     ...(ownerAccountId === requesterAccountId && Object.keys(lifecycle).length > 0 ? { lifecycle } : {}),
+    ...(ownerAccountId === requesterAccountId && creationIntent !== undefined ? { creationIntent } : {}),
+    ...(ownerAccountId === requesterAccountId && trackerCopyAttempt !== undefined ? { trackerCopyAttempt } : {}),
     ...(canSeeCompletedBy ? { completedBy } : {}),
     ...(responsible === undefined ? {} : { owner: responsible }),
     ...(assignee === undefined || assignee.kind === 'person' || hiddenLead ? {} : { assignee }),
@@ -844,10 +846,11 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
       return previous ? { ...resource, todo: previous.todo, resource: { ...resource.resource, version: previous.version } } : null;
     };
     const recipientHandover = handover !== null && ownerAccountId !== args.scope.accountId;
-    const ordinaryEdit = edit && !('expectedLeadSessionId' in edit) ? edit : null;
+    const trackerCopy = edit && 'trackerCopy' in edit ? edit.trackerCopy : undefined;
+    const ordinaryEdit = edit && !('expectedLeadSessionId' in edit) && !('trackerCopy' in edit) ? edit : null;
     const limitEdit = ordinaryEdit?.fields?.workSpendingLimit;
     if (ownerAccountId !== args.scope.accountId
-      && (remove || read?.preview?.kind === 'delete' || (handover && !resources) || limitEdit !== undefined)) {
+      && (remove || read?.preview?.kind === 'delete' || (handover && !resources) || limitEdit !== undefined || trackerCopy !== undefined)) {
       return { status: 'refused', reason: 'task_not_found' };
     }
     if ((create?.fields.workSpendingLimit ?? limitEdit)?.period.kind === 'month') {
@@ -982,6 +985,31 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
         }
         return { ok: true as const, todo: handoverTodoSavedLeadV1(existing, handover.fields.assignee, !recipientHandover, now) };
       }
+      if (trackerCopy) {
+        const { trackerCopyAttempt: attempt, ...todo } = existing;
+        if (existing.about !== undefined) return { ok: false as const, reason: 'task_already_linked' };
+        if (trackerCopy.kind === 'begin') {
+          if (trackerCopy.replacesAttemptId !== undefined) {
+            if (attempt?.id !== trackerCopy.replacesAttemptId || attempt.refused === true) {
+              return { ok: false as const, reason: 'task_tracker_copy_attempt_changed' };
+            }
+          } else if (attempt !== undefined && attempt.refused !== true) {
+            return { ok: false as const, reason: 'task_tracker_copy_pending' };
+          }
+          return { ok: true as const, todo: { ...todo, trackerCopyAttempt: trackerCopy.attempt } };
+        }
+        if (attempt?.id !== trackerCopy.id || attempt.refused === true) {
+          return { ok: false as const, reason: 'task_tracker_copy_attempt_changed' };
+        }
+        if (trackerCopy.kind === 'refused') return { ok: true as const, todo: { ...todo, trackerCopyAttempt: { ...attempt, refused: true as const } } };
+        const { entryRef } = trackerCopy;
+        if (entryRef.source.pluginId !== attempt.source.pluginId || entryRef.source.localId !== attempt.source.localId
+          || entryRef.kindId !== attempt.kindId || isInternalTaskReferenceV1(entryRef)
+          || (attempt.recoveryScope !== undefined && (entryRef.collisionScope !== attempt.recoveryScope || entryRef.entryId !== attempt.id))) {
+          return { ok: false as const, reason: 'task_tracker_copy_reference_mismatch' };
+        }
+        return { ok: true as const, todo: { ...todo, about: entryRef, updatedAt: now } };
+      }
       if (editFields) {
         if (holdEdit === null && args.scope.accountId !== ownerAccountId
           && existing.workSpendingLimitReachedAt !== undefined && existing.hold?.at === existing.workSpendingLimitReachedAt) {
@@ -1094,8 +1122,9 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
       if (!settled.ok) return settled;
 
       const { results: _addresses, ...request } = claim;
+      const { trackerCopyAttempt: _copyAttempt, ...returnedTodo } = settled.todo;
       return { ok: true as const, todo: { ...settled.todo, settledClaim: {
-        attempt: args.claimant, expectedVersion: version, returnReceipt: { state, claim: request, todo: settled.todo },
+        attempt: args.claimant, expectedVersion: version, returnReceipt: { state, claim: request, todo: returnedTodo },
       } } };
     };
     let writesAsk = false;

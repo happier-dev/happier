@@ -65,6 +65,8 @@
   "plugins.triage.tasks.draft.leftOut.other": "{count} messages left out",
   "plugins.triage.tasks.draft.putBack": "Put back",
   "plugins.triage.tasks.fromDiscussion": "From {discussion}",
+  "plugins.triage.tasks.copyJob": "Copy job to tracker",
+  "plugins.triage.tasks.copyJob.homeAccess": "This Home can read the private material copied there.",
   "plugins.triage.tasks.reportBack": "Report back to {discussion}",
   "plugins.triage.tasks.reportBackToADiscussion": "Report back to the Discussion",
   "plugins.triage.tasks.linkToDiscussion": "Link to a Discussion…",

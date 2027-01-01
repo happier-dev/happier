@@ -231,6 +231,8 @@ export function createTriageListSourceSchemasV1(fieldBytes: number) {
         /** The scan role honours completion windows for this task kind. Omission means unknown coverage. */
         completedScan: defineProtocolLiteral(true).optional(),
         createFields: defineProtocolUniqueArray(TriageTaskFieldV1Schema).optional(),
+        /** This kind accepts an exact caller UUID at create and can read it in this collision scope. */
+        requestedCreateIdCollisionScope: TriageIdentifierV1ProtocolSchema.optional(),
         /** States accepted at creation, not transitions from an existing task. Omission means unsupported. */
         initialStatuses: defineProtocolArray(defineProtocolObject({
             ...transitionFieldAddress, state: TriageEntryStateV1ProtocolSchema,

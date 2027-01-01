@@ -65,6 +65,8 @@
   "plugins.triage.tasks.draft.leftOut.other": "{count} messages laissés de côté",
   "plugins.triage.tasks.draft.putBack": "Remettre",
   "plugins.triage.tasks.fromDiscussion": "Depuis {discussion}",
+  "plugins.triage.tasks.copyJob": "Copier le travail dans le gestionnaire de tickets",
+  "plugins.triage.tasks.copyJob.homeAccess": "Cette instance Happier peut lire le contenu privé copié à cet endroit.",
   "plugins.triage.tasks.reportBack": "Rendre compte dans {discussion}",
   "plugins.triage.tasks.reportBackToADiscussion": "Rendre compte dans la discussion",
   "plugins.triage.tasks.linkToDiscussion": "Lier à une discussion…",

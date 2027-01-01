@@ -8,7 +8,7 @@ import { TASK_RETURNED_EVENT_REF_V1 } from '@happier-dev/plugin-sdk/events';
 import { TriageEntryRefV1Schema } from '@happier-dev/plugin-sdk/protocol';
 import { throwIfAborted } from '@happier-dev/plugin-sdk/async';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
-import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
+import { isPluginActionApprovalRequestCreated, isPluginActionHandlerInvocationNotStartedAdvisory } from '@happier-dev/plugin-sdk/actions';
 import { admitSourceFacts, INTERNAL_TASK_SOURCE_V1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, TriageTaskWriteResultV1Schema, isInternalTaskReferenceV1, type TriageTaskWriteResultV1 } from '@happier-dev/triage-protocol/v1';
 import { bindCorpusCollections } from '../corpus/collections/bindCorpusCollections.js';
 import { CORPUS_SOURCE_INSTANCE_LIFECYCLE } from '../corpus/collections/ids.js';
@@ -32,13 +32,14 @@ import { TRIAGE_TASKS_SET_ORIGIN_ERROR_ACTION_LOCAL_ID_V1, TriageSetTaskOriginEr
 import { triageTaskLinkInvocationFailureV1, triageTaskWriteInvocationFailureV1 } from './taskWriteFailure.js';
 
 type TaskWriteRequest =
-    | Readonly<{ role: 'create'; input: TriageCreateTaskActionInputV1 }>
+    | Readonly<{ role: 'create'; input: TriageCreateTaskActionInputV1;
+        prepareCopy?: (recoveryScope: string | undefined) => Promise<{ id: string } | { refusal: string }> }>
     | Readonly<{ role: 'edit'; input: TriageEditTaskActionInputV1 }>
     | Readonly<{ role: 'transition'; input: TriageTransitionTaskActionInputV1 }>;
 
 /** Thin transport: the configured-instance and admitted source owners grant authority;
  * the source's named Action owns authorization, provider writes and settlement. */
-async function writeTask(request: TaskWriteRequest, context: TriageDataActionContext): Promise<TriageTaskWriteResultV1> {
+export async function writeTask(request: TaskWriteRequest, context: TriageDataActionContext): Promise<TriageTaskWriteResultV1> {
     const caller = context.caller;
     const fromWorkflow = caller?.kind === 'automationRun';
     if (!isTriageHostActionCaller(context)
@@ -131,6 +132,11 @@ async function writeTask(request: TaskWriteRequest, context: TriageDataActionCon
                 // The source needs the pressing person's review before any write; the
                 // host carries this press's review back to their UI and re-presses.
                 if (isPluginError(error) && error.code === 'action_interactive_review_required') throw error;
+                // A canceled Copy can settle its saved attempt only with the dispatch owner's no-effect proof.
+                if (request.role === 'create' && request.prepareCopy && context.signal?.aborted) {
+                    return isPluginActionHandlerInvocationNotStartedAdvisory(error) && isPluginError(error)
+                        ? { kind: 'refused', reason: error.code } : { kind: 'uncertain' };
+                }
                 return triageTaskWriteInvocationFailureV1(error);
             }
         };
@@ -144,8 +150,12 @@ async function writeTask(request: TaskWriteRequest, context: TriageDataActionCon
             if (request.input.initialStatusId !== undefined && kind.taskCapabilities?.initialStatuses === undefined) {
                 return { kind: 'refused', reason: 'unsupportedField' };
             }
+            const recoveryScope = kind.taskCapabilities?.requestedCreateIdCollisionScope;
+            const copy = await request.prepareCopy?.(recoveryScope);
+            if (copy && 'refusal' in copy) return { kind: 'refused', reason: copy.refusal };
             const createInput = {
                 v: 1 as const, instance: configured, kindId: request.input.kindId, fields: request.input.fields,
+                ...(copy === undefined || recoveryScope === undefined ? {} : { requestedId: copy.id }),
                 ...(request.input.placeId === undefined ? {} : { placeId: request.input.placeId }),
                 ...(request.input.initialStatusId === undefined ? {} : { initialStatusId: request.input.initialStatusId }),
             };

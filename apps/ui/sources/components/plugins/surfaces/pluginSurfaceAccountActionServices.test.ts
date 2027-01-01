@@ -336,6 +336,44 @@ describe('Account Action targeted-contribution services', () => {
         } finally { pending.resolve(material); await owner?.dispose(); await home.dispose(); }
     });
 
+    it.each([
+        { kind: 'refused', id: 'attempt' },
+        { kind: 'bind', id: 'attempt', entryRef: {
+            source: { pluginId: 'example.tracker', localId: 'issues' }, kindId: 'issue', collisionScope: 'repo', entryId: '1',
+        } },
+    ] as const)('records Copy $kind after Stop while other Task edits stay canceled', async trackerCopy => {
+        const home = await serveAccountHomes({ homes: [{ key: 'home', serverUrl: 'https://stopped-copy.test', accountId: 'alice' }],
+            route: () => undefined });
+        const { PLUGIN_MANIFEST } = await import('@happier-dev/plugins-triage/manifest');
+        const caller = new AbortController();
+        const settlement = new AbortController();
+        const execute = vi.fn(async (_action, value, options: { signal: AbortSignal; isCurrent(): boolean }) => {
+            options.signal.throwIfAborted();
+            if (!options.isCurrent()) throw new Error('The Account invocation retired');
+            return { status: 'applied', todo: value };
+        });
+        let owner: ReturnType<typeof createPluginSurfaceAccountActionServices> | undefined;
+        try {
+            const accountLifetime = captureActiveServerAccountScopeLifetime();
+            if (!accountLifetime) throw new Error('Expected Account lifetime');
+            owner = createPluginSurfaceAccountActionServices({
+                surface: 'ui', pluginId: PLUGIN_MANIFEST.id, occurrenceId: 'copy-job',
+                accountLifetime, signal: caller.signal, isCurrent: () => true, execute,
+                ...{ taskEditSettlementSignal: settlement.signal },
+            });
+            const edit = owner.services.actions.execute;
+            const receipt = { taskId: 'task', expectedVersion: 1, trackerCopy };
+            caller.abort();
+            await expect(edit('tasks.internal.edit', { taskId: 'task', title: 'Edited' })).rejects.toMatchObject({
+                code: 'plugin_action_generation_retired',
+            });
+            await expect(edit('tasks.internal.edit', receipt)).resolves.toMatchObject({ status: 'applied', todo: receipt });
+            settlement.abort();
+            await expect(edit('tasks.internal.edit', receipt)).rejects.toMatchObject({ code: 'plugin_action_generation_retired' });
+            expect(execute).toHaveBeenCalledTimes(1);
+        } finally { await owner?.dispose(); await home.dispose(); }
+    });
+
     it('exposes the shared HTTP service in a zero-Machine Account invocation', async () => {
         const home = await serveAccountHomes({ homes: [{ key: 'home', serverUrl: 'https://portable-account-http.test', accountId: 'alice' }],
             route: request => request.path === '/vendor/public' ? new Response('portable', { status: 200 }) : undefined });

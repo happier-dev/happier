@@ -65,6 +65,8 @@
   "plugins.triage.tasks.draft.leftOut.other": "{count}件のメッセージを外しました",
   "plugins.triage.tasks.draft.putBack": "元に戻す",
   "plugins.triage.tasks.fromDiscussion": "{discussion} から",
+  "plugins.triage.tasks.copyJob": "ジョブを課題トラッカーにコピー",
+  "plugins.triage.tasks.copyJob.homeAccess": "このホームは、コピーされた非公開の内容を読み取れます。",
   "plugins.triage.tasks.reportBack": "{discussion} に結果を報告",
   "plugins.triage.tasks.reportBackToADiscussion": "ディスカッションに結果を報告",
   "plugins.triage.tasks.linkToDiscussion": "ディスカッションにリンク…",

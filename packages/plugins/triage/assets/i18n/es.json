@@ -65,6 +65,8 @@
   "plugins.triage.tasks.draft.leftOut.other": "{count} mensajes omitidos",
   "plugins.triage.tasks.draft.putBack": "Recuperar",
   "plugins.triage.tasks.fromDiscussion": "De {discussion}",
+  "plugins.triage.tasks.copyJob": "Copiar el trabajo al gestor de incidencias",
+  "plugins.triage.tasks.copyJob.homeAccess": "Esta instancia de Happier puede leer el contenido privado que se copie allí.",
   "plugins.triage.tasks.reportBack": "Informar del resultado en {discussion}",
   "plugins.triage.tasks.reportBackToADiscussion": "Informar del resultado en la discusión",
   "plugins.triage.tasks.linkToDiscussion": "Vincular a una discusión…",

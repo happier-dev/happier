@@ -65,6 +65,8 @@
   "plugins.triage.tasks.draft.leftOut.other": "{count} mensagens deixadas de fora",
   "plugins.triage.tasks.draft.putBack": "Repor",
   "plugins.triage.tasks.fromDiscussion": "De {discussion}",
+  "plugins.triage.tasks.copyJob": "Copiar o trabalho para o gestor de incidências",
+  "plugins.triage.tasks.copyJob.homeAccess": "Esta instância do Happier pode ler o material privado copiado para lá.",
   "plugins.triage.tasks.reportBack": "Comunicar o resultado em {discussion}",
   "plugins.triage.tasks.reportBackToADiscussion": "Comunicar o resultado na discussão",
   "plugins.triage.tasks.linkToDiscussion": "Vincular a uma discussão…",

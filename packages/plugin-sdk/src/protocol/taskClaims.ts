@@ -56,5 +56,8 @@ export {
     type InternalTaskStartAdmissionV1, type InternalTaskStartChoiceV1, type InternalTaskBaseUnavailableV1,
 } from '@happier-dev/protocol/actions/internalTaskActions';
 export type { InternalTaskStartBaseV1 } from '@happier-dev/protocol/todos/todoStartV1';
+import { InternalTaskPlanCreateInputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+
+export const InternalTaskPlanCreateInputV1ProtocolSchema = projectZodProtocolSchema(InternalTaskPlanCreateInputSchema);
 
 export { validateTodoGraphV1 } from '@happier-dev/protocol/todos/todoReadinessGraphV1';

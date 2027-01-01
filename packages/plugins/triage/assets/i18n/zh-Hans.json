@@ -65,6 +65,8 @@
   "plugins.triage.tasks.draft.leftOut.other": "已排除 {count} 条消息",
   "plugins.triage.tasks.draft.putBack": "恢复",
   "plugins.triage.tasks.fromDiscussion": "来自{discussion}",
+  "plugins.triage.tasks.copyJob": "将作业复制到事项跟踪器",
+  "plugins.triage.tasks.copyJob.homeAccess": "此 Happier 主站可以读取复制到该处的私密内容。",
   "plugins.triage.tasks.reportBack": "向 {discussion} 汇报结果",
   "plugins.triage.tasks.reportBackToADiscussion": "向讨论汇报结果",
   "plugins.triage.tasks.linkToDiscussion": "关联到讨论…",

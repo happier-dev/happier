@@ -128,6 +128,7 @@ export {
     TodoReadinessV1ProtocolSchema,
     WorkerKeptArtifactAddressV1ProtocolSchema,
     InternalTaskGraphPreviewV1ProtocolSchema,
+    InternalTaskPlanCreateInputV1ProtocolSchema,
     admitSelectedTaskStartsV1,
     deriveTodoClaimReleaseV1,
     readTodoClaimedSessionIdV1,
@@ -337,7 +338,7 @@ export type { TriageEntryRefV1, TriageSourceInstanceIdV1 } from './triageEntryRe
 export {
     INTERNAL_TASK_SOURCE_V1,
     TRIAGE_INTERNAL_TASK_GET_ACTION_LOCAL_ID_V1,
-    TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_READ_ORIGIN_ERROR_ACTION_LOCAL_ID_V1,
+    TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_COPY_JOB_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_READ_ORIGIN_ERROR_ACTION_LOCAL_ID_V1,
     TRIAGE_DEFAULT_FIX_ACTION_ID_V1, TRIAGE_SESSION_HANDOFF_ACTION_REF_V1,
     internalTaskAddressFromRefV1,
     internalTaskLocalRefV1,

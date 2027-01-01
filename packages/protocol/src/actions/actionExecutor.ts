@@ -202,7 +202,7 @@ import { DaemonLspQueryResponseSchema, DaemonLspRestartResponseSchema, DaemonLsp
 import { queryCodeIntelligenceFallback } from '../machines/codeIntelligenceFallback.js';
 import { ActionInvokeInputSchema } from './actionInvokeInput.js';
 import { readActionMachineSelectorIdsV1 } from './externalActionTargetSelectors.js';
-import { INTERNAL_TASK_EDIT_ACTION_ID_V1, INTERNAL_TASK_READ_ACTION_ID_V1, INTERNAL_TASK_TRANSITION_ACTION_ID_V1 } from './internalTaskActionIdsV1.js';
+import { INTERNAL_TASK_EDIT_ACTION_ID_V1, INTERNAL_TASK_READ_ACTION_ID_V1, INTERNAL_TASK_TRANSITION_ACTION_ID_V1, TRIAGE_TASKS_COPY_JOB_ACTION_REF_V1 } from './internalTaskActionIdsV1.js';
 import { InternalTaskActionIdSchema, InternalTaskTransitionInputSchema, type InternalTaskMutationOutput } from './internalTaskActions.js';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../tasks/entryRefV1.js';
 import { DiscussionPostActionInputV1Schema } from '../discussions/actions.js';
@@ -10278,6 +10278,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             : { ok: true, result: { status: 'unavailable' } };
           if (actionId === INTERNAL_TASK_EDIT_ACTION_ID_V1) {
             const edit = parsed.data as AdmittedActionInputById[typeof actionId];
+            const immediateCaller = ctx.actionCaller;
+            if ('trackerCopy' in edit && (immediateCaller?.kind !== 'plugin'
+              || immediateCaller.pluginId !== TRIAGE_TASKS_COPY_JOB_ACTION_REF_V1.pluginId
+              || immediateCaller.contributionLocalId !== TRIAGE_TASKS_COPY_JOB_ACTION_REF_V1.localId)) {
+              return { ok: false, errorCode: 'permission_denied', error: 'permission_denied', effectAttempted: false };
+            }
             if ('expectedLeadSessionId' in edit) {
               const sessionId = edit.fields.assignee.sessionId;
               const serverId = resolveServerIdForSession(deps, ctx, sessionId);

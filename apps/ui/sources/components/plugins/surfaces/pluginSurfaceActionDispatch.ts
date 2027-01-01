@@ -4,6 +4,7 @@ import { resolveEnvironmentDatabaseSurfaceActionTarget, type EnvironmentDatabase
 import { FileUploadSourceV1Schema } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1, isArtifactLocalBinaryTransferActionIdV1, isCloudDesignPreviewOwnerActionIdV1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { isArtifactHeaderOnlyUpdateV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { TRIAGE_TASKS_COPY_JOB_ACTION_LOCAL_ID_V1 } from '@happier-dev/plugins-triage/manifest';
 import { TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1 } from '@happier-dev/triage-protocol/v1';
 import { ReviewGetHttpBodyV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
 import { isDiscussionPostActionIdV1, isDiscussionReplyActionIdV1 } from '@happier-dev/protocol/discussions/actionIds';
@@ -2135,6 +2136,8 @@ async function executeClientContributedAction(
         ? mergeAbortSignals(input.signal
             ? [input.signal, admittedAccountLifetimeController.signal]
             : [admittedAccountLifetimeController.signal]) : null;
+    const trackerCopy = !input.readObservation && identity.pluginId === TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1
+        && identity.localId === TRIAGE_TASKS_COPY_JOB_ACTION_LOCAL_ID_V1;
     const invocationResult = await (input.readObservation
         ? preparedInput.observe : preparedInput.invoke)({
         ...(admittedAccountInvocationLifetime
@@ -2203,7 +2206,7 @@ async function executeClientContributedAction(
             const observationController = input.readObservation ? new AbortController() : null;
             const observationLifetime = observationController
                 ? mergeAbortSignals([initial.registration.lifecycle.signal, input.signal, observationController.signal]) : null;
-            const signal = observationLifetime?.signal ?? accountExecutionLifetime?.signal ?? handlerSignal;
+            const signal = observationLifetime?.signal ?? (trackerCopy ? handlerSignal : accountExecutionLifetime?.signal ?? handlerSignal);
             const observationRetirement = observationController
                 ? current.registration.accountLifetime?.onRetire(() => observationController.abort()) : undefined;
             const presentDesignPicturePress = identity.pluginId === DESIGN_BUILD_ADD_PICTURE_ACTION_REF_V1.pluginId
@@ -2299,6 +2302,7 @@ async function executeClientContributedAction(
                     ...(input.connectedAccountPurposeBinding ? { connectedAccountPurposeBinding: input.connectedAccountPurposeBinding } : {}),
                     ...(input.managedBootstrapCredential ? { managedBootstrapCredential: input.managedBootstrapCredential } : {}),
                     sourceCustody: accountOrigin.sourceCustody, accountLifetime, signal, isCurrent,
+                    ...(trackerCopy && accountExecutionLifetime ? { taskEditSettlementSignal: accountExecutionLifetime.signal } : {}),
                     resolveMachine: resolveAccountMachine,
                     isMachineAvailable: accountSessionTarget ? undefined : input.isMachineAvailable,
                     ...(input.readObservation?.retire ? { retireReadObservation: input.readObservation.retire } : {}),
@@ -2539,6 +2543,8 @@ async function executeClientContributedAction(
                             plugin: { id: current.action.pluginId, version: current.pluginVersion },
                             contribution: { id: current.action.id, qualifiedId: invocation.qualifiedId },
                             surface: invocationSurface, signal,
+                            ...(trackerCopy && ownUiPress && !hostContext.approvedActionReplay
+                                ? { agentCaller: false, authority: 'present_user' as const } : {}),
                             ...(input.actionRequestId === undefined ? {} : { invocationId: input.actionRequestId, requestId: input.actionRequestId }),
                             ...(caller ? { caller } : {}),
                             accountScope: accountLifetime!.scope,

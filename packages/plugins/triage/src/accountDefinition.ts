@@ -14,6 +14,8 @@ import { createTriageAdministerSourceInstanceActionHandler } from './actions/adm
 import { TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1, TRIAGE_READ_PULL_REQUEST_STATUS_ACTION_LOCAL_ID_V1, TriageReadEntryDetailInputV1Schema, TriageReadEntryDetailResultV1Schema } from './actions/entryDetailProtocol.js';
 import { createTriageListEntriesActionHandler } from './actions/listEntries.js';
 import { createTriageSearchEntriesActionHandler } from './actions/searchEntries.js';
+import { copyTriageJobToTrackerV1 } from './actions/copyJob.js';
+import { TRIAGE_TASKS_COPY_JOB_ACTION_LOCAL_ID_V1, TriageCopyJobInputV1Schema, TriageCopyJobResultV1Schema } from './actions/tasksProtocol.js';
 import { createTriageCreateTaskActionHandler, createTriageEditTaskActionHandler, createTriageTransitionTaskActionHandler, deleteTriageTask } from './actions/tasks.js';
 import { createTriageReadTaskOriginReviewActionHandler, createTriageSetTaskOriginReviewActionHandler } from './actions/taskReview.js';
 import { TRIAGE_TASKS_READ_ORIGIN_REVIEW_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_SET_ORIGIN_REVIEW_ACTION_LOCAL_ID_V1, TriageReadTaskOriginReviewInputV1Schema, TriageReadTaskOriginReviewResultV1Schema, TriageSetTaskOriginReviewInputV1Schema, TriageSetTaskOriginReviewResultV1Schema } from './actions/taskReviewProtocol.js';
@@ -57,6 +59,7 @@ import { REVIEW_ACTIONS_V1 } from './reviews/contribution.js';
 export type TriageAccountActionSchemas = {
   readonly [TRIAGE_WORK_ITEMS_TRANSITION_ACTION_LOCAL_ID_V1]: readonly [typeof PluginWorkItemTransitionInputV1Schema, typeof TriageTaskWriteResultV1Schema];
   readonly [TRIAGE_TASKS_LIST_ACTION_LOCAL_ID_V1]: readonly [typeof TriageListEntriesInputV1Schema, typeof TriageListEntriesResultV1Schema];
+  readonly [TRIAGE_TASKS_COPY_JOB_ACTION_LOCAL_ID_V1]: readonly [typeof TriageCopyJobInputV1Schema, typeof TriageCopyJobResultV1Schema];
   readonly [TRIAGE_TASKS_CREATE_ACTION_LOCAL_ID_V1]: readonly [typeof TriageCreateTaskActionInputV1Schema, typeof TriageCreateTaskActionResultV1Schema];
   readonly [TRIAGE_TASKS_SET_ORIGIN_REVIEW_ACTION_LOCAL_ID_V1]: readonly [typeof TriageSetTaskOriginReviewInputV1Schema, typeof TriageSetTaskOriginReviewResultV1Schema];
   readonly [TRIAGE_TASKS_READ_ORIGIN_REVIEW_ACTION_LOCAL_ID_V1]: readonly [typeof TriageReadTaskOriginReviewInputV1Schema, typeof TriageReadTaskOriginReviewResultV1Schema];
@@ -242,6 +245,15 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         hostAccess: ['account-storage'],
         execution: { ...TRIAGE_DATA_ACTION_EXECUTION_V1, invokingUi: true },
         run: createTriageListEntriesActionHandler({ taskOnly: true }),
+      },
+[TRIAGE_TASKS_COPY_JOB_ACTION_LOCAL_ID_V1]: {
+        title: { key: 'plugins.triage.tasks.copyJob', fallback: 'Copy job to tracker' },
+        description: 'Copies the reviewed job and its parts through the selected source.',
+        surfaces: ['ui', 'agent'], placementBindings: [],
+        inputSchema: TriageCopyJobInputV1Schema, resultSchema: TriageCopyJobResultV1Schema,
+        hostAccess: ['account-storage'],
+        execution: { ...TRIAGE_DATA_ACTION_EXECUTION_V1, invokingUi: true },
+        run: (input, context) => copyTriageJobToTrackerV1(TriageCopyJobInputV1Schema.parse(input), context),
       },
 [TRIAGE_TASKS_CREATE_ACTION_LOCAL_ID_V1]: {
         title: { key: 'plugins.triage.text.createATask', fallback: 'Create a task' },

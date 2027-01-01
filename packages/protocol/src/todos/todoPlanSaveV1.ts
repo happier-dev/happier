@@ -63,7 +63,7 @@ function appendStepParts(notes: string | undefined, parts: readonly string[] | u
   return notes ? `${notes}\n\n${list}` : list;
 }
 
-function addressTodoPlan({ sessionId, source, tasks, milestones, copy, joins }: TodoPlan) {
+function addressTodoPlan({ sessionId, source, tasks, milestones, copy, joins, trackerCopy }: TodoPlan) {
   const positions = new Map(tasks.map(({ id }, position) => [id, position]));
   const phasePositions = new Map(milestones?.map(({ id }, position) => [id, position]));
   const authored = tasks.map(task => [
@@ -81,7 +81,7 @@ function addressTodoPlan({ sessionId, source, tasks, milestones, copy, joins }: 
   const rootId = joins === undefined
     ? planRootId(sessionId, source.kind, source.id, copy ? proposal : undefined)
     : `plan-${computeCanonicalDomainSeparatedDigest('happier.task.plan.joined-job.v1', [joins, 'job'])}`;
-  const jobTaskId = joins !== undefined || tasks.length > 1 || milestones?.length ? rootId : undefined;
+  const jobTaskId = joins !== undefined || tasks.length > 1 || milestones?.length || trackerCopy ? rootId : undefined;
   return { proposal, rootId, jobTaskId };
 }
 
@@ -375,7 +375,10 @@ export async function executeTodoPlanSaveV1({ plan, lookUpOnly, scope, port, res
     const refusal = await validate(joinedPart ? [...rows, joinedPart] : rows, adopted?.size
       ? { removed: new Set(), missing: [] } : joined ? { joined: joined.todo } : undefined);
     if (refusal) return { refusal };
-    const writes: { todo: TodoItemV1; current?: PlanRow }[] = rows.map(todo => ({ todo, current: todo.id === rootId ? existingJob : adopted?.get(todo.id) }));
+    const writes: { todo: TodoItemV1; current?: PlanRow }[] = rows.map(todo => {
+      const current = todo.id === rootId ? existingJob : adopted?.get(todo.id);
+      return { todo: draft.trackerCopy && !current ? { ...todo, creationIntent: 'tracker_copy' } : todo, current };
+    });
     let undoneOrder = [...index.undoneOrder, ...initialIds.filter(id => id !== existingJob?.todo.id && !index.undoneOrder.includes(id))];
     const parts = privatePlans === undefined ? [] : initial.parts.map(part => {
       const previous = adopted?.get(part.id);
@@ -499,7 +502,7 @@ export async function executeTodoPlanSaveV1({ plan, lookUpOnly, scope, port, res
       const firstId = workIds.get(tasks[0]!.id)!;
       const joined = job === undefined ? standalone : undefined;
       const authored = addressTodoPlan(draft);
-      const jobTaskId = job?.todo.id ?? (joined || tasks.length > 1 || phaseCount > 0
+      const jobTaskId = job?.todo.id ?? (joined || tasks.length > 1 || phaseCount > 0 || plan.trackerCopy
         ? partId(joined?.todo.id ?? firstId, 'job', 0) : undefined);
       const address = { ...authored, rootId: jobTaskId ?? firstId, jobTaskId };
       const initial = buildParts(draft, address.rootId, jobTaskId !== undefined, scope.accountId, now, undefined, workIds);

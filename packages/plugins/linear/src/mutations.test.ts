@@ -7,6 +7,26 @@ import { createLinearIssue, editLinearIssue, transitionLinearIssue, commentLinea
 import { host, hostGraphql, inaccessibleIssueError, instance, issue, localRef, page } from './fixtures.test-support.js';
 
 describe('Linear native writes', () => {
+  it('finds only the requested UUID when the create response is lost', async () => {
+    const requestedId = 'e1cdeaf4-6ab1-48f1-af3c-7029ec7a2539';
+    const writes: unknown[] = [];
+    const reads: unknown[] = [];
+    const h = host(({ operationName, variables }) => {
+      if (operationName === 'LinearTeam') return { team: { id: 'team-1' } };
+      if (operationName === 'LinearViewer') return { viewer: { id: 'viewer-1' } };
+      if (operationName === 'LinearCreate') {
+        writes.push(variables.input);
+        throw new Error('answer lost');
+      }
+      reads.push(variables.id);
+      return { issue: { ...issue, id: requestedId, title: 'Copied task' } };
+    });
+    expect(await createLinearIssue({ v: 1, instance, kindId: 'issue', requestedId, fields: { title: 'Copied task' } }, h.context))
+      .toMatchObject({ kind: 'applied', observation: { localRef: { entryId: requestedId } } });
+    expect(writes).toEqual([{ id: requestedId, teamId: 'team-1', title: 'Copied task' }]);
+    expect(reads).toEqual([requestedId]);
+  });
+
   it('requires a team for workspace creation and authorizes the selected team before dispatch', async () => {
     const scoped = (teams: unknown) => ({ ...instance, localInstanceKey: 'linear',
       configuration: { v: 1 as const, token: JSON.stringify({ v: 1, teams, involvement: 'mine' }) } });

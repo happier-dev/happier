@@ -736,6 +736,7 @@ export const PLUGIN_SERVICE_DESCRIPTORS = Object.freeze({
                         ? { actionRequestAttributionV1 }
                         : {}),
                     signal: seed.signal,
+                    ...(seed.taskEditSettlementSignal ? { taskEditSettlementSignal: seed.taskEditSettlementSignal } : {}),
                     ...(seed.retireReadObservation ? { retireReadObservation: seed.retireReadObservation } : {}),
                     isOccurrenceCurrent: seed.isOccurrenceCurrent,
                     ...(seed.readCurrentOccurrenceId ? { readCurrentOccurrenceId: seed.readCurrentOccurrenceId } : {}),

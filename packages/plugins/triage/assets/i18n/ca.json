@@ -65,6 +65,8 @@
   "plugins.triage.tasks.draft.leftOut.other": "{count} missatges exclosos",
   "plugins.triage.tasks.draft.putBack": "Torna’l a posar",
   "plugins.triage.tasks.fromDiscussion": "De {discussion}",
+  "plugins.triage.tasks.copyJob": "Copia la feina al gestor d’incidències",
+  "plugins.triage.tasks.copyJob.homeAccess": "Aquest Home pot llegir el material privat que s’hi copia.",
   "plugins.triage.tasks.reportBack": "Informa de nou a {discussion}",
   "plugins.triage.tasks.reportBackToADiscussion": "Informa de nou a la discussió",
   "plugins.triage.tasks.linkToDiscussion": "Enllaça amb una discussió…",

@@ -191,6 +191,7 @@ export type PluginInvocationServicesSeed = Readonly<{
     bypassActionInterception?: true;
     /** Host-private lifetime for invocation-scoped diagnostic credential leases. */
     redactionLifetimeSignal?: AbortSignal;
+    taskEditSettlementSignal?: AbortSignal;
     /** Host-private current-turn authority for runner-owned privileged effects. */
     readActiveTurnAdmissionWitness?(): AgentInvocationTurnAdmissionWitness | null;
     isOccurrenceCurrent(): boolean;

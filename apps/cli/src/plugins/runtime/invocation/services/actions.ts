@@ -25,7 +25,7 @@ import { isDiscussionAgentPublicationActionIdV1 } from '@happier-dev/protocol/di
 import { readActionAutomationExecutionMachineV1 } from '@happier-dev/protocol/actions/executor/actionSettlement';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { InternalTaskDeleteInputSchema } from '@happier-dev/protocol/actions';
-import { INTERNAL_TASK_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
+import { INTERNAL_TASK_EDIT_ACTION_ID_V1, INTERNAL_TASK_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionSpawnNewActionIdV1';
 import { INTERNAL_TASK_SOURCE_V1 } from '@happier-dev/plugin-sdk/protocol';
 import type {
@@ -93,6 +93,8 @@ export type PluginActionsServiceSeed = Readonly<{
     plugin: Readonly<{ id: string; version: string }>;
     /** The host-stamped immediate contribution that owns this invocation. */
     contribution?: PluginInvocationContributionIdentity;
+    /** Invocation completion, independent of the caller's Stop signal. */
+    taskEditSettlementSignal?: AbortSignal;
     /** Exact process-local occurrence, projected only from host runtime ownership. */
     occurrenceId: string;
     /** Durable source custody, projected only from host runtime ownership. */
@@ -817,17 +819,20 @@ export function createPluginInvocationActionsService(params: Readonly<{
             ? { action: contributionRef, ...(input === undefined ? {} : { input }) }
             : input;
         const agentWitness = readAgentWitness();
-        const signal = composeActionSignal(params.seed.signal, options?.signal, agentWitness?.signal,
-            params.seed.approvalContext?.nativeRealtimeInput ? params.seed.approvalContext.signal : undefined);
+        // A canceled Copy can settle a known outcome against its existing Task version.
+        // All other Task edits and Actions keep the caller's cancellation signal.
+        const taskCopyEdit = canonicalActionId === INTERNAL_TASK_EDIT_ACTION_ID_V1 && params.seed.signal.aborted
+            ? readRecord(readRecord(input).trackerCopy).kind : undefined;
+        const settlementSignal = options?.signal === undefined && (taskCopyEdit === 'refused' || taskCopyEdit === 'bind')
+            ? params.seed.taskEditSettlementSignal : undefined;
+        const activeSeed = settlementSignal ? { ...params.seed, signal: settlementSignal } : params.seed;
+        const signal = composeActionSignal(activeSeed.signal, options?.signal, agentWitness?.signal,
+            !settlementSignal && params.seed.approvalContext?.nativeRealtimeInput ? params.seed.approvalContext.signal : undefined);
         const isExecutionRunStart = actionOrRef === 'execution.run.start';
         const beforeStartDetails = isExecutionRunStart
             ? withExecutionRunStartFailureDetails(undefined, 'noRunCreated')
             : undefined;
-        throwIfInactive(
-            params.seed,
-            signal,
-            beforeStartDetails,
-        );
+        throwIfInactive(activeSeed, signal, beforeStartDetails);
         const attribution = params.seed.readActiveTurnAdmissionWitness
             ? agentWitness?.actionRequestAttributionV1
             : params.seed.actionRequestAttributionV1 ?? params.seed.approvalContext?.actionRequestAttributionV1;
@@ -897,7 +902,7 @@ export function createPluginInvocationActionsService(params: Readonly<{
             actionCaller,
             parsedPluginInput.data,
         );
-        throwIfInactive(params.seed, signal);
+        throwIfInactive(activeSeed, signal);
         actionInvocationSequence += 1;
         const actionRequestId = params.seed.externalActionContext?.actionRequestId
             ?? (params.seed.approvalContext?.externalActionExecutionAuthorization ? params.seed.approvalContext.actionRequestId : undefined)
@@ -972,7 +977,9 @@ export function createPluginInvocationActionsService(params: Readonly<{
                     && signal.reason === params.seed.signal.reason,
                 ...(signedInvocation ? { signedInvocation: true as const } : {}),
             }) ?? actionExecutor;
-        const invocationExecutor = retainsInput ? bindRetainedInvocation(signedRetainedInput) : actionExecutor;
+        const invocationExecutor = settlementSignal
+            ? params.actionExecutor.bindInvocation?.(settlementSignal) ?? params.actionExecutor
+            : retainsInput ? bindRetainedInvocation(signedRetainedInput) : actionExecutor;
         const executionRunWorkflowRunId = readWorkflowRunId();
         const pressedSend = claimSend?.(actionId, parsedPluginInput.data,
             (sessionAddress?.serverId ?? source?.serverId) ?? undefined);
@@ -1201,7 +1208,7 @@ export function createPluginInvocationActionsService(params: Readonly<{
             : undefined;
         // A contributed child's owner decides what a Stop returns. Its settled effect, such as an
         // accepted provider bill, is reported as it happened; retirement applies at the next call.
-        if (!contributionRef) throwIfInactive(params.seed, signal, inactiveStartDetails);
+        if (!contributionRef) throwIfInactive(activeSeed, signal, inactiveStartDetails);
         if (!result.ok) {
             if (canonicalActionId === 'action.invoke') {
                 const failure = projectContributedActionExecuteResult(result);

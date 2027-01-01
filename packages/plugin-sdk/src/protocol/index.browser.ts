@@ -143,6 +143,7 @@ export { INTERNAL_TASK_SOURCE_V1 } from './triageEntryRef.js';
 export type { InternalTaskBaseUnavailableV1 } from './taskClaims.js';
 export { InternalTaskBaseUnavailableV1ProtocolSchema } from './taskClaims.js';
 export { InternalTaskGraphPreviewV1ProtocolSchema } from './taskClaims.js';
+export { InternalTaskPlanCreateInputV1ProtocolSchema } from './taskClaims.js';
 export type { InternalTaskStartAdmissionV1 } from './taskClaims.js';
 export { InternalTaskStartAdmissionV1ProtocolSchema } from './taskClaims.js';
 export type { InternalTaskStartBaseV1 } from './taskClaims.js';
@@ -297,6 +298,7 @@ export { TRIAGE_INTERNAL_TASK_GET_ACTION_LOCAL_ID_V1 } from './triageEntryRef.js
 export { TRIAGE_SESSION_HANDOFF_ACTION_REF_V1 } from './triageEntryRef.js';
 export { TRIAGE_SINGLE_LINE_STRING_PATTERN_V1 } from './triageEntryRef.js';
 export { TRIAGE_SOURCE_INSTANCE_ID_PATTERN_V1 } from './triageEntryRef.js';
+export { TRIAGE_TASKS_COPY_JOB_ACTION_LOCAL_ID_V1 } from './triageEntryRef.js';
 export { TRIAGE_TASKS_READ_ORIGIN_ERROR_ACTION_LOCAL_ID_V1 } from './triageEntryRef.js';
 export { TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1 } from './triageEntryRef.js';
 export { TodoAcceptanceActorV1ProtocolSchema } from './taskClaims.js';

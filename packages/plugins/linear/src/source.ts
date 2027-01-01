@@ -16,7 +16,7 @@ import { fitActionResultPageV1 } from '@happier-dev/triage-sources/projection/ac
 import { fitActionResultTextV1 } from '@happier-dev/triage-sources/projection/actionResultText';
 import {
   LINEAR_PLUGIN_ID, LINEAR_SOURCE_ID, LINEAR_PURPOSE, LINEAR_SERVICE_ID, LINEAR_SORT_COLUMNS, LinearTeamSchema,
-  LINEAR_TRIAGE_TASK_FIELDS,
+  LINEAR_TRIAGE_TASK_FIELDS, LINEAR_ISSUE_COLLISION_SCOPE,
   readLinearConfiguration, linearIncludesTeam, linearConfiguredTeamUnits, LinearTeamCursorSchema, LinearContinuationSchema, LinearIssueSchema,
   LinearDetailInputSchema, LinearDetailResultSchema, LinearRelatedIssueSchema,
   type LinearConfiguration, type LinearIssue, type LinearDetailResult, type LinearDetailInput,
@@ -157,7 +157,7 @@ export function projectLinearIssue(issue: LinearIssue, currentViewer: string): E
   const completedAtMs = issue.completedAt == null ? NaN : Date.parse(issue.completedAt);
   const sourceUpdatedAtMs = Date.parse(issue.updatedAt);
   const observation = TriageGetResultV1Schema.parse({
-    kind: 'present', localRef: { kindId: 'issue', collisionScope: 'linear', entryId: issue.id },
+    kind: 'present', localRef: { kindId: 'issue', collisionScope: LINEAR_ISSUE_COLLISION_SCOPE, entryId: issue.id },
     locator: locator.success ? locator.data : { v: 1, displayPath: text(issue.identifier) || issue.id },
     snapshot: {
       v: 1, title: text(issue.title) || text(issue.identifier) || issue.id,
@@ -180,7 +180,7 @@ export function projectLinearIssue(issue: LinearIssue, currentViewer: string): E
 }
 
 export function linearEntryRef(entryId: string) {
-  return { source: { pluginId: LINEAR_PLUGIN_ID, localId: LINEAR_SOURCE_ID }, kindId: 'issue', collisionScope: 'linear', entryId };
+  return { source: { pluginId: LINEAR_PLUGIN_ID, localId: LINEAR_SOURCE_ID }, kindId: 'issue', collisionScope: LINEAR_ISSUE_COLLISION_SCOPE, entryId };
 }
 
 export function linearState(state: Readonly<{ type: string; name: string }>): Extract<TriageGetResultV1, { kind: 'present' }>['snapshot']['state'] {

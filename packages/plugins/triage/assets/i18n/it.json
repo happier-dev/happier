@@ -65,6 +65,8 @@
   "plugins.triage.tasks.draft.leftOut.other": "{count} messaggi esclusi",
   "plugins.triage.tasks.draft.putBack": "Ripristina",
   "plugins.triage.tasks.fromDiscussion": "Da {discussion}",
+  "plugins.triage.tasks.copyJob": "Copia il lavoro nel sistema di tracciamento",
+  "plugins.triage.tasks.copyJob.homeAccess": "Questa istanza Happier può leggere il materiale privato copiato lì.",
   "plugins.triage.tasks.reportBack": "Riporta l'esito in {discussion}",
   "plugins.triage.tasks.reportBackToADiscussion": "Riporta l'esito nella discussione",
   "plugins.triage.tasks.linkToDiscussion": "Collega a una discussione…",

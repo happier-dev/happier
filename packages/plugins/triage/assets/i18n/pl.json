@@ -67,6 +67,8 @@
   "plugins.triage.tasks.draft.leftOut.other": "Pominięto wiadomości: {count}",
   "plugins.triage.tasks.draft.putBack": "Przywróć",
   "plugins.triage.tasks.fromDiscussion": "Z: {discussion}",
+  "plugins.triage.tasks.copyJob": "Skopiuj zadanie do systemu zgłoszeń",
+  "plugins.triage.tasks.copyJob.homeAccess": "Ten serwer Happier może odczytać skopiowane tam prywatne materiały.",
   "plugins.triage.tasks.reportBack": "Zgłoś wynik w {discussion}",
   "plugins.triage.tasks.reportBackToADiscussion": "Zgłoś wynik w dyskusji",
   "plugins.triage.tasks.linkToDiscussion": "Połącz z dyskusją…",

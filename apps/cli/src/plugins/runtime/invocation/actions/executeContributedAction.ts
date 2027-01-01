@@ -809,6 +809,7 @@ export async function executeContributedAction(params: Readonly<{
   if (managedCustodyRefusal !== null) return { matched: true, result: managedCustodyRefusal };
   const isManagedCustodyCurrent = () => isAdmittedManagedProviderCustodyCurrent(managedCustodyInput);
   const admittedTargetedOperation = params.admittedTargetedOperation;
+  const targetProtocol = admittedTargetedOperation?.targetProtocol ?? params.inheritedTargetedOperation?.targetProtocol;
   const expectedContributorOccurrenceId = admittedTargetedOperation === undefined
     ? params.expectedContributorOccurrenceId
     : admittedTargetedOperation.contributorOccurrenceId;
@@ -872,7 +873,8 @@ export async function executeContributedAction(params: Readonly<{
         // without a replay-placement producer belong to the existing live waiter.
         const preparedDesignBuild = request.action.designBuildReview !== undefined;
         const signedPreparationPlacement = preparedDesignBuild ? signedAccountPlacement : undefined;
-        const liveOnly = clientTarget || request.approvalInputCustody === 'live_only' || params.context.approvalInputCustody === 'live_only'
+        // An admitted Create owes its caller the source result, so the invocation holds the Ask.
+        const liveOnly = targetProtocol?.role === 'create' || clientTarget || request.approvalInputCustody === 'live_only' || params.context.approvalInputCustody === 'live_only'
           || action.definition.approvalInputCustody === 'live_only'
           || (projectedInput?.confidentialPaths.length ?? 0) > 0
           || (accountTarget && !runtimeRegistry.resolveCurrentPluginApprovalReplayPlacement && !signedPreparationPlacement);
@@ -1306,7 +1308,6 @@ export async function executeContributedAction(params: Readonly<{
     if (beforeHandlerCurrentness !== null) {
       return { matched: true, result: beforeHandlerCurrentness };
     }
-    const targetProtocol = admittedTargetedOperation?.targetProtocol ?? params.inheritedTargetedOperation?.targetProtocol;
     const validatedInput = targetProtocol === undefined
       ? null
       : validateTargetedOperationInput(targetProtocol, params.input);

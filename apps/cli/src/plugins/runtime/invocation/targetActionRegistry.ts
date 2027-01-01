@@ -19,6 +19,7 @@ import type { DesignBuildAudiencePreparation } from './designBuildAudience';
 import { createPluginActionHandlerNotStartedError } from '@happier-dev/cli-common/plugins/registration/actionHandlerInvocation';
 import { runTracedExternalActionInnerStage } from '@/daemon/externalActions/externalActionPhase';
 import { readAdmittedActionRequesterAccountId } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { PLUGIN_MANIFEST as TRIAGE_MANIFEST, TRIAGE_TASKS_COPY_JOB_ACTION_LOCAL_ID_V1 } from '@happier-dev/plugins-triage/manifest';
 import { readWorkflowPaidWorkSourceUsage, retainAutomaticPaidActionResultAfterStop } from '@/daemon/workflows/paidWorkAction';
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { projectWorkflowTriggerEventInvocationBinding } from '@/daemon/workflows/workflowActionAdmission';
@@ -731,6 +732,8 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
             ...(invocation.sessionId ? { session: Object.freeze({ id: invocation.sessionId }) } : {}),
             signal: lifetime.signal,
             redactionLifetimeSignal: lifetime.redactionLifetimeSignal,
+            ...(registration.pluginId === TRIAGE_MANIFEST.id && registration.localId === TRIAGE_TASKS_COPY_JOB_ACTION_LOCAL_ID_V1
+                ? { taskEditSettlementSignal: lifetime.redactionLifetimeSignal } : {}),
             isOccurrenceCurrent: indexed.isCurrent,
             retainCleanup: lifetime.retainCleanup,
         };
