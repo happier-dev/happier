@@ -3846,6 +3846,8 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
                 ...(cause === null
                     ? { originKind: "direct", automationId: null, causeKind: null }
                     : encodeAutomationRunCause(cause, row.causeScheduleTimezone)),
+                // Run now can persist a retry key outside the public manual cause.
+                ...(cause?.kind === "manual" ? { occurrenceKey: row.occurrenceKey } : {}),
             },
             set: {
                 ...(preserveAcknowledgement ? { originDeliveryAckRevision: row.revision + 1 } : {}),

@@ -30,6 +30,8 @@ import {
     type AccountEncryptionMigrateUnsignedRequest,
     type SessionOwnerMetadataEnvelopeV1,
     ARTIFACT_PLAIN_DATA_KEY_MARKER,
+    MACHINE_PLAIN_DATA_KEY_MARKER,
+    encodePlainMachineStoredContent,
     encodePlainArtifactStoredContent,
     openSessionDataKeyBundleV0,
     sealSessionDataKeyBundleV0,
@@ -148,6 +150,7 @@ import { materializeWorkflowAcceptedSnapshotFixture } from '@/testkit/workflowAc
 import { AutomationObservationOnlyDefinitionV1Schema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { HostedDataViewDeliveryBindingV1Schema } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
 import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
+import { createAutomationWorkflowRecipeFixture } from '@/testkit/automationWorkflowRecipe';
 import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
 import { publishHostedDataView } from '@/app/dataViews/hostedDataViewPublication';
 import { registerWorkflowRunStorageRoutes } from '@/app/api/routes/automations/registerWorkflowRunStorageRoutes';
@@ -1519,6 +1522,91 @@ describe("account encryption migration .7 SQLite matrix", () => {
             expect(await db.automationRun.findFirst({ where: { automationId: automation.id, scheduledAt } })).toMatchObject({
                 state: 'failed', errorCode: 'data_view_revision_invalidated', cloudDataViewRevision: view.revision,
                 claimedAt: null, startedAt: null, hostedDataViewDeliveryOutcome: null, dataViewResultCiphertext: null,
+            });
+        } finally { await app.close(); }
+    });
+
+    it("turns off encryption after an idempotent Run now while preserving its occurrence identity", async () => {
+        harness.resetEnv({
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
+            HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1",
+            HAPPIER_FEATURE_WORKFLOWS__ENABLED: "1",
+        });
+        const owner = await createRecipient("e2ee", 42);
+        const accountId = owner.id;
+        const machineKey = owner.randomBytes(32);
+        const { encryptedDataKey } = await sealAccountRecipientDataKey({
+            purpose: "machine", dataKey: machineKey, randomBytes: owner.randomBytes,
+            recipient: { kind: "other", recipient: projectVerifiedOtherResourceRecipientV1(owner.enrollment.binding) },
+        });
+        const metadata = { host: "test-machine" };
+        const machine = await db.machine.create({ data: {
+            id: randomUUID(), accountId, active: true, lastActiveAt: new Date(),
+            metadata: privacyKit.encodeBase64(await sealSessionDataKeyBundleV0(metadata, machineKey)),
+            dataEncryptionKey: privacyKit.decodeBase64(encryptedDataKey),
+        } });
+        const recipe = createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: "/repo", prompt: "Check" });
+        if (recipe.workflow.t !== "plain") throw new Error("Expected plain Workflow fixture");
+        const encryptedWorkflow = { t: "encrypted", c: sealAccountScopedBlobCiphertext({
+            writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null }),
+            kind: "automation_template_payload",
+            material: { type: "legacy", secret: owner.recoverySecret, contentRoot: deriveAccountContentRootV2(owner.recoverySecret) },
+            payload: recipe.workflow.v, randomBytes: owner.randomBytes,
+        }) };
+        const automation = await db.automation.create({ data: {
+            accountId, name: "Run now", enabled: true, targetType: null,
+            templateVersion: recipe.templateVersion, templateCiphertext: JSON.stringify({ ...recipe, workflow: encryptedWorkflow }),
+            assignments: { create: { machineId: machine.id, enabled: true } },
+        } });
+
+        const app = createTestApp();
+        const headers = { "x-test-user-id": accountId, ...currentCompatibilityHeaders() };
+        try {
+            registerAutomationV3Routes(app);
+            const started = await app.inject({ method: "POST", url: `/v3/automations/${automation.id}/run-now`,
+                headers: { ...headers, "idempotency-key": randomUUID() } });
+            expect(started.statusCode, started.body).toBe(200);
+            const run = await db.automationRun.findFirstOrThrow({ where: { accountId, automationId: automation.id } });
+            expect(run).toMatchObject({ causeKind: "manual", occurrenceKey: expect.any(String) });
+            const read = await app.inject({ method: "GET", headers,
+                url: "/v1/account/encryption/migrate/automations/inventory?toMode=plain" });
+            expect(read.statusCode, read.body).toBe(200);
+            const { templates, runs } = AccountEncryptionMigrateAutomationsInventoryResponseSchema.parse(read.json());
+            expect(templates.map(item => item.automationId)).toEqual([automation.id]);
+            expect(runs.map(item => [item.runId, item.expectedRunRevision])).toEqual([[run.id, run.revision]]);
+
+            const account = await db.account.findUniqueOrThrow({ where: { id: accountId } });
+            const { signingKeyFingerprint, contentKeyFingerprint } = deriveAccountEncryptionMigrationKeyFingerprints(account);
+            const payload = {
+                toMode: "plain", expectedAccountVersion: account.seq, expectedSettingsVersion: account.settingsVersion,
+                expectedSigningKeyFingerprint: signingKeyFingerprint, expectedContentKeyFingerprint: contentKeyFingerprint,
+                settingsContent: null, connectedServices: { action: "assert_empty" }, todos: { action: "assert_empty" },
+                sessions: { action: "assert_empty" }, artifacts: { action: "assert_empty" }, ...EMPTY_AMENDMENT9_DIRECTIVES,
+                machines: { action: "migrate", items: [{
+                    machineId: machine.id, expectedMetadataVersion: machine.metadataVersion,
+                    expectedDaemonStateVersion: machine.daemonStateVersion, expectedDataEncryptionKey: encryptedDataKey,
+                    metadata: encodePlainMachineStoredContent(metadata), daemonState: null, dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+                    contentPublicKeyFingerprint: null,
+                }] },
+                automations: { action: "migrate",
+                    templates: templates.map(item => ({
+                        automationId: item.automationId, expectedTemplateVersion: item.expectedTemplateVersion,
+                        templateCiphertext: JSON.stringify({ ...recipe, templateVersion: item.expectedTemplateVersion + 1 }),
+                        triggerDefinitionEnvelopes: [],
+                    })),
+                    runs: runs.map(item => ({
+                        runId: item.runId, expectedRunRevision: item.expectedRunRevision,
+                        executionInputEnvelope: JSON.stringify(recipe.workflow), triggerEvidenceEnvelope: null,
+                        occurrenceEvidenceEqualityTag: null, resultEnvelope: null, replyContextEnvelope: null, failureDetailEnvelope: null,
+                    })),
+                },
+            } satisfies AccountEncryptionMigrateRequest;
+            const converted = await app.inject({ method: "POST", url: "/v1/account/encryption/migrate", headers, payload });
+            expect(converted.statusCode, converted.body).toBe(200);
+            expect(converted.json()).toMatchObject({ mode: "plain" });
+            expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id } })).toMatchObject({
+                occurrenceKey: run.occurrenceKey, revision: run.revision + 1,
+                executionInputEnvelope: JSON.stringify(recipe.workflow),
             });
         } finally { await app.close(); }
     });
