@@ -33,7 +33,6 @@ import {
     resolveEffectiveWorkflowStepExecution,
     type WorkflowDraftValidation,
     workflowIssuesForBlock,
-    workflowStepWritesIntoExistingSession,
 } from '@/sync/domains/workflows/workflowAuthoring';
 
 import type { WorkflowBlockAction } from './WorkflowBlockActionsMenu';
@@ -428,7 +427,6 @@ export const WorkflowStepEditor = React.memo(function WorkflowStepEditor(props: 
                                 effective={effective}
                                 workflowSettings={defaults.settings}
                                 workflowProfileId={defaults.profileId}
-                                writesIntoExistingSession={props.draft ? workflowStepWritesIntoExistingSession(props.draft, step) : props.stepPresentation?.writesIntoExistingSession}
                                 runsIn={props.draft ? readWorkflowStepRunsIn(props.draft, step) : props.stepPresentation?.runsIn ?? null}
                                 changes={optionsSummary.changes}
                                 onChangeExecutionField={props.onChangeExecutionField}

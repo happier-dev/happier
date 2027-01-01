@@ -1,4 +1,3 @@
-import { workflowStepWritesIntoExistingSession } from '@/sync/domains/workflows/workflowAuthoring';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it } from 'vitest';
@@ -153,8 +152,8 @@ it('previews the admitted job settings and ordinary Session settings from the sa
         extraEnvironmentVariables: [], defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {},
         compatibilityByTargetKey: {}, createdAt: 1, updatedAt: 1 }));
     const address = { serverId: 'home', sessionId: 'existing' };
-    const context = { memberDefaults: { settings: {
-        coordinationBigWork: 'start_right_away', coordinationSaveAsTasks: 'only_when_i_ask',
+    const context = { projectDefaults: { settings: {
+        coordinationBigWork: 'start_right_away', coordinationSaveAsTasks: 'always',
     } } } as const;
 
     for (const withAuthoredChoices of [false, true]) {
@@ -188,7 +187,6 @@ it('previews the admitted job settings and ordinary Session settings from the sa
         const preview = await renderHook(() => steps.map(block => {
             const input = {
                 step: block, workflowSettings: definition.defaults.settings, workflowProfileId: definition.defaults.profileId,
-                writesIntoExistingSession: workflowStepWritesIntoExistingSession(definition, block),
                 effective: { ...definition.defaults, ...block.execution }, facts: authoringFacts, target: 'session' as const,
             };
             const { decide } = useStepWorkSettings(input);
@@ -197,6 +195,15 @@ it('previews the admitted job settings and ordinary Session settings from the sa
             value={{ target: null, machineName: null, workSettings: { context, names: {} } }}>{children}</WorkflowStepPlaceContext.Provider> });
         try {
             const actual = preview.getCurrent();
+            expect(actual.map(({ bigWork }) => bigWork)).toEqual(steps.map(() =>
+                ({ state: 'known', value: 'show_plan_first', source: 'preset' })));
+            const jobSaveAsTasks = withAuthoredChoices
+                ? { state: 'known', value: 'only_when_i_ask', source: 'workflow' }
+                : { state: 'known', value: 'when_it_helps', source: 'preset' };
+            expect(actual.map(({ saveAsTasks }) => saveAsTasks)).toEqual([
+                jobSaveAsTasks, jobSaveAsTasks,
+                withAuthoredChoices ? { state: 'known', value: 'always', source: 'step' } : jobSaveAsTasks,
+            ]);
             for (const [index, { selection }] of admitted.snapshot.materializedLeaves.entries()) {
                 const accepted = selection.workStartPreferencesV1;
                 expect(actual[index].bigWork).toEqual({ state: 'known', value: accepted?.bigWork, source: accepted?.bigWorkSource });

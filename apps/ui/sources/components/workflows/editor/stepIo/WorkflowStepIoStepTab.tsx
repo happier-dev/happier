@@ -20,7 +20,6 @@ import {
   readWorkflowStepRunsIn,
   resolveEffectiveWorkflowStepExecution,
   workflowIssuesForBlock,
-  workflowStepWritesIntoExistingSession,
   type WorkflowDraftValidation,
 } from '@/sync/domains/workflows/workflowAuthoring';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
@@ -339,7 +338,7 @@ function StepSessionFields(
     : { onChangeDisclosure: inspector.onChangeGroupDisclosure };
   const target = useWorkflowStepTarget(readWorkflowStepRunsIn(draft, step), inspector.executionTarget);
   const { ids, decide } = useStepWorkSettings({ step, workflowSettings: draft.defaults.settings, workflowProfileId: draft.defaults.profileId,
-    writesIntoExistingSession: workflowStepWritesIntoExistingSession(draft, step), effective: props.effective, facts: inspector.authoringFacts, target });
+    effective: props.effective, facts: inspector.authoringFacts, target });
   const ownWork = ids.filter((id) => hasOwnWorkSetting(step.execution?.settings, id));
   const inheritedWork = ids.filter((id) => !ownWork.includes(id));
   const chips = (fields: readonly SessionAuthoringFieldId[], prefix: string, workSettings: readonly WorkflowSettingId[] = []) => (

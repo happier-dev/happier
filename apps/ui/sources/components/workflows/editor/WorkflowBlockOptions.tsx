@@ -33,7 +33,6 @@ import {
     readWorkflowStepRunsIn,
     resolveEffectiveWorkflowStepExecution,
     resolveWorkflowIssueBlockId,
-    workflowStepWritesIntoExistingSession,
 } from '@/sync/domains/workflows/workflowAuthoring';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
@@ -1100,7 +1099,7 @@ export function WorkflowStepWhoChips(props: WorkflowInspectorProps & Readonly<{
     const inheritedApproval = useInheritedWorkflowStepApproval(draft, step);
     const target = useWorkflowStepTarget(readWorkflowStepRunsIn(draft, step), props.executionTarget);
     const { ids, decide } = useStepWorkSettings({ step, workflowSettings: draft.defaults.settings, workflowProfileId: draft.defaults.profileId,
-        writesIntoExistingSession: workflowStepWritesIntoExistingSession(draft, step), effective: effectiveExecution, facts: props.authoringFacts, target });
+        effective: effectiveExecution, facts: props.authoringFacts, target });
     const workSettings = props.workSettings ?? (props.fields === undefined ? ids : []);
     // What the step chose itself stands at the end; the rest stands with the approvals it takes from the workflow.
     const workOptions = (own: boolean) => <WorkSettingOptions

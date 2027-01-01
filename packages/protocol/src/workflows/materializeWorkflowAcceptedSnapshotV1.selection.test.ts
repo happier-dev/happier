@@ -197,6 +197,48 @@ describe('accepted Workflow selection bindings', () => {
     } })).toMatchObject({ ok: true, snapshot: { materializedLeaves: leaves } });
   });
 
+  it('uses the root Preset for job choices on fresh and attached Session steps', async () => {
+    const address = { serverId: 'home', sessionId: 'existing' };
+    const preset = LaunchProfileV2Schema.parse({ ...emptyProfile('job'), settings: {
+      coordinationBigWork: 'show_plan_first', coordinationSaveAsTasks: 'when_it_helps',
+    } });
+    const authored = WorkflowDefinitionV1Schema.parse({
+      ...definition, defaults: { ...definition.defaults, profileId: preset.id },
+      inputs: [{ name: 'session', valueType: 'json', required: true, inputType: { hostType: 'session' } }],
+      blocks: [
+        { ...definition.blocks[0], id: 'fresh' },
+        { ...definition.blocks[0], id: 'attached', execution: { conversation: { kind: 'input', name: 'session' } } },
+      ],
+    });
+    const readLaunchProfile = vi.fn(async (id: string) => id === preset.id ? preset : null);
+    const effects = {
+      resolveTargetAvailability: available,
+      resolveSessionTarget: async () => ({ address, machineId: 'machine' }),
+      readLaunchProfile,
+      readScheduledRoleManagedDefaults: async () => ({
+        projectDefaults: { settings: { coordinationBigWork: 'start_right_away' as const, coordinationSaveAsTasks: 'always' as const } },
+      }),
+    };
+    const request = { definition: authored, context: { ...context, inputs: { session: address } }, effects };
+    const accepted = await materialize(request);
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    const workStartPreferencesV1 = { v: 1, bigWork: 'show_plan_first', bigWorkSource: 'preset',
+      saveAsTasks: 'when_it_helps', saveAsTasksSource: 'preset' };
+    const leaves = [
+      { blockId: 'fresh', selection: { workStartPreferencesV1 } },
+      { blockId: 'attached', selection: {
+        conversation: { kind: 'existing_session', sessionId: address.sessionId }, workStartPreferencesV1,
+      } },
+    ];
+    expect(accepted.snapshot.materializedLeaves).toMatchObject(leaves);
+    expect(readLaunchProfile.mock.calls).toEqual([[preset.id]]);
+    const snapshot = WorkflowAcceptedSnapshotV1Schema.parse(JSON.parse(JSON.stringify(accepted.snapshot)));
+    const reopen = async () => { throw new Error('Replay opened current settings'); };
+    expect(await materialize({ ...request, replay: { snapshot }, effects: {
+      ...effects, readLaunchProfile: reopen, readScheduledRoleManagedDefaults: reopen,
+    } })).toMatchObject({ ok: true, snapshot: { materializedLeaves: leaves } });
+  });
+
   it('uses the Workflow choice on an attached Session and uses the Project after reset', async () => {
     const address = { serverId: 'home', sessionId: 'origin' };
     const defaults = { ...definition.defaults, conversation: { kind: 'input' as const, name: 'session' } };

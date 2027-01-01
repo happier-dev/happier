@@ -1607,8 +1607,8 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       ];
       const readBirthDefaults = async () => input.keptBirthSettingsDefaults ?? await readManagedDefaults();
       // Big work and Save as tasks belong to the whole job: the Preset it runs with counts, a step's own Preset doesn't.
-      const readWorkStart = async (choice: WorkflowResolvedStepSelectionV1) => {
-        const presetId = writesIntoExistingSession(choice) ? undefined : root.defaults.profileId;
+      const readWorkStart = async () => {
+        const presetId = root.defaults.profileId;
         const preset = presetId ? await readPreset(presetId) : undefined;
         return resolveWorkStartSettingDecisionsV1(await readBirthDefaults(), [
           ...await readNearerSettings({ ...root.defaults.settings, ...definition.defaults.settings }),
@@ -1630,7 +1630,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         if (target.kind !== 'session') return undefined;
         const scope = pendingBirthSettings(choice, target);
         if (scope.quietReport || scope.sessionMessageCollect || scope.workCapacity) {
-          return { scope, nearer: await readNearerSettings(), workStartDecisions: await readWorkStart(choice) };
+          return { scope, nearer: await readNearerSettings(), workStartDecisions: await readWorkStart() };
         }
       };
       const chooseBirthSettingsForLaunch = async (choice: WorkflowResolvedStepSelectionV1, target: WorkflowRunExecutionTargetV1,
@@ -1643,7 +1643,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         if (!hasBirthSettings && !startsSessionInput && !startsRun) return { ok: true as const, selection: choice };
         // A detached Run, a chosen participant or a launch without routing may
         // skip Session setup. It uses the same workspace and setting chooser.
-        // An existing Session applied its Preset when it started, so its next message doesn't need the Preset.
+        // An existing Session already applied its launch Preset. Job settings use the root Preset below.
         const preset = presetId && !writesIntoExistingSession(choice) ? await readPreset(presetId) : undefined;
         const context = await readBirthDefaults();
         const nearer = [...await readNearerSettings(), { source: 'preset' as const, settings: preset && projectSessionStartPresetV1(preset)?.settings }];
@@ -1654,7 +1654,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
               ? choice.helperQuietReport : { status: 'available', ...choice.helperQuietReport }),
             sessionMessageCollect: choice.sessionMessageCollect,
           }, { record: { admitted: choice.startSettingsApplied }, readWorkStart: startsSessionInput,
-            workStartDecisions: startsSessionInput ? await readWorkStart(choice) : undefined });
+            workStartDecisions: startsSessionInput ? await readWorkStart() : undefined });
         } catch (error) {
           if (!(error instanceof Error) || !('settingSource' in error) || !('errorCode' in error)
             || typeof error.errorCode !== 'string') throw error;

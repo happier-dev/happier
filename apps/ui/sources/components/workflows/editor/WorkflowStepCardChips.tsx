@@ -182,7 +182,6 @@ export function WorkflowStepOptionChips(
     /** The workflow's own work settings, which count while the step chose none. */
     workflowSettings: WorkflowStepExecutionSelection['settings'];
     workflowProfileId?: WorkflowStepExecutionSelection['profileId'];
-    writesIntoExistingSession?: boolean;
     runsIn: WorkflowStepRunsIn;
     changes: readonly WorkflowStepOptionChange[];
     onChangeExecutionField?: <
@@ -226,7 +225,7 @@ export function WorkflowStepOptionChips(
   const place = React.useContext(WorkflowStepPlaceContext);
   const target = useWorkflowStepTarget(props.runsIn, place?.executionTarget);
   const { ids, decide } = useStepWorkSettings({ step: props.step, workflowSettings: props.workflowSettings,
-    workflowProfileId: props.workflowProfileId, writesIntoExistingSession: props.writesIntoExistingSession,
+    workflowProfileId: props.workflowProfileId,
     effective: props.effective, facts: props.authoringFacts, target });
   const inheritedApproval = useInheritedWorkflowStepApproval(props.draft, props.step, props.effective.approvalProfileId);
   const workOptions = (own: boolean) => <WorkSettingOptions

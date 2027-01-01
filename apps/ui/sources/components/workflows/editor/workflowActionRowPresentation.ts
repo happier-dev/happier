@@ -3,7 +3,7 @@ import { findWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefin
 import type { WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 import type { ComposerEditorReference } from '@/components/ui/forms/composerEditor/composerEditorTypes';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
-import { readWorkflowStepRunsIn, workflowIssuesForBlock, workflowStepWritesIntoExistingSession, type WorkflowDraftValidation, type WorkflowStepRunsIn } from '@/sync/domains/workflows/workflowAuthoring';
+import { readWorkflowStepRunsIn, workflowIssuesForBlock, type WorkflowDraftValidation, type WorkflowStepRunsIn } from '@/sync/domains/workflows/workflowAuthoring';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { formatWorkflowValueReference } from '../presentation/workflowValuePresentation';
@@ -45,7 +45,6 @@ export type WorkflowStepRowPresentation = Readonly<{
     conversationProducerLabel: string | null;
     workspaceProducerLabel: string | null;
     runsIn: WorkflowStepRunsIn;
-    writesIntoExistingSession: boolean;
     issues: readonly Readonly<{ key: string; text: string }>[];
     referenceStates: readonly (readonly [string, NonNullable<ComposerEditorReference['state']>])[];
     trailingReferenceLabels: readonly Readonly<{ index: number; label: string }>[];
@@ -88,7 +87,6 @@ export function projectWorkflowStepRowPresentation(
         conversationProducerLabel,
         workspaceProducerLabel,
         runsIn: readWorkflowStepRunsIn(draft, block),
-        writesIntoExistingSession: workflowStepWritesIntoExistingSession(draft, block),
         issues,
         referenceStates,
         trailingReferenceLabels,
