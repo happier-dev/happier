@@ -15,7 +15,7 @@ import { computeActionInputApprovalDigestV1 } from '../actions/decisionAuthority
 import { readPluginInstallApprovalPendingReview } from '../actions/actionApprovalPresentation.js';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { ApprovalRequestUpdateSchema, ApprovalRequestV2Schema, isHistoricalPublishApprovalRequestV2, isUnansweredSessionSecretTargetFailureV1, settleApprovalExecutionOriginReplayInputsV1, type ApprovalRequest, type ApprovalRequestV2, type CurrentApprovalRequest, type StoredApprovalRequestV2 } from './approvalRequestV1.js';
-import { RPC_ERROR_CODES } from '../rpc/errors.js';
+import { isRpcMachineAdmissionUnavailableCause, RPC_ERROR_CODES } from '../rpc/errors.js';
 import { isMachineRequestReachabilityFailureV1 } from '../machines/machineReachabilityV1.js';
 import { SESSION_INPUT_MACHINE_DISCONNECTED_PHASE_V1, type SessionInputAdmissionResultV1 } from '../sessions/messages/sessionInputAdmission.js';
 import { actionAutomationTriggerKeyV1, isApprovalRequestExecutionApproved } from './approvalAutomaticChecks.js';
@@ -69,10 +69,10 @@ export function isApprovalResultRouteUnavailableV1(code: string | null | undefin
     || isMachineRequestReachabilityFailureV1({ rpcErrorCode: code });
 }
 
-/** Nothing was sent, because the route was away: a host may send the result again without a person. */
+/** Nothing was sent: the route was away, or the Home refused before forwarding (computer offline, revoked, replaced or missing). A host may send the result again without a person; delivery checks admission again. */
 export function canReplayApprovalResultDeliveryV1(delivery: SessionInputAdmissionResultV1): boolean {
   const cause = delivery.status === 'rejected' ? delivery.failureCause : undefined;
-  if (cause?.phase === SESSION_INPUT_MACHINE_DISCONNECTED_PHASE_V1) return true;
+  if (cause?.phase === SESSION_INPUT_MACHINE_DISCONNECTED_PHASE_V1 || isRpcMachineAdmissionUnavailableCause(cause)) return true;
   return Boolean(cause && 'errorCode' in cause && cause.phase === 'approval.result.delivery'
     && isApprovalResultRouteUnavailableV1(cause.errorCode));
 }

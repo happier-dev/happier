@@ -100,9 +100,10 @@ answer through Session input, even when the Agent's original Ask was unsigned.
 This holds for a yes, a no and a withdrawal, and only when that Account also
 asked. An answer for a
 managed Machine first takes the Machine route, which wakes it; if that fails, the
-Home starts the Machine for a stopped Session. Every other answer
-keeps its Machine route and records the refusal, including an answer given in the
-terminal CLI. Happier's edit and withdraw Actions
+Home starts the Machine for a stopped Session. Other answers, including those
+from the terminal CLI, keep their Machine route and record the refusal. If the
+Home refuses before forwarding because the asking computer is offline, that
+computer sends the recorded answer on reconnect. Happier's edit and withdraw Actions
 refuse a queued answer. A person can press **Send again** on the approval while its
 receipt is refused or its outcome is unknown. That sends the recorded answer again
 under the same identity and never runs the approved Action again; a copy that had
