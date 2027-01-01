@@ -8,6 +8,9 @@ import { PUBLIC_RENDERER_ASSET_PATHS } from './publicRendererAssetPaths.mjs';
 export { PUBLIC_RENDERER_ASSET_PATHS };
 
 const metadataPrefix = '// Public renderer inputs: ';
+// Retain non-node_modules tooling modules seen across in-process builds because Node's ESM cache
+// does not re-trigger registerHooks().load for modules already imported by a caller or prior build.
+const observedToolingInputs = new Set([fileURLToPath(import.meta.url)]);
 
 async function readRendererInputs(projectDir) {
   const source = await readFile(resolve(projectDir, PUBLIC_RENDERER_ASSET_PATHS.profile), 'utf8')
@@ -40,9 +43,9 @@ async function fingerprintInputs(repoRoot, paths, { startedAt, sharePath } = {})
 export async function preparePublicRendererAssets({
   projectDir = resolve(dirname(fileURLToPath(import.meta.url)), '..'),
   traceInputs = false,
-  incremental = false,
+  incremental = !traceInputs,
 } = {}) {
-  if (incremental) {
+  if (incremental && !traceInputs) {
     const repoRoot = resolve(projectDir, '../..');
     const shareOutput = resolve(projectDir, PUBLIC_RENDERER_ASSET_PATHS.share);
     const sharePath = relative(repoRoot, shareOutput);
@@ -50,10 +53,9 @@ export async function preparePublicRendererAssets({
 
     // Include compiler-side imports that esbuild's browser and Node input graphs cannot see.
     const startedAt = BigInt(Date.now()) * 1_000_000n;
-    const toolingInputs = new Set([fileURLToPath(import.meta.url)]);
     const hook = registerHooks({
       load(url, context, nextLoad) {
-        if (url.startsWith('file:') && !url.includes('/node_modules/')) toolingInputs.add(fileURLToPath(url));
+        if (url.startsWith('file:') && !url.includes('/node_modules/')) observedToolingInputs.add(fileURLToPath(url));
         return nextLoad(url, context);
       },
     });
@@ -66,8 +68,14 @@ export async function preparePublicRendererAssets({
         ...options,
         async sourcePrefix(profileInputs) {
           const paths = [...new Set([
-            ...toolingInputs, ...share.inputPaths, ...profileInputs,
+            ...observedToolingInputs, ...share.inputPaths, ...profileInputs,
+            resolve(projectDir, 'scripts/buildPublicShareViewer.mjs'),
+            resolve(projectDir, 'scripts/buildPublicProfileRenderer.mjs'),
             resolve(projectDir, 'scripts/publicRendererAssetPaths.mjs'),
+            resolve(projectDir, 'scripts/publicRendererNativeOnlyPlugin.mjs'),
+            resolve(projectDir, 'scripts/publicProfileAssetFiles.mjs'),
+            resolve(repoRoot, 'scripts/workspaces/collectBundledArtifactViewers.mjs'),
+            resolve(repoRoot, 'scripts/workspaces/publicViewerAppAliases.mjs'),
             resolve(projectDir, 'package.json'),
             resolve(projectDir, 'tsconfig.json'),
             resolve(projectDir, 'tsconfig.publicViewer.json'),
