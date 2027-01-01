@@ -4829,10 +4829,13 @@ describe('deployment children retain their controller Action authority', () => {
         }, { authentication: 'real' });
     }
 
-    it('admits the compact UI Account rollback through the accepted child read owner', async () => {
+    it.each(['activate', 'restore'] as const)('admits the compact UI Account rollback %s through the accepted child read owner', async phase => {
         const f = await fixture();
         const retained = await db.deployment.create({ data: { ...f.receipt, id: crypto.randomUUID(),
             requestKey: crypto.randomUUID(), actionOperationId: crypto.randomUUID(), state: 'succeeded' } });
+        if (phase === 'restore') {
+            await db.deploymentTargetLink.update({ where: { id: f.link.id }, data: { activeDeploymentId: retained.id } });
+        }
         const actionId = 'deployments.rollback' as const;
         const target = f.authorization.binding.target;
         const input = { serverId, environmentId: f.environment.id, deploymentId: retained.id, requestKey: crypto.randomUUID() };
@@ -4847,7 +4850,7 @@ describe('deployment children retain their controller Action authority', () => {
         await db.deployment.update({ where: { id: f.receipt.id }, data: { operation: 'rollback',
             rollbackOfDeploymentId: retained.id, requestKey: input.requestKey,
             acceptedRequestEnvelopeDigest: authorization.binding.requestEnvelopeDigest } });
-        const job = DeploymentChildRpcV1Schema.parse({ ...f.job, actionId,
+        const job = DeploymentChildRpcV1Schema.parse({ ...f.job, actionId, phase, selectedDeploymentId: phase === 'restore' ? retained.id : f.receipt.id,
             input: { ...f.input, deploymentId: retained.id, requestKey: input.requestKey } });
         const method = `${f.member.id}:${RPC_METHODS.DAEMON_DEPLOYMENT_CHILD}`, requestId = crypto.randomUUID();
         const deploymentChildRouting = projectDeploymentChildRoutingV1(job);
@@ -4858,7 +4861,14 @@ describe('deployment children retain their controller Action authority', () => {
                     effectActionId: actionId, target, installationId: f.controller.installationId,
                     method, requestId, params: job, deploymentChildRouting, event: SOCKET_RPC_EVENTS.CALL,
                     privateKey: f.controller.keys.secretKey }) } };
-        expect(await verifyExternalActionMachineRpcExecution(packet.externalActionExecution, packet)).not.toBeNull();
+        const admitted = (await verifyExternalActionMachineRpcExecution(packet.externalActionExecution, packet))?.deploymentChildAdmission;
+        if (!admitted) throw new Error('Expected the admitted rollback member');
+        const origin = { environmentId: f.environment.id, deploymentId: f.receipt.contentArtifactId,
+            holderMachineId: f.builder.id, holderInstallationId: f.builder.installationId, candidateFolder: { sha256: 'a'.repeat(64) } };
+        expect(await readDeploymentChildMachineReadInTx(db, admitted, f.builder.id, {}, origin))
+            .toMatchObject({ machineId: f.builder.id, installationId: f.builder.installationId, archiveOrigin: origin });
+        expect(await readDeploymentChildMachineReadInTx(db, admitted, f.member.id, {}, origin))
+            .toMatchObject({ machineId: f.member.id, installationId: f.member.installationId, archiveOrigin: origin });
         const reads = [
             { actionId: 'deployments.receipts.get' as const, value: { serverId, environmentId: f.environment.id, deploymentId: f.receipt.id } },
             { actionId: 'deployments.environments.get' as const, value: { serverId, environmentId: f.environment.id } },
@@ -16278,6 +16288,37 @@ describe('deployment children retain their controller Action authority', () => {
         expect(await open(f.builder.id, { ...origin, holderInstallationId: f.controller.installationId })).toBeNull();
         const different = await f.content('deployment-receipt.v1');
         expect(await open(f.builder.id, { ...origin, deploymentId: different.contentArtifactId })).toBeNull();
+    });
+
+    it.each(['restore', 'observe'] as const)('admits the candidate folder for the exact %s member', async phase => {
+        const f = await fixture('team', 'account', { separateBuilderCustodian: true });
+        const serving = await db.deployment.create({ data: {
+            environmentId: f.environment.id, targetLinkId: f.link.id, operation: 'deploy', state: 'succeeded',
+            requestKey: crypto.randomUUID(), requestedByAccountId: f.account.id, actionOperationId: crypto.randomUUID(),
+            ...await f.content('deployment-receipt.v1'),
+        } });
+        await db.deploymentTargetLink.update({ where: { id: f.link.id }, data: { activeDeploymentId: serving.id } });
+        const job = { ...f.job, phase, selectedDeploymentId: serving.id };
+        const admitted = (await f.verify(job))?.deploymentChildAdmission;
+        if (!admitted) throw new Error('Expected the admitted restore child');
+        const origin = { environmentId: f.environment.id, deploymentId: f.input.contentArtifactId,
+            holderMachineId: f.builder.id, holderInstallationId: f.builder.installationId,
+            candidateFolder: { sha256: 'a'.repeat(64) } };
+        expect(await readDeploymentChildMachineReadInTx(db, admitted, f.builder.id, {}, origin))
+            .toMatchObject({ machineId: f.builder.id, installationId: f.builder.installationId, archiveOrigin: origin });
+        expect(await readDeploymentChildMachineReadInTx(db, admitted, f.member.id, {}, origin))
+            .toMatchObject({ machineId: f.member.id, installationId: f.member.installationId, archiveOrigin: origin });
+        expect(await readDeploymentChildMachineReadInTx(db, admitted, f.builder.id, {}, {
+            ...origin, deploymentId: f.receipt.id,
+        })).toBeNull();
+        expect(await readDeploymentChildMachineReadInTx(db, admitted, f.builder.id, {}, {
+            ...origin, holderMachineId: f.controller.id, holderInstallationId: f.controller.installationId,
+        })).toBeNull();
+        expect(await f.verify({ ...job, installationId: f.controller.installationId })).toBeNull();
+        await db.deploymentTargetLink.update({ where: { id: f.link.id }, data: { activeDeploymentId: null } });
+        const cleanup = (await f.verify({ ...f.job, phase: 'cleanup' }))?.deploymentChildAdmission;
+        if (!cleanup) throw new Error('Expected the admitted cleanup child');
+        expect(await readDeploymentChildMachineReadInTx(db, cleanup, f.builder.id, {}, origin)).toBeNull();
     });
 
     it('opens only the exact initial child codec under the retained controller proof', async () => {

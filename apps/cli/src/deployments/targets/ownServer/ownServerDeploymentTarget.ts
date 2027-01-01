@@ -10,6 +10,7 @@ import type { DeploymentTransitionResultForHost } from '../../deploymentTransiti
 import type { DeploymentChildExecutionProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import type { DeploymentContentV1, DeploymentOwnServerContentV1, DeploymentEnvironmentContentV1, DeploymentEnvironmentDetailV1, DeploymentEnvironmentHeaderV1, DeploymentReceiptDetailV1, DeploymentReceiptHeaderV1, DeploymentSourceIntentV1, DeploymentStateV1, OwnServerDeploymentInputBasisV1, DeploymentMachineResultV1, OwnServerDeploymentImageArchiveV1, DeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/contracts/v1';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import type { DeploymentSourceMaterializationV1 } from '@happier-dev/plugin-sdk';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 import type { StoredCredentials } from '@/persistence';
 import type { DeploymentReceiptDispatchV1 } from '@/deployments/createCliDeploymentActionDeps';
@@ -131,6 +132,12 @@ export type OwnServerDomainCaddyPreparation = Readonly<{
 }> | Readonly<{ status: 'unavailable'; reason: 'required_fact_unavailable' | 'private_scope_unenforceable';
     details?: Readonly<{ requiredFact: string }> }>;
 export type OwnServerDeploymentRuntime = Readonly<{
+    publishRetainedFolderSnapshot?(input: Readonly<{
+        retained: OwnServerDeploymentReceipt;
+        builder: Readonly<{ machineId: string; installationId: string }>;
+        contentArtifactId: string;
+        context: ActionExecutorContext;
+    }>): Promise<NonNullable<DeploymentOwnServerContentV1['folderSnapshot']>>;
     prepareBackupSourceChoices?(request: Readonly<{
         environment: Pick<DeploymentEnvironmentDetailV1, 'environment' | 'content' | 'targetLinks'>; context: ActionExecutorContext;
     }>): Promise<readonly import('@happier-dev/deployments/contracts/v1').DeploymentBackupSourceV1[]>;
@@ -154,6 +161,7 @@ export type OwnServerDeploymentRuntime = Readonly<{
     acquireCandidate?(request: Readonly<{ environmentId: string; targetLinkId: string;
         sourceIntent?: DeploymentSourceIntentV1;
         sha?: string;
+        retainedFolderReceipt?: OwnServerDeploymentReceipt;
         stageContent(sourceIntent: DeploymentSourceIntentV1, sourceRepository?: DeploymentOwnServerContentV1['sourceRepository']): Promise<string>;
         context: ActionExecutorContext;
         readReferenceEnvironment?: OwnServerDeploymentTargetHostInput['readEnvironment'];
@@ -165,7 +173,8 @@ export type OwnServerDeploymentRuntime = Readonly<{
         content: DeploymentOwnServerContentV1;
         /** Selected by the retained-serving source owner for a joining deployment. */
         retainedSourceIntent?: DeploymentOwnServerContentV1['sourceIntent'] | null;
-        retainedFolderSource?: Readonly<{ environmentId: string; sources: NonNullable<NonNullable<DeploymentOwnServerContentV1['ownServer']>['sources']> }>;
+        retainedFolderReceipt?: OwnServerDeploymentReceipt;
+        servingFolderSnapshot?: DeploymentOwnServerContentV1['servingFolderSnapshot'];
         readReferenceEnvironment?: OwnServerDeploymentTargetHostInput['readEnvironment'];
         readTelemetryCollectorDomain?: OwnServerDeploymentTargetHostInput['readTelemetryCollectorDomain'];
         readPreviewDomain?: OwnServerDeploymentTargetHostInput['readPreviewDomain'];
@@ -201,7 +210,7 @@ export type OwnServerDeploymentRuntimeAcquisition = Readonly<{
         currentDomainEdgeObservation?: CurrentDomainEdgeObservation;
         readHealthAlertSource?: PluginRuntimeRegistryLease['registry']['readHealthAlertSource'];
         source: DeploymentSourceAdmissionForHost;
-        publishFolderSnapshot?(source: import('@happier-dev/plugin-sdk').DeploymentSourceMaterializationV1): Promise<NonNullable<DeploymentOwnServerContentV1['folderSnapshot']>>;
+        publishFolderSnapshot?(source: DeploymentSourceMaterializationV1): Promise<NonNullable<DeploymentOwnServerContentV1['folderSnapshot']>>;
         secrets: Omit<Parameters<typeof prepareEnvironmentSecretBindingsForLaunch>[0],
             'environmentId' | 'machineId' | 'installationId' | 'phase' | 'bindings' | 'assertCurrent'>;
         /** Review-only fact. Launch opens the route under the accepted Receipt. */

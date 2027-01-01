@@ -58,6 +58,10 @@ import { database, sourceManifest } from './nativeRestore.testkit';
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
 it.each([
+    { localFolder: true, autoRestore: true, members: 1, baseline: true, failure: 'machine_unavailable', restores: 1, state: 'failed' },
+    { localFolder: true, autoRestore: true, members: 2, baseline: true, failure: 'machine_unavailable', restores: 2, state: 'failed' },
+    // A server that joined the serving release has no copy, and the app rewrote a shipped file: the next Deploy still goes on.
+    { localFolder: true, missingCopy: true, autoRestore: true, members: 2, baseline: true, failure: 'machine_unavailable', restores: 2, state: 'failed' },
     { autoRestore: false, members: 2, baseline: true, expectedDown: true, failure: 'machine_unavailable', restores: 2, state: 'failed' },
     { autoRestore: false, members: 2, baseline: true, rollback: true, thrownFailure: 'rpc', failure: 'RPC_FORBIDDEN', restores: 0, state: 'failed' },
     { autoRestore: false, members: 1, baseline: true, rollback: true, thrownFailure: 'rpc', failure: 'RPC_FORBIDDEN', restores: 0, state: 'failed' },
@@ -90,7 +94,7 @@ it.each([
     { autoRestore: false, members: 1, baseline: true, migrationPolicy: 'restoreBackupAndRollbackCode', failure: 'machine_unavailable', restores: 0, state: 'failed' },
     { autoRestore: true, members: 2, baseline: true, migrationPolicy: 'ask', failure: 'machine_unavailable', restores: 0, state: 'failed' },
     { autoRestore: true, members: 2, baseline: true, restoreBackupId: 'recorded-backup', failure: 'backup_required', restores: 0, state: 'failed' },
-] as const)('honors automatic restore=$autoRestore for $members member(s) after $failure (baseline=$baseline, server=$serverCancellation, unknownAck=$childUnknownAck, placement=$advancePlacement, bindings=$editBindings, retry=$retryAfterEnvironmentEdit, migration=$migrationPolicy, rollbackFailure=$rollbackFailure, expected=$expectedDown)', async scenario => {
+] as const)('honors automatic restore=$autoRestore for $members member(s) after $failure (baseline=$baseline, localFolder=$localFolder, missingCopy=$missingCopy, server=$serverCancellation, unknownAck=$childUnknownAck, placement=$advancePlacement, bindings=$editBindings, retry=$retryAfterEnvironmentEdit, migration=$migrationPolicy, rollbackFailure=$rollbackFailure, expected=$expectedDown)', async scenario => {
     const { autoRestore, members, baseline, failure, restores, state } = scenario;
     const expectedDown = 'expectedDown' in scenario;
     const operationScope = { accountId: 'account-expected', machineId: 'controller' };
@@ -139,6 +143,20 @@ it.each([
             members: link.members.map(({ machineId, installationId }) => ({ machineId, installationId })) }) } };
     const uniform = structuredClone(receipt);
     uniform.deployment = { ...uniform.deployment, id: 'uniform', state: 'succeeded' };
+    const localFolder = 'localFolder' in scenario;
+    const missingCopy = 'missingCopy' in scenario;
+    if (missingCopy) receipt.deployment.acceptedExecution!.controller.machineId = link.machines[0];
+    if (localFolder) {
+        const manifestFingerprint = 'sha256:' + 'a'.repeat(64);
+        uniform.content.sourceIntent = { kind: 'folder', workspaceId: 'serving-workspace', manifestFingerprint,
+            fileCount: 0, totalBytes: 0, excludedPaths: [],
+            compose: { path: 'compose.yaml', profiles: [], services: ['app'] } };
+        uniform.content.ownServer!.sources = (missingCopy ? link.members.slice(0, 1) : link.members).map(({ machineId, installationId }) => ({
+            machineId, installationId, deploymentId: uniform.deployment.id, role: 'runtime',
+            manifestFingerprint, rootFingerprint: 'b'.repeat(64), manifestEntries: [], sharedBinds: [],
+        }));
+    }
+    const publishRetainedFolderSnapshot = vi.fn(async () => { throw Object.assign(new Error('The serving folder changed'), { code: 'deployment_source_unavailable' }); });
     const environmentId = environment.environment.id;
     const snapshotId = sourceManifest.snapshot.snapshotId;
     if (recoverData) receipt.content.ownServer!.preMigrationBackup = {
@@ -201,7 +219,8 @@ it.each([
             return { ok: true, environmentId: environment.environment.id, revision: environment.environment.revision,
                 deploymentId: receipt.deployment.id, deploymentRevision: receipt.deployment.revision, state: input.state };
         },
-        runtime: { async acquire() { throw new Error('Controller must not acquire remote native custody'); } },
+        runtime: { ...(localFolder ? { publishRetainedFolderSnapshot } : {}),
+            async acquire() { throw new Error('Controller must not acquire remote native custody'); } },
         async dispatchBuild() {
             receipt.content.steps.push({ id: 'build', label: 'Build images', state: 'running' },
                 { id: 'create', label: 'Create containers', state: 'pending' });
@@ -394,8 +413,9 @@ it.each([
         }
         expect(JSON.stringify(receipt.content.failure)).not.toContain('private-native-error-sentinel');
     }
+    if (localFolder) expect(publishRetainedFolderSnapshot).toHaveBeenCalledTimes(missingCopy ? 1 : 0);
     expect(receipt.content.ownServer?.rollbackTarget).toEqual('serverCancellation' in scenario && scenario.serverCancellation === 'initial' ? undefined : baseline
-        ? { deploymentId: uniform.deployment.id, revision: { kind: 'repository', sha: 'a'.repeat(40) } } : null);
+        ? { deploymentId: uniform.deployment.id, revision: localFolder ? expect.objectContaining({ kind: 'folder' }) : { kind: 'repository', sha: 'a'.repeat(40) } } : null);
     if (editBindings) expect([...runningVersions.values()]).toEqual(link.machines.map(() => 'uniform'));
 });
 

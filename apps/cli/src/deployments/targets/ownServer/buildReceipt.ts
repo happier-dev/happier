@@ -105,7 +105,7 @@ export async function buildOwnServerDeploymentReceipt(host: OwnServerDeploymentT
             admitOwnServerDeploymentTargetLink(link, host.machineId, host.machineId);
             const content = DeploymentOwnServerContentV1Schema.parse(receipt.content);
             let retainedSourceIntent: DeploymentOwnServerContentV1['sourceIntent'] | undefined;
-            let retainedFolderSource: Readonly<{ environmentId: string; sources: NonNullable<NonNullable<OwnServerDeploymentReceipt['content']['ownServer']>['sources']> }> | undefined;
+            let retainedFolderReceipt: OwnServerDeploymentReceipt | undefined;
             if (usesCapturedPromotionSource(request.actionId, environment.environment.protection)) {
                 if (!('sourceDeploymentId' in request.input)) refuse('target_mismatch');
                 const retained = await host.readReceipt({ environmentId: request.input.sourceEnvironmentId,
@@ -114,15 +114,13 @@ export async function buildOwnServerDeploymentReceipt(host: OwnServerDeploymentT
                     || retained.deployment.environmentId !== request.input.sourceEnvironmentId
                     || !isDeepStrictEqual(retained.content.sourceIntent, content.sourceIntent)) refuse('target_mismatch');
                 retainedSourceIntent = content.sourceIntent;
-                if (content.sourceIntent.kind === 'folder') retainedFolderSource = {
-                    environmentId: retained.deployment.environmentId, sources: retained.content.ownServer?.sources ?? [],
-                };
+                if (content.sourceIntent.kind === 'folder') retainedFolderReceipt = retained;
             } else {
                 admitOwnServerDeploymentSource(environment, content.sourceIntent);
             }
             const basis = content.ownServer?.approvedInputBasis;
             if (!basis?.runtimeProjections?.length) refuse('invalid_parameters');
-            return { environment, receipt, content, basis, link, deployment: receipt.deployment, retainedSourceIntent, retainedFolderSource };
+            return { environment, receipt, content, basis, link, deployment: receipt.deployment, retainedSourceIntent, retainedFolderReceipt };
         };
         let initial = await read();
         if (initial.deployment.cancelRequestedAtMs !== undefined) return projectDeploymentFailure('cancelled');
@@ -159,7 +157,6 @@ export async function buildOwnServerDeploymentReceipt(host: OwnServerDeploymentT
         const runtime = await host.runtime.acquire({ ...request, executionRole: 'build',
             materialization: { kind: 'deployment', deploymentId: initial.receipt.deployment.id } }, { ...initial,
                 ...(initial.retainedSourceIntent ? { retainedSourceIntent: initial.retainedSourceIntent } : {}),
-                ...(initial.retainedFolderSource ? { retainedFolderSource: initial.retainedFolderSource } : {}),
                 ...(buildsForAnotherAccount ? { requirePublishedCommit: true as const } : {}),
                 readReferenceEnvironment: host.readEnvironment, readPreviewDomain: host.readPreviewDomain });
         let stageOutput: Awaited<ReturnType<typeof openOwnServerDeploymentStageLog>> | undefined;

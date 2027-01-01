@@ -394,6 +394,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
     }
 
     type Snapshot = Awaited<ReturnType<typeof readEnvironment>> & Readonly<{ content: OwnServerDeploymentReceipt['content'];
+        servingFolderSnapshot?: OwnServerDeploymentReceipt['content']['servingFolderSnapshot'];
         deployment?: OwnServerDeploymentReceipt['deployment']; servingReceipt?: OwnServerDeploymentReceipt | null;
         retainedRollbackReceipt?: OwnServerDeploymentReceipt;
         retainedSourceIntent?: OwnServerDeploymentReceipt['content']['sourceIntent'] | null }>;
@@ -429,11 +430,9 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             actionId: request.actionId, environmentId: environment.environment.id, link, sourceIntent,
             servingReceipt: snapshot.servingReceipt });
         let rollbackReceipt: OwnServerDeploymentReceipt | undefined;
-        let retainedFolderSource: Readonly<{ environmentId: string; sources: NonNullable<NonNullable<OwnServerDeploymentReceipt['content']['ownServer']>['sources']> }> | undefined;
+        let retainedFolderReceipt: OwnServerDeploymentReceipt | undefined;
         const retainFolder = (receipt: OwnServerDeploymentReceipt) => {
-            if (sourceIntent.kind === 'folder') retainedFolderSource = {
-                environmentId: receipt.deployment.environmentId, sources: receipt.content.ownServer?.sources ?? [],
-            };
+            if (sourceIntent.kind === 'folder') retainedFolderReceipt = receipt;
         };
         let imageTargetLinkId = link.id;
         if (request.materialization.kind === 'restoration') {
@@ -470,8 +469,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 retainFolder(retained);
             } else if (!retainedSourceIntent) admitOwnServerDeploymentSource(environment, sourceIntent);
         } else if (request.actionId === 'deployments.deploy' && sourceIntent.kind === 'folder' && content.folderSnapshot
-            && snapshot.servingReceipt?.content.sourceIntent.kind === 'folder'
-            && snapshot.servingReceipt.content.sourceIntent.manifestFingerprint === sourceIntent.manifestFingerprint) {
+            && snapshot.servingReceipt && isDeepStrictEqual(snapshot.servingReceipt.content.sourceIntent, sourceIntent)) {
             retainFolder(snapshot.servingReceipt);
         } else if (request.actionId === 'deployments.deploy' && sourceIntent.kind === 'stored' && !retainedSourceIntent) {
             admitOwnServerDeploymentSource(environment, sourceIntent);
@@ -488,7 +486,8 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             readTelemetryCollectorDomain: host.readTelemetryCollectorDomain,
             readPreviewDomain: host.readPreviewDomain,
             ...(retainedSourceIntent ? { retainedSourceIntent } : {}),
-            ...(retainedFolderSource ? { retainedFolderSource } : {}),
+            ...(retainedFolderReceipt ? { retainedFolderReceipt } : {}),
+            ...(snapshot.servingFolderSnapshot ? { servingFolderSnapshot: snapshot.servingFolderSnapshot } : {}),
             ...(snapshot.deployment ? { deployment: snapshot.deployment } : {}) });
         let stageOutput: StageOutput | undefined;
         try {
@@ -1693,6 +1692,8 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             // Recovery renders U with U's recorded inputs. An Environment edit
             // cannot substitute new bindings into the retained release.
             const selectedBasis = selected.content.ownServer?.approvedInputBasis;
+            const servingFolderSnapshotFor = (deploymentId: string) => deploymentId === receipt.content.ownServer?.rollbackTarget?.deploymentId
+                ? receipt.content.servingFolderSnapshot : undefined;
             const selectedSnapshot = { ...snapshot,
                 environment: restored && selectedBasis ? { ...snapshot.environment, content: { ...snapshot.environment.content,
                     bindings: selectedBasis.bindings, ownServer: selectedBasis.ownServer } } : snapshot.environment,
@@ -1701,7 +1702,8 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     ? { previewDomain: selected.content.previewDomain ?? receipt.content.previewDomain } : {}),
                 domainUrlFacts: selected.content.domainUrlFacts,
                 services: selected.content.services,
-                images: selected.content.images, ownServer: selected.content.ownServer } };
+                images: selected.content.images, ownServer: selected.content.ownServer },
+                servingFolderSnapshot: restored ? servingFolderSnapshotFor(selected.deployment.id) : undefined };
             const publicationConfiguration = selectedSnapshot.environment.content.ownServer;
             const publicationServices = selected.content.services;
             const appliedServiceExports = publicationServices ? publicationConfiguration?.serviceExports
@@ -1943,7 +1945,8 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                         sourceDeploymentId: current.deployment.id } }, { ...snapshot,
                         environment: { ...snapshot.environment, content: { ...snapshot.environment.content,
                             bindings: incumbentBasis.bindings, ownServer: incumbentBasis.ownServer } },
-                        content: current.content }, undefined, servingRuntimeVariableLookups(changedVariables), current.deployment.id);
+                        content: current.content, servingFolderSnapshot: servingFolderSnapshotFor(current.deployment.id),
+                    }, undefined, servingRuntimeVariableLookups(changedVariables), current.deployment.id);
                     const readDatabaseUsername = createOwnServerDatabaseUsernameReaderForHost({
                         data: snapshot.environment.content.template?.data,
                         preparation: { ...retained.runtime.secrets, environmentId: receipt.deployment.environmentId,

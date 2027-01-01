@@ -1,4 +1,5 @@
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { delimiter, isAbsolute, join, relative, sep } from 'node:path';
@@ -11,15 +12,26 @@ import {
     DEPLOYMENT_DEPLOY_ACTION_ID_V1,
     DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1,
     DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1,
+    DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1,
     DEPLOYMENT_ROLLBACK_ACTION_ID_V1,
+    DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1,
+    DEPLOYMENT_TARGET_LINK_ACTION_ID_V1,
+    DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1,
 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DeploymentExecutionFailureDetailsV1Schema } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import {
+    DeploymentBindingsSetResultV1Schema,
     DeploymentEnvironmentCreateResultV1Schema,
     DeploymentEnvironmentGetResultV1Schema,
+    DeploymentEnvironmentUpdateResultV1Schema,
     DeploymentReceiptResultV1Schema,
+    DeploymentReceiptGetResultV1Schema,
+    DeploymentTargetLinkResultV1Schema,
 } from '@happier-dev/protocol';
 import { ProjectSourcesCreateOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 
+import { readDeploymentReceiptArtifactV1 } from '@happier-dev/deployment-protocol';
+import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
 import { reloadConfiguration } from '@/configuration';
 import { observeServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -41,13 +53,19 @@ import { createOwnServerDockerBoundary } from './targets/ownServer/ownServerDepl
 describe.skipIf(process.platform !== 'linux')('E2EE split folder Compose deployment', () => {
     let home: Awaited<ReturnType<typeof createDeploymentSocketHome>> | undefined;
     const processes: Awaited<ReturnType<typeof startTestDaemon>>[] = [];
-    afterAll(async () => {
-        const stopped = await Promise.allSettled(processes.map(process => process.stop()));
-        await home?.close();
+    afterEach(async () => {
+        const stopped = await Promise.allSettled(processes.splice(0).map(process => process.stop()));
+        const finishedHome = home;
+        home = undefined;
+        await finishedHome?.close();
         for (const result of stopped) if (result.status === 'rejected') throw result.reason;
     });
 
-    it('serves the builder’s captured mount on both runners through redeploy and retained rollback', async () => {
+    it.each([
+        { topology: 'split builder', lateJoin: false, changeWhileJoining: false },
+        { topology: 'two successive late servers', lateJoin: true, changeWhileJoining: false },
+        { topology: 'changed folder during join', lateJoin: true, changeWhileJoining: true },
+    ])('serves the captured mount through redeploy and retained rollback with a $topology', async ({ lateJoin, changeWhileJoining }) => {
         const socketHome = await createDeploymentSocketHome({ encryptionMode: 'e2ee', enrollPqAccount: true, requireE2ee: true,
             configureApp: app => registerPeerMediationGrantRoutes(app),
             prepareMachineContent: (encryptionKey, metadata) => createMachineContentCodec({ encryptionMode: 'e2ee',
@@ -92,16 +110,18 @@ describe.skipIf(process.platform !== 'linux')('E2EE split folder Compose deploym
             if (!machine.installationId || machine.accountId !== accountId) throw new Error(`Wrong Machine registered for ${label}`);
             return { machineId: machine.id, installationId: machine.installationId, directory, happyHomeDir, docker };
         };
-        const builder = await startMachine('builder');
         const controller = await startMachine('runner-a');
-        const runners = [controller, await startMachine('runner-b')];
-        expect(new Set([builder, ...runners].map(machine => machine.installationId)).size).toBe(3);
+        const builder = lateJoin ? controller : await startMachine('builder');
+        const runners = [controller];
+        if (!lateJoin) runners.push(await startMachine('runner-b'));
+        const placements = () => runners.map(({ machineId, installationId }) => ({ machineId, installationId }));
 
         const folder = join(builder.directory, 'source');
         const marker = 'server.conf';
         await mkdir(folder);
         await writeFile(join(folder, 'Dockerfile'), 'FROM scratch\n');
         await writeFile(join(folder, 'compose.yaml'), JSON.stringify({ services: { web: { build: { context: '.' },
+            ...(lateJoin ? { healthcheck: { test: ['CMD', 'true'] } } : {}),
             volumes: [{ type: 'bind', source: `./${marker}`, target: '/app/server.conf', read_only: true }],
         } } }));
         await writeFile(join(folder, marker), 'captured A\n');
@@ -109,7 +129,7 @@ describe.skipIf(process.platform !== 'linux')('E2EE split folder Compose deploym
             const image = await builder.docker.registerBuildResult('web', revision);
             // The Docker substitute resolves archive descriptors from registered
             // image metadata. The real runner must still load and tag the archive.
-            await Promise.all(runners.map(runner => runner.docker.registerImage('web', revision, { archiveLoadOnly: true })));
+            await Promise.all(runners.filter(runner => runner !== builder).map(runner => runner.docker.registerImage('web', revision, { archiveLoadOnly: true })));
             return image;
         };
         const firstImage = await registerBuild('split-folder-a');
@@ -126,7 +146,10 @@ describe.skipIf(process.platform !== 'linux')('E2EE split folder Compose deploym
                     actionRequestId: randomUUID(), authority: 'present_user', presentUserConfirmation: { actionId } });
                 if (!result.ok) {
                     const cause = result.failureCause;
-                    const diagnostic = [cause?.phase, cause?.errorCode, cause?.httpStatus, cause?.nativeErrorCode, cause?.nativeErrorReason].filter(value => value != null).join(', ');
+                    const receiptFailure = DeploymentExecutionFailureDetailsV1Schema.safeParse(result.details);
+                    const failure = receiptFailure.success ? receiptFailure.data.failure : undefined;
+                    const diagnostic = [failure?.phase, failure?.failureCause?.errorCode, cause?.phase, cause?.errorCode,
+                        cause?.httpStatus, cause?.nativeErrorCode, cause?.nativeErrorReason].filter(value => value != null).join(', ');
                     const dockerFailures = await Promise.all([builder, ...runners].map(machine => machine.docker.readFailures()));
                     throw new Error(`${actionId}: ${result.errorCode}${diagnostic ? ` (${diagnostic})` : ''} ${JSON.stringify(dockerFailures)}`);
                 }
@@ -159,9 +182,10 @@ describe.skipIf(process.platform !== 'linux')('E2EE split folder Compose deploym
             const environment = DeploymentEnvironmentCreateResultV1Schema.parse(await settle(DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, {
                 serverId, projectSourceId: source.source.id, requestKey: randomUUID(), name: 'Split folder', protection: 'nonProduction',
                 purpose: 'standard', deployerMode: 'managers', controllerMachineId: controller.machineId, buildMachineId: builder.machineId,
-                retainPreviousDeployments: 1, definition: { from: 'folder', workspaceId,
+                // An exact join settles a receipt too. Retain the first release after the subsequent Deploy.
+                retainPreviousDeployments: lateJoin ? 6 : 1, definition: { from: 'folder', workspaceId,
                     compose: { path: 'compose.yaml', profiles: [], services: ['web'] } },
-                firstTargetLink: { machines: runners.map(({ machineId, installationId }) => ({ machineId, installationId })) },
+                firstTargetLink: { machines: placements() },
             }));
             if (!environment.ok) throw new Error(environment.error);
             const address = { serverId, environmentId: environment.environmentId };
@@ -170,16 +194,32 @@ describe.skipIf(process.platform !== 'linux')('E2EE split folder Compose deploym
                 if (!detail.ok) throw new Error(detail.error);
                 return detail;
             };
-            const { environment: { runtimeTargetLinkId } } = await readEnvironment();
-            if (!runtimeTargetLinkId) throw new Error('Expected the saved two-Machine runtime target');
-            const deploy = () => settle(DEPLOYMENT_DEPLOY_ACTION_ID_V1, { ...address, targetLinkId: runtimeTargetLinkId, requestKey: randomUUID() });
+            let { environment: { runtimeTargetLinkId } } = await readEnvironment();
+            if (!runtimeTargetLinkId) throw new Error('Expected the saved runtime target');
+            const deploy = (options?: { onFailure: 'rollbackAll' }) => settle(DEPLOYMENT_DEPLOY_ACTION_ID_V1, {
+                ...address, targetLinkId: runtimeTargetLinkId, requestKey: randomUUID(), ...options,
+            });
+            const enableStartFirst = async () => {
+                const { environment: { revision, contentArtifactId, contentHeaderVersion, contentBodyVersion } } = await readEnvironment();
+                if (contentArtifactId === null) throw new Error('Expected the saved environment content');
+                const updated = DeploymentEnvironmentUpdateResultV1Schema.parse(await settle(DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1, {
+                    ...address, expectedRevision: revision, contentArtifactId, contentHeaderVersion, contentBodyVersion,
+                    patch: { ownServer: { rollout: 'startFirst' } },
+                }));
+                if (!updated.ok) throw new Error(updated.error);
+            };
+            if (changeWhileJoining) await enableStartFirst();
 
-            const requireServing = async (output: unknown, contents: string, imageDigest: string) => {
+            const requireServing = async (output: unknown, contents: string, imageDigest: string, servingDeploymentId?: string) => {
                 const receipt = DeploymentReceiptResultV1Schema.parse(output);
                 if (!receipt.ok || !('deploymentId' in receipt)) throw new Error('Expected a settled deployment receipt');
-                expect(receipt.state).toBe('succeeded');
+                const opened = DeploymentReceiptGetResultV1Schema.parse(await invoke(DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1,
+                    { ...address, deploymentId: receipt.deploymentId }));
+                if (!opened.ok) throw new Error(opened.error);
+                expect(receipt.state, JSON.stringify(opened.failureSummary)).toBe('succeeded');
                 expect((await readEnvironment()).targetLinks).toContainEqual(expect.objectContaining({ id: runtimeTargetLinkId,
-                    activeDeploymentId: receipt.deploymentId }));
+                    activeDeploymentId: servingDeploymentId ?? receipt.deploymentId,
+                    members: expect.arrayContaining(placements().map(member => expect.objectContaining({ ...member, state: 'active' }))) }));
                 for (const runner of runners) {
                     expect(await runner.docker.readRunningImageConfig('web')).toBe(imageDigest);
                     const activation = (await runner.docker.readInvocations()).findLast(call => call.args[0] === 'compose' && call.args.includes('up'));
@@ -195,18 +235,99 @@ describe.skipIf(process.platform !== 'linux')('E2EE split folder Compose deploym
 
             const first = await requireServing(await deploy(), 'captured A\n', firstImage.configDigest);
             await writeFile(join(folder, marker), 'captured B\n');
-            for (const runner of runners) {
+            for (const runner of runners.filter(runner => runner !== builder)) {
                 expect((await runner.docker.readInvocations()).some(call => call.args[0] === 'image' && call.args[1] === 'load')).toBe(true);
             }
             const secondImage = await registerBuild('split-folder-b');
-            expect(await requireServing(await deploy(), 'captured B\n', secondImage.configDigest)).not.toBe(first);
+            const second = await requireServing(await deploy(), 'captured B\n', secondImage.configDigest);
+            expect(second).not.toBe(first);
             await writeFile(join(folder, marker), 'working tree only\n');
+            let expectedBuilds = 2;
+            if (lateJoin) {
+                const addMember = async (label: string) => {
+                    const runner = await startMachine(label);
+                    runners.push(runner);
+                    await runner.docker.registerImage('web', 'split-folder-a', { archiveLoadOnly: true });
+                    await runner.docker.registerImage('web', 'split-folder-b', { archiveLoadOnly: true });
+                    const before = await readEnvironment();
+                    const link = before.targetLinks.find(link => link.id === runtimeTargetLinkId);
+                    if (!link) throw new Error('Expected the serving runtime target');
+                    const replacement = DeploymentTargetLinkResultV1Schema.parse(await settle(DEPLOYMENT_TARGET_LINK_ACTION_ID_V1, {
+                        ...address, targetId: 'own-server', targetKind: 'ownServer', role: 'runtime', replacesLinkId: link.id,
+                        expectedRevision: before.environment.revision, expectedTargetLinkRevision: link.revision,
+                        machines: placements(), requestKey: randomUUID(),
+                    }));
+                    if (!replacement.ok) throw new Error(replacement.error);
+                    runtimeTargetLinkId = replacement.targetLinkId;
+                    const bindings = DeploymentBindingsSetResultV1Schema.parse(await settle(DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, {
+                        ...address, expectedRevision: replacement.revision, set: [], remove: [],
+                    }));
+                    if (!bindings.ok) throw new Error(bindings.error);
+                    expect((await readEnvironment()).targetLinks).toContainEqual(expect.objectContaining({ id: runtimeTargetLinkId,
+                        activeDeploymentId: second, members: expect.arrayContaining([expect.objectContaining({
+                            machineId: runner.machineId, installationId: runner.installationId, state: 'joining',
+                        })]) }));
+                    return runner;
+                };
+                const runner = await addMember('runner-b');
+                if (!changeWhileJoining) {
+                    const metadata = DeploymentReceiptGetResultV1Schema.parse(await invoke(DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1,
+                        { ...address, deploymentId: second }));
+                    if (!metadata.ok) throw new Error(metadata.error);
+                    const artifacts = createCredentialedAccountArtifactStore(credentials);
+                    const serving = readDeploymentReceiptArtifactV1(metadata.deployment, await runWithServerHttpBaseUrl(baseUrl,
+                        () => artifacts.read(metadata.deployment.contentArtifactId)));
+                    if (!serving.ok) throw new Error('Expected the serving receipt content');
+                    const joinServing = () => settle(DEPLOYMENT_DEPLOY_ACTION_ID_V1, {
+                        ...address, targetLinkId: runtimeTargetLinkId, sourceIntent: serving.content.sourceIntent, requestKey: randomUUID(),
+                    });
+                    await requireServing(await joinServing(), 'captured B\n', secondImage.configDigest, second);
+                    await addMember('runner-c');
+                    await requireServing(await joinServing(), 'captured B\n', secondImage.configDigest, second);
+                    await enableStartFirst();
+                }
+                const thirdImage = await registerBuild('split-folder-c');
+                expectedBuilds++;
+                const third = await requireServing(await deploy(), 'working tree only\n', thirdImage.configDigest);
+                if (changeWhileJoining) {
+                    const activations = (await runner.docker.readInvocations()).filter(call => call.args[0] === 'compose' && call.args.includes('up'));
+                    const restore = activations[0];
+                    const flag = restore?.args.indexOf('--project-directory') ?? -1;
+                    const releaseFolder = flag >= 0 ? restore?.args[flag + 1] : undefined;
+                    if (!releaseFolder || activations.length < 2) throw new Error('Expected serving restore before candidate activation');
+                    expect(await readFile(join(releaseFolder, marker), 'utf8')).toBe('captured B\n');
+                }
+                if (!changeWhileJoining) {
+                    await writeFile(join(folder, marker), 'unhealthy candidate\n');
+                    const unhealthy = await registerBuild('split-folder-unhealthy');
+                    expectedBuilds++;
+                    // Let A and B activate first so rollbackAll must actually restore B.
+                    const last = runners.at(-1)!;
+                    await last.docker.failImageHealth(unhealthy.configDigest);
+                    await expect(deploy({ onFailure: 'rollbackAll' })).rejects.toThrow(/deployment_health_check_failed/);
+                    expect((await readEnvironment()).targetLinks).toContainEqual(expect.objectContaining({
+                        id: runtimeTargetLinkId, activeDeploymentId: third,
+                    }));
+                    for (const runner of runners) {
+                        expect(await runner.docker.readRunningImageConfig('web')).toBe(thirdImage.configDigest);
+                        const ids = await runner.docker.readContainerIds();
+                        expect(ids).toHaveLength(1);
+                        const [container] = JSON.parse(execFileSync(runner.docker.executablePath, ['inspect', '--type', 'container', ...ids],
+                            { encoding: 'utf8' })) as Array<{ Config: { Labels: Record<string, string> } }>;
+                        // This Docker fixture records the active Compose project directory and named volumes.
+                        // The service binds server.conf relative to that directory.
+                        const source = container?.Config.Labels['com.docker.compose.project.working_dir'];
+                        if (!source) throw new Error('Expected the recorded running release folder');
+                        expect(await readFile(join(source, marker), 'utf8')).toBe('working tree only\n');
+                    }
+                }
+            }
             await requireServing(await settle(DEPLOYMENT_ROLLBACK_ACTION_ID_V1, { ...address, deploymentId: first,
                 requestKey: randomUUID() }), 'captured A\n', firstImage.configDigest);
-            expect(await builder.docker.readContainerIds()).toEqual([]);
+            if (!lateJoin) expect(await builder.docker.readContainerIds()).toEqual([]);
             const build = (call: { args: readonly string[] }) => call.args[0] === 'buildx' && call.args[1] === 'bake' && !call.args.includes('--print');
-            expect((await builder.docker.readInvocations()).filter(build)).toHaveLength(2);
-            for (const runner of runners) expect((await runner.docker.readInvocations()).filter(build)).toEqual([]);
+            expect((await builder.docker.readInvocations()).filter(build)).toHaveLength(expectedBuilds);
+            for (const runner of runners.filter(runner => runner !== builder)) expect((await runner.docker.readInvocations()).filter(build)).toEqual([]);
         } finally {
             personProfile.restore();
             reloadConfiguration();

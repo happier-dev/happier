@@ -3,7 +3,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { RPC_METHODS } from '../rpc/methods.js';
 import { ExternalActionRequestIdV1Schema, ExternalActionMachineRpcSourceExecutionV1Schema } from '../actions/externalActionApi.js';
 import { DeploymentIdentifierV1Schema } from './deploymentIdentifiersV1.js';
-import { deploymentChildEffectActionIdForRootV1 } from './deploymentActionIdsV1.js';
+import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1, deploymentChildEffectActionIdForRootV1 } from './deploymentActionIdsV1.js';
 import { BACKUP_RECEIVER_SETUP_CHILDREN_V1 } from '../machines/managed/actionIdsV1.js';
 import { readReviewedMachineRpcChildFamilyV1 } from '../machines/peer/mediation/rpc/reviewedChildFamilyV1.js';
 import { isDeploymentBackupConfigureNativeAdmissionV1 } from './deploymentCandidatePublicationV1.js';
@@ -15,6 +15,12 @@ export const DeploymentArchiveOriginV1Schema = lazyZodSchema(() => z.strictObjec
     candidateFolder: z.optional(z.strictObject({ sha256: z.string().check(z.regex(/^[a-f0-9]{64}$/u)) })),
 }));
 export type DeploymentArchiveOriginV1 = z.infer<typeof DeploymentArchiveOriginV1Schema>;
+
+export function isDeploymentCandidateFolderChildV1(child: Readonly<{ actionId: string; kind: string; phase?: string }>)
+    : child is Readonly<{ actionId: string; kind: 'review' | 'member'; phase?: string }> {
+    return (child.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 || child.actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1)
+        && (child.kind === 'review' || child.kind === 'member' && child.phase !== 'cleanup');
+}
 
 /** A projection of one controller signature, with no recursively delegated proof or new custody. */
 export const DeploymentChildExecutionProofV1Schema = lazyZodSchema(() => z.strictObject({
@@ -53,8 +59,7 @@ export const DeploymentChildExecutionProofV1Schema = lazyZodSchema(() => z.stric
             value.externalActionExecution.authorization.binding.deploymentPreparationAdmission,
             value.externalActionExecution.effectActionId) === routing.actionId
         && (value.archiveOrigin === undefined || (value.archiveOrigin.candidateFolder
-            ? routing.actionId === 'deployments.deploy'
-                && (routing.kind === 'review' || routing.kind === 'member' && routing.phase === 'activate')
+            ? isDeploymentCandidateFolderChildV1(routing)
                 && value.archiveOrigin.environmentId === routing.input.environmentId
                 && value.archiveOrigin.deploymentId === routing.input.contentArtifactId
             : routing.kind === 'build' || routing.kind === 'member' && routing.phase !== 'cleanup'))

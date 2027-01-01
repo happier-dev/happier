@@ -487,10 +487,13 @@ export function createOwnServerSourceRetention(host: OwnServerDeploymentTargetHo
         const expiredIds = new Set(expired.expiredDeploymentIds);
         const unsettledArtifacts = new Set(history.filter(({ deployment }) => !isDeploymentSettledV1(deployment.state))
             .map(({ deployment }) => deployment.contentArtifactId));
-        const folderSnapshots = history.flatMap(({ deployment, content }) => 'folderSnapshot' in content && content.folderSnapshot
-            && !unsettledArtifacts.has(deployment.contentArtifactId)
-            && (uniform && deployment.id === snapshot.receipt.deployment.id || expiredIds.has(deployment.id))
-            ? [{ artifactId: deployment.contentArtifactId, sha256: content.folderSnapshot.sha256 }] : []);
+        const folderSnapshots = history.flatMap(({ deployment, content }) => {
+            if (content.platform || unsettledArtifacts.has(deployment.contentArtifactId)
+                || !(uniform && deployment.id === snapshot.receipt.deployment.id || expiredIds.has(deployment.id))) return [];
+            const digests = new Set([content.folderSnapshot?.sha256, content.servingFolderSnapshot?.sha256]
+                .filter(digest => digest !== undefined));
+            return [...digests].map(sha256 => ({ artifactId: deployment.contentArtifactId, sha256 }));
+        });
         if (folderSnapshots.length) {
             await settleDeploymentCleanup('folder_snapshot_retention', async () => {
                 await mapWithConcurrency(folderSnapshots, 4, async ({ artifactId, sha256 }) => {

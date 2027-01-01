@@ -1,3 +1,4 @@
+import { isDeploymentCandidateFolderChildV1 } from '@happier-dev/protocol/deployments/deploymentChildExecutionProofV1';
 import { refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
 import { projectDeploymentChildRoutingV1 } from '@happier-dev/protocol/deployments/deploymentChildRoutingV1';
 import type { ActionExecutorContext, DeploymentChildRpcV1 } from '@happier-dev/protocol';
@@ -88,7 +89,7 @@ export async function admitDeploymentArchiveChildForHost(input: ArchiveChildRequ
     const job = local?.job ?? requester?.deploymentChild;
     if (!authorization || !execution || !job || job.kind !== 'build' && job.kind !== 'member' && job.kind !== 'review'
         || (input.candidateFolder
-            ? job.actionId !== 'deployments.deploy' || job.kind !== 'review' && (job.kind !== 'member' || job.phase !== 'activate')
+            ? !isDeploymentCandidateFolderChildV1(job)
             : job.kind !== 'build' && (job.kind !== 'member' || job.phase === 'cleanup'))
         || job.machineId !== input.machineId || job.installationId !== input.installationId) return refuse();
     if (local) {

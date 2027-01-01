@@ -29,7 +29,7 @@ const refuse = (): never => {
 export async function publishDeploymentFolderSnapshot(input: Readonly<{
     placement: SnapshotPlacement;
     holder: Pick<FolderSnapshot['holder'], 'serverId' | 'machineId' | 'installationId'>;
-    source: DeploymentSourceMaterializationV1;
+    source: DeploymentSourceMaterializationV1 | FolderExport;
     assertCurrent(): Promise<void>;
     signal: AbortSignal;
 }>): Promise<FolderSnapshot> {
@@ -37,14 +37,18 @@ export async function publishDeploymentFolderSnapshot(input: Readonly<{
     try {
         const payload = join(scratch, 'snapshot');
         await mkdir(payload, { mode: 0o700 });
-        const entries = readDeploymentSourceManifestForHost(input.source);
+        const { source } = input;
+        const entries = 'blobProvider' in source ? source.workspaceExportArtifacts.manifest.entries
+            : readDeploymentSourceManifestForHost(source);
         await writeFile(join(payload, 'manifest.json'), JSON.stringify({ entries }), { mode: 0o600 });
         const written = new Set<string>();
         for (const entry of entries) {
             if (entry.kind !== 'file' || written.has(entry.digest)) continue;
             input.signal.throwIfAborted();
-            await copyFile(join(input.source.rootPath, ...entry.relativePath.split('/')),
-                join(payload, entry.digest.slice('sha256:'.length)), constants.COPYFILE_FICLONE);
+            const blob = 'blobProvider' in source ? source.blobProvider.getBlobFilePath(entry.digest)
+                : join(source.rootPath, ...entry.relativePath.split('/'));
+            if (!blob) return refuse();
+            await copyFile(blob, join(payload, entry.digest.slice('sha256:'.length)), constants.COPYFILE_FICLONE);
             written.add(entry.digest);
         }
         const archive = join(scratch, 'folder.tar');

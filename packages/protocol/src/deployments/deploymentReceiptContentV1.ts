@@ -193,6 +193,8 @@ export const DeploymentOwnServerContentV1Schema = z.strictObject({
     sourceIntent: ownServerSourceIntentV1Schema,
     /** Exact, private source bytes staged by a separate builder for this candidate's runtime Machines. */
     folderSnapshot: z.optional(OwnServerDeploymentArchiveV1Schema),
+    /** Exact source of the rollout's serving release, staged for members without a retained copy. */
+    servingFolderSnapshot: z.optional(OwnServerDeploymentArchiveV1Schema),
     previewDomain: z.optional(DeploymentPreviewDomainFactV1Schema),
     domainUrlFacts: z.optional(DeploymentDomainUrlFactsV1Schema),
     services: z.optional(DeploymentServiceSubsetV1Schema),
@@ -214,6 +216,7 @@ export const DeploymentOwnServerContentV1Schema = z.strictObject({
     && (content.ingress?.kind !== 'edgeCaddy' || content.machines.length > 1)
     && (!content.folderSnapshot || content.sourceIntent.kind === 'folder'
         && content.folderSnapshot.holder.machineId === content.buildMachineId)
+    && (!content.servingFolderSnapshot || content.servingFolderSnapshot.holder.machineId === content.buildMachineId)
     && new Set(content.machineResults.map(result => result.machineId)).size === content.machineResults.length
     && content.machineResults.every(result => content.machines.includes(result.machineId))
     && (content.ownServer?.imageArchives ?? []).every(archive => content.images.some(image =>

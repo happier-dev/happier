@@ -163,7 +163,7 @@ import { createOwnServerDeploymentTargetForHost, type OwnServerDeploymentRuntime
     type OwnServerDeploymentReview, type OwnServerDeploymentReviewRequest } from './targets/ownServer/ownServerDeploymentTarget';
 import { createManagedPostgresBackupPortForHost } from './targets/managedPostgresBackup';
 import { DEFAULT_OWN_SERVER_DEPLOYMENT_ON_FAILURE, prepareOwnServerDeploymentCandidate } from './targets/ownServer/prepareCandidate';
-import { admitOwnServerDeploymentTargetLink, requireOwnServerDeploymentBuildMachine } from './targets/ownServer/ownServerTargetAdmission';
+import { admitOwnServerDeploymentTargetLink, requireOwnServerDeploymentBuildMachine, selectOwnServerRetainedServingSource, findOwnServerRetainedFolderSource } from './targets/ownServer/ownServerTargetAdmission';
 import { normalizeNativeComposePlatform } from '@/daemon/local/services/launch/nativeComposeImageIdentity';
 import { assertReviewedDeploymentSource } from './reviewedSource';
 import { createEnvironmentSecretAnchorForHost, deploymentSecretMarkForEnvironment } from './secrets/environmentSecretAnchor';
@@ -2300,7 +2300,14 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             const candidateContext = urlFacts.previewDomain || urlFacts.domainUrlFacts ? { ...request.context, invocationServices: {
                 ...request.context.invocationServices, deploymentPreviewDomain: urlFacts.previewDomain,
                 deploymentDomainUrlFacts: urlFacts.domainUrlFacts } } : request.context;
-            const content = await prepareOwnServerDeploymentCandidate({ ...request, context: candidateContext, sourceIntent, environment, runtime: host.runtime,
+            const serving = sourceIntent?.kind === 'folder' && link.activeDeploymentId && link.members.some(member => member.state === 'joining')
+                ? await targetHostReaders.readReceipt({ environmentId: request.environmentId, deploymentId: link.activeDeploymentId, context: request.context })
+                : null;
+            const retainedFolderReceipt = sourceIntent?.kind === 'folder' && serving && selectOwnServerRetainedServingSource({
+                actionId: 'deployments.deploy', environmentId: request.environmentId, link, sourceIntent, servingReceipt: serving,
+            }) ? serving : undefined;
+            const content = await prepareOwnServerDeploymentCandidate({ ...request, context: candidateContext, sourceIntent,
+                retainedFolderReceipt, environment, runtime: host.runtime,
                 machineId: host.machineId, machineResults, readReferenceEnvironment: targetHostReaders.readEnvironment,
                 readPreviewDomain: targetHost.readPreviewDomain,
                 async stageContent(sourceIntent, sourceRepository) {
@@ -3940,7 +3947,8 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 let retainedSource: DeploymentReceiptDetailV1 | undefined;
                 let preparedCandidate: Readonly<{ title: string; content: DeploymentContentV1 }> | undefined;
                 let input: OwnServerDeploymentReviewRequest['input'];
-                const createCandidate = async (environment: DeploymentEnvironmentDetailV1, rawContent: DeploymentContentV1, targetLinkArtifactId: string) => {
+                const createCandidate = async (environment: DeploymentEnvironmentDetailV1, rawContent: DeploymentContentV1, targetLinkArtifactId: string,
+                    retained?: DeploymentReceiptDetailV1) => {
                     const openedEnvironment = requireOpenedDeploymentEnvironmentForHost(environment);
                     const context = originalRequest.context;
                     const content = stripDurableDeploymentReceiptTextExcerpts(rawContent);
@@ -3955,9 +3963,29 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                             body: JSON.stringify(content), signal: context.signal,
                             beforeWrite: () => assertCurrent(context), authorizationHeaders: candidateArtifactAuthorization(context),
                         } }));
-                    preparedCandidate = { title: header.title, content };
-                    return { contentArtifactId: created.artifactId, contentHeaderVersion: created.revision.headerVersion,
-                        contentBodyVersion: created.revision.bodyVersion };
+                    let revision = created.revision;
+                    let stagedContent = content;
+                    if (retained && retained.content.platform === undefined && retained.content.sourceIntent.kind === 'folder'
+                        && environment.environment.buildMachineId === host.machineId && host.runtime.publishRetainedFolderSnapshot) {
+                        const installationId = readInstallationIdentityIfExistsSync()?.installationId;
+                        const link = environment.targetLinks.find(row => row.targetLink.contentArtifactId === targetLinkArtifactId)?.targetLink;
+                        const retainedContent = retained.content;
+                        if (installationId && link?.members.some(member => !findOwnServerRetainedFolderSource(retainedContent, member))) {
+                            const folderSnapshot = await host.runtime.publishRetainedFolderSnapshot({
+                                retained: { ...retained, content: retainedContent }, builder: { machineId: host.machineId, installationId },
+                                contentArtifactId: created.artifactId, context,
+                            });
+                            stagedContent = DeploymentOwnServerContentV1Schema.parse({ ...content, folderSnapshot });
+                            const updated = await atHome(() => artifacts.update({ artifactId: created.artifactId, expectedRevision: revision,
+                                header, body: JSON.stringify(stagedContent), signal: context.signal, beforeWrite: () => assertCurrent(context),
+                                authorizationHeaders: candidateArtifactAuthorization(context) }));
+                            if (!updated.ok) return refuse(updated.errorCode);
+                            revision = updated.revision;
+                        }
+                    }
+                    preparedCandidate = { title: header.title, content: stagedContent };
+                    return { contentArtifactId: created.artifactId, contentHeaderVersion: revision.headerVersion,
+                        contentBodyVersion: revision.bodyVersion };
                 };
                 if ('contentArtifactId' in originalInput) input = originalInput;
                 else if (isDeploymentPromoteActionIdV1(originalRequest.actionId) && 'sourceDeploymentId' in originalInput) {
@@ -4126,7 +4154,10 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 const assertContentOwnerCurrent = async () => originalRequest.admittedTemplateSource
                     ? assertCurrent(request.context) : assertEnvironmentContentOwnerCurrent(contentEnvironmentRequest, await readContentOwner());
                 let candidateEnvironmentContent: NonNullable<DeploymentEnvironmentDetailV1['content']> | undefined;
-                let sourceImageArchives: NonNullable<DeploymentContentV1['ownServer']>['imageArchives'];
+                // Rollback keeps the retained image archives along with the exact image vector.
+                // The Home already authorizes their original bytes through the rollback receipt.
+                let sourceImageArchives = request.actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1
+                    ? retainedSource?.content.ownServer?.imageArchives : undefined;
                 let promotionReview: z.infer<typeof DeploymentPromotionReviewV1Schema> | undefined;
                 if (request.actionId === 'deployments.promote') {
                     if (!('sourceDeploymentId' in request.input)) return failure('deployment_invalid');

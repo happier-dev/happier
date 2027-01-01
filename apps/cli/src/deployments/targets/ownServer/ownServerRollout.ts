@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { configuration } from '@/configuration';
+import { logger } from '@/ui/logger';
 import { usesCapturedPromotionImages } from '../../storedPromotionCandidate';
 import type { OpenedDeploymentEnvironmentDetailV1 } from '../../readEnvironmentForHost';
 import { resolveOwnServerDeploymentIdentityForHost } from './paths';
@@ -18,6 +19,7 @@ import { createActionExecuteFailureError, ActionExecuteFailureSchema, type Actio
 import { readRpcErrorCode, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { readDeploymentUniformTargetLinkRevisionV1 } from '../../deploymentUniformProof';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1, DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { findOwnServerRetainedFolderSource } from './ownServerTargetAdmission';
 import { settleDeploymentCleanup } from '@/deployments/settleDeploymentCleanup';
 
 export const OWN_SERVER_CANDIDATE_CLEANUP_STEP_ID = 'own-server-candidate-cleanup';
@@ -258,9 +260,9 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
     if (!host.dispatchMember) return { ok: false, errorCode: 'deployment_executor_unavailable', error: 'deployment_executor_unavailable' };
     if (receipt.deployment.state !== 'queued') return { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' };
     if (!receipt.content.ownServer?.approvedInputBasis) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
-    const rejectBeforeEffects = async (errorCode: string): Promise<OwnServerDeploymentResult> => {
+    const rejectBeforeEffects = async (errorCode: string, phase: DeploymentReceiptFailureV1['phase'] = 'admission'): Promise<OwnServerDeploymentResult> => {
         const beforeRevision = receipt.deployment.revision;
-        const settled = await write('failed', { ...receipt.content, failure: { code: errorCode, phase: 'admission' } });
+        const settled = await write('failed', { ...receipt.content, failure: { code: errorCode, phase } });
         if (settled.ok) return settled.state === 'failed' ? { ok: false, errorCode, error: errorCode } : settled;
         if (settled.errorCode !== 'outcome_unknown') return settled;
         try {
@@ -347,7 +349,33 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
         && (versions ?? receipt.content.machineResults).some(row => row.currentDeploymentId !== undefined)) {
         return rejectBeforeEffects('rollback_image_unavailable');
     }
-    const runningContent: OwnServerDeploymentReceipt['content'] = { ...receipt.content, ...(versions ? { machineResults: [...versions] } : {}),
+    const accepted = receipt.deployment.acceptedExecution;
+    const builder = accepted?.builder;
+    const servingRelease = admitted.selected;
+    let servingFolderSnapshot: OwnServerDeploymentReceipt['content']['servingFolderSnapshot'];
+    if ((request.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 || request.actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1)
+        && servingRelease?.content.sourceIntent.kind === 'folder'
+        && builder?.machineId === host.machineId && builder.machineId === accepted?.controller.machineId
+        && builder.installationId === accepted.controller.installationId
+        && findOwnServerRetainedFolderSource(servingRelease.content, builder)
+        && admitted.link.members.some(member => !findOwnServerRetainedFolderSource(servingRelease.content, member))) {
+        try {
+            const staged = isDeepStrictEqual(receipt.content.sourceIntent, servingRelease.content.sourceIntent)
+                ? receipt.content.folderSnapshot : undefined;
+            servingFolderSnapshot = staged ?? await host.runtime.publishRetainedFolderSnapshot?.({
+                retained: servingRelease, builder, contentArtifactId: receipt.deployment.contentArtifactId, context,
+            });
+        } catch (error) {
+            if (initial.signal.aborted) return finishCancelled('restore');
+            const code = error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'deployment_failed';
+            // Only a joining server starts the serving release from this copy. Otherwise an app that rewrote
+            // a shipped file would block every later rollout; a restore that needs it still fails visibly.
+            if (joining.length && !enrollAfterActivate) return rejectBeforeEffects(code, 'restore');
+            logger.warn('[deployments] Serving folder copy unavailable; continuing without it', { code });
+        }
+    }
+    const runningContent: OwnServerDeploymentReceipt['content'] = { ...receipt.content,
+        ...(servingFolderSnapshot ? { servingFolderSnapshot } : {}), ...(versions ? { machineResults: [...versions] } : {}),
         ownServer: { ...receipt.content.ownServer!, rollbackTarget: admitted.selected
             ? { deploymentId: admitted.selected.deployment.id, revision: projectDeploymentReviewRevisionV1(
                 admitted.selected.content.sourceIntent, admitted.selected.content.commitSubject) } : null } };

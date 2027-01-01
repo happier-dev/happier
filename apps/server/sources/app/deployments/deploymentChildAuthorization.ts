@@ -5,6 +5,7 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1,
     DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { isDeploymentCandidateFolderChildV1 } from '@happier-dev/protocol/deployments/deploymentChildExecutionProofV1';
 import type { DeploymentChildRoutingV1 } from '@happier-dev/protocol/deployments/deploymentChildRoutingV1';
 import { isDeploymentDomainRemoveActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { matchesDeploymentBackupSourcePrepareRootV1, matchesDeploymentCreateChildRequestKeyV1, matchesDeploymentDomainReviewRoutingV1 } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
@@ -357,8 +358,7 @@ export async function readDeploymentChildMachineReadInTx(tx: Tx, admitted: Deplo
     if (!environment.ok) return null;
     let owner = 'admission' in environment ? environment.admission.owner : environment.owner;
     if (candidateOrigin) {
-        if (routing.actionId !== deploymentActionIds.DEPLOYMENT_DEPLOY_ACTION_ID_V1
-            || routing.kind !== 'review' && !(routing.kind === 'member' && routing.phase === 'activate')
+        if (!isDeploymentCandidateFolderChildV1(routing)
             || candidateOrigin.environmentId !== routing.input.environmentId
             || candidateOrigin.deploymentId !== routing.input.contentArtifactId
             || machineId !== candidateOrigin.holderMachineId && machineId !== routing.machineId) return null;
