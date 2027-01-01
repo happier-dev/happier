@@ -1476,6 +1476,37 @@ describe('plugin app page host route (EU-5b)', () => {
         }
     });
 
+    it.each([
+        [{ target: { kind: 'inbox', params: {} }, title: 'Inbox' }, 'Inbox'],
+        [undefined, 'PRs & Issues'],
+    ] as const)('names where the history leads on Back, before the list the page declares behind an item (%j)', async (origin, label) => {
+        const { Dimensions } = await import('react-native');
+        const window = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+        const { act } = await import('react-test-renderer');
+        const { DefaultBackButton } = await import('@/components/navigation/Header');
+        const { AuthProvider } = await import('@/auth/context/AuthContext');
+        const pluginId = 'happier.triage';
+        const localId = 'triage';
+        const entry = buildTriageEntryRouteSegmentV1({
+            source: { pluginId: 'happier.scm.forge.github', localId: 'github-forge' }, kindId: 'issue', collisionScope: 'github:1', entryId: '54',
+        });
+        try {
+            const page = await renderPage({ pluginId, localId, subPath: entry, projection: daemonProjection({ primaryPage: { pluginId, localId, label: 'PRs & Issues' } }),
+                wrap: children => <AuthProvider initialCredentials={pageConnection!.credentials}>
+                    <DestinationInstanceHost tabId="phone-triage" ref={{ kind: 'plugin:happier.triage:triage', params: { pluginId, localId } }}
+                        pathname={`/plugins/${pluginId}/${localId}/${encodeURIComponent(entry)}`} phone focused visible
+                        navigation={{ push() {}, replace() {}, back() {}, canGoBack: () => true, readBackPlace: () => origin }}>
+                        {children}
+                    </DestinationInstanceHost>
+                </AuthProvider> });
+            await vi.waitFor(() => expect(reactNativeSurfaceProps.length).toBeGreaterThan(0));
+            await act(async () => { await readRenderContext().hostApi.replacePageLocation(entry, { backLocation: 'lens' }); });
+            expect(page.findByTestId('workspace-destination-header')!.findByType(DefaultBackButton).props.label).toBe(label);
+        } finally {
+            window.mockRestore();
+        }
+    });
+
     it('draws no Back on a rail page\'s own place, and draws it over a detail the page pushed', async () => {
         // A main screen (the rail destination's own route) is left through the tab bar, never Back (owner 11-10).
         // Its own place is its location's root, wherever its search or lens moved the location; a detail it

@@ -569,11 +569,13 @@ export function PluginPageContent(props: Readonly<{
     const hosted = useDestinationInstanceKey() !== null;
     // Back names and opens the list the entry stands in: Tasks and PRs & Issues are two views of one page.
     const { entryDismissHref } = props;
-    // Opened from somewhere else, Back returns there instead, so it says that name, or none when it isn't known.
+    // Opened from somewhere else, Back returns there instead, so it says that name. Where the history doesn't know the
+    // place behind, a page that declared its list as the way back names that list; otherwise Back names nothing.
     const instance = useDestinationInstance();
-    const leavesPage = phoneEntry && !pageBackStep && router.canGoBack();
-    const origin = leavesPage && instance ? instance.navigation?.readBackPlace?.(instance.ref) : undefined;
-    const backLabel = (leavesPage && (!origin || origin.target.kind !== instance?.ref.kind) ? origin?.title : chromeTitle) ?? undefined;
+    const canLeave = phoneEntry && router.canGoBack();
+    const origin = canLeave && instance ? instance.navigation?.readBackPlace?.(instance.ref) : undefined;
+    const returnsToPage = origin ? origin.target.kind === instance?.ref.kind : !canLeave || pageBackStep;
+    const backLabel = (returnsToPage ? chromeTitle : origin?.title) ?? undefined;
     const takeEntryBack = React.useCallback(() => {
         if (consumePageBack()) return;
         if (router.canGoBack()) router.back();
