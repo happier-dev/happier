@@ -196,6 +196,32 @@ describe('managed GitHub App installation operations', () => {
         expect(consumePendingGitHubAppVerification('registration-1')).toEqual({ registrationId: 'registration-1', returnTo: surface.routes.detail('registration-1') });
     });
 
+    it.each([
+        ['github.com', 'https://github.com', 'https://github.com/apps/happier/installations/new'],
+        ['GitHub Enterprise Server', 'https://github.acme.test', 'https://github.acme.test/github-apps/happier/installations/new'],
+    ])('opens the page that installs the App on %s', async (_name, githubHost, address) => {
+        projection.registrations[0].githubHost = githubHost;
+        projection.installations = [];
+        const screen = await renderDetail(<ManagedGitHubAppDetailContent surface={surface} registrationId="registration-1" />);
+        await screen.pressByTestIdAsync('github-app-install');
+        expect(openExternalUrlMock).toHaveBeenCalledWith(address);
+        expect(alertMock).not.toHaveBeenCalled();
+    });
+
+    it('offers installing on another organization, and says when GitHub could not be opened', async () => {
+        openExternalUrlMock.mockResolvedValue(false);
+        const screen = await renderDetail(<ManagedGitHubAppDetailContent surface={surface} registrationId="registration-1" />);
+        expect(screen.findHostByTestId('github-app-installation:installation-1')).not.toBeNull();
+        await screen.pressByTestIdAsync('github-app-install');
+        expect(alertMock).toHaveBeenCalledWith('common.error', 'connectedServices.oauthPaste.alerts.failedToOpenUrl');
+    });
+
+    it('offers no install page for an App whose slug is unknown', async () => {
+        projection.registrations[0].githubAppSlug = null;
+        const screen = await renderDetail(<ManagedGitHubAppDetailContent surface={surface} registrationId="registration-1" />);
+        expect(screen.findByTestId('github-app-install')).toBeNull();
+    });
+
     it('keeps installation information visible while removal is pending and refreshes after success', async () => {
         confirmMock.mockResolvedValue(true);
         const screen = await renderDetail(<ManagedGitHubAppDetailContent surface={surface} registrationId="registration-1" />);

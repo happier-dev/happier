@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
+import { useUnistyles } from 'react-native-unistyles';
 import { signInConnectionStatusLabel } from '@/components/settings/identity/signInConnectionStatus';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 
@@ -41,6 +42,12 @@ import {
 import { useManagedGitHubApps, useManagedGitHubAppsClient } from './useManagedGitHubApps';
 import { Icon } from '@/components/ui/icons/Icon';
 
+/** GitHub's page to install this App. GitHub Enterprise Server serves Apps under its own path. */
+function gitHubAppInstallUrl(githubHost: string, slug: string): string {
+    const apps = githubHost === 'https://github.com' ? 'apps' : 'github-apps';
+    return `${githubHost}/${apps}/${encodeURIComponent(slug)}/installations/new`;
+}
+
 /**
  * One GitHub App registration, its verified installations, and the two
  * operations that change them, for whichever owner the enclosing settings tree
@@ -50,6 +57,7 @@ export const ManagedGitHubAppDetailContent = React.memo(function ManagedGitHubAp
     surface: ManagedGitHubAppSurface;
     registrationId: string;
 }>) {
+    const { theme } = useUnistyles();
     const router = useRouter();
     const { owner, scope } = props.surface;
     const settings = owner.kind === 'home' ? HOME_GITHUB_APP_SETTINGS : TEAM_GITHUB_APP_SETTINGS;
@@ -194,6 +202,14 @@ export const ManagedGitHubAppDetailContent = React.memo(function ManagedGitHubAp
         setError(null);
         if (notice?.continuation) setNotice(null);
     };
+    const installUrl = registration.githubAppSlug
+        ? gitHubAppInstallUrl(registration.githubHost, registration.githubAppSlug)
+        : null;
+    const openInstallPage = async (url: string) => {
+        if (!await openExternalUrl(url)) {
+            await Modal.alertAsync(t('common.error'), t('connectedServices.oauthPaste.alerts.failedToOpenUrl'));
+        }
+    };
     const busy = pending !== null || !props.surface.mutationsAvailable;
     const continuation = notice?.continuation;
     const visibleNotice = continuation && (
@@ -286,6 +302,16 @@ export const ManagedGitHubAppDetailContent = React.memo(function ManagedGitHubAp
                                 )}
                             />
                         ))}
+                        {installUrl ? (
+                            <Item
+                                testID="github-app-install"
+                                title={t('identityAdministration.githubInstallOnGitHub')}
+                                subtitle={t('identityAdministration.githubInstallOnGitHubHint')}
+                                showChevron={false}
+                                rightElement={<Icon name="arrow-square-out" size={16} color={theme.colors.text.secondary} />}
+                                onPress={() => void openInstallPage(installUrl)}
+                            />
+                        ) : null}
                     </ItemGroup>
                 </SettingAnchor>
                 {teamConsumers.length > 0 ? (
