@@ -158,5 +158,5 @@
 @media (max-width: 700px) {
   .ed--studies :is(.wy--nod, .wy--faster) .wy-g { margin-top: var(--top) !important; } .ed--studies .wy .wy-t { padding: 3px 9px 4px !important; border-radius: 7px; font-size: 13.5px; translate: -50% -10px; }
   .ed--studies .wy--yes .ac-s:has(.pc-q3[data-on]) .pc-q2 { opacity: 0; }
-  .ed--studies .wy--split .sp-q2 { margin: 34px 0 0 -26px; }
+  .ed--studies .wy--split .sp-q2 { margin: 34px 0 0 -26px; } .ed--studies .wy--cost .sc-q { display: none; }
 }
