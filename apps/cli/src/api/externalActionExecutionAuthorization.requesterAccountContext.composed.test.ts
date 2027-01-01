@@ -829,7 +829,9 @@ it.each([
   { surface: 'cli', enabled: true, accessClass: 'full', custodian: 'alice', sharedPool: false, engineOnly: true },
   { surface: 'cli', enabled: true, accessClass: 'restricted', custodian: 'alice' },
   { surface: 'cli', enabled: true, accessClass: 'restricted', custodian: 'bob' },
-] as const)('delivers $accessClass Review requester choices for $surface on $custodian’s Machine (enabled: $enabled, shared Pool: $sharedPool, engine only: $engineOnly)', async ({ surface, enabled, accessClass, custodian, sharedPool, engineOnly }) => {
+  { surface: 'cli', enabled: true, accessClass: 'full', custodian: 'alice', attachedBeforeAccountWriteSwitch: true },
+  { surface: 'cli', enabled: true, accessClass: 'restricted', custodian: 'alice', attachedBeforeAccountWriteSwitch: true },
+] as const)('delivers $accessClass Review requester choices for $surface on $custodian’s Machine (enabled: $enabled, shared Pool: $sharedPool, engine only: $engineOnly, attached before write switch: $attachedBeforeAccountWriteSwitch)', async ({ surface, enabled, accessClass, custodian, sharedPool, engineOnly, attachedBeforeAccountWriteSwitch }) => {
   const { computeAccountEncryptionMigrateKeyFingerprintV1 } = await import('@happier-dev/protocol/account/encryptionKeyFingerprintV1');
   const { default: nacl } = await import('tweetnacl');
   const secret = new Uint8Array(32).fill(23);
@@ -839,8 +841,9 @@ it.each([
   );
   const requesterSettingsCiphertext = sealAccountScopedBlobCiphertext({
     kind: 'account_settings',
-    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
-    material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) },
+    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: attachedBeforeAccountWriteSwitch ? null : 1 }),
+    material: attachedBeforeAccountWriteSwitch ? { type: 'legacy', secret }
+      : { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) },
     payload: { actionsSettingsV1: { v: 1, actions: {
       [REVIEW_START_ACTION_ID_V1]: { enabled, disabledSurfaces: [], disabledPlacements: [] },
     } } },
@@ -856,7 +859,7 @@ it.each([
   const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
   const teamModel = { kind: 'team_credential_provider_model', teamId: 'lender-team', resourceId: 'lender-account',
     expectedResourceRevision: 3, agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'lender-model', deliveryMode: 'brokered' } as const;
-  const input = { target: { kind: 'detached' }, scope: 'repository', reviewers: [{ kind: 'engine', engineId: 'codex',
+  const input = { ...(attachedBeforeAccountWriteSwitch ? { sessionId: 'shared-session' } : { target: { kind: 'detached' } }), scope: 'repository', reviewers: [{ kind: 'engine', engineId: 'codex',
       ...(surface === 'cli' ? {
         ...(!engineOnly ? { runnerAgentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } : {}),
         connectedServices: { v: 2, bindingsByServiceId: sharedPool ? {
@@ -869,6 +872,7 @@ it.each([
     custodianAccountId: custodian, machineAccessClass: accessClass,
     ...(accessClass === 'restricted' ? { sessionsWithoutSignIn: true, switchedRequesterInput: input,
       scopedInstallation: { installation, opener: receiver.opener } } : {}),
+    ...(attachedBeforeAccountWriteSwitch ? { requesterAccountScopedWriteV2At: null, sessionsWithoutSignIn: true } : {}),
     switchedRequesterFingerprint, requesterSettingsCiphertext,
     ...(sharedPool ? { teamPoolDiscovery: (value: unknown) => {
       const { application, applications } = TeamCredentialResourceDiscoverInputV1Schema.parse(value);
@@ -930,8 +934,13 @@ it.each([
   expect(opened?.restrictedReviewBirth?.recipientFingerprint)
     .toBe(projectVerifiedOtherResourceRecipientV1(sealCurrentness.signedXWingRecipient!.binding).bindingFingerprint);
   if (accessClass === 'restricted') expect(opened?.runSignIns).toMatchObject({ defaultsByAgentTargetKey: {}, accounts: [] });
-  else if (surface === 'cli') expect(opened?.runSignIns?.reviewChoicesReceipt).toBeDefined();
+  else if (surface === 'cli' && !attachedBeforeAccountWriteSwitch) expect(opened?.runSignIns?.reviewChoicesReceipt).toBeDefined();
   else expect(opened?.runSignIns).toBeUndefined();
+  if (attachedBeforeAccountWriteSwitch) {
+    const encodedRoot = encodeBase64(deriveAccountContentRootV2(secret), 'base64');
+    expect(JSON.stringify(opened)).not.toContain(encodedRoot);
+    expect(opened?.material).not.toHaveProperty('contentRoot');
+  }
   if (sharedPool) {
     const { envelope, executionAuthorization } = received;
     const material = opened?.material;
@@ -1336,6 +1345,8 @@ it.each([
     reviewDiscussionId: 'discussion-1', sent: true },
   { name: 'a detached new round prepares the previous directory again', actionId: REVIEW_NEW_ROUND_ACTION_ID_V1,
     input: detachedGuestNewRound, replay: true, reviewDiscussionId: 'discussion-1', sent: true },
+  { name: 'a Review round before the Account write switch reopens its previous choices', actionId: REVIEW_NEW_ROUND_ACTION_ID_V1,
+    input: detachedGuestNewRound, replay: true, reviewDiscussionId: 'discussion-1', beforeAccountWriteSwitch: true, sent: true },
   { name: 'a detached new round uses a shared member of the saved reviewer pool', actionId: REVIEW_NEW_ROUND_ACTION_ID_V1,
     input: detachedGuestNewRound, replay: true, roundPool: 'shared', reviewDiscussionId: 'discussion-1', sent: true },
   { name: 'a detached new round carries the newly selected Team model unchanged', actionId: REVIEW_NEW_ROUND_ACTION_ID_V1,
@@ -1368,7 +1379,7 @@ it.each([
     accessClass: null, refused: 'requester_account_material_unavailable' },
   { name: 'a background program is not the person', actionId: 'execution.run.start', input: guestReviewStart,
     authority: 'account_automation' as const, refused: 'requester_account_material_unavailable' },
-])('sends an encrypted guest’s Review to a shared computer only with its own key ($name)', async ({ actionId, input, reviewDiscussionId, keyPurpose, servedHeader, sealedByOther, withoutAccountKey, unsealed, accessClass, authority, detached, replay, roundPool, sent, refused }) => {
+])('sends an encrypted guest’s Review to a shared computer only with its own key ($name)', async ({ actionId, input, reviewDiscussionId, keyPurpose, servedHeader, sealedByOther, withoutAccountKey, unsealed, accessClass, authority, detached, replay, roundPool, beforeAccountWriteSwitch, sent, refused }) => {
   const secret = new Uint8Array(32).fill(23);
   const credentials: StoredCredentials = { token: token(), credentialProvenance: 'stored_session',
     encryption: { type: 'legacy', secret, contentRoot: deriveAccountContentRootV2(secret) } };
@@ -1409,6 +1420,7 @@ it.each([
   }
   const groupReads: string[] = [];
   const target = await home('e2ee', events, { originalOwnAction: ActionIdSchema.parse(actionId), artifacts, switchedRequesterFingerprint,
+    ...(beforeAccountWriteSwitch ? { requesterAccountScopedWriteV2At: null, accountEnrolled: true } : {}),
     switchedRequesterInput: replay ? expect.objectContaining({ target: { kind: 'detached' } }) : input,
     onRequestPath: path => { if (path?.startsWith('/v4/connect/qualified/group?')) groupReads.push(path); },
     ...(roundPool === 'shared' ? { teamPoolDiscovery: (value: unknown) => {
@@ -1429,8 +1441,9 @@ it.each([
     // Their Sessions run there without their sign-in, as for everybody with the new encryption.
     publishedMachineContent: true, sessionsWithoutSignIn: true, ...(accessClass === undefined ? {} : { machineAccessClass: accessClass }),
     ...(detached || replay ? { requesterSettingsCiphertext: sealAccountScopedBlobCiphertext({
-      kind: 'account_settings', writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
-      material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) },
+      kind: 'account_settings',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: beforeAccountWriteSwitch ? null : 1 }),
+      material: beforeAccountWriteSwitch ? { type: 'legacy', secret } : { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) },
       payload: replay ? {} : { scmGitIdentity: { name: 7, email: 'requester@example.test' } },
       randomBytes: nacl.randomBytes,
     }) } : {}),
@@ -6356,7 +6369,8 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     'named shared Pool on a Restricted Machine', 'named shared Pool on my Restricted Machine',
     'saved default shared Pool on my Restricted Machine', 'saved default personal Pool on my Restricted Machine',
     'named account', 'saved default', 'saved default inside a Session', 'named account inside a Session', 'named Pool', 'empty Pool',
-    'CLI Preset', 'CLI Preset with a removed Agent', 'named Preset', 'named Preset inside a Session', 'named Preset on a Restricted Machine',
+    'CLI Preset', 'CLI Preset with a removed Agent', 'named Preset', 'named Preset inside a Session',
+    'named Preset start before the Account write switch', 'named Preset resume before the Account write switch', 'named Preset on a Restricted Machine',
     'Workflow Preset on a Restricted Machine', 'Workflow Preset on a Full Machine', 'Workflow Preset on my Restricted Machine',
     'Workflow Preset on a Restricted Machine with a picked API key', 'Workflow Preset on a Restricted Machine with a plain Account', 'Workflow own rule on a Restricted Machine with a plain Account',
     'Workflow own Agent on a Restricted Machine', 'Workflow own Agent that was deleted',
@@ -6384,11 +6398,14 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       || workflowAgent && variant.endsWith('with a plain Account');
     const fullWorkflow = variant === 'Workflow Preset on a Full Machine';
     const workflowRunId = '3dd1f1f0-6d5a-4f0c-9d62-0f3f7a1c2b3d';
-    const actionId = workflowStart ? WORKFLOW_RUN_START_ACTION_ID_V1 : 'execution.run.start' as const;
+    const beforeAccountWriteSwitch = variant.endsWith('before the Account write switch');
+    const resumesPreset = variant === 'named Preset resume before the Account write switch';
+    const actionId = workflowStart ? WORKFLOW_RUN_START_ACTION_ID_V1 : resumesPreset ? 'execution.run.send' : 'execution.run.start';
+    const previousRunId = 'c1327828-c7ad-4ca0-9617-b48e7077730e';
     const secret = new Uint8Array(32).fill(23);
     const contentRoot = deriveAccountContentRootV2(secret);
-    const sealing = { material: { type: 'contentRoot' as const, contentRoot }, randomBytes,
-      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }) };
+    const sealing = { material: beforeAccountWriteSwitch ? { type: 'legacy' as const, secret } : { type: 'contentRoot' as const, contentRoot },
+      randomBytes, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: beforeAccountWriteSwitch ? null : 1 }) };
     const { emptyPromptLibraryRecordV1 } = await import('@happier-dev/protocol/prompts/library/promptLibraryCatalogV1');
     const { PROMPT_LIBRARY_ROWS_ROUTE_V1: promptRowsPath, PromptLibraryCatalogKeyV1Schema, sealPromptLibraryContentV1 } = await import('@happier-dev/protocol/prompts/library/promptLibraryRowsV1');
     const { MCP_SERVER_CATALOG_ROWS_ROUTE_V1: toolRowsPath, sealMcpServerCatalogContentV1 } = await import('@happier-dev/protocol/mcp/servers/serverRowsV1');
@@ -6456,6 +6473,12 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     });
     const presetKey = formatSharedSavedSecretRefV1('guest-preset-key');
     const presetId = 'guest-run-preset';
+    const presetSelector = { profileId: presetId, secretReferenceOverlay: { v: 1 as const, bindings: { RUN_TOKEN: { ref: presetKey, revision: 1 } } } };
+    const previousRunReceipt = resumesPreset
+      ? (await import('@happier-dev/protocol/execution/runs/runStartChoicesReceiptV1')).sealRunStartChoicesReceiptV1(contentRoot,
+        { serverIdentityId: homeIdentityId, accountId: 'bob', installationId: 'alice-installation', runId: previousRunId },
+        [{ selector: presetSelector, sources: { RUN_TOKEN: presetKey } }], randomBytes)
+      : undefined;
     const presetVariable = conflictingWorkflowAgent ? 'API_KEY' : 'RUN_TOKEN';
     const launchProfile = ProfileRecordV1Schema.parse({ v: 1, id: presetId, enabled: true, promptStack: [],
       secretBindings: cliPreset || workflowPreset ? { [presetVariable]: presetKey } : {},
@@ -6510,6 +6533,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
             },
           },
         }
+      : resumesPreset ? { sessionId: null, runId: previousRunId, message: 'Continue the work.', resume: true }
       : { ...(attached ? { sessionId: 'shared-session', ...(onDefault ? { childSelection: 'agentDefault' } : {}) } : { sessionId: null, cwd: '/tmp' }),
       intent: 'agent', backendTarget: variant.startsWith('own Agent')
         ? { kind: 'agent', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: variant === 'own Agent that is gone' ? 'gone' : 'mine' }
@@ -6517,7 +6541,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
           : { kind: 'builtInAgent', agentId: 'codex' },
       instructions: 'Read only', permissionMode: 'read_only', retentionPolicy: 'resumable',
       runClass: 'long_lived', ioMode: 'request_response',
-      ...(cliPreset ? { presetId, modelSelection: null } : namesPreset ? { launchProfileId: presetId, secretReferenceOverlay: { v: 1, bindings: { RUN_TOKEN: { ref: presetKey, revision: 1 } } } } : {}),
+      ...(cliPreset ? { presetId, modelSelection: null } : namesPreset ? { launchProfileId: presetId, secretReferenceOverlay: presetSelector.secretReferenceOverlay } : {}),
       ...(namesProvider ? { modelSelection } : {}),
       ...(both ? { connectedServices: namedWithPool } : unlendable ? { connectedServices: selection }
         : onDefault || namesPreset || namesProvider && !emptyWithProvider || variant.startsWith('own Agent') && !namesAccount ? {}
@@ -6545,6 +6569,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const target = await home(plainWorkflow ? 'plain' : 'e2ee', events, { originalOwnAction: actionId,
       switchedRequesterInput: sharedPool && 'intent' in input
         ? expect.objectContaining({ intent: input.intent, instructions: input.instructions }) : input,
+      ...(beforeAccountWriteSwitch ? { requesterAccountScopedWriteV2At: null, accountEnrolled: true } : {}),
       ...(ownRestricted ? { custodianAccountId: 'bob' as const } : {}),
       ...(sharedPool ? { teamPoolDiscovery: (value: unknown) => readSharedPoolDiscoveryFixture(value, service, withdrawnPool) } : {}),
       ...(scoped ? { machineAccessClass: 'restricted' as const, publishedMachineContent: true, sessionsWithoutSignIn: true,
@@ -6645,6 +6670,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
         executionRunTargetMachineId: externalActionTarget.machineId, externalActionTarget })
       : await dispatchOriginalAccountAction({
         actionId, requestId: 'request-1', credentials, input, target: externalActionTarget,
+        ...(previousRunReceipt ? { foreignTargetOnly: 'run_content', runResumeReceipt: previousRunReceipt } : {}),
         serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, authority: 'present_user',
       });
     };
@@ -6864,7 +6890,9 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       expect(environments).toMatchObject([{ selection: { profileId: presetId },
         launchProfile: { id: presetId, extraEnvironmentVariables: [{ name: 'RUN_FIXTURE', value: 'guest-run-value' }] } }]);
       expect(Array.isArray(environments) && environments[0]?.values.RUN_TOKEN === 'fixture-preset-value').toBe(true);
-      if (scoped) {
+      if (previousRunReceipt) {
+        expect(environments?.[0]?.receipt).toBe(previousRunReceipt);
+      } else if (scoped) {
         expect(environments?.[0]?.receipt).toBeUndefined();
       } else {
         const { openRunStartChoicesReceiptV1 } = await import('@happier-dev/protocol/execution/runs/runStartChoicesReceiptV1');

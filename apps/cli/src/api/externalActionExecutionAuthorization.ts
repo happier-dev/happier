@@ -2962,7 +2962,7 @@ async function prepareOriginalAccountAction(
     && !input.executeOnRequester && !automationCeiling && !input.managedContinuation && !input.scopedSessionSource
     && !input.invocation?.reviewedParent && input.credentials.credentialProvenance !== 'api_token') {
     try {
-      const account = await phase('account_write_currentness', readAccountStorage);
+      const account = await phase('account_write_currentness', () => readAccountStorage({ includeContentRoot: true }));
       if (account.mode !== 'e2ee' || !('contentRoot' in account.material) || !account.material.contentRoot) {
         return fail('requester_account_material_unavailable');
       }
@@ -3459,7 +3459,7 @@ async function prepareOriginalAccountAction(
     if (encryptedReview) {
       if (!startRecipient || signedAuthorization.managedFiniteWake) return fail('admission_unavailable', 'dispatch.restricted_review_recipient');
       try {
-        const account = await phase('account_write_currentness', readAccountStorage);
+        const account = await phase('account_write_currentness', () => readAccountStorage({ includeContentRoot: true }));
         if (account.mode !== 'e2ee' || !('contentRoot' in account.material) || !account.material.contentRoot) return fail('requester_account_material_unavailable');
         const birth = await createRestrictedReviewBirth({ contentRoot: account.material.contentRoot,
           dataKey: restrictedSessionDataKey, accountId: root.accountId, homeId: root.serverIdentityId,
@@ -3549,7 +3549,7 @@ async function prepareOriginalAccountAction(
         }
         if (encryptedForeignRun && resumesRun && input.runResumeReceipt) {
           const { runId } = readRecord(input.input);
-          const account = await phase('account_write_currentness', readAccountStorage);
+          const account = await phase('account_write_currentness', () => readAccountStorage({ includeContentRoot: true }));
           const contentRoot = account.mode === 'e2ee' && 'contentRoot' in account.material ? account.material.contentRoot : undefined;
           const choices = contentRoot && typeof runId === 'string'
             ? openRunStartChoicesReceiptV1(contentRoot, { ...root, runId }, input.runResumeReceipt) : null;
@@ -3583,7 +3583,7 @@ async function prepareOriginalAccountAction(
           if (launch?.ok) {
             let receipt: string | undefined;
             if (encryptedForeignRun) {
-              const account = await phase('account_write_currentness', readAccountStorage);
+              const account = await phase('account_write_currentness', () => readAccountStorage({ includeContentRoot: true }));
               const contentRoot = account.mode === 'e2ee' && 'contentRoot' in account.material
                 ? account.material.contentRoot : undefined;
               if (contentRoot) receipt = sealRunStartChoicesReceiptV1(contentRoot,
