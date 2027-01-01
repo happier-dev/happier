@@ -11,6 +11,7 @@ import { SESSION_LIST_PAGE_DEFAULT_LIMIT, SessionListQueryV1Schema } from '@happ
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { CollectionSpacesV1Schema } from '@happier-dev/protocol/collections/spaces/collectionSpacesV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 import { SessionOrganizationFolderSchema } from '@happier-dev/protocol/sessions/organization/folders';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityMaterializationsReadActionOutputV1Schema,
     PluginAvailabilityIntentsListActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability';
@@ -892,10 +893,15 @@ describe('saved Session spaces through the mounted query transport', () => {
             const homes = current!.homeOptions;
             const admittedRow = Object.values(storage.getState().sessionListRowsByServerId)
                 .flatMap(rows => Object.values(rows)).find(row => row.id === session.id)!;
+            const bundledAlias = buildBackendTargetKeyV2({ kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.codex });
+            const independentAgent = buildBackendTargetKeyV2({ kind: 'agent', identity: { pluginId: 'acme.assistant', localId: 'codex' } });
             await act(async () => {
                 storage.getState().applyServerScopedSessionListRows(home,
                     Array.from({ length: 1_000 }, (_, index) => createSessionListRenderableSessionFixture({ ...admittedRow,
-                        id: index === 0 ? session.id : `agent-options-${index}` })), { source: 'ordinary', mode: 'replace' });
+                        id: index === 0 ? session.id : `agent-options-${index}`,
+                        ...(index === 1 ? { agentTargetKey: bundledAlias } : {}),
+                        ...(index === 2 ? { agentTargetKey: independentAgent } : {}),
+                    })), { source: 'ordinary', mode: 'replace' });
             });
             const rowProbe = await renderHook(() => useSessionListRowsByServerId([home]));
             expect(Object.values(rowProbe.getCurrent()).flatMap(rows => Object.values(rows))).toHaveLength(1_000);
@@ -907,7 +913,11 @@ describe('saved Session spaces through the mounted query transport', () => {
             });
             const originalOptions = options.getCurrent().agents;
             const rendersBeforeArrival = optionRenders;
-            expect(originalOptions).toEqual(expect.arrayContaining([expect.objectContaining({ agentTargetKey: agent })]));
+            expect(originalOptions).toHaveLength(2);
+            expect(originalOptions).toEqual(expect.arrayContaining([
+                expect.objectContaining({ agentTargetKey: agent, label: 'Codex' }),
+                expect.objectContaining({ agentTargetKey: independentAgent, label: expect.not.stringMatching(/^Codex$/) }),
+            ]));
             const beforeArrival = boundary.http.requests.length;
             const rowBeforeArrival = Object.values(storage.getState().sessionListRowsByServerId)
                 .flatMap(rows => Object.values(rows)).find(row => row.id === session.id)!;

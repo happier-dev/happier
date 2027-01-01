@@ -1,5 +1,6 @@
 import * as React from 'react';
 
+import { formatQualifiedAgentPickerLabel } from '@/agents/catalog/agentPickerOptions';
 import { AgentCatalogIdentityIcon } from '@/agents/presentation/AgentCatalogIdentityIcon';
 import type { ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import type {
@@ -110,6 +111,14 @@ export function buildSessionAgentPickerOptions(
         (entry) => entry.backendTargetKey,
     );
 
+    const targetKeyByTitle = new Map<string, string>();
+    const sharedTitles = new Set<string>();
+    for (const entry of sortedEntries) {
+        const firstKey = targetKeyByTitle.get(entry.title);
+        if (firstKey === undefined) targetKeyByTitle.set(entry.title, entry.backendTargetKey);
+        else if (firstKey !== entry.backendTargetKey) sharedTitles.add(entry.title);
+    }
+
     const sectionRankById = new Map<string, number>();
     const placed: AgentInputChipPickerOption[] = [];
     const pending: AgentInputChipPickerOption[] = [];
@@ -122,12 +131,14 @@ export function buildSessionAgentPickerOptions(
             presentation,
             favorite: favoriteBackendTargetKeySet.has(entry.backendTargetKey),
         };
+        const identity = sharedTitles.has(entry.title) ? entry.agentCatalogEntry.identity : null;
         const option: AgentInputChipPickerOption = {
             id: entry.backendTargetKey,
-            label: entry.title,
+            label: identity ? formatQualifiedAgentPickerLabel(identity, entry.title) : entry.title,
             icon: resolveSessionAgentPickerOptionIcon(entry, params.identityScope),
             subtitle: presentation.subtitle,
-            accessibilityLabel: presentation.accessibilityLabel,
+            accessibilityLabel: identity && presentation.accessibilityLabel
+                ? formatQualifiedAgentPickerLabel(identity, presentation.accessibilityLabel) : presentation.accessibilityLabel,
             disabled: presentation.disabled,
             muted: presentation.muted,
             ...(params.machineAgentScope ? { machineAgentScope: params.machineAgentScope } : {}),
