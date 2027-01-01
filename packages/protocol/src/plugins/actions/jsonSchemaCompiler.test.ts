@@ -5,7 +5,10 @@ import { Session } from 'node:inspector';
 import { setImmediate } from 'node:timers/promises';
 import { getHeapSnapshot } from 'node:v8';
 
-import { compileProtocolJsonSchema } from './jsonSchemaCompiler.js';
+import { zodSchemaToJsonSchemaObject } from '../../actions/actionInputJsonSchema.js';
+import { decodeExecutionRunProfileResult } from '../../execution/runs/resultContract.js';
+import { ReviewModelFindingSchema } from '../../reviews/ReviewFinding.js';
+import { compilePluginActionInputJsonSchema, compileProtocolJsonSchema } from './jsonSchemaCompiler.js';
 import {
   HAPPIER_MAX_SERIALIZED_UTF8_BYTES_KEYWORD,
   HAPPIER_MAX_UTF8_BYTES_KEYWORD,
@@ -13,6 +16,90 @@ import {
 } from './protocolComposableSchema.js';
 
 describe('Protocol JSON Schema compiler lifetime', () => {
+  it('separates normalized recovery fields even after compiling an equal unmarked document', () => {
+    const schema = normalizePluginJsonSchema({
+      type: 'object',
+      properties: {
+        runId: { type: 'string' },
+        recovery: { type: 'object', properties: { attempt: { type: 'number' } }, required: ['attempt'] },
+      },
+      required: ['runId'],
+      additionalProperties: false,
+    });
+    const compile = vi.spyOn(AjvCore.prototype, 'compile');
+    try {
+      compileProtocolJsonSchema(structuredClone(schema), 'draft-07');
+      const validate = compileProtocolJsonSchema(schema, 'draft-07');
+      expect(validate({ runId: 'run', recovery: { attempt: 1 } })).toBe(true);
+      expect(compile.mock.calls).toHaveLength(2);
+      expect(compile.mock.calls[1]?.[0]).toMatchObject({
+        properties: { recovery: { $ref: '#/definitions/property:1' } },
+      });
+    } finally {
+      compile.mockRestore();
+    }
+  });
+
+  it('keeps the Run result issue on the declared finding field when operands repeat', () => {
+    const finding = zodSchemaToJsonSchemaObject(ReviewModelFindingSchema, { target: 'draft-7' });
+    const schema = normalizePluginJsonSchema({
+      type: 'object',
+      properties: {
+        findings: { type: 'array', items: finding },
+        draftFindings: { type: 'array', items: finding },
+      },
+      required: ['findings'],
+      additionalProperties: false,
+    });
+    const value = {
+      findings: [{ id: 'f1', title: 42, summary: 'Check the value.', severity: 'high', category: 'correctness' }],
+    };
+    const validateAction = compilePluginActionInputJsonSchema(schema);
+    expect(validateAction(value)).toBe(false);
+    const decoded = decodeExecutionRunProfileResult(JSON.stringify(value), { kind: 'json', schema });
+    expect(decoded).toMatchObject({
+      ok: false,
+      reason: 'schema_mismatch',
+      issues: [{ schemaPath: '#/properties/findings/items/properties/title/type', keyword: 'type' }],
+    });
+  });
+
+  it('passes one copy of a shared Action operand to the engine across required and recovery fields', () => {
+    const shared = {
+      type: 'object',
+      properties: {
+        session: { type: 'string', pattern: '^schema-sharing-session-[a-z]+$' },
+        directory: { type: 'string', minLength: 1 },
+      },
+      required: ['session', 'directory'],
+      additionalProperties: false,
+    };
+    const schema = normalizePluginJsonSchema({
+      type: 'object',
+      properties: {
+        start: shared,
+        resumeStart: structuredClone(shared),
+        resumeReview: structuredClone(shared),
+      },
+      required: ['start'],
+      additionalProperties: false,
+    });
+
+    const compile = vi.spyOn(AjvCore.prototype, 'compile');
+    try {
+      const validate = compilePluginActionInputJsonSchema(schema);
+      const operand = { session: 'schema-sharing-session-active', directory: '/workspaces/project' };
+      expect(validate({ start: operand })).toBe(true);
+      expect(validate({ start: operand, resumeReview: operand })).toBe(true);
+      expect(validate({ start: operand, resumeStart: { ...operand, session: 'invalid' } })).toBe(false);
+      expect(validate({ start: { ...operand, extra: true } })).toBe(false);
+      const declarations = JSON.stringify(compile.mock.calls.map(([declaration]) => declaration));
+      expect(declarations.match(/schema-sharing-session-/g)).toHaveLength(1);
+    } finally {
+      compile.mockRestore();
+    }
+  });
+
   it.each(['draft-07', 'draft-2020-12'] as const)(
     'admits cold %s schemas without rewriting the generated validator AST',
     dialect => {

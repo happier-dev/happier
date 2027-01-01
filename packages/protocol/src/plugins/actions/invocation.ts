@@ -26,6 +26,7 @@ import { parseActionExecuteFailure, projectActionFailureCauseV1 } from '../../ac
 import type {
   PluginContributionIdentityV1,
 } from '../contributionIdentity.js';
+import { compilePluginActionInputJsonSchema } from './jsonSchemaCompiler.js';
 import { formatQualifiedPluginActionId } from './qualifiedActionId.js';
 export { formatQualifiedPluginActionId, parseQualifiedPluginActionId, type QualifiedPluginActionId } from './qualifiedActionId.js';
 import {
@@ -853,7 +854,7 @@ export function createPluginActionInvocation(params: Readonly<{
   }> | null = null;
   const prepareInputSchemas = () => {
     return preparedInput ??= Object.freeze({
-      inputValidator: compileSchema(params.inputSchema),
+      inputValidator: params.inputSchema === undefined ? null : compilePluginActionInputJsonSchema(params.inputSchema),
       inputParser: params.inputParser ?? rehydrateActionParser(params.inputSchema),
     });
   };
