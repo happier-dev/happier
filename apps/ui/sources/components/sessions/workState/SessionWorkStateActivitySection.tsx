@@ -1,8 +1,10 @@
 import * as React from 'react';
 import { Pressable, View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Text } from '@/components/ui/text/Text';
+import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { AgentActivitySurface } from '@/components/sessions/agentActivity/surface/AgentActivitySurface';
 import {
@@ -83,6 +85,9 @@ export type SessionWorkStateActivityOptions = Readonly<{
 /**
  * The live-activity section for a work-state surface, or `null` when this session has no live work.
  *
+ * While the first read of the background tasks is pending and nothing else is live, the section is a
+ * loading row: the host's "nothing here" placeholder would be a claim nobody has checked yet.
+ *
  * The `null` is the contract: a host slots the result straight into its section list and reads
  * presence off it, so "is there anything running" has one owner and one answer per render.
  */
@@ -94,7 +99,7 @@ export function useSessionWorkStateActivitySection(
     // of the shared partition rather than a second filter here.
     const model = useAgentActivitySurfaceModel({ sessionId, liveOnly: true });
 
-    if (!model.hasContent) return null;
+    if (!model.hasContent) return model.isLoading ? <SessionWorkStateActivityLoadingRow /> : null;
 
     return (
         <SessionWorkStateActivitySection
@@ -102,6 +107,16 @@ export function useSessionWorkStateActivitySection(
             {...(onOpenFullRoster ? { onOpenFullRoster } : null)}
             {...(onRequestClose ? { onRequestClose } : null)}
         />
+    );
+}
+
+function SessionWorkStateActivityLoadingRow(): React.ReactElement {
+    const { theme } = useUnistyles();
+    return (
+        <View style={styles.loadingRow} testID="session-work-state-activity-loading">
+            <ActivitySpinner size="small" color={theme.colors.text.secondary} />
+            <Text style={styles.loadingText}>{t('common.loading')}</Text>
+        </View>
     );
 }
 
@@ -188,6 +203,16 @@ const styles = StyleSheet.create((theme) => ({
     sectionTitle: {
         fontSize: 12,
         fontWeight: '600',
+        color: theme.colors.text.secondary,
+    },
+    loadingRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+        paddingVertical: 8,
+    },
+    loadingText: {
+        ...Typography.rowMeta(),
         color: theme.colors.text.secondary,
     },
     moreRow: {

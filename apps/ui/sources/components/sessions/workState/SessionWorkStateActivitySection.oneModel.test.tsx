@@ -299,6 +299,46 @@ describe('the compact work-state surface and the Agents pane read ONE model', ()
      * assumption is why an imported workflow sidechain, which has no route at all, could be
      * previewed here and opened nowhere.
      */
+    it.each([
+        { outcome: 'finds nothing', respond: () => new Response(JSON.stringify({ records: [], nextCursor: null, hasNext: false })) },
+        { outcome: 'fails', respond: () => new Response(null, { status: 503 }) },
+    ])('says the background tasks are loading until their first read settles, even when it $outcome', async ({ respond }) => {
+        const { apiSocket } = await import('@/sync/api/session/apiSocket');
+        const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        let settle: (response: Response) => void = () => {};
+        const request = vi.spyOn(apiSocket, 'request').mockImplementation(
+            () => new Promise<Response>((resolve) => { settle = resolve; }),
+        );
+        try {
+            const fixture = testkit.makeSessionAgentActivityFixture({ sessionId: SESSION_ID, subagents: [] });
+            seed({ ...fixture, session: { ...fixture.session, runtimeActivityRevision: 1 } });
+
+            const screen = await testkit.renderScreen(
+                <SessionWorkStateContent
+                    sessionId={SESSION_ID}
+                    snapshot={null}
+                    editableGoal={false}
+                    requestClose={() => {}}
+                />,
+            );
+            await testkit.flushHookEffects();
+            expect(request).toHaveBeenCalled();
+            expect(screen.findByTestId('session-work-state-activity-loading')).toBeTruthy();
+            expect(screen.findByTestId('session-work-state-empty')).toBeNull();
+
+            settle(respond());
+            await vi.waitFor(async () => {
+                await testkit.flushHookEffects();
+                expect(screen.findByTestId('session-work-state-empty')).toBeTruthy();
+            });
+            expect(screen.findByTestId('session-work-state-activity-loading')).toBeNull();
+            await screen.unmount();
+        } finally {
+            request.mockRestore();
+            warning.mockRestore();
+        }
+    }, 120_000);
+
     it('opens a pressed agent in the details pane from the COMPACT surface, not only from the pane', async () => {
         const fixture = testkit.makeSessionAgentActivityFixture({
             sessionId: SESSION_ID,

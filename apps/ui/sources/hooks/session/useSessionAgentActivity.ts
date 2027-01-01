@@ -103,6 +103,8 @@ export type SessionAgentActivityState = Readonly<{
      * being squeezed into `readSubagentForEntry` and returning something that is not one.
      */
     readBackgroundTaskForEntry: (entryId: string) => SessionBackgroundTaskRow | null;
+    /** The background-task records are still on their first read, so `entries` may be missing some. */
+    backgroundTasksLoading: boolean;
 }>;
 
 function readEntryKey(entry: SessionAgentActivityRow): string {
@@ -329,7 +331,9 @@ function useMergedSessionAgentActivity(params: Readonly<{
         subagents,
         readSubagentForEntry,
         readBackgroundTaskForEntry,
+        backgroundTasksLoading: backgroundTasks.isLoading,
     }), [
+        backgroundTasks.isLoading,
         counts,
         entries,
         merged.headlineSource,

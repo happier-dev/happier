@@ -85,6 +85,8 @@ export type AgentActivitySurfaceModel = Readonly<{
     readBackgroundTaskForEntry: (entryId: string) => SessionBackgroundTaskRow | null;
     /** `false` when this surface would draw nothing at all, so a host can decide presence in render. */
     hasContent: boolean;
+    /** Work may still be missing: without content this means "not known yet", not "nothing". */
+    isLoading: boolean;
 }>;
 
 /**
@@ -159,7 +161,9 @@ export function useAgentActivitySurfaceModel(params: Readonly<{
         readSubagentForEntry: activity.readSubagentForEntry,
         readBackgroundTaskForEntry: activity.readBackgroundTaskForEntry,
         hasContent: runEntries.length > 0 || listedEntries.length > 0,
+        isLoading: activity.backgroundTasksLoading,
     }), [
+        activity.backgroundTasksLoading,
         activity.readBackgroundTaskForEntry,
         activity.readSubagentForEntry,
         activity.subagents,

@@ -354,6 +354,96 @@ describe('useSessionAgentActivity', () => {
         }
     }, 120_000);
 
+    it('opens with the shared inventory, publishes a later reader’s refresh to all readers, and forgets it with the last', async () => {
+        const { apiSocket } = await import('@/sync/api/session/apiSocket');
+        const { useSessionBackgroundTaskActivity } = await import('./useSessionBackgroundTaskActivity');
+        const request = vi.spyOn(apiSocket, 'request');
+        const pendingRequest = () => new Promise<Response>(() => {});
+        const page = (status: 'running' | 'succeeded') => new Response(JSON.stringify({ records: [{
+            id: 'background', sessionId: SESSION_ID, namespace: 'activity', kind: 'background_task.v1',
+            localId: 'activity:background_task:v1:background',
+            content: { t: 'plain', v: { v: 1, taskId: 'background', kind: 'command', status, updatedAt: 1_000 } },
+            createdAt: '2026-10-08T00:00:00.000Z', updatedAt: '2026-10-08T00:00:00.000Z',
+        }], nextCursor: null, hasNext: false }));
+        const renderReader = async () => {
+            const recordCounts: number[] = [];
+            const hook = await testkit.renderHook(() => {
+                const activity = useSessionBackgroundTaskActivity({ sessionId: SESSION_ID });
+                recordCounts.push(activity.records.length);
+                return activity;
+            });
+            return { hook, recordCounts };
+        };
+        try {
+            request.mockResolvedValueOnce(page('running'));
+            const badge = await renderReader();
+            await vi.waitFor(() => expect(badge.hook.getCurrent().records).toHaveLength(1));
+
+            // The first read saw the old record. The open-triggered refresh sees the completed write
+            // at the same activity revision, and must update the composer count as well as the roster.
+            request.mockResolvedValueOnce(page('succeeded'));
+            const popover = await renderReader();
+            expect(popover.recordCounts[0]).toBe(1);
+            await vi.waitFor(() => expect(popover.hook.getCurrent().records[0]?.status).toBe('succeeded'));
+            expect(badge.hook.getCurrent().records[0]?.status).toBe('succeeded');
+
+            await popover.hook.unmount();
+            await badge.hook.unmount();
+            request.mockImplementation(pendingRequest);
+            const reopened = await renderReader();
+            expect(reopened.recordCounts).not.toContain(1);
+        } finally {
+            request.mockRestore();
+        }
+    }, 120_000);
+
+    it('shares one read between readers that open while it is pending, and keeps the newest inventory', async () => {
+        const { apiSocket } = await import('@/sync/api/session/apiSocket');
+        const { useSessionBackgroundTaskActivity } = await import('./useSessionBackgroundTaskActivity');
+        const pending: ((response: Response) => void)[] = [];
+        const request = vi.spyOn(apiSocket, 'request').mockImplementation(
+            () => new Promise<Response>((resolve) => { pending.push(resolve); }),
+        );
+        const page = (status: 'running' | 'succeeded') => new Response(JSON.stringify({ records: [{
+            id: 'background', sessionId: SESSION_ID, namespace: 'activity', kind: 'background_task.v1',
+            localId: 'activity:background_task:v1:background',
+            content: { t: 'plain', v: { v: 1, taskId: 'background', kind: 'command', status, updatedAt: 1_000 } },
+            createdAt: '2026-10-08T00:00:00.000Z', updatedAt: '2026-10-08T00:00:00.000Z',
+        }], nextCursor: null, hasNext: false }));
+        const renderReader = (activityRevision: number) => testkit.renderHook(
+            (props: { activityRevision: number }) => useSessionBackgroundTaskActivity({ sessionId: SESSION_ID, ...props }),
+            { initialProps: { activityRevision } },
+        );
+        try {
+            const badge = await renderReader(1);
+            const popover = await renderReader(1);
+            await vi.waitFor(() => expect(pending.length).toBeGreaterThan(0));
+            expect(pending).toHaveLength(1);
+
+            // The task ends before the first page arrives, so that page is already out of date.
+            await badge.rerender({ activityRevision: 2 });
+            await popover.rerender({ activityRevision: 2 });
+            await vi.waitFor(() => expect(pending).toHaveLength(2));
+            await act(async () => {
+                pending[1]!(page('succeeded'));
+                await testkit.flushHookEffects();
+            });
+            await vi.waitFor(() => expect(badge.getCurrent().records[0]?.status).toBe('succeeded'));
+            expect(popover.getCurrent().records[0]?.status).toBe('succeeded');
+            await act(async () => {
+                pending[0]!(page('running'));
+                await testkit.flushHookEffects();
+            });
+            expect(badge.getCurrent().records[0]?.status).toBe('succeeded');
+            expect(popover.getCurrent().records[0]?.status).toBe('succeeded');
+
+            const later = await renderReader(2);
+            expect(later.getCurrent().records[0]?.status).toBe('succeeded');
+        } finally {
+            request.mockRestore();
+        }
+    }, 120_000);
+
     // INV-3. The tempting wrong implementation is the repo's own "preserve last-known-good" habit:
     // hold the previous roster so a headline republish cannot flash the pane empty. Applied to
     // existence it turns a removed agent into a permanent ghost at its last known status.
