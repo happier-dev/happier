@@ -77,6 +77,13 @@ describe('createTaskShareAdapter', () => {
     expect(adapter.notes).toEqual([t('shareSheet.tasks.notes.linkedAccess')]);
   });
 
+  it('discloses a failed last attempt even after the Task is available again', () => {
+    const task = taskSnapshot({ title: 'Review', lastAttemptFailed: true });
+    const failure = { label: t('plugins.triage.tasks.activity'), value: t('plugins.triage.surface.detail.agent.failed') };
+    expect(readTaskShareFacts(task, null)).toContainEqual(failure);
+    expect(readTaskShareFacts(taskSnapshot({ title: 'Review' }), null)).not.toContainEqual(failure);
+  });
+
   it('labels a phase when the preview leaves out its parent address', () => {
     const disclosure = { ...taskSnapshot({ title: 'Build', group: true }), sharePreviewGroup: 'phase' as const };
     expect(readTaskShareFacts(disclosure, null)).toContainEqual({ label: t('tools.agentTeamView.type'), value: t('plugins.triage.tasks.job.phase') });

@@ -5,7 +5,7 @@ import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifac
 import { ReviewListHttpBodyV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 
-import { renderScreen } from '@/dev/testkit';
+import { createDeferred, renderScreen } from '@/dev/testkit';
 import { createReviewListResponseFixture } from '@/dev/testkit/fixtures/reviewListFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { encodeBase64 } from '@/encryption/base64';
@@ -144,7 +144,7 @@ it.each(['picture', 'words'] as const)('keeps one frame from before the read unt
         header: encodePlainArtifactStoredContent({ title: 'notes' }), body: encodePlainArtifactStoredContent({ body: 'What the later notes say.' }),
         headerVersion: 3, bodyVersion: 3, seq: 1, createdAt: 1, updatedAt: 1,
     });
-    const answered = Promise.withResolvers<void>();
+    const answered = createDeferred<void>();
     const words = 'What the notes say.';
     const bytes = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="12" height="8"><path d="M0 0h12v8H0z"/></svg>');
     const image = { blobId: '4a294370-7575-4e56-9220-ea2c06025f32', mime: 'image/svg+xml', sizeBytes: bytes.length, sha256: hashArtifactBinaryContent(bytes) };
@@ -161,7 +161,7 @@ it.each(['picture', 'words'] as const)('keeps one frame from before the read unt
         await vi.waitFor(() => expect(homes.requestsFor('/v1/artifacts/notes/revisions/2')).toHaveLength(1));
         const held = screen.findByTestId('returned-artifact-frame')?.props.style;
         expect(held).toBeDefined();
-        await act(async () => { answered.resolve(); });
+        await act(async () => { answered.resolve(undefined); });
         await vi.waitFor(() => expect(screen.findByTestId('returned-artifact-preview')).not.toBeNull());
         if (result === 'picture') expect(screen.findByTestId('returned-artifact-frame')?.props.style).toEqual(held);
         else {
@@ -169,7 +169,7 @@ it.each(['picture', 'words'] as const)('keeps one frame from before the read unt
             expect(screen.findByTestId('returned-artifact-frame')).toBeNull();
         }
     } finally {
-        answered.resolve();
+        answered.resolve(undefined);
         await screen.unmount();
     }
 });

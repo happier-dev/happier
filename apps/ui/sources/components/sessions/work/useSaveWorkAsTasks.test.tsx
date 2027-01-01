@@ -544,6 +544,21 @@ const delegatedRun = (runId: string): SessionSubagent => ({
     timestamps: {},
 });
 
+it('saves delegated Runs and leaves Runs with an unrecognized intent out of the Task plan', async () => {
+    const { mount } = await setup();
+    const projection = work('lead', { reportSessions: [], agentEntries: ['delegated', 'unrecognized'].map(id => ({
+        id, kind: 'execution_run', status: 'succeeded', title: id, metaDetail: null, startedAtMs: 1, endedAtMs: 2,
+        provenance: 'local', detailState: 'loaded', parentId: null, runId: id, sidechainId: null, subagentId: id, attentionKinds: [],
+    })) });
+    const screen = await mount(projection, false, undefined, id => id === 'delegated' ? delegatedRun(id) : {
+        ...delegatedRun(id), runRef: { runId: id, intent: 'retired_intent' },
+    });
+    await screen.save();
+    await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+    expect(InternalTaskPlanCreateInputSchema.parse(write.mock.calls[0]?.[0]).plan.tasks.map(task => task.id))
+        .toEqual([savedWorkRunNameV1('delegated')]);
+});
+
 it('sends an ended Run once and shows nothing added when the reply already names it', async () => {
     const { mount, listed, success } = await setup();
     const run = (id: string, status: 'running' | 'succeeded' | 'failed', endedAtMs: number | null): WorkProjectionInput['agentEntries'][number] => ({

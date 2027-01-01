@@ -90,17 +90,19 @@ const { WorkspaceRouteBody } = await import('@/app/(app)/session-folder/[folderI
 it.each([
     'work controls', 'a new send beside a failure', 'another lead', 'Board menu', 'a question', 'starts a new lead and retries a refusal', 'shows the start failure before adoption', 'opens New Session without saved placement',
     'starts on the computer with the Project when nothing else is chosen', 'opens New Session when that computer is gone',
+    'opens New Session when Home refuses the computer before starting',
     'gives the rest to the lead it already has', 'puts twenty Sessions under a lead with one press',
 ] as const)(
     'opens independent folder work and exercises %s', async (scenario) => {
     const phoneScenario = scenario !== 'work controls' && scenario !== 'a new send beside a failure';
     const computerGone = scenario === 'opens New Session when that computer is gone';
-    const inProject = computerGone || scenario === 'starts on the computer with the Project when nothing else is chosen';
+    const homeRefusedComputer = scenario === 'opens New Session when Home refuses the computer before starting';
+    const inProject = computerGone || homeRefusedComputer || scenario === 'starts on the computer with the Project when nothing else is chosen';
     const hasLead = scenario === 'gives the rest to the lead it already has';
     const rejectsStart = scenario === 'shows the start failure before adoption';
     const leadsTwenty = scenario === 'puts twenty Sessions under a lead with one press';
     const leading = scenario === 'starts a new lead and retries a refusal' || rejectsStart || inProject || hasLead || leadsTwenty;
-    const actionsSettingsV1 = { v: 1 as const, approvalWaivedSurfaces: {
+    const actionsSettingsV1 = { v: 1 as const, actions: {}, approvalWaivedSurfaces: {
         [SESSION_SPAWN_NEW_ACTION_ID_V1]: ['ui' as const],
         ...(leadsTwenty ? {} : { 'session.manager.set': ['ui' as const] }),
     } };
@@ -151,6 +153,9 @@ it.each([
             if (spawn) {
                 if (path === '/v1/features' || path === '/v1/features/authenticated') {
                     return Response.json(createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } } }));
+                }
+                if (homeRefusedComputer && path === `/v1/actions/${SESSION_SPAWN_NEW_ACTION_ID_V1}`) {
+                    return Response.json({ error: 'invalid_request', code: 'target_unavailable' }, { status: 403 });
                 }
                 const response = await spawn.handle(new URL(String(url)), init);
                 if (response) return response;
@@ -300,7 +305,7 @@ it.each([
             expect(births).toEqual([]);
             return;
         }
-        if (scenario === 'opens New Session without saved placement' || computerGone) {
+        if (scenario === 'opens New Session without saved placement' || computerGone || homeRefusedComputer) {
             await first.pressByTestIdAsync('folder-work-lead');
             await vi.waitFor(() => {
                 expect(push, first.getTextContent()).toHaveBeenLastCalledWith({
@@ -310,6 +315,9 @@ it.each([
                 expect(readNewSessionDraftFromRepository({ scope: { serverId, accountId }, draftId })?.input)
                     .toBe('Lead these from here. They keep what they have.');
             });
+            if (homeRefusedComputer) expect(requestPaths).toContain(`/v1/actions/${SESSION_SPAWN_NEW_ACTION_ID_V1}`);
+            expect(births).toEqual([]);
+            expect(relationWrites).toEqual([]);
             expect(currentLeads.size).toBe(0);
             return;
         }

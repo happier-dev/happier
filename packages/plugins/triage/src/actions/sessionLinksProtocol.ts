@@ -1,10 +1,11 @@
-import { TriageEntrySessionTakeV1Schema, TriageTaskClaimReceiptV1Schema } from './taskTakeProtocol.js';
+import { TriageEntrySessionTakeV1Schema, TriageTaskClaimReceiptV1Schema, type TriageTaskClaimReceiptV1 } from './taskTakeProtocol.js';
 import {
     ProtocolComposerAttachmentAuthorValueV1Schema,
     defineProtocolLiteral,
     defineProtocolObject,
     defineProtocolString,
     defineProtocolUnion,
+    type ProtocolComposableSchema,
 } from '@happier-dev/plugin-sdk/protocol';
 import { SessionIdSchema, SessionTargetV1Schema } from '@happier-dev/plugin-sdk/sessions';
 import {
@@ -76,7 +77,17 @@ export const TriageLinkEntryToSessionInputV1Schema = defineProtocolUnion([
 export type TriageLinkEntryToSessionInputV1 =
     ReturnType<typeof TriageLinkEntryToSessionInputV1Schema.parse>;
 
-export const TriageLinkEntryToSessionActionResultV1Schema = defineProtocolObject({
+export type TriageLinkEntryToSessionActionResultV1 = Readonly<{
+    v: 1;
+    status: 'linked' | 'failed';
+    taskClaim?: TriageTaskClaimReceiptV1;
+    firstMessageAttachment?: Readonly<{
+        attachmentLocalId: typeof TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1.localId;
+        value: ReturnType<typeof ProtocolComposerAttachmentAuthorValueV1Schema.parse>;
+    }>;
+}>;
+
+export const TriageLinkEntryToSessionActionResultV1Schema: ProtocolComposableSchema<TriageLinkEntryToSessionActionResultV1> = defineProtocolObject({
     v: defineProtocolLiteral(1),
     /**
      * `linked` covers a fresh write and a repeat of the same relationship
@@ -94,8 +105,6 @@ export const TriageLinkEntryToSessionActionResultV1Schema = defineProtocolObject
         value: ProtocolComposerAttachmentAuthorValueV1Schema,
     }, { policy: 'closed' }).optional(),
 }, { policy: 'closed' });
-export type TriageLinkEntryToSessionActionResultV1 =
-    ReturnType<typeof TriageLinkEntryToSessionActionResultV1Schema.parse>;
 
 export {
     TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1,

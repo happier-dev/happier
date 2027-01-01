@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { InternalTaskListOutput } from '@happier-dev/protocol/actions/internalTaskActions';
+import { ExecutionRunIntentSchema } from '@happier-dev/protocol/execution/runs/index';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { usePlanTaskSave } from '@/components/sessions/plans/usePlanTaskSave';
@@ -106,7 +107,7 @@ export function useSaveWorkAsTasks(input: Readonly<{
         sessionId, projection,
         readRunIntent: item => {
             const run = item.open.kind === 'agent_activity' ? readSubagentForEntry(item.open.entryId)?.runRef : undefined;
-            return run?.intent;
+            return ExecutionRunIntentSchema.safeParse(run?.intent).data;
         },
     } : null, [activityEntries, activitySubagents, own, projection, readSubagentForEntry, sessionId]);
     const offered = React.useMemo(() => work !== null && (hasWorkTasksToSave(work)

@@ -1,3 +1,4 @@
+import type { TriageLinkEntryToSessionActionResultV1 } from '../actions/sessionLinksProtocol.js';
 import type { TriageTaskClaimReceiptV1 } from '../actions/taskTakeProtocol.js';
 import { TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1 } from '@happier-dev/triage-protocol/v1';
 import { INTERNAL_TASK_ACCOUNT_DATA_INSTANCE_V1 } from '../internalTasks/configuration.js';
@@ -5,7 +6,9 @@ import { INTERNAL_TASK_SOURCE_LABEL_V1 } from '../internalTasks/identity.js';
 import { internalTaskRef } from '../internalTasks/source.js';
 import { buildTriageEntryAttachmentDraftV1, buildTriageEntryAttachmentPresentation } from './mutationPlan.js';
 
-export function buildClaimedTriageTaskAttachment(claimedTask: TriageTaskClaimReceiptV1['task']) {
+export function buildClaimedTriageTaskAttachment(
+    claimedTask: TriageTaskClaimReceiptV1['task'],
+): NonNullable<TriageLinkEntryToSessionActionResultV1['firstMessageAttachment']> | null {
     if (claimedTask === undefined) return null;
     const entryRef = internalTaskRef(claimedTask.taskId, claimedTask.ownerAccountId, '');
     const draft = buildTriageEntryAttachmentDraftV1({

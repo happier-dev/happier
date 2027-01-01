@@ -188,6 +188,8 @@ export function readTaskShareFacts(task: TaskShareDisclosure, names: TaskShareNa
     runLink: fact(t('tools.workflowView.run'), task.runLink ? t('shareSheet.tasks.disclosure.linked') : undefined),
     lastReturned: fact(t('plugins.triage.tasks.activity'), task.lastReturned || task.hadEarlierWorker
       ? t('plugins.triage.tasks.earlier.title') : undefined),
+    lastAttemptFailed: fact(t('plugins.triage.tasks.activity'), task.lastAttemptFailed
+      ? t('plugins.triage.surface.detail.agent.failed') : undefined),
     hadEarlierWorker: null,
     returnAcceptances: fact(t('plugins.triage.stands.accepted'), lines(...(task.returnAcceptances ?? []).map(
       acceptance => formatActor(acceptance.acceptedBy, names),

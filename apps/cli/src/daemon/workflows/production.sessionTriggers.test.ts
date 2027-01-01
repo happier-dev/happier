@@ -1624,7 +1624,8 @@ describe('scoped workflow claim admission', () => {
     const triggerId = AutomationTriggerIdSchema.parse('private-source-trigger');
     const event = normalizeGithubWebhookDelivery({ rawBody: new TextEncoder().encode(JSON.stringify({
       ref: 'refs/heads/main', before: 'a'.repeat(40), after: 'b'.repeat(40), repository: { id: 77, full_name: 'acme/widgets', private: false },
-    })), eventType: 'push', providerDeliveryId: 'repository-now-public', receivedAtMs: 1 }).automationEvent!;
+    })), eventType: 'push', providerDeliveryId: 'repository-now-public', receivedAtMs: 1 }).automationEvent;
+    if (!event?.sourceInstanceId) throw new Error('Expected the GitHub push source instance');
     const occurrence = { v: 1 as const, kind: 'pluginEvent' as const, eventRef: event.eventRef,
       sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse('9d5af559-2c82-4c22-b6a0-ecabce38a631'),
       occurrenceId: event.occurrenceId, occurredAt: event.occurredAtMs, payload: PluginJsonValueV2Schema.parse(event.payload) };
@@ -1922,7 +1923,8 @@ describe('scoped workflow claim admission', () => {
     const triggerId = AutomationTriggerIdSchema.parse('profile-source-trigger');
     const event = normalizeGithubWebhookDelivery({ rawBody: new TextEncoder().encode(JSON.stringify({
       ref: 'refs/heads/main', before: 'a'.repeat(40), after: 'b'.repeat(40), repository: { id: 77, full_name: 'acme/widgets' },
-    })), eventType: 'push', providerDeliveryId: 'profile-source-occ', receivedAtMs: 1 }).automationEvent!;
+    })), eventType: 'push', providerDeliveryId: 'profile-source-occ', receivedAtMs: 1 }).automationEvent;
+    if (!event?.sourceInstanceId) throw new Error('Expected the GitHub push source instance');
     const base = { v: 1 as const, kind: 'pluginEvent' as const, eventRef: event.eventRef,
       sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse('9d5af559-2c82-4c22-b6a0-ecabce38a631'),
       occurrenceId: event.occurrenceId, occurredAt: event.occurredAtMs,
@@ -1935,13 +1937,14 @@ describe('scoped workflow claim admission', () => {
       occurredAt: base.occurredAt, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: base }),
       evidence: { eventRef: base.eventRef, sourceSelectorId: base.sourceSelectorId },
     };
+    const { sourceInstanceId } = event;
     const storedProfile = (defaultApprovalProfileId: string | null | undefined, triggerRevision = 1) => JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
       mode: 'plain',
       binding: {
         v: 1, automationId: 'automation-1', triggerId, triggerRevision, triggerKind: 'pluginEvent',
         eventRef: base.eventRef, sourceSelectorId: base.sourceSelectorId,
       },
-      definition: { v: 1, sourceInstanceId: event.sourceInstanceId, displayLabel: 'GitHub push', filter: null, maximumObservationAgeMs: 60_000,
+      definition: { v: 1, sourceInstanceId, displayLabel: 'GitHub push', filter: null, maximumObservationAgeMs: 60_000,
         sourceConfig: {}, ...(defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId }) },
     }));
 

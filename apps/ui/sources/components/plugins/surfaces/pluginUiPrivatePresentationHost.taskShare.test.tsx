@@ -21,7 +21,7 @@ describe('plugin task ShareSheet capability', () => {
         const taskRef = { taskId: 'task-7', ownerAccountId: 'owner-2', scope: { serverId: 'home-3', accountId: 'viewer-4' } };
         const target = { measureInWindow: vi.fn() };
         expect(hook.getCurrent()).not.toBeNull();
-        await act(async () => hook.getCurrent()!.open({ taskRef, title: 'Exact task', anchor: { current: target } }));
+        await act(async () => hook.getCurrent()!.open({ taskRef, anchor: { current: target } }));
         expect(Modal.show).toHaveBeenCalledWith(expect.objectContaining({
             props: taskRef,
             chrome: expect.objectContaining({

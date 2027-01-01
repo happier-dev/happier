@@ -109,7 +109,7 @@ export function useFolderWorkLeadStart(input: Readonly<{
         };
         const openDraft = () => {
             if (!binding.isCurrent()) return;
-            const draftId = fallbackDraftId.current ?? seedNewSessionDraftV1({ scope, seed: { sessionName: name, prompt: { text: words } } });
+            const draftId = fallbackDraftId.current ?? seedNewSessionDraftV1({ scope, seed: { sessionName: name, prompt: { text: words, mode: 'replace' } } });
             if (!draftId) {
                 setError(t('newSession.failedToStart'));
                 return;

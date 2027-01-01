@@ -1436,7 +1436,7 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
             });
             function TasksBack() {
                 const router = useRouter();
-                return <Pressable testID="tasks-back" onPress={router.back} />;
+                return <Pressable testID="tasks-back" onPress={() => router.back()} />;
             }
             function Workspace() {
                 return <WorkspaceProvider enabled catalog={catalog}>{navigation => {

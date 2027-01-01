@@ -27,7 +27,7 @@ vi.mock('react-native-unistyles', async () => {
 
 function TaskStoryFixture(props: Omit<React.ComponentProps<typeof TriageTaskStory>, 'top'>) {
   return (
-    <TriageTaskTopScope task={props.task} review={null} own={false} unstarted={false} readyForReview={false}
+    <TriageTaskTopScope task={props.task} review={null} own={false} unstarted={false}
       agentName={undefined} agentMark={null} acceptedBy={undefined} mergeFailure={null} narrow={false}>
       {top => <TriageTaskStory {...props} top={top} />}
     </TriageTaskTopScope>

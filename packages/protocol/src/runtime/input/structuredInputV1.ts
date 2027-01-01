@@ -9,8 +9,8 @@ import { readSessionInputForgeEvidenceAttachmentV1, SessionInputForgeEvidenceV1S
 import { readNonBlankOpaqueIdentifier } from '../../strings/opaqueIdentifier.js';
 import { ExecutionRunCompletionV1Schema } from '../../execution/runs/completionInputV1.js';
 import { DiscussionSelectionSourceV1Schema } from '../../discussions/references.js';
-import { ReviewCommentsV1Schema, type ReviewCommentsV1 } from '../../messages/structured/reviewCommentsV1.js';
-import { SessionAttachmentHandleV1Schema, type SessionAttachmentHandleV1 } from '../../transfers/sessions/sessionAttachmentHandleV1.js';
+import { ReviewCommentsV1Schema } from '../../messages/structured/reviewCommentsV1.js';
+import { SessionAttachmentHandleV1Schema } from '../../transfers/sessions/sessionAttachmentHandleV1.js';
 import { MAX_INTERACTION_TRANSIENT_JSON_BYTES_V1 } from '../../plugins/interactions/transientV1.js';
 import { resolveSkillCatalogOriginV1 } from '../catalog/skills.js';
 import {
@@ -418,14 +418,14 @@ export const RawIngressStructuredInputV1Schema = lazyZodSchema(() => z.extend(z.
     reviewComments: z.optional(ReviewCommentsV1Schema),
     sessionAttachments: z.optional(z.array(SessionAttachmentHandleV1Schema)),
   }).check(z.superRefine(rejectOversizedComposerAttachmentEnvelope)));
-export type RawIngressStructuredInputV1 = Readonly<
-  Omit<HappierStructuredInputV1, 'composerAttachments'> & Readonly<{
-    v: 1;
-    composerAttachments?: readonly ComposerAttachmentDraftV1[];
-    reviewComments?: ReviewCommentsV1;
-    sessionAttachments?: readonly SessionAttachmentHandleV1[];
-  }>
->;
+type ParsedRawIngressStructuredInputV1 = z.infer<typeof RawIngressStructuredInputV1Schema>;
+export type RawIngressStructuredInputV1 = {
+  readonly [Key in keyof ParsedRawIngressStructuredInputV1]: Key extends 'composerAttachments'
+    ? readonly ComposerAttachmentDraftV1[] | undefined
+    : Key extends 'sessionAttachments'
+      ? Readonly<ParsedRawIngressStructuredInputV1[Key]>
+      : ParsedRawIngressStructuredInputV1[Key];
+};
 
 function rejectPersistedDispatchAttachments(value: unknown, context: z.core.$RefinementCtx): void {
   if (Object.hasOwn(value as object, 'resolvedComposerAttachments')) {

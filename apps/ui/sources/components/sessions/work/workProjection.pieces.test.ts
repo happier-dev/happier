@@ -267,7 +267,7 @@ describe('outside selections in the lead’s Work', () => {
     it('saves the worker title and preserves the exact issue address when the tracker cannot be opened', () => {
         const [id, issue] = trackerEntry('8', 'issue', null, true);
         const projection = read([[id, { ...issue, title: 'Issue', source: { tracker: 'GitHub', unavailable: true } }]]);
-        const part = projectWorkTasksToSave({ sessionId: 'lead', projection, isSideQuestion: () => false })
+        const part = projectWorkTasksToSave({ sessionId: 'lead', projection, readRunIntent: () => undefined })
             .parts.find(candidate => candidate.workerKey === 'session:active');
         expect(part).toMatchObject({ title: 'active', about: {
             entryId: '8', kindId: 'issue', collisionScope: 'org/repo', source: { pluginId: 'happier.github', localId: 'tracker' },

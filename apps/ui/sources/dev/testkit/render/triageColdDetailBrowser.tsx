@@ -206,7 +206,7 @@ function ColdTaskDetail() {
       <PluginUiPresentationHostProviderInternal host={host}>
         <View style={PAGE_STYLE}>
           {header}
-          <TriageTaskTopScope task={task} review={null} own={false} unstarted={false} readyForReview={false}
+          <TriageTaskTopScope task={task} review={null} own={false} unstarted={false}
             agentName={undefined} agentMark={null} acceptedBy={undefined} mergeFailure={null} narrow={false}>
             {top => <TriageTaskStory notes={notes} renderAgentStep={() => null} task={task} top={top} />}
           </TriageTaskTopScope>
