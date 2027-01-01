@@ -60,7 +60,7 @@ export type DocumentPublicLinkSubject = Readonly<{
     /** What a set of photos asks now; a link whose copy asks something else gets a new copy. */
     reviewQuestion?(): string;
     prepare(request: (actionId: 'artifact.get', input: unknown) => Promise<unknown | null>, isCurrent: () => boolean,
-        unsplashPhotoDelivery: DesignPreviewPhotoDeliveryV1, existingShare?: StoredContentPublicShareV1): Promise<string | null>;
+        unsplashPhotoDelivery: DesignPreviewPhotoDeliveryV1 | undefined, existingShare?: StoredContentPublicShareV1): Promise<string | null>;
 }>;
 
 type DocumentPublicLinkSource =
@@ -304,10 +304,9 @@ export function useDocumentPublicLinkController(input: Readonly<{
         let unsplashPhotoDelivery = state.unsplashPhotoDelivery;
         const question = subject?.reviewQuestion?.();
         if (subject && (!active || (question !== undefined && question !== (state.reviewQuestion ?? '')))) {
-            unsplashPhotoDelivery = active ? unsplashPhotoDelivery ?? 'embedded'
-                : options.networkOff === false ? 'linked_unsplash' : 'embedded';
+            if (!active) unsplashPhotoDelivery = options.networkOff === false ? 'linked_unsplash' : 'embedded';
             const prepared = targetArtifact.current;
-            target = !active && prepared?.preparedPhotoDelivery === unsplashPhotoDelivery && prepared.preparedQuestion === question ? prepared.id
+            target = !active && prepared && prepared.preparedPhotoDelivery === unsplashPhotoDelivery && prepared.preparedQuestion === question ? prepared.id
                 : await subject.prepare(request, current, unsplashPhotoDelivery, active ?? undefined);
             if (!target || !current()) return null;
             targetArtifact.current = { id: target, preparedPhotoDelivery: unsplashPhotoDelivery, preparedQuestion: question };
@@ -453,13 +452,13 @@ export function useDocumentPublicLinkController(input: Readonly<{
     const recordPreviewFailure = async (shareId: string, failure: unknown) => {
         if (cloudHosted && isPublicLinkGone(failure)) await reconcileWithdrawnPublication(shareId);
     };
-    const recordPreviewRefresh = async (shareId: string, unsplashPhotoDelivery: DesignPreviewPhotoDeliveryV1,
+    const recordPreviewRefresh = async (shareId: string, unsplashPhotoDelivery: DesignPreviewPhotoDeliveryV1 | undefined,
         facts?: Pick<PublicationFacts, 'publishedVersion' | 'frozen' | 'reviewQuestion'>) => {
         const previous = publication.current;
         if (!isReadCurrent() || previous?.id !== shareId) return;
         const recordFacts = (read?: Readonly<{ failure: unknown }> | null) => {
             setState(state => state.publication?.id === shareId ? {
-                ...state, unsplashPhotoDelivery, ...facts,
+                ...state, unsplashPhotoDelivery: unsplashPhotoDelivery ?? state.unsplashPhotoDelivery, ...facts,
                 ...(read ? { loading: false, error: true, failure: read.failure } : {}),
             } : state);
         };
@@ -487,7 +486,7 @@ export function useDocumentPublicLinkController(input: Readonly<{
             await reconcileWithdrawnPublication(shareId);
             return;
         }
-        apply(current, { unsplashPhotoDelivery,
+        apply(current, { unsplashPhotoDelivery: unsplashPhotoDelivery ?? response.unsplashPhotoDelivery,
             frozen: facts?.frozen ?? response.frozen ?? state.frozen,
             publishedVersion: facts?.publishedVersion ?? response.publishedVersion,
             reviewQuestion: facts ? facts.reviewQuestion : state.reviewQuestion });

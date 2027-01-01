@@ -247,7 +247,7 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
     const existingPreviewId = publicLink.publication?.subject.id;
     const existingPreviewShareId = publicLink.publication?.id;
     const updatePreview = anonymousKind === DESIGN_PREVIEW_ARTIFACT_KIND_V1 && canManagePublicLink && existingPreviewId && existingPreviewShareId
-        ? (isCurrent: () => boolean, photoDelivery: DesignPreviewPhotoDeliveryV1) => {
+        ? (isCurrent: () => boolean, photoDelivery: DesignPreviewPhotoDeliveryV1 | undefined) => {
             const selected = cloudSelected ? cloudWorkLink : workLink;
             return selected ? selected.refresh(existingPreviewId, existingPreviewShareId, isCurrent, photoDelivery)
                 : updateDesignPreviewLink(scope, existingPreviewId, isCurrent, photoDelivery);
@@ -418,7 +418,7 @@ function RepoDocumentLink({ scope, repo, onRequestClose }: RepoDocumentShareShee
     const previewId = link.publication?.subject.id;
     const existingPreviewShareId = link.publication?.id;
     const updatePreview = previewId && existingPreviewShareId
-        ? (isCurrent: () => boolean, photoDelivery: DesignPreviewPhotoDeliveryV1) => updateDesignPreviewLink(scope, previewId, isCurrent, photoDelivery,
+        ? (isCurrent: () => boolean, photoDelivery: DesignPreviewPhotoDeliveryV1 | undefined) => updateDesignPreviewLink(scope, previewId, isCurrent, photoDelivery,
             cloudSelected && cloud ? { destination: cloud.destination, shareId: existingPreviewShareId } : undefined, sharerName) : undefined;
     return <>
         {publishToStore ? <Item testID="document-share-publish-to-store" title={publishToStore.label}

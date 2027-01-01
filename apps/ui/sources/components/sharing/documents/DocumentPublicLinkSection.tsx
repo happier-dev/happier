@@ -59,7 +59,7 @@ const styles = StyleSheet.create(theme => ({
 type DocumentPublicLinkSectionProps = Readonly<{
     album?: DesignAlbumShare;
     link: ReturnType<typeof useDocumentPublicLinkController>; idPrefix: string; kind?: DocumentShareKind;
-    updatePreview?: (isCurrent: () => boolean, photoDelivery: DesignPreviewPhotoDeliveryV1) => Promise<PluginSurfaceActionDispatchOutcome>;
+    updatePreview?: (isCurrent: () => boolean, photoDelivery: DesignPreviewPhotoDeliveryV1 | undefined) => Promise<PluginSurfaceActionDispatchOutcome>;
     destination?: Readonly<{ selection: LinkDestination; select: (value: LinkDestination) => void }>;
     /** Set when Happier Cloud could also host this link once the person connects it. */
     onConnectCloud?: () => void;
@@ -126,7 +126,7 @@ function DocumentPublicLinkControls(props: DocumentPublicLinkSectionProps): Reac
     const mounted = React.useRef(true);
     React.useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
     const [previewPending, setPreviewPending] = React.useState(false);
-    const updatePreview = async (photoDelivery: DesignPreviewPhotoDeliveryV1) => {
+    const updatePreview = async (photoDelivery: DesignPreviewPhotoDeliveryV1 | undefined) => {
         if (!props.updatePreview || !link.publication || link.readOnly || previewPending) return;
         const { id } = link.publication;
         setPreviewPending(true);
@@ -279,7 +279,7 @@ function DocumentPublicLinkControls(props: DocumentPublicLinkSectionProps): Reac
                 testID: `${idPrefix}document-share-public-link-update-preview`,
                 pending: previewPending,
                 canTurnNetworkOff: canTurnPreviewNetworkOff,
-                run: networkOff => { void updatePreview(networkOff ? 'embedded' : link.unsplashPhotoDelivery ?? 'embedded'); },
+                run: networkOff => { void updatePreview(networkOff ? 'embedded' : link.unsplashPhotoDelivery); },
             } : undefined}
             linkControl={!link.cloudHosted ? <TextLinkButton testID={`${idPrefix}document-share-public-link-audit`}
                 label={t('shareSheet.publicLink.audit')} disabled={link.readOnly || audit.loading}

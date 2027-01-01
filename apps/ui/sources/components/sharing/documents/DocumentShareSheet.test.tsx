@@ -4502,6 +4502,93 @@ describe('DocumentShareSheet', () => {
         expect(hook.getCurrent().shareUrl).toBeNull();
     });
 
+    it.each([
+        { photos: 'linked_unsplash', action: 'Update' },
+        { photos: 'embedded', action: 'Update' },
+        { photos: 'linked_unsplash', action: 'Replace' },
+    ] as const)('keeps the surviving preview’s $photos photo choice on $action after a failed link read', async ({ photos, action }) => {
+        const sourceId = 'wf-1';
+        const surviving = 'kept-preview';
+        const withdrawn = 'withdrawn-preview';
+        const otherPhotos = photos === 'embedded' ? 'linked_unsplash' : 'embedded';
+        const work = JSON.stringify({ v: 1, kind: 'design_work.v1', roots: [], nodes: {}, frames: {}, viewports: [], themeModes: [], assets: [] });
+        host.document = { header: { kind: 'design_work.v1', title: 'Garden' }, body: work };
+        host.documentBodyVersion = 4;
+        await publishHomePreview(withdrawn, sourceId, { kind: 'design_preview.v1', title: 'Garden',
+            unsplashPhotoDelivery: otherPhotos, frozenAt: 1, sourceVersion: 1 }, work);
+        const withdrawnAssociation = host.previewAssociationRows[0]!;
+        const withdrawnCopy = host.workflowPublications.get(withdrawn)!;
+        host.workflowPublications.set(withdrawn, { ...withdrawnCopy, updatedAt: 2 });
+        host.siblingPreviewShare = { ...host.publicShare!, id: 'withdrawn-link', createdAt: 2, updatedAt: 2 };
+        await publishHomePreview(surviving, sourceId, { kind: 'design_preview.v1', title: 'Garden',
+            unsplashPhotoDelivery: photos, frozenAt: 1, sourceVersion: 1 }, work);
+        host.previewAssociationRows.push(withdrawnAssociation);
+
+        await activateWidgetHome();
+        vi.useRealTimers();
+        const disposeDesign = await installDesignForShare();
+        const screen = await renderScreen(<DocumentShareSheet artifactId={sourceId} kind="design_work.v1" designAlbum={{ photoCount: 3 }} />);
+        const picker = 'document-share-public-link-select';
+        const update = 'document-share-public-link-update-preview';
+        const retry = 'session-public-link-retry-action';
+        const photoSwitch = 'session-public-link-network-off';
+        try {
+            await screen.pressByTestIdAsync('document-share-public-link');
+            await waitForHomeGovernance(() => {
+                expect(screen.findByTestId(picker)).not.toBeNull();
+                expect(screen.findByType(DocumentPublicLinkSection).props.link.publication?.id).toBe('withdrawn-link');
+                expect(screen.findByTestId(photoSwitch) !== null).toBe(otherPhotos === 'linked_unsplash');
+            });
+
+            host.siblingPreviewShare = null;
+            host.repositoryStoreRoute = request => {
+                if (request.method !== 'GET' || request.path !== '/v1/public-shares') return undefined;
+                const subjectIds = request.url.searchParams.getAll('subjectId');
+                if (subjectIds.includes(surviving)) return Response.json({ error: 'public_share_failed' }, { status: 503 });
+                return undefined;
+            };
+            await screen.pressByTestIdAsync(update);
+            await waitForHomeGovernance(() => {
+                expect(screen.findByTestId('document-share-public-link-gone')).not.toBeNull();
+                expect(screen.findByTestId(retry)).not.toBeNull();
+                expect(screen.findByType(DocumentPublicLinkSection).props.link.publication?.subject.id).toBe(surviving);
+            });
+
+            if (action === 'Replace') {
+                await act(async () => screen.changeTextByTestId('document-share-link-question', 'Which photo?'));
+                await screen.pressByTestIdAsync('session-public-link-new');
+                await screen.pressByTestIdAsync('session-public-link-options-create');
+                await waitForHomeGovernance(() => expect(host.publicShare).toMatchObject({ id: 'share-1', subject: { id: surviving } }));
+            } else {
+                await screen.pressByTestIdAsync(update);
+                await waitForHomeGovernance(() => {
+                    expect(screen.findByTestId(update)?.props.disabled).toBe(false);
+                    expect(host.workflowPublications.get(surviving)?.headerVersion).toBeGreaterThan(1);
+                });
+            }
+            expect(decodePlainArtifactStoredContent(host.workflowPublications.get(surviving)!.header)).toMatchObject({
+                unsplashPhotoDelivery: photos, sourceVersion: 4,
+            });
+
+            if (action === 'Update') {
+                host.repositoryStoreRoute = null;
+                await screen.pressByTestIdAsync(retry);
+                await waitForHomeGovernance(() => {
+                    expect(screen.findByTestId(retry)).toBeNull();
+                    expect(screen.findByType(DocumentPublicLinkSection).props.link.unsplashPhotoDelivery).toBe(photos);
+                    expect(screen.findByTestId(photoSwitch) !== null).toBe(photos === 'linked_unsplash');
+                });
+            }
+        } finally {
+            host.repositoryStoreRoute = null;
+            await screen.unmount();
+            await disposeDesign();
+            host.previewAssociationReads = null;
+            host.previewAssociationRows = [];
+            recordAccountStoredContentServerRequirements({ serverUrl: HOME_ENDPOINT, requirements: undefined });
+        }
+    });
+
     it('keeps the surviving Design address when Update discovers the selected sibling link is gone', async () => {
         vi.useRealTimers();
         host.document = { header: { kind: 'design_preview.v1', title: 'Review', unsplashPhotoDelivery: 'embedded' }, body: '{}' };
@@ -4693,7 +4780,8 @@ describe('DocumentShareSheet', () => {
         const cloudSubject = { key: 'work-1-cloud', list: async () => [{ artifactId: CLOUD_PREVIEW_ID,
             frozen: { at: Date.UTC(2026, 11, 14, 9, 30), version: 16 } }], prepare: async () => null };
         const cloudWrites = [{ version: 15, at: Date.UTC(2026, 11, 13, 8, 0) }, null, { version: 17, at: Date.UTC(2026, 11, 15, 10, 0) }];
-        const cloudRefresh = vi.fn(async (_isCurrent: () => boolean, photos: 'linked_unsplash' | 'embedded') => {
+        const cloudRefresh = vi.fn(async (_isCurrent: () => boolean, photos: 'linked_unsplash' | 'embedded' | undefined) => {
+            if (photos === undefined) throw new Error('Expected the Cloud preview read to report the photo choice');
             const stamp = cloudWrites.shift();
             if (!stamp) {
                 return { ok: false as const, code: 'cloud_link_destination_outcome_unknown', reason: 'cloud_link_destination_outcome_unknown',

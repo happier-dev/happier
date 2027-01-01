@@ -56,13 +56,13 @@ export async function saveDesignReviewQuestion(scope: ServerAccountScope, artifa
 }
 
 export async function updateDesignPreviewLink(scope: ServerAccountScope, artifactId: string, isCurrent: () => boolean,
-    unsplashPhotoDelivery: DesignPreviewPhotoDeliveryV1,
+    unsplashPhotoDelivery: DesignPreviewPhotoDeliveryV1 | undefined,
     cloud?: Readonly<{ destination: CloudDesignPreviewDestinationV1; shareId: string }>,
     sharerName?: string,
 ) {
     const outcome = await runDesignPreviewAction(scope, 'previewPublish', {
         existingPreviewRef: { serverId: scope.serverId, artifactId },
-        unsplashPhotoDelivery,
+        ...(unsplashPhotoDelivery === undefined ? {} : { unsplashPhotoDelivery }),
         ...(sharerName ? { sharerName } : {}),
         ...(cloud ? { cloudDestination: cloud.destination, cloudShareId: cloud.shareId } : {}),
     }, isCurrent);
@@ -127,7 +127,8 @@ export function designRepoPreviewShareSource(scope: ServerAccountScope, { ref, r
         prepare: (_request, isCurrent, unsplashPhotoDelivery) => {
             const sharerName = readSharerName();
             return publishDesignWorkPreview(scope, {
-                ref, repoSaveBasis, unsplashPhotoDelivery,
+                ref, repoSaveBasis,
+                ...(unsplashPhotoDelivery === undefined ? {} : { unsplashPhotoDelivery }),
                 ...(sharerName ? { sharerName } : {}), ...(destination ? { cloudDestination: destination } : {}),
             }, isCurrent);
         },
@@ -159,7 +160,8 @@ export function designWorkPreviewShareSource(scope: ServerAccountScope, artifact
                 if (!isCurrent()) return null;
                 const sharerName = readSharerName();
                 return publishDesignWorkPreview(scope, {
-                    ref, expectedRevision, unsplashPhotoDelivery,
+                    ref, expectedRevision,
+                    ...(unsplashPhotoDelivery === undefined ? {} : { unsplashPhotoDelivery }),
                     ...(existingShare ? { existingPreviewRef: { serverId: scope.serverId, artifactId: existingShare.subject.id } } : {}),
                     ...(sharerName ? { sharerName } : {}),
                     ...(destination ? { cloudDestination: destination, ...(existingShare ? { cloudShareId: existingShare.id } : {}) } : {}),
@@ -168,7 +170,7 @@ export function designWorkPreviewShareSource(scope: ServerAccountScope, artifact
         };
         return {
             subject,
-            async refresh(artifactId: string, shareId: string, isCurrent: () => boolean, photoDelivery: DesignPreviewPhotoDeliveryV1) {
+            async refresh(artifactId: string, shareId: string, isCurrent: () => boolean, photoDelivery: DesignPreviewPhotoDeliveryV1 | undefined) {
                 const saved = await review?.save(isCurrent, revision);
                 if (saved && !saved.ok) return saved;
                 return updateDesignPreviewLink(scope, artifactId, isCurrent, photoDelivery,
