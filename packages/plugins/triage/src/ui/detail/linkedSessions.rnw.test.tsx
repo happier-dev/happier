@@ -140,18 +140,23 @@ describe('common-header linked Sessions', () => {
     expect(document.querySelector('[data-testid="triage-session-card-a"]')?.textContent).toContain('planted-defects');
     await expect(header.getByRole('button', { name: 'Route repair' })).resolves.toBeDefined();
   });
-  it('says that a worker was stopped while its Session is still open, as its page and list row do', async () => {
-    const states = new Map([['held', { status: 'ready' as const, state: {
+  it('keeps an open stopped Session before the archived history and labels each card', async () => {
+    const stopped = {
       sessionId: 'held', title: 'Pick the header colours', lifecycle: 'cancelled' as const, runtime: 'offline' as const,
       operational: 'none' as const, pendingPermissions: [],
       workStatus: { state: 'stopped', bucket: 'idle' as const, tone: 'neutral' as const, attentionType: null, word: 'Stopped' },
-    } }]]);
+    };
+    const archived = { ...stopped, sessionId: 'past', title: 'Earlier attempt', lifecycle: 'archived' as const,
+      workStatus: { ...stopped.workStatus, state: 'archived', word: 'Archived' }, archivedStopWord: 'Stopped' };
+    const states = new Map([['held', { status: 'ready' as const, state: stopped }], ['past', { status: 'ready' as const, state: archived }]]);
     const surface = defineUiSurface(function StoppedWorker() {
-      return <TriageLinkedSessions hasMore={false} states={states} sessions={[{ sessionId: 'held' }]} />;
+      return <TriageLinkedSessions hasMore={false} states={states} sessions={[{ sessionId: 'past' }, { sessionId: 'held' }]} />;
     });
-    const header = await mountHeader(undefined, { surface });
-    await expect(header.getByText('Stopped')).resolves.toBeDefined();
-    await expect(header.queryByText('Archived')).resolves.toBeUndefined();
+    await mountHeader(undefined, { surface });
+    const cards = [...document.querySelectorAll('[data-testid="triage-session-card-held"], [data-testid="triage-session-card-past"]')];
+    expect(cards.map(card => card.getAttribute('data-testid'))).toEqual(['triage-session-card-held', 'triage-session-card-past']);
+    expect(cards[0]?.textContent).toContain('Stopped');
+    expect(cards[1]?.textContent).toContain('Archived');
   });
   it('says that a returned Task waits for a look on its worker alone, never on a helper or a stopped worker', async () => {
     const state = (sessionId: string, stopped: boolean) => ({ status: 'ready' as const, state: {

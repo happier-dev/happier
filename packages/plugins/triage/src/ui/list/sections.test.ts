@@ -285,7 +285,8 @@ describe('the PRs & Issues grouping axis', () => {
     const piece = task('piece');
     const at = (bucket: 'working' | 'needs_you', displayName: string) => ({ lifecycle: 'active' as const,
       operational: bucket === 'working' ? 'working' as const : 'permission_required' as const,
-      agent: { agentId: displayName.toLowerCase(), displayName }, workStatus: { bucket, tone: bucket === 'working' ? 'neutral' as const : 'attention' as const } });
+      agent: { agentId: displayName.toLowerCase(), displayName }, workStatus: { state: bucket === 'working' ? 'thinking' as const : 'permission_required' as const,
+        bucket, tone: bucket === 'working' ? 'neutral' as const : 'attention' as const } });
     const plan = (query = '', jobRow: typeof job | null = job, pins: Parameters<typeof planTriageListItemsV1>[0]['pins'] = []) => planTriageListItemsV1({
       rows: jobRow === null ? [piece] : [jobRow, piece], pins, workflowSubjectOf: () => null,
       lens: { query, filters: TRIAGE_LIST_NO_FILTERS_V1 },
@@ -565,7 +566,7 @@ it('selects Home tasks by needs-you, overdue, today, started, preserving ties', 
   ];
   const items = planTriageListItemsV1({ rows, pins: [], workflowSubjectOf: () => null,
     agentStatesOf: key => key === triageEntryRowKey(rows[4]!.entryRef) ? [{
-      lifecycle: 'active', operational: 'permission_required', workStatus: { bucket: 'needs_you', tone: 'warning' },
+      lifecycle: 'active', operational: 'permission_required', workStatus: { state: 'permission_required', bucket: 'needs_you', tone: 'warning' },
     }] : [],
     tasks: { audience: 'mine', isTask: () => true, hasSessions: () => false,
       urgency: { nowMs, locale: 'en', text: (_key, fallback) => fallback ?? _key } },

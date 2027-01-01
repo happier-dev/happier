@@ -131,6 +131,7 @@ describe('Task list status', () => {
     const reads: string[] = [];
     const watches: string[] = [];
     let workerStopped = false;
+    let lastTurnCancelled = false;
     let itemOrder: string[] = [];
     let fixture!: PluginUiTestkit;
     await act(async () => {
@@ -183,6 +184,10 @@ describe('Task list status', () => {
               sessionId, lifecycle: 'active', runtime: 'working', operational: 'working',
               agent: { agentId: 'pi', displayName: 'Pi' }, pendingPermissions: [],
               workStatus: { state: 'thinking', bucket: 'working', tone: 'neutral', attentionType: null, word: 'Working' },
+            };
+            if (sessionId === 'answered' && lastTurnCancelled) return {
+              sessionId, lifecycle: 'cancelled', runtime: 'idle', operational: 'none', pendingPermissions: [],
+              workStatus: { state: 'waiting', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Waiting' },
             };
             return sessionId === 'unreadable' ? null : {
               sessionId, lifecycle: 'active', runtime: 'idle', operational: 'ready', settled: true, pendingPermissions: [],
@@ -250,6 +255,9 @@ describe('Task list status', () => {
     const accessibleRow = document.querySelector(`[aria-label="${entries[0]!.title}"]`)!;
     const descriptionId = accessibleRow.getAttribute('aria-describedby');
     expect(document.getElementById(descriptionId ?? '')?.textContent).toContain('In progress');
+    lastTurnCancelled = true;
+    await act(async () => { fixture.invalidateSession('answered', `sha256:${'2'.repeat(64)}`); });
+    await vi.waitFor(() => expect(row(entries[2]!.title).textContent).toContain('Stopped'));
   });
 });
 

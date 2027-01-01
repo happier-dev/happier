@@ -6924,7 +6924,7 @@ it.each([
     // What the App publishes for a stopped worker (pluginSurfaceSessionState.test.ts): its Session is still open, or archived since.
     ['open', { lifecycle: 'cancelled', workStatus: { state: 'stopped', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Stopped' } }],
     ['archived', { lifecycle: 'archived', workStatus: { state: 'archived', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Archived' } }],
-] as const)('reads a stopped worker by ID and shows its stop beside the saved status on a freshly opened Task (Session %s)', async (_session, published) => {
+] as const)('reads a stopped worker by ID and shows its stop beside the saved status on a freshly opened Task (Session %s)', async (session, published) => {
     const graph = await graphFixture();
     try {
         startGraphTaskWithPi(graph, 'old');
@@ -6937,8 +6937,12 @@ it.each([
             };
         } });
         await expect(page.findByRole('button', { name: 'Change status, In progress' })).resolves.toBeDefined();
-        await vi.waitFor(() => expect(document.querySelector('[data-testid="triage-session-card-session"]')?.textContent).toContain('Stopped'));
-        expect(document.body.textContent).not.toContain('Archived');
+        await vi.waitFor(() => {
+            const properties = document.querySelector(`[data-testid="${TRIAGE_TASK_PROPERTIES_TEST_ID_V1}"]`);
+            const card = document.querySelector('[data-testid="triage-session-card-session"]');
+            expect(properties?.textContent).toContain('Stopped');
+            expect(card?.textContent).toContain(session === 'archived' ? 'Archived' : 'Stopped');
+        });
         expect(readIds).toContain('session');
         expect(graph.readStored('old').state).toBe('started');
     } finally { await graph.kit.dispose(); }

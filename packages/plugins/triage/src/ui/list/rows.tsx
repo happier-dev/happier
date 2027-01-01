@@ -484,8 +484,8 @@ export type TriageAgentBadgeV1 = Readonly<{ mark: 'live' | 'attention' | 'error'
 
 /**
  * The linked agent as the list row glyph's badge (the table says the same in its Agent column): a hand while
- * it waits on the reader, a live dot while it works, the failure or the finish in their tones. An offline or
- * archived Session is history, not a state, so it draws no badge.
+ * it waits on the reader, a live dot while it works, the failure or the finish in their tones. Stopped, offline
+ * and archived Sessions get no badge.
  */
 export function readTriageAgentBadgeV1(agent: Pick<TriageAgentStatusV1, 'kind' | 'tone' | 'live'>): TriageAgentBadgeV1 | null {
   switch (agent.kind) {
@@ -499,6 +499,7 @@ export function readTriageAgentBadgeV1(agent: Pick<TriageAgentStatusV1, 'kind' |
       return { mark: 'error', tone: 'danger' };
     case 'ready':
       return { mark: 'check', tone: 'success' };
+    case 'stopped':
     case 'offline':
     case 'archived':
       return null;
@@ -933,7 +934,9 @@ export function useTriageListAnatomyV1(input: Readonly<{
               </Row>
             );
           } }).map(field => ({ ...field, sortable: sortFields?.some(value => value === field.key) === true })),
-        listFact: createTriageTaskListFactV1({ locale, text, renderAgent: agent, agentSpeaks: (state) => readTriageAgentBadgeV1(state) !== null }),
+        listFact: createTriageTaskListFactV1({
+          locale, text, renderAgent: agent, agentSpeaks: (state) => state.kind === 'stopped' || readTriageAgentBadgeV1(state) !== null,
+        }),
       } : {}),
       ...(!tasks ? { reason: (item: TriageListItemV1) => {
         const { row } = item;

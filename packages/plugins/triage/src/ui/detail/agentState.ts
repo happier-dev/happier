@@ -5,13 +5,15 @@ export function readTriageTaskWorkerStopWord(state: SessionStateV1): string | un
   return state.workStatus.state === 'stopped' ? state.workStatus.word : state.archivedStopWord;
 }
 
+const STOPPED_LABEL_KEY = 'plugins.triage.tasks.job.stopped';
+
 export function describeTriageStoppedTask(word: string | undefined, text?: PluginTranslate): string {
-  return word ?? text?.('plugins.triage.tasks.job.stopped', 'Stopped') ?? 'Stopped';
+  return word ?? text?.(STOPPED_LABEL_KEY, COPY.stopped) ?? COPY.stopped;
 }
 
 /** Only the host facts used by row status and grouping; detail labels remain full Session consumers. */
 export type TriageAgentStateV1 = Readonly<Pick<SessionStateV1, 'lifecycle' | 'operational' | 'agent' | 'title'> & {
-  workStatus: Pick<SessionStateV1['workStatus'], 'bucket' | 'tone'>;
+  workStatus: Pick<SessionStateV1['workStatus'], 'state' | 'bucket' | 'tone'>;
   workerStopWord?: string;
 }>;
 
@@ -46,6 +48,7 @@ const COPY = {
   ready: 'Finished',
   offline: 'Offline',
   archived: 'Archived',
+  stopped: 'Stopped',
 } as const;
 
 export type TriageAgentStatusKindV1 = keyof typeof COPY;
@@ -55,7 +58,7 @@ function status(id: TriageAgentStatusKindV1, state: TriageAgentStateV1): TriageA
     && (id === 'permission' || id === 'action' || id === 'input');
   return {
     kind: id,
-    labelKey: `plugins.triage.surface.detail.agent.${namedAttention ? 'needsYou' : id}`,
+    labelKey: id === 'stopped' ? STOPPED_LABEL_KEY : `plugins.triage.surface.detail.agent.${namedAttention ? 'needsYou' : id}`,
     label: namedAttention ? '{agent} needs you' : COPY[id],
     ...(namedAttention ? { labelParams: { agent: state.agent!.displayName } } : {}),
     ...(state.agent === undefined ? {} : { agent: state.agent }),
@@ -86,7 +89,8 @@ export function describeTriageAgentStatusV1(state: TriageAgentStateV1): TriageAg
       break;
     case 'finished':
     case 'idle':
-      if (state.lifecycle === 'archived' || state.lifecycle === 'cancelled') return status('archived', state);
+      if (state.lifecycle === 'archived') return status('archived', state);
+      if (state.lifecycle === 'cancelled' || state.workStatus.state === 'stopped') return status('stopped', state);
       if (state.lifecycle === 'failed') return status('failed', state);
       if (state.operational === 'pending_input') return status('input', state);
       if (state.operational === 'ready') return status('ready', state);

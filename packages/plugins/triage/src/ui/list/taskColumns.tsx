@@ -90,7 +90,7 @@ export function createTriageTaskListFactV1(input: Readonly<{
   locale: string;
   text: PluginTranslate;
   renderAgent: NonNullable<CollectionAnatomy<TriageListItemV1>['agent']>;
-  /** Whether the agent has a state to say, from the row badge's owner (`readTriageAgentBadgeV1`); history does not. */
+  /** Whether the row should say the agent's state when there is no more pressing fact. */
   agentSpeaks: (agent: NonNullable<TriageListItemV1['agent']>) => boolean;
 }>): (item: TriageListItemV1) => React.ReactNode {
   const { locale, text } = input;

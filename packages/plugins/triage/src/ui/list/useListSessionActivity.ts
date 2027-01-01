@@ -101,7 +101,7 @@ export function selectAgentState(state: SessionStateV1): AgentStateWithTaskFacts
     lifecycle: state.lifecycle,
     runtime: state.runtime,
     operational: state.operational,
-    workStatus: { bucket: state.workStatus.bucket, tone: state.workStatus.tone },
+    workStatus: { state: state.workStatus.state, bucket: state.workStatus.bucket, tone: state.workStatus.tone },
     ...(workerStopWord === undefined ? {} : { workerStopWord }),
     pieceFacts: readPieceAgentFacts({ ...state.workStatus, settled: state.settled }),
     ...(state.agent === undefined ? {} : { agent: state.agent }),

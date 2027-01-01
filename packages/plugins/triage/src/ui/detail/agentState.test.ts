@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { SessionStateV1 } from '@happier-dev/plugin-sdk/ui';
 
-import { describeTriageAgentStatusV1, readTriageEntryAgentStatusV1 } from './agentState.js';
+import { describeTriageAgentStatusV1, readTriageEntryAgentStatusV1, readTriageJobAgentStatusV1 } from './agentState.js';
 
 const state = (patch: Partial<SessionStateV1>): SessionStateV1 => ({
   sessionId: 'session-a',
@@ -80,6 +80,19 @@ describe('the one agent state a list row shows for its linked Sessions', () => {
       labelKey: 'plugins.triage.surface.detail.agent.needsYou', labelParams: { agent: 'Codex' },
       agent: { agentId: 'codex', brand: { pluginId: 'happier.agent.codex' } },
     });
+  });
+
+  it('calls a cancelled turn stopped on the list and job rows and keeps archive distinct', () => {
+    const stopped = state({ lifecycle: 'cancelled', runtime: 'idle', operational: 'none',
+      workStatus: { state: 'stopped', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Stopped' } });
+    const archived = state({ ...stopped, lifecycle: 'archived',
+      workStatus: { ...stopped.workStatus, state: 'archived', word: 'Archived' } });
+    expect(readTriageEntryAgentStatusV1([stopped])).toMatchObject({ kind: 'stopped', label: 'Stopped', live: false });
+    expect(readTriageJobAgentStatusV1([stopped])).toMatchObject({ kind: 'stopped', label: 'Stopped', live: false });
+    expect(readTriageEntryAgentStatusV1([archived])).toMatchObject({ kind: 'archived', label: 'Archived', live: false });
+    expect(readTriageEntryAgentStatusV1([stopped, working])).toMatchObject({ kind: 'working', live: true });
+    expect(describeTriageAgentStatusV1(state({ ...stopped, lifecycle: 'unknown' })))
+      .toMatchObject({ kind: 'stopped', label: 'Stopped', live: false });
   });
 
   it('falls back to the first Session it can describe, and claims nothing for none', () => {
