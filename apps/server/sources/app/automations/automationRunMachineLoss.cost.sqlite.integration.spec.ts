@@ -1,9 +1,11 @@
 import { DatabaseSync } from 'node:sqlite';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
-import { settleStoppedWorkflowRunsOnMachineOffline } from '@/app/workflows/workflowRunService';
+import { listMachineControlWorkflowRuns, settleStoppedWorkflowRunsOnMachineOffline } from '@/app/workflows/workflowRunService';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { findNextAutomationReplyHandoffDueAt } from './automationReplyHandoffService';
+import { prepareMachineRunsEndPoolSelections } from './automationRunLifecycleAdmission';
 import { readAutomationRunsNeedingMachinesInTx } from './automationRunMachineLoss';
 
 let harness: LightSqliteHarness;
@@ -63,5 +65,51 @@ it('finds the Runs that still need removed computers from those computers', asyn
         expect(runs.map(run => `${run.id} ${run.accountId} ${run.machineId}`).sort())
             .toEqual(['both owner one', 'both owner two', 'stopping owner two']);
     });
+    expect(plans.filter(step => /^SCAN .*\bAutomationRun\b/.test(step))).toEqual([]);
+});
+
+it("lists other people's open Runs on the owner's computer, newest first and page by page", async () => {
+    const owner = await db.account.create({ data: { publicKey: 'list-owner', encryptionMode: 'plain' }, select: { id: true } });
+    await db.machine.create({ data: { id: 'owned', accountId: owner.id, metadata: '{}' }, select: { id: true } });
+    const add = (id: string, minute: number, run: { accountId?: string; state?: 'queued' | 'succeeded' } = {}, machineId = 'owned') => {
+        const at = new Date(Date.UTC(2027, 0, 1, 10, minute));
+        return db.automationRun.create({
+            data: {
+                id, accountId: 'guest', originKind: 'direct', causeKind: null, workflowAcceptedSnapshotEnvelope: '{}',
+                state: 'queued', workflowCustodyState: run.state === 'succeeded' ? 'settled' : 'pending',
+                createdAt: at, dueAt: at, scheduledAt: at, ...run, assignments: { create: { machineId } },
+            },
+            select: { id: true },
+        });
+    };
+    await add('older', 1);
+    await add('same-minute-a', 2);
+    await add('same-minute-b', 2);
+    await add('newest', 3);
+    await add('finished', 4, { state: 'succeeded' });
+    await add('own', 5, { accountId: owner.id });
+    await add('on-another-computer', 6, {}, 'not-owned');
+
+    const seen: string[][] = [];
+    const plans = await runReadPlans(async () => {
+        let cursor: string | undefined;
+        do {
+            const page: Awaited<ReturnType<typeof listMachineControlWorkflowRuns>> & { nextCursor?: string } =
+                await listMachineControlWorkflowRuns({ accountId: owner.id, machineId: 'owned', limit: 2, pageByteLimit: 100_000, ...(cursor ? { cursor } : {}) });
+            seen.push(page.machineRuns.map(run => run.id));
+            cursor = page.nextCursor;
+        } while (cursor);
+    });
+    expect(seen).toEqual([['newest', 'same-minute-b'], ['same-minute-a', 'older']]);
+    expect(plans.filter(step => /^SCAN .*\bAutomationRun\b/.test(step))).toEqual([]);
+});
+
+it('looks up the next reply to hand over without reading every succeeded Run', async () => {
+    const plans = await runReadPlans(findNextAutomationReplyHandoffDueAt);
+    expect(plans).toEqual(expect.arrayContaining([expect.stringContaining('replyHandoffDueAt>?')]));
+});
+
+it('starts from the computer when its Runs end for good', async () => {
+    const plans = await runReadPlans(() => prepareMachineRunsEndPoolSelections({ machineId: 'machine', readMachinePresence: async () => { throw new Error('unexpected_presence_read'); } }));
     expect(plans.filter(step => /^SCAN .*\bAutomationRun\b/.test(step))).toEqual([]);
 });

@@ -2366,11 +2366,12 @@ export function appendBoundedPage<T>(params: Readonly<{
 }
 
 /** Direct Runs have one frozen Machine. An Automation's candidates become a placement on claim. */
+function workflowRunPlacedWhere(machineId: string) {
+    return { OR: [{ originKind: "direct" }, { claimedByMachineId: machineId }] } satisfies Prisma.AutomationRunWhereInput;
+}
+
 function workflowRunPlacementWhere(machineId: string): Prisma.AutomationRunWhereInput {
-    return {
-        assignments: { some: { machineId } },
-        OR: [{ originKind: "direct" }, { claimedByMachineId: machineId }],
-    };
+    return { assignments: { some: { machineId } }, ...workflowRunPlacedWhere(machineId) };
 }
 
 /** List only active foreign Runs placed on the exact Machine this Account owns. */
@@ -2386,20 +2387,21 @@ export async function listMachineControlWorkflowRuns(params: PageOptions & Reado
     return inReadSnapshot(async tx => {
         if (!await isMachineOwnedByAccountInTx(tx, { actorAccountId: accountId, machineId })) return empty;
         const limit = Math.min(params.limit ?? WORKFLOW_PAGE_DATABASE_BATCH_ROWS, WORKFLOW_PAGE_DATABASE_BATCH_ROWS);
-        const rows = await tx.automationRun.findMany({
-            where: {
-                ...workflowRunPlacementWhere(machineId),
+        // Start from the Machine's own assignments: asked from the Run side, the database reads every Run.
+        const rows = (await tx.automationRunAssignment.findMany({
+            where: { machineId, run: {
+                ...workflowRunPlacedWhere(machineId),
                 accountId: { not: accountId },
                 state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] },
                 ...(afterDate && afterId ? { AND: [{ OR: [
                     { createdAt: { lt: new Date(afterDate) } },
                     { createdAt: new Date(afterDate), id: { lt: afterId } },
                 ] }] } : {}),
-            },
-            select: { id: true, accountId: true, createdAt: true, state: true },
-            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+            } },
+            select: { run: { select: { id: true, accountId: true, createdAt: true, state: true } } },
+            orderBy: [{ run: { createdAt: "desc" } }, { run: { id: "desc" } }],
             take: limit + 1,
-        });
+        })).map(({ run }) => run);
         const cursorFor = (row: typeof rows[number]) =>
             encodeKeysetCursorV1({ queryKey, parts: [row.createdAt.toISOString(), row.id] });
         const project = (row: typeof rows[number]) =>

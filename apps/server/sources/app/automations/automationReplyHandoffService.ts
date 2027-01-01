@@ -190,7 +190,8 @@ function openReplyHandoffWhere(): Prisma.AutomationRunWhereInput {
         state: "succeeded",
         causeKind: "conversation",
         replyHandoffState: { in: ["ready", "handingOff"] },
-        replyHandoffDueAt: { not: null },
+        // Any time set. As a range it uses the handoff index; "not null" made SQLite read every succeeded Run.
+        replyHandoffDueAt: { gte: new Date(0) },
     };
 }
 
