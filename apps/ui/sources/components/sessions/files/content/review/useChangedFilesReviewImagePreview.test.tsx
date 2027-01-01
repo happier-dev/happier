@@ -46,7 +46,7 @@ type DownloadMockParams = Readonly<{
 
 function installWebPreviewDownloadMock(name: string, bytes = new Uint8Array([1, 2, 3])) {
     Object.defineProperty(Platform, 'OS', { value: 'web', configurable: true });
-    vi.stubGlobal('URL', { createObjectURL, revokeObjectURL });
+    vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL, revokeObjectURL }));
     vi.stubGlobal('Blob', class Blob {
         public readonly chunks: readonly BlobPart[];
         public readonly options: BlobPropertyBag | undefined;

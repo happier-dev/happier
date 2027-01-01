@@ -59,7 +59,7 @@ export class ConversationHistory {
       if (msg.role === role) {
         // Check if content matches (normalize whitespace for comparison)
         const normalizedNew = content.trim().replace(/\s+/g, ' ');
-        const normalizedExisting = msg.content.replace(/\s+/g, ' ');
+        const normalizedExisting = msg.content.trim().replace(/\s+/g, ' ');
         return normalizedNew === normalizedExisting;
       }
     }
@@ -99,23 +99,21 @@ export class ConversationHistory {
   addAssistantMessage(content: string): void {
     if (!content.trim()) return;
 
-    const trimmedContent = content.trim();
-
-    // Skip duplicate messages
-    if (this.isDuplicate('assistant', trimmedContent)) {
-      logger.debug(`[ConversationHistory] Skipping duplicate assistant message (${trimmedContent.length} chars)`);
+    // Keep Markdown indentation in replay. Normalize only for deduplication.
+    if (this.isDuplicate('assistant', content)) {
+      logger.debug(`[ConversationHistory] Skipping duplicate assistant message (${content.length} chars)`);
       return;
     }
 
     this.messages.push({
       role: 'assistant',
-      content: trimmedContent,
+      content,
       timestamp: Date.now(),
       model: this.currentModel,
     });
 
     this.trimHistory();
-    logger.debug(`[ConversationHistory] Added assistant message (${trimmedContent.length} chars), total: ${this.messages.length}`);
+    logger.debug(`[ConversationHistory] Added assistant message (${content.length} chars), total: ${this.messages.length}`);
   }
 
   /**

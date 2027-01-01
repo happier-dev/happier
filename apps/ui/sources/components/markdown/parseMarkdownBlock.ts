@@ -1,5 +1,9 @@
+import { readMarkdownOption } from '@happier-dev/protocol/markdown';
+
 import type { MarkdownBlock, MarkdownSourceRange, MarkdownTableAlignment } from "./parseMarkdown";
 import { parseMarkdownSpans } from "./parseMarkdownSpans";
+
+export { readMarkdownOption };
 
 const MIN_CODE_FENCE_LENGTH = 3;
 const MAX_CODE_FENCE_INDENT = 3;
@@ -203,11 +207,6 @@ function parseTable(lines: string[], startIndex: number, options: ParseMarkdownB
     }, options, startIndex, index);
 
     return { table, nextIndex: index };
-}
-
-/** Only a complete, dedicated option line is an interactive choice. */
-export function readMarkdownOption(line: string): string | null {
-    return line.trim().match(/^<option>(.*?)<\/option>$/)?.[1] ?? null;
 }
 
 export function parseMarkdownBlock(markdown: string, options: ParseMarkdownBlockOptions = {}) {
