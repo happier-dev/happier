@@ -104,7 +104,7 @@ export const en = {
     flow: 'Flow',
     flowSubtitle: 'This draft as a map',
     settings: 'Workflow settings',
-    settingsSubtitle: 'Every step uses these unless it changes them.',
+    settingsSubtitle: 'Every step starts from these',
     workflowActions: 'Workflow actions',
     deleteWorkflow: 'Delete workflow',
     deleteBody: WORKFLOW_AUTOMATION_REMOVAL_WARNING,

@@ -156,6 +156,7 @@ export function useWorkflowMoreSettingsSummary(
     authoringFacts: SessionAuthoringControlFacts | undefined;
     triggerDispatch?: WorkflowTriggerDispatchControl;
     description?: string;
+    inSettingsPanel?: boolean;
   }>,
 ): Readonly<{ all: string; chosen: readonly string[]; roleNames: string }> {
   const defaults = useWorkflowEditorSelector(props.draftStore, readDefaults);
@@ -180,13 +181,13 @@ export function useWorkflowMoreSettingsSummary(
   const { triggerDispatch } = props;
   const settings = [
     ...fieldSummary,
-    ...(names.length === 0 ? [] : [t('workflows.page.sections.rolesRow') + ': ' + names]),
+    ...(names.length === 0 || props.inSettingsPanel === true ? [] : [t('workflows.page.sections.rolesRow') + ': ' + names]),
     ...(chosenFields.includes('observation') ? [t('workflows.page.sections.observationFingerprint')] : []),
     ...(chosenFields.includes('testFiles') ? [t('workflows.page.sections.testFiles')] : []),
     ...describeWorkflowPullRequestChoices(pullRequests),
     ...(chosenFields.includes('noRepair') ? [`${t('workflowSuites.settings.repair')}: ${t('common.off')}`] : []),
     ...(chosenFields.includes('repairAgent') ? [t('workflowSuites.settings.repairAgent')] : []),
-    ...(props.description?.trim() ? [t('workflows.page.descriptionLabel')] : []),
+    ...(props.description?.trim() && props.inSettingsPanel !== true ? [t('workflows.page.descriptionLabel')] : []),
   ];
   return {
     all: [...(triggerDispatch === undefined ? [] : formatDispatchSummary(triggerDispatch)), ...settings].join(' · '),
@@ -243,6 +244,8 @@ export function WorkflowMoreSettings(
     onChangeDescription?: (next: string) => void;
     /** A press on the Starts card's Roles opens this group and brings Roles into view. */
     reveal?: WorkflowSettingsReveal | null;
+    /** In Workflow settings, Roles, the description and the last run stand on tabs of their own. */
+    inSettingsPanel?: boolean;
     testIDPrefix: string;
   }>,
 ): React.ReactElement {
@@ -297,7 +300,7 @@ export function WorkflowMoreSettings(
               : { facts: props.authoringFacts })}
             testIDPrefix={`${id}-session`}
           />
-          {renderWorkflowCardFieldRow('roles', t('workflows.page.sections.rolesRow'),
+          {props.inSettingsPanel === true ? null : renderWorkflowCardFieldRow('roles', t('workflows.page.sections.rolesRow'),
             <WorkflowRolesValue draftStore={props.draftStore} names={names} onChange={onChange}
               editable={!readOnly} reveal={reveal} testID={`${id}-roles`} />)}
           <WorkflowObservationFingerprintField draftStore={props.draftStore} onChange={onChange}
@@ -306,23 +309,43 @@ export function WorkflowMoreSettings(
             editable={!readOnly} testID={`${id}-test-files`} />
           <WorkflowSuiteSettingsFields draftStore={props.draftStore} onChange={onChange} authoringFacts={props.authoringFacts}
             editable={!readOnly} reveal={reveal} testIDPrefix={id} />
-          {props.description === undefined && props.onChangeDescription === undefined ? null
-            : renderWorkflowCardFieldRow('description', t('workflows.page.descriptionLabel'),
-              readOnly || props.onChangeDescription === undefined ? <FieldValueText testID={`${id}-description`}>{props.description?.trim() || t('workflows.page.blocks.notSet')}</FieldValueText> : <FieldTextInput
-                value={props.description ?? ''}
-                multiline
-                placeholder={t('workflows.page.descriptionPlaceholder')}
-                accessibilityLabel={t('workflows.page.descriptionLabel')}
-                onChangeText={(next) => props.onChangeDescription?.(next)}
-                testID={`${id}-description`}
-              />)}
-          {props.workflowDefinitionId === undefined ? null
-            : renderWorkflowCardFieldRow('last-run', t('workflows.page.sections.lastRun'),
-              <WorkflowLastRun definitionId={props.workflowDefinitionId} testID={`${id}-last-run`} />)}
+          {props.inSettingsPanel === true ? null : <>
+            {renderWorkflowDescriptionRow({ ...props, testIDPrefix: id })}
+            {renderWorkflowLastRunRow({ ...props, testIDPrefix: id })}
+          </>}
         </View>
       )}
     </View>
   );
+}
+
+/** The workflow's description, edited in place; absent where the host has none. */
+export function renderWorkflowDescriptionRow(props: Readonly<{
+  description?: string;
+  onChangeDescription?: (next: string) => void;
+  documentEditable: boolean;
+  testIDPrefix: string;
+}>): React.ReactNode {
+  if (props.description === undefined && props.onChangeDescription === undefined) return null;
+  const testID = `${props.testIDPrefix}-description`;
+  return renderWorkflowCardFieldRow('description', t('workflows.page.descriptionLabel'),
+    !props.documentEditable || props.onChangeDescription === undefined
+      ? <FieldValueText testID={testID}>{props.description?.trim() || t('workflows.page.blocks.notSet')}</FieldValueText>
+      : <FieldTextInput
+        value={props.description ?? ''}
+        multiline
+        placeholder={t('workflows.page.descriptionPlaceholder')}
+        accessibilityLabel={t('workflows.page.descriptionLabel')}
+        onChangeText={props.onChangeDescription}
+        testID={testID}
+      />);
+}
+
+/** A saved workflow's last run; an unsaved draft has none. */
+export function renderWorkflowLastRunRow(props: Readonly<{ workflowDefinitionId?: string; testIDPrefix: string }>): React.ReactNode {
+  return props.workflowDefinitionId === undefined ? null
+    : renderWorkflowCardFieldRow('last-run', t('workflows.page.sections.lastRun'),
+      <WorkflowLastRun definitionId={props.workflowDefinitionId} testID={`${props.testIDPrefix}-last-run`} />);
 }
 
 const PRIORITY_IDS: readonly AutomationV3RulePriority[] = ['normal', 'high'];
@@ -495,8 +518,8 @@ function WorkflowRolesValue(
   );
 }
 
-/** Mounted only while the roles popover is open: the editor reads the whole draft it edits. */
-function WorkflowRolesEditorHost(
+/** Mounted only while roles are on screen (the popover, Workflow settings' Roles tab): the editor reads the whole draft it edits. */
+export function WorkflowRolesEditorHost(
   props: Readonly<{
     draftStore: WorkflowEditorDraftStore;
     onChange: (next: WorkflowEditorDraft) => void;

@@ -25233,7 +25233,7 @@ const ja: WorkflowEditorPageTranslations = {
     flow: 'フロー',
     flowSubtitle: 'この下書きをマップで表示',
     settings: 'ワークフローの設定',
-    settingsSubtitle: '各ステップは変更しない限りこれを使います。',
+    settingsSubtitle: '各ステップはこの設定から始まります',
     workflowActions: 'ワークフローの操作',
     deleteWorkflow: 'ワークフローを削除',
     deleteBody: workflowRunHistoryRetention['ja'],
@@ -27347,7 +27347,6 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         explain: 'このワークフローが終了したときに返すもの。',
         /** The page-foot Result row's label: what the workflow returns. */
         reports: '報告する内容',
-        reportsAndDetails: 'レポートと詳細',
         /** The page-foot section's heading (a step's own row says what it returns). */
         sectionTitle: '結果',
     },

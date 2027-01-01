@@ -10,6 +10,7 @@ import { t } from '@/text';
 import { localizeBuiltinInputFieldTitle } from '@/text/builtinInputPrompts';
 
 import { formatWorkflowFieldLabel } from '../presentation/workflowValuePresentation';
+import type { WorkflowSettingsPart } from './workflowSettingsReveal';
 
 /** An inherited Agent choice is repaired once in Defaults, even when several steps need it. */
 export function isWorkflowDefaultAgentIssue(
@@ -18,6 +19,21 @@ export function isWorkflowDefaultAgentIssue(
 ): boolean {
     return issue.code === 'target_unavailable' && issue.path.endsWith('/execution/agentTarget')
         && !workflowDefaultsChooseAgent(draft.defaults);
+}
+
+/** Where Workflow settings repairs an issue that belongs to no step; `null` when a step or the page itself does. */
+export function readWorkflowIssueSettingsPart(
+    issue: Pick<WorkflowValidationIssue, 'code' | 'path'>,
+    draft: Pick<WorkflowEditorDraft, 'defaults'>,
+): WorkflowSettingsPart | null {
+    if (isWorkflowDefaultAgentIssue(issue, draft)) return 'agent';
+    switch (issue.path.split('/').find((segment) => segment.length > 0)) {
+        case 'inputs': return 'inputs';
+        case 'defaults': return 'defaults';
+        case 'roles': return 'roles';
+        case 'finalOutput': return 'reports';
+        default: return null;
+    }
 }
 
 /**

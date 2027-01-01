@@ -3769,9 +3769,7 @@ describe('editor workflow composer', () => {
             if (scenario === 'unfinished default' || scenario === 'required input') {
                 await screen.pressByTestIdAsync('workflow-editor-flow-starts-inputs');
                 if (scenario === 'unfinished default') {
-                    await screen.pressByTestIdAsync(`${drawer}-input-0-more`);
-                    await act(async () => screen.changeTextByTestId(`${drawer}-input-0-default-sheet`, '{"unfinished":'));
-                    await screen.pressByTestIdAsync(`${drawer}-input-0-more`);
+                    await act(async () => screen.changeTextByTestId(`${drawer}-input-0-default`, '{"unfinished":'));
                 } else {
                     await act(async () => invokeTestInstanceHandler(screen.findByTestId(`${drawer}-input-1-required`)!, 'onValueChange', true));
                 }

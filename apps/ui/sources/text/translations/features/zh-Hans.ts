@@ -25173,7 +25173,7 @@ const zhHans: WorkflowEditorPageTranslations = {
     flow: '流程',
     flowSubtitle: '以地图显示此草稿',
     settings: '工作流设置',
-    settingsSubtitle: '除非步骤自行更改，否则都使用这些设置。',
+    settingsSubtitle: '每个步骤都从这些设置开始',
     workflowActions: '工作流操作',
     deleteWorkflow: '删除工作流',
     deleteBody: workflowRunHistoryRetention['zh-Hans'],
@@ -27287,7 +27287,6 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         explain: '这个工作流结束时返回的内容。',
         /** The page-foot Result row's label: what the workflow returns. */
         reports: '报告',
-        reportsAndDetails: '报告和详情',
         /** The page-foot section's heading (a step's own row says what it returns). */
         sectionTitle: '结果',
     },

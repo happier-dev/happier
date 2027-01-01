@@ -25312,7 +25312,7 @@ const ca: WorkflowEditorPageTranslations = {
     flow: 'Flux',
     flowSubtitle: 'Aquest esborrany com a mapa',
     settings: 'Configuració del flux',
-    settingsSubtitle: 'Cada pas les fa servir tret que les canviï.',
+    settingsSubtitle: 'Cada pas parteix d’aquests',
     workflowActions: 'Accions del flux de treball',
     deleteWorkflow: 'Suprimeix el flux',
     deleteBody: workflowRunHistoryRetention['ca'],
@@ -27428,7 +27428,6 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         explain: 'El que retorna aquest flux de treball quan acaba.',
         /** The page-foot Result row's label: what the workflow returns. */
         reports: 'Informa',
-        reportsAndDetails: 'Informes i detalls',
         /** The page-foot section's heading (a step's own row says what it returns). */
         sectionTitle: 'Resultat',
     },

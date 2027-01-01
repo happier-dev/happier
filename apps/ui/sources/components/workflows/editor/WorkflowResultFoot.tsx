@@ -17,6 +17,7 @@ import {
 } from './workflowEditorDraftStore';
 import { WorkflowFinalOutputEditor } from './WorkflowFinalOutputEditor';
 import { WorkflowFieldPair } from './WorkflowStepDataEditor';
+import { renderWorkflowCardFieldRow } from './workflowCardFieldRow';
 import { useWorkflowSettingsReveal, type WorkflowSettingsReveal } from './workflowSettingsReveal';
 import {
   useWorkflowDocumentGridStyles,
@@ -99,7 +100,6 @@ export function WorkflowResultFoot(
     <WorkflowFinalOutputEditor
       draft={draft}
       editable={props.editable}
-      presentation={settings ? 'settings' : 'field'}
       onOpenWorkflowSettings={props.onOpenWorkflowSettings}
       onChange={(finalOutput) =>
         props.onChange(setWorkflowFinalOutput(props.draftStore.get(), finalOutput))
@@ -107,7 +107,7 @@ export function WorkflowResultFoot(
       testIDPrefix={id}
     />
   );
-  if (settings) return <View ref={settingsRow} collapsable={false}>{editor}</View>;
+  if (settings) return <View ref={settingsRow} collapsable={false}>{renderWorkflowCardFieldRow('reports', t('workflows.finalOutput.reports'), editor)}</View>;
   if (props.presentation === 'canvas') {
     return (
       <SurfaceCard testID={id} padding="sm">

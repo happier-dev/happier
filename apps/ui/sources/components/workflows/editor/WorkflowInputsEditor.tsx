@@ -32,12 +32,14 @@ import {
 import { isWorkflowBrowserSizeInput } from '@/components/workflows/presentation/workflowBuiltinInputPresentation';
 import { WorkflowBrowserSizeField } from '@/components/workflows/run/WorkflowBrowserSizeField';
 
+import { WorkflowQuietAction } from './WorkflowStepInspector';
 import { WorkflowDocumentGridContext } from './workflowEditorStyles';
 
 /**
  * Workflow inputs as one compact table (WF-REDESIGN-1116 change d): Name, Type, Default, Description
  * and Required edited in place, a "…" per row and "Add an input" at its foot. A phone keeps Name, Type
- * and Required; Default and Description move into the row's "…".
+ * and Required; Default and Description move into the row's "…". Workflow settings gives each input a
+ * card of its own instead: name and type, then required and default, then the description.
  */
 const WEB_TEXT_OVERFLOW = { textOverflow: 'ellipsis' };
 
@@ -66,6 +68,19 @@ const styles = StyleSheet.create((theme) => ({
         paddingHorizontal: theme.space.s8,
         paddingVertical: theme.space.s6,
     },
+    cards: { gap: theme.space.s12 },
+    card: {
+        gap: theme.space.s8,
+        padding: theme.space.s12,
+        borderWidth: StyleSheet.hairlineWidth,
+        borderColor: theme.colors.border.default,
+        borderRadius: theme.borderRadius.md,
+    },
+    cardLine: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
+    cardField: { flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0 },
+    cardRequired: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
+    cardRequiredLabel: { ...Typography.variant('label'), color: theme.colors.text.secondary },
+    cardsNote: { ...Typography.variant('meta'), color: theme.colors.text.tertiary },
     head: { ...Typography.variant('meta', 'semiBold'), color: theme.colors.text.tertiary, paddingHorizontal: theme.space.s4 },
     nameCol: { flexGrow: 3, flexShrink: 1, flexBasis: 0, minWidth: 0 },
     typeCol: { flexGrow: 2, flexShrink: 1, flexBasis: 0, minWidth: 0 },
@@ -192,6 +207,7 @@ function WorkflowInputRow(props: Readonly<{
     input: WorkflowEditorInput;
     index: number;
     compact: boolean;
+    card: boolean;
     onChange: (next: WorkflowEditorInput) => void;
     onRemove: () => void;
     testIDPrefix: string;
@@ -312,6 +328,74 @@ function WorkflowInputRow(props: Readonly<{
     </View>;
     const descriptionCell = <InputCell testID={`${rowId}-description`} value={input.description ?? ''} onChangeText={changeDescription}
         accessibilityLabel={t('workflows.inputs.descriptionPlaceholder')} placeholder={t('workflows.inputs.descriptionPlaceholder')} />;
+    const typeCell = size ? <Text numberOfLines={1} style={styles.fixed}>{t('workflows.page.inspector.resultFields.typeChoice')}</Text> : <DropdownMenu
+        testID={`${rowId}-type`}
+        open={typeOpen}
+        onOpenChange={setTypeOpen}
+        items={typeItems}
+        selectedId={typeId}
+        matchTriggerWidth={false}
+        onSelect={selectType}
+        trigger={({ toggle, selectedItem }) => (
+            <HappierPressable
+                testID={`${rowId}-type-trigger`}
+                accessibilityRole="button"
+                accessibilityLabel={`${t('workflows.inputs.typeLabel')}: ${typeLabel(selectedItem?.title)}`}
+                hasPopup="menu"
+                expanded={typeOpen}
+                onPress={toggle}
+                style={(state) => [styles.typeTrigger, state.pressed ? { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle } : null,
+                    focusRingStyle({ focused: state.focused, color: theme.colors.border.focus })]}
+            >
+                <Text numberOfLines={1} style={styles.typeText}>{typeLabel(selectedItem?.title)}</Text>
+                <Icon name={typeOpen ? 'caret-up' : 'caret-down'} size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
+            </HappierPressable>
+        )}
+    />;
+    const requiredSwitch = (
+        <Switch
+            testID={`${rowId}-required`}
+            accessibilityLabel={t('workflows.inputs.required')}
+            value={input.required}
+            disabled={size}
+            onValueChange={(required) => props.onChange(required
+                ? { ...inputWithoutUnresolvedDefault, required: true, default: undefined }
+                // Without the start's own month there is a plain, empty default again.
+                : { ...input, required: false, ...(previousMonth ? { defaultFrom: undefined } : {}) })}
+        />
+    );
+    if (props.card) {
+        const plainDefault = !size && !previousMonth && !input.required;
+        return (
+            <View testID={rowId} style={styles.card} accessibilityRole="summary">
+                <View style={styles.cardLine}>
+                    <View style={styles.cardField}>
+                        {size ? <Text testID={`${rowId}-name`} numberOfLines={1} style={styles.fixed}>{t('workflowSuites.sizes.size')}</Text>
+                            : <FieldTextInput testID={`${rowId}-name`} value={input.name} monospace autoCapitalize="none"
+                                onChangeText={(name) => props.onChange({ ...input, name })}
+                                accessibilityLabel={t('workflows.inputs.namePlaceholder')} placeholder={t('workflows.inputs.namePlaceholder')} />}
+                    </View>
+                    {typeCell}
+                    <IconButton testID={`${rowId}-remove`} iconName="x" variant="plain" accessibilityLabel={t('workflows.editor.remove')}
+                        accessibilityHint={size ? t('workflowSuites.sizes.size') : input.name} onPress={props.onRemove} />
+                </View>
+                <View style={styles.cardLine}>
+                    <View style={styles.cardRequired}>
+                        {requiredSwitch}
+                        <Text aria-hidden style={styles.cardRequiredLabel}>{t('workflows.inputs.required')}</Text>
+                    </View>
+                    {plainDefault ? <View style={styles.cardField}>
+                        <FieldTextInput testID={`${rowId}-default`} value={defaultText} onChangeText={changeDefault}
+                            placeholder={t('workflows.inputs.defaultValue')} accessibilityLabel={t('workflows.inputs.defaultValue')}
+                            error={defaultRepair} />
+                    </View> : size ? <View style={styles.cardField}>{typedDefaultCell}</View> : null}
+                    {defaultMenu}
+                </View>
+                <FieldTextInput testID={`${rowId}-description`} value={input.description ?? ''} onChangeText={changeDescription}
+                    placeholder={t('workflows.inputs.descriptionPlaceholder')} accessibilityLabel={t('workflows.inputs.descriptionPlaceholder')} />
+            </View>
+        );
+    }
     return (
         <View testID={rowId} style={styles.row} accessibilityRole="summary">
             <View style={styles.nameCol}>
@@ -319,44 +403,12 @@ function WorkflowInputRow(props: Readonly<{
                     accessibilityLabel={t('workflows.inputs.namePlaceholder')} placeholder={t('workflows.inputs.namePlaceholder')} />}
             </View>
             <View style={[styles.typeCol, props.compact ? styles.typeColCompact : null]}>
-                {size ? <Text numberOfLines={1} style={styles.fixed}>{t('workflows.page.inspector.resultFields.typeChoice')}</Text> : <DropdownMenu
-                    testID={`${rowId}-type`}
-                    open={typeOpen}
-                    onOpenChange={setTypeOpen}
-                    items={typeItems}
-                    selectedId={typeId}
-                    matchTriggerWidth={false}
-                    onSelect={selectType}
-                    trigger={({ toggle, selectedItem }) => (
-                        <HappierPressable
-                            testID={`${rowId}-type-trigger`}
-                            accessibilityRole="button"
-                            accessibilityLabel={`${t('workflows.inputs.typeLabel')}: ${typeLabel(selectedItem?.title)}`}
-                            hasPopup="menu"
-                            expanded={typeOpen}
-                            onPress={toggle}
-                            style={(state) => [styles.typeTrigger, state.pressed ? { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle } : null,
-                                focusRingStyle({ focused: state.focused, color: theme.colors.border.focus })]}
-                        >
-                            <Text numberOfLines={1} style={styles.typeText}>{typeLabel(selectedItem?.title)}</Text>
-                            <Icon name={typeOpen ? 'caret-up' : 'caret-down'} size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
-                        </HappierPressable>
-                    )}
-                />}
+                {typeCell}
             </View>
             {props.compact ? null : <View style={styles.defaultCol}>{defaultCell}</View>}
             {props.compact ? null : <View style={styles.descriptionCol}>{descriptionCell}</View>}
             <View style={styles.requiredCol}>
-                <Switch
-                    testID={`${rowId}-required`}
-                    accessibilityLabel={t('workflows.inputs.required')}
-                    value={input.required}
-                    disabled={size}
-                    onValueChange={(required) => props.onChange(required
-                        ? { ...inputWithoutUnresolvedDefault, required: true, default: undefined }
-                        // Without the start's own month there is a plain, empty default again.
-                        : { ...input, required: false, ...(previousMonth ? { defaultFrom: undefined } : {}) })}
-                />
+                {requiredSwitch}
             </View>
             <View style={styles.moreCol} ref={moreAnchorRef} collapsable={false}>
                 <IconButton
@@ -433,10 +485,40 @@ export function WorkflowInputsEditor(props: Readonly<{
     title?: string;
     /** What the inputs are for, at the table's foot. */
     note?: string;
+    /** `cards`: one card per input, for a panel that gives the inputs its whole width (Workflow settings). */
+    presentation?: 'table' | 'cards';
     testIDPrefix: string;
 }>): React.ReactElement {
     const { theme } = useUnistyles();
     const compact = React.useContext(WorkflowDocumentGridContext) !== 'wide';
+    const cards = props.presentation === 'cards';
+    const addInput = () => props.onChange([...props.inputs, {
+        name: nextInputName(props.inputs),
+        valueType: 'string',
+        required: false,
+    }]);
+    const rows = props.inputs.map((input, index) => (
+        <WorkflowInputRow
+            key={index}
+            input={input}
+            index={index}
+            compact={compact}
+            card={cards}
+            onChange={(next) => props.onChange(props.inputs.map((current, candidate) => (
+                candidate === index ? next : current
+            )))}
+            onRemove={() => props.onChange(props.inputs.filter((_current, candidate) => candidate !== index))}
+            testIDPrefix={props.testIDPrefix}
+        />
+    ));
+    if (cards) return (
+        <View testID={`${props.testIDPrefix}-inputs`} style={styles.cards} accessibilityRole="list">
+            {rows}
+            <WorkflowQuietAction place="plain" leadingPlus label={t('workflows.inputs.addInput')} onPress={addInput}
+                testID={`${props.testIDPrefix}-inputs-add`} />
+            {props.note === undefined ? null : <Text style={styles.cardsNote}>{props.note}</Text>}
+        </View>
+    );
     return (
         <View testID={`${props.testIDPrefix}-inputs`} style={styles.root}>
             <Text style={styles.title}>{props.title ?? t('workflows.inputs.title')}</Text>
@@ -451,29 +533,13 @@ export function WorkflowInputsEditor(props: Readonly<{
                         <View style={styles.moreCol} />
                     </View>
                 )}
-                {props.inputs.map((input, index) => (
-                    <WorkflowInputRow
-                        key={index}
-                        input={input}
-                        index={index}
-                        compact={compact}
-                        onChange={(next) => props.onChange(props.inputs.map((current, candidate) => (
-                            candidate === index ? next : current
-                        )))}
-                        onRemove={() => props.onChange(props.inputs.filter((_current, candidate) => candidate !== index))}
-                        testIDPrefix={props.testIDPrefix}
-                    />
-                ))}
+                {rows}
                 <View style={[styles.foot, props.inputs.length === 0 ? { borderTopWidth: 0 } : null]}>
                     <HappierPressable
                         testID={`${props.testIDPrefix}-inputs-add`}
                         accessibilityRole="button"
                         accessibilityLabel={t('workflows.inputs.addInput')}
-                        onPress={() => props.onChange([...props.inputs, {
-                            name: nextInputName(props.inputs),
-                            valueType: 'string',
-                            required: false,
-                        }])}
+                        onPress={addInput}
                         style={(state) => [styles.add, state.pressed ? { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle } : null, focusRingStyle({ focused: state.focused, color: theme.colors.border.focus })]}
                     >
                         <Icon name="plus" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />

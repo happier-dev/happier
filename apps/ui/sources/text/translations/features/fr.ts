@@ -25372,7 +25372,7 @@ const fr: WorkflowEditorPageTranslations = {
     flow: 'Flux',
     flowSubtitle: 'Ce brouillon sous forme de carte',
     settings: 'Réglages du workflow',
-    settingsSubtitle: 'Chaque étape les utilise sauf si elle les change.',
+    settingsSubtitle: 'Chaque étape part de ces réglages',
     workflowActions: 'Actions du workflow',
     deleteWorkflow: 'Supprimer le workflow',
     deleteBody: workflowRunHistoryRetention['fr'],
@@ -27488,7 +27488,6 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         explain: 'Ce que ce flux de travail renvoie lorsqu’il se termine.',
         /** The page-foot Result row's label: what the workflow returns. */
         reports: 'Rapporte',
-        reportsAndDetails: 'Rapports et détails',
         /** The page-foot section's heading (a step's own row says what it returns). */
         sectionTitle: 'Résultat',
     },

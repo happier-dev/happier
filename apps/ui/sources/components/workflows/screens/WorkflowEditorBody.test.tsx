@@ -5939,6 +5939,7 @@ describe('Step I/O overlay (Plan D UD4)', () => {
         const settings = (menu.props.actions as ReadonlyArray<{ id: string; onSelect: () => void }>)
             .find((entry) => entry.id === 'workflow-settings')!;
         await act(async () => { settings.onSelect(); });
+        await screen.pressByTestIdAsync('workflow-editor-settings-drawer-tabs:details');
         await screen.pressByTestIdAsync(settingsEditor);
         const settingsOption = 'workflow-editor-settings-drawer-reports-final-output-option-analyze';
         await vi.waitFor(() => expect(screen.findByTestId(settingsOption)).not.toBeNull());
@@ -5966,6 +5967,7 @@ describe('Step I/O overlay (Plan D UD4)', () => {
         expect(companion()?.pane.props.testID).toBe('workflow-editor-settings-pane');
         // Beside the List, settings dock and the steps make room.
         expect(companion()?.overPage).toBeUndefined();
+        await screen.pressByTestIdAsync('workflow-editor-settings-drawer-tabs:defaults');
         expect(screen.findByTestId('workflow-editor-settings-drawer-how-where')).not.toBeNull();
         // The panel is the settings page: its sections lie flat on it, with no caret that folds nothing (io-wfset).
         expect(screen.findHostByTestId('workflow-editor-settings-drawer-how-where-toggle')).toBeNull();
@@ -5991,6 +5993,11 @@ describe('Step I/O overlay (Plan D UD4)', () => {
         expect(onRunNow).not.toHaveBeenCalled();
     });
 
+    const settingsTabShown = (screen: Awaited<ReturnType<typeof renderBody>>, tab: string) => {
+        const pane = screen.findHostByTestId(`workflow-editor-settings-drawer-tab-${tab}`);
+        return pane !== null && pane.props.accessibilityElementsHidden !== true;
+    };
+
     it('opens Workflow settings at the part the Starts card names, each time it is pressed (C08)', async () => {
         const harness = await loadHarness();
         const revealed: string[] = [];
@@ -6009,14 +6016,12 @@ describe('Step I/O overlay (Plan D UD4)', () => {
         });
         const drawer = 'workflow-editor-settings-drawer';
         await screen.pressByTestIdAsync('workflow-editor-flow-starts-inputs');
-        expect(revealed.at(-1)).toBe(`${drawer}-how-where-asks`);
+        expect(settingsTabShown(screen, 'inputs')).toBe(true);
         // Over the Canvas, settings float and the map keeps its layout under them (lab io-wfset).
         expect(screen.findByType(AppPaneScopeHost).props.destinationDetails?.overPage).toBe(true);
-        // Roles sit under More settings, which opens to show them.
-        expect(screen.findHostByTestId(`${drawer}-more-settings-roles`)).toBeNull();
         await screen.pressByTestIdAsync('workflow-editor-flow-starts-roles');
-        expect(screen.findHostByTestId(`${drawer}-more-settings-roles`)).not.toBeNull();
-        expect(revealed.at(-1)).toBe(`${drawer}-more-settings-roles-row`);
+        expect(settingsTabShown(screen, 'roles')).toBe(true);
+        expect(settingsTabShown(screen, 'inputs')).toBe(false);
         await screen.pressByTestIdAsync('workflow-editor-flow-starts-defaults');
         expect(revealed.at(-1)).toBe(`${drawer}-how-where-where`);
         const before = revealed.length;
@@ -6024,22 +6029,71 @@ describe('Step I/O overlay (Plan D UD4)', () => {
         expect(revealed).toHaveLength(before + 1);
     });
 
-    it('lays Workflow settings out for its narrow drawer: inputs as rows, the rest of an input one press away', async () => {
-        const harness = await loadHarness();
-        const screen = await renderBody(harness, {
-            onSave: () => {}, triggersSummary: 'Manual',
-            draft: { ...buildDraft(harness), inputs: [{ name: 'release', valueType: 'string', required: true, description: 'The cycle' }] },
-        });
+    async function openWorkflowSettings(screen: Awaited<ReturnType<typeof renderBody>>): Promise<void> {
         const menu = screen.findAll((node) => node.props?.testID === 'workflow-editor-menu' && Array.isArray(node.props?.actions))[0]!;
         const action = (menu.props.actions as ReadonlyArray<{ id: string; onSelect: () => void }>).find((entry) => entry.id === 'workflow-settings')!;
         await act(async () => { action.onSelect(); });
+    }
 
-        const row = 'workflow-editor-settings-drawer-input-0';
-        expect(screen.findByTestId(`${row}-name`)).not.toBeNull();
-        // A drawer is a narrow column at every width: no Default and Description columns cut to ellipses.
-        expect(screen.findByTestId(`${row}-default`)).toBeNull();
-        expect(screen.findByTestId(`${row}-description`)).toBeNull();
-        expect(screen.findByTestId(`${row}-more`)).not.toBeNull();
+    it('gives Workflow settings four tabs, each input a card of its own, and keeps what is half typed on a look at another tab', async () => {
+        const harness = await loadHarness();
+        const screen = await renderBody(harness, {
+            onSave: () => {}, triggersSummary: 'Manual', currentWorkflowRef: 'wf-1', description: 'Triage',
+            triggerDispatch: { priority: 'normal', maxActiveRuns: null, onChange: () => {} },
+            draft: { ...buildDraft(harness), inputs: [{ name: 'release', valueType: 'string', required: false, description: 'The cycle' }] },
+        });
+        await openWorkflowSettings(screen);
+        const drawer = 'workflow-editor-settings-drawer';
+        expect(settingsTabShown(screen, 'inputs')).toBe(true);
+        for (const field of ['name', 'type-trigger', 'required', 'default', 'description', 'remove']) {
+            expect(screen.findByTestId(`${drawer}-input-0-${field}`), field).not.toBeNull();
+        }
+        expect(screen.findByTestId(`${drawer}-input-0-more`)).toBeNull();
+
+        await screen.pressByTestIdAsync(`${drawer}-tabs:defaults`);
+        expect(settingsTabShown(screen, 'inputs')).toBe(false);
+        expect(settingsTabShown(screen, 'defaults')).toBe(true);
+        await screen.pressByTestIdAsync(`${drawer}-more-settings-toggle`);
+        const limit = `${drawer}-more-settings-dispatch-concurrency`;
+        await act(async () => screen.changeTextByTestId(limit, '12x'));
+        await screen.pressByTestIdAsync(`${drawer}-tabs:details`);
+        expect(settingsTabShown(screen, 'details')).toBe(true);
+        for (const field of ['details-name', 'details-description', 'reports-final-output-trigger', 'details-last-run']) {
+            expect(screen.findByTestId(`${drawer}-${field}`), field).not.toBeNull();
+        }
+        await screen.pressByTestIdAsync(`${drawer}-tabs:roles`);
+        expect(screen.findByTestId(`${drawer}-roles-add-role-trigger`)).not.toBeNull();
+        await screen.pressByTestIdAsync(`${drawer}-tabs:defaults`);
+        expect(screen.findByTestId(limit)?.props.value).toBe('12x');
+    });
+
+    it('opens the input that needs fixing on the Inputs tab of Workflow settings', async () => {
+        const harness = await loadHarness();
+        const screen = await renderBody(harness, {
+            onSave: () => {}, onRunNow: () => {}, triggersSummary: 'Manual', projectTarget: { machineId: 'machine-1', directory: '/work/ledger' },
+            draft: { ...buildDraft(harness), inputs: [{ name: 'payload', valueType: 'json', required: false, unresolvedDefaultText: '{"open":' }] },
+        });
+        await openWorkflowSettings(screen);
+        await screen.pressByTestIdAsync('workflow-editor-settings-drawer-tabs:roles');
+        await screen.pressByTestIdAsync('workflow-editor-run-now');
+        await screen.pressByTestIdAsync('workflow-editor-validity');
+        expect(settingsTabShown(screen, 'inputs')).toBe(true);
+        expect(screen.findByTestId('workflow-editor-settings-drawer-input-0-default')?.props.value).toBe('{"open":');
+    });
+
+    it('opens Workflow settings on a phone as a page that leads back to the workflow', async () => {
+        viewport.window = { width: 390, height: 844 };
+        paneState.detailsAvailable = false;
+        const harness = await loadHarness();
+        const screen = await renderBody(harness, { onSave: () => {}, triggersSummary: 'Manual' });
+        await openWorkflowSettings(screen);
+        const drawer = 'workflow-editor-settings-drawer';
+        expect(settingsTabShown(screen, 'inputs')).toBe(true);
+        expect(screen.findByTestId(`${drawer}-header.close`)).toBeNull();
+        await screen.pressByTestIdAsync(`${drawer}-tabs:details`);
+        expect(screen.findByTestId(`${drawer}-details-name`)).not.toBeNull();
+        await screen.pressByTestIdAsync(`${drawer}-header.back`);
+        expect(screen.findByTestId(`${drawer}-details-name`)).toBeNull();
     });
 
     it('shows a pinned output in Output with its Unpin, and the last-run note once unpinned', async () => {

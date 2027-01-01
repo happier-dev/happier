@@ -25194,7 +25194,7 @@ const zhHant: WorkflowEditorPageTranslations = {
     flow: '流程',
     flowSubtitle: '以地圖顯示此草稿',
     settings: '工作流程設定',
-    settingsSubtitle: '除非步驟自行變更，否則都使用這些設定。',
+    settingsSubtitle: '每個步驟都從這些設定開始',
     workflowActions: '工作流程操作',
     deleteWorkflow: '刪除工作流程',
     deleteBody: workflowRunHistoryRetention['zh-Hant'],
@@ -27308,7 +27308,6 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         explain: '這個工作流程結束時回傳的內容。',
         /** The page-foot Result row's label: what the workflow returns. */
         reports: '報告',
-        reportsAndDetails: '報告和詳細資料',
         /** The page-foot section's heading (a step's own row says what it returns). */
         sectionTitle: '結果',
     },

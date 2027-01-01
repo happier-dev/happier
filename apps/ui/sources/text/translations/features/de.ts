@@ -24805,7 +24805,7 @@ const de: WorkflowEditorPageTranslations = {
     flow: 'Ablauf',
     flowSubtitle: 'Dieser Entwurf als Karte',
     settings: 'Workflow-Einstellungen',
-    settingsSubtitle: 'Jeder Schritt nutzt diese, außer er ändert sie.',
+    settingsSubtitle: 'Jeder Schritt geht von diesen aus',
     workflowActions: 'Workflow-Aktionen',
     deleteWorkflow: 'Workflow löschen',
     deleteBody: workflowRunHistoryRetention['de'],
@@ -26919,7 +26919,6 @@ const de = translated(workflowValueReferenceTranslations.de, {
         explain: 'Was dieser Workflow beim Abschluss zurückgibt.',
         /** The page-foot Result row's label: what the workflow returns. */
         reports: 'Meldet',
-        reportsAndDetails: 'Berichte und Details',
         /** The page-foot section's heading (a step's own row says what it returns). */
         sectionTitle: 'Ergebnis',
     },

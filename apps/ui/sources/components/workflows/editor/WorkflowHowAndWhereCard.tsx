@@ -136,7 +136,10 @@ export function WorkflowHowAndWhereCard(
     onExpandedChange?: (expanded: boolean) => void;
     /** Where still needs a choice on a phone: it stays open, and `expanded` is the rest, folded to one line. */
     whereStaysOpen?: boolean;
-    /** Flat on its panel (the settings drawer): the panel is the edge, so no card box of its own. */
+    /**
+     * Workflow settings' Defaults tab: flat on its panel, which is the edge, with what runs every step first and
+     * where second. Inputs, Roles and the description stand on the panel's other tabs.
+     */
     flat?: boolean;
     /** Conversation: an existing Session to continue, through the host's Session candidacy owner. */
     existingSessions?: readonly WorkflowExistingSessionOption[];
@@ -159,9 +162,9 @@ export function WorkflowHowAndWhereCard(
 ): React.ReactElement {
   const id = `${props.testIDPrefix}-how-where`;
   const whereGroupRef = React.useRef<View | null>(null);
-  const inputsGroupRef = React.useRef<View | null>(null);
+  const agentGroupRef = React.useRef<View | null>(null);
   useWorkflowSettingsReveal(whereGroupRef, 'defaults', props.reveal);
-  useWorkflowSettingsReveal(inputsGroupRef, 'inputs', props.reveal);
+  useWorkflowSettingsReveal(agentGroupRef, 'agent', props.reveal);
   const defaults = useWorkflowEditorSelector(props.draftStore, readDefaults);
   const roles = useWorkflowEditorSelector(props.draftStore, readRoles);
   const inputs = useWorkflowEditorSelector(props.draftStore, readInputs);
@@ -278,6 +281,124 @@ export function WorkflowHowAndWhereCard(
     draftStore: props.draftStore, onChange, editable: props.documentEditable, authoringFacts: props.authoringFacts,
   });
 
+  const whereFields = <>
+    {props.whereSaveReason === undefined ? null : (
+      <Text testID={`${id}-where-save-reason`} accessibilityLiveRegion="polite" style={workflowEditorStyles.actionFieldNote}>
+        {props.whereSaveReason}
+      </Text>
+    )}
+    <View testID={`${props.testIDPrefix}-where-chips`} style={styles.whereRows}>
+    <WorkflowMachinePresetReviewProvider draftStore={props.draftStore}>
+    <WorkflowProjectTargetControl
+      accountLifetime={props.accountLifetime}
+      purpose="workflow"
+      ref={props.whereRef}
+      presentation="rows"
+      renderRow={renderWhereRow}
+      workspace={workspace}
+      target={props.projectTarget}
+      conversation={defaults.conversation}
+      machineName={props.machineName}
+      {...(props.projectMachines === undefined
+        ? {}
+        : { machines: props.projectMachines })}
+      {...(readOnly || props.onChangeProjectTarget === undefined
+        ? {}
+        : { onChange: props.onChangeProjectTarget })}
+      testIDPrefix={props.testIDPrefix}
+    />
+    </WorkflowMachinePresetReviewProvider>
+    </View>
+  </>;
+  const whoFieldsShown = props.showsWorkflowAgent || props.usesApprovalProfile === true;
+  const whoControls = !whoFieldsShown ? null : <>
+    <SessionAuthoringControls
+      // What can't be changed here reads as name and value, like Runs in below (M7).
+      {...(readOnly ? { presentation: 'values' as const, renderFieldRow: renderWorkflowCardFieldRow } : { presentation: 'selects' as const })}
+      // The workflow's unset fields follow the Machine's defaults when a step runs (lab round 1116b bhow-card).
+      inheritsUnsetValues
+      {...(unsetApproval === null ? {} : { inheritedApprovalLabel: unsetApproval.label })}
+      disabled={readOnly}
+      fields={props.showsWorkflowAgent ? SESSION_FIELDS_WITH_ENGINE : SESSION_FIELDS_WITHOUT_ENGINE}
+      values={values}
+      engine={readWorkflowEngineChoiceV1(defaults)}
+      workflowRoles={roles}
+      onChangeEngine={changeEngine}
+      onChangeFields={changeFields}
+      onChangeField={changeField}
+      {...(props.authoringFacts === undefined ? {} : { facts: props.authoringFacts })}
+      testIDPrefix={`${props.testIDPrefix}-header-engine`}
+    />
+    {unsetApproval?.note ? <Text testID={`${id}-approval-note`} style={workflowEditorStyles.actionFieldNote}>{unsetApproval.note}</Text> : null}
+  </>;
+  const runsInRow = runsInTabs.length === 0 ||
+  props.onChangeExecutionTarget === undefined ? null : (
+    <View style={workflowEditorStyles.actionFieldRow}>
+      <WorkflowFieldPair
+        label={t('workflows.page.sections.runsInRow')}
+        trackKey="runs-in"
+        labelAlign="control"
+      >
+        {props.documentEditable ? (
+          <SegmentedTabBar<WorkflowRunAsTargetKind>
+            tabs={runsInTabs}
+            activeTabId={executionTarget}
+            onSelectTab={(next) => props.onChangeExecutionTarget?.(next)}
+            segmentSizing="content"
+            accessibilityLabel={t('workflows.page.sections.eachStepRunsIn')}
+            role="radiogroup"
+            testIDPrefix={`${props.testIDPrefix}-run-as`}
+          />
+        ) : (
+          // A read-only value, not a disabled choice with a reason that asks to choose (M7).
+          <FieldValueText testID={`${props.testIDPrefix}-run-as-readonly`}>
+            {background ? t('workflows.page.sections.aBackgroundRun') : t('workflows.page.sections.aSession')}
+          </FieldValueText>
+        )}
+        {/* An unavailable class stays visible with its reason; never downgraded. */}
+        {props.documentEditable && runsInReasons.length > 0 ? (
+          <Text style={styles.note}>{runsInReasons.join(' ')}</Text>
+        ) : null}
+      </WorkflowFieldPair>
+    </View>
+  );
+  const conversationField = readOnly ? null : (
+    <WorkflowDefaultsConversation
+      draftStore={props.draftStore}
+      {...(props.existingSessions === undefined ? {} : { existingSessions: props.existingSessions })}
+      onSessionOptionsDemandChange={props.onSessionOptionsDemandChange}
+      sessionOptionsStatus={props.sessionOptionsStatus}
+      onRetrySessionOptions={props.onRetrySessionOptions}
+      onChangeConversation={(value) => onChange(setWorkflowDefaultField(readDraft(), 'conversation', value))}
+      {...(props.bindExistingSession === undefined ? {} : {
+        onBindExistingSession: (sessionId: string) => props.bindExistingSession!(null, sessionId),
+      })}
+      testIDPrefix={`${props.testIDPrefix}-defaults-continuity`}
+    />
+  );
+  const workSettingRows = WORKFLOW_SETTING_IDS.map((settingId) => {
+    const { work } = WORKFLOW_SETTINGS[settingId];
+    return renderWorkflowCardFieldRow(work.testID, t(work.title),
+      <WorkSettingField id={settingId} settings={defaults.settings} {...readWorkSetting(settingId)} readOnly={readOnly}
+        onChange={(settings) => { if (!readOnly) onChange(setWorkflowDefaultField(readDraft(), 'settings', settings)); }}
+        testID={`${id}-${work.testID}`} />);
+  });
+  const moreSettings = (
+    <WorkflowMoreSettings
+      draftStore={props.draftStore}
+      onChange={onChange}
+      documentEditable={props.documentEditable}
+      authoringFacts={props.authoringFacts}
+      {...(props.workflowDefinitionId === undefined ? {} : { workflowDefinitionId: props.workflowDefinitionId })}
+      {...(props.triggerDispatch === undefined ? {} : { triggerDispatch: props.triggerDispatch })}
+      {...(props.description === undefined ? {} : { description: props.description })}
+      {...(props.onChangeDescription === undefined ? {} : { onChangeDescription: props.onChangeDescription })}
+      reveal={props.reveal ?? null}
+      inSettingsPanel={props.flat === true}
+      testIDPrefix={props.testIDPrefix}
+    />
+  );
+
   return (
     <WorkflowCardGutterRow icon={props.gutter === false ? null : 'laptop'} {...(props.hasSteps === true ? { spineTo: 'steps' as const } : {})}
       {...(props.flat === true ? { flat: true } : {})}>
@@ -293,37 +414,28 @@ export function WorkflowHowAndWhereCard(
         // Flat, it is the settings panel's page: the panel's title names it, so no title or summary repeats here.
         {...(props.flat === true ? { flat: true, header: false } : {})}
       >
+        {props.flat === true ? <>
+          {/* Workflow settings' Defaults: what runs every step, then where. */}
+          <View ref={agentGroupRef} collapsable={false} style={styles.group} testID={`${id}-who`}>
+            <Text style={styles.groupTitle}>
+              {props.showsWorkflowAgent ? t('workflows.page.sections.agentRow') : t('workflows.page.sections.groupEachStep')}
+            </Text>
+            {whoControls}
+            {runsInRow}
+            {workSettingRows}
+            {moreSettings}
+          </View>
+          <View ref={whereGroupRef} collapsable={false} style={[styles.group, styles.groupRule]} testID={`${id}-where`}>
+            <Text style={styles.groupTitle}>{t('workflows.page.sections.groupWhere')}</Text>
+            {whereFields}
+            {conversationField}
+          </View>
+        </> : <>
         <View ref={whereGroupRef} collapsable={false} style={styles.group} testID={`${id}-where`}>
           <Text style={styles.groupTitle}>
             {t('workflows.page.sections.whereTitle')}
           </Text>
-          {props.whereSaveReason === undefined ? null : (
-            <Text testID={`${id}-where-save-reason`} accessibilityLiveRegion="polite" style={workflowEditorStyles.actionFieldNote}>
-              {props.whereSaveReason}
-            </Text>
-          )}
-          <View testID={`${props.testIDPrefix}-where-chips`} style={styles.whereRows}>
-          <WorkflowMachinePresetReviewProvider draftStore={props.draftStore}>
-          <WorkflowProjectTargetControl
-            accountLifetime={props.accountLifetime}
-            purpose="workflow"
-            ref={props.whereRef}
-            presentation="rows"
-            renderRow={renderWhereRow}
-            workspace={workspace}
-            target={props.projectTarget}
-            conversation={defaults.conversation}
-            machineName={props.machineName}
-            {...(props.projectMachines === undefined
-              ? {}
-              : { machines: props.projectMachines })}
-            {...(readOnly || props.onChangeProjectTarget === undefined
-              ? {}
-              : { onChange: props.onChangeProjectTarget })}
-            testIDPrefix={props.testIDPrefix}
-          />
-          </WorkflowMachinePresetReviewProvider>
-          </View>
+          {whereFields}
         </View>
         {foldsRest ? (
           <View style={[styles.group, styles.groupRule]} testID={`${id}-rest`}>
@@ -332,127 +444,69 @@ export function WorkflowHowAndWhereCard(
           </View>
         ) : null}
         {!restOpen ? null : <>
-        {!props.showsWorkflowAgent && props.usesApprovalProfile !== true ? null : (
+        {whoControls === null ? null : (
           <View style={[styles.group, styles.groupRule]} testID={`${id}-who`}>
             <Text style={styles.groupTitle}>
               {props.showsWorkflowAgent || props.hasSteps === true ? t('workflows.page.sections.groupWho') : t('inbox.approvals')}
             </Text>
-            <SessionAuthoringControls
-              // What can't be changed here reads as name and value, like Runs in below (M7).
-              {...(readOnly ? { presentation: 'values' as const, renderFieldRow: renderWorkflowCardFieldRow } : { presentation: 'selects' as const })}
-              // The workflow's unset fields follow the Machine's defaults when a step runs (lab round 1116b bhow-card).
-              inheritsUnsetValues
-              {...(unsetApproval === null ? {} : { inheritedApprovalLabel: unsetApproval.label })}
-              disabled={readOnly}
-              fields={props.showsWorkflowAgent ? SESSION_FIELDS_WITH_ENGINE : SESSION_FIELDS_WITHOUT_ENGINE}
-              values={values}
-              engine={readWorkflowEngineChoiceV1(defaults)}
-              workflowRoles={roles}
-              onChangeEngine={changeEngine}
-              onChangeFields={changeFields}
-              onChangeField={changeField}
-              {...(props.authoringFacts === undefined ? {} : { facts: props.authoringFacts })}
-              testIDPrefix={`${props.testIDPrefix}-header-engine`}
-            />
-            {unsetApproval?.note ? <Text testID={`${id}-approval-note`} style={workflowEditorStyles.actionFieldNote}>{unsetApproval.note}</Text> : null}
+            {whoControls}
           </View>
         )}
         <View style={[styles.group, styles.groupRule]} testID={`${id}-each-step`}>
           <Text style={styles.groupTitle}>
             {t('workflows.page.sections.groupEachStep')}
           </Text>
-          {runsInTabs.length === 0 ||
-          props.onChangeExecutionTarget === undefined ? null : (
-            <View style={workflowEditorStyles.actionFieldRow}>
-              <WorkflowFieldPair
-                label={t('workflows.page.sections.runsInRow')}
-                trackKey="runs-in"
-                labelAlign="control"
-              >
-                {props.documentEditable ? (
-                  <SegmentedTabBar<WorkflowRunAsTargetKind>
-                    tabs={runsInTabs}
-                    activeTabId={executionTarget}
-                    onSelectTab={(next) => props.onChangeExecutionTarget?.(next)}
-                    segmentSizing="content"
-                    accessibilityLabel={t('workflows.page.sections.eachStepRunsIn')}
-                    role="radiogroup"
-                    testIDPrefix={`${props.testIDPrefix}-run-as`}
-                  />
-                ) : (
-                  // A read-only value, not a disabled choice with a reason that asks to choose (M7).
-                  <FieldValueText testID={`${props.testIDPrefix}-run-as-readonly`}>
-                    {background ? t('workflows.page.sections.aBackgroundRun') : t('workflows.page.sections.aSession')}
-                  </FieldValueText>
-                )}
-                {/* An unavailable class stays visible with its reason; never downgraded. */}
-                {props.documentEditable && runsInReasons.length > 0 ? (
-                  <Text style={styles.note}>{runsInReasons.join(' ')}</Text>
-                ) : null}
-              </WorkflowFieldPair>
-            </View>
-          )}
-          {readOnly ? null : (
-            <WorkflowDefaultsConversation
-              draftStore={props.draftStore}
-              {...(props.existingSessions === undefined ? {} : { existingSessions: props.existingSessions })}
-              onSessionOptionsDemandChange={props.onSessionOptionsDemandChange}
-              sessionOptionsStatus={props.sessionOptionsStatus}
-              onRetrySessionOptions={props.onRetrySessionOptions}
-              onChangeConversation={(value) => onChange(setWorkflowDefaultField(readDraft(), 'conversation', value))}
-              {...(props.bindExistingSession === undefined ? {} : {
-                onBindExistingSession: (sessionId: string) => props.bindExistingSession!(null, sessionId),
-              })}
-              testIDPrefix={`${props.testIDPrefix}-defaults-continuity`}
-            />
-          )}
-          {WORKFLOW_SETTING_IDS.map((settingId) => {
-            const { work } = WORKFLOW_SETTINGS[settingId];
-            return renderWorkflowCardFieldRow(work.testID, t(work.title),
-              <WorkSettingField id={settingId} settings={defaults.settings} {...readWorkSetting(settingId)} readOnly={readOnly}
-                onChange={(settings) => { if (!readOnly) onChange(setWorkflowDefaultField(readDraft(), 'settings', settings)); }}
-                testID={`${id}-${work.testID}`} />);
-          })}
+          {runsInRow}
+          {conversationField}
+          {workSettingRows}
         </View>
-        {readOnly && inputs.length === 0 ? null : <View ref={inputsGroupRef} collapsable={false} style={[styles.group, styles.groupRule]} testID={`${id}-asks`}>
-          {props.documentEditable ? (
-            <WorkflowInputsEditor
-              title={t('workflows.inputs.title')}
-              note={t('workflows.page.sections.asksNote')}
-              inputs={inputs}
-              onChange={(next) => onChange(setWorkflowInputs(readDraft(), next))}
-              testIDPrefix={props.testIDPrefix}
-            />
-          ) : (
-            <>
-              <Text style={styles.groupTitle}>
-                {t('workflows.inputs.title')}
-              </Text>
-              {/* Read-only, the declared inputs read by their titles, never their wire keys. */}
-              {inputs.map((input) => (
-                <Text key={input.name} style={workflowEditorStyles.metaText}>
-                  {formatWorkflowFieldLabel(input.name, resolveWorkflowInputTitle(input))}
-                </Text>
-              ))}
-              <Text style={styles.note}>{t('workflows.page.sections.asksNote')}</Text>
-            </>
-          )}
-        </View>}
-        <WorkflowMoreSettings
-          draftStore={props.draftStore}
-          onChange={onChange}
-          documentEditable={props.documentEditable}
-          authoringFacts={props.authoringFacts}
-          {...(props.workflowDefinitionId === undefined ? {} : { workflowDefinitionId: props.workflowDefinitionId })}
-          {...(props.triggerDispatch === undefined ? {} : { triggerDispatch: props.triggerDispatch })}
-          {...(props.description === undefined ? {} : { description: props.description })}
-          {...(props.onChangeDescription === undefined ? {} : { onChangeDescription: props.onChangeDescription })}
-          reveal={props.reveal ?? null}
-          testIDPrefix={props.testIDPrefix}
-        />
+        <WorkflowInputsGroup draftStore={props.draftStore} onChange={onChange} editable={props.documentEditable} testIDPrefix={props.testIDPrefix} />
+        {moreSettings}
+        </>}
         </>}
       </WorkflowKindCard>
     </WorkflowCardGutterRow>
+  );
+}
+
+/** What Run now asks for: the card's last group, and Workflow settings' Inputs tab as one card per input. */
+export function WorkflowInputsGroup(
+  props: Readonly<{
+    draftStore: WorkflowEditorDraftStore;
+    onChange: (next: WorkflowEditorDraft) => void;
+    editable: boolean;
+    presentation?: 'table' | 'cards';
+    testIDPrefix: string;
+  }>,
+): React.ReactElement | null {
+  const inputs = useWorkflowEditorSelector(props.draftStore, readInputs);
+  const cards = props.presentation === 'cards';
+  if (!props.editable && inputs.length === 0 && !cards) return null;
+  return (
+    <View style={[styles.group, cards ? null : styles.groupRule]} testID={`${props.testIDPrefix}-how-where-asks`}>
+      {props.editable ? (
+        <WorkflowInputsEditor
+          title={t('workflows.inputs.title')}
+          note={t('workflows.page.sections.asksNote')}
+          inputs={inputs}
+          onChange={(next) => props.onChange(setWorkflowInputs(props.draftStore.get(), next))}
+          presentation={props.presentation}
+          testIDPrefix={props.testIDPrefix}
+        />
+      ) : (
+        <>
+          {cards ? null : <Text style={styles.groupTitle}>{t('workflows.inputs.title')}</Text>}
+          {cards && inputs.length === 0 ? <Text style={workflowEditorStyles.metaText}>{t('workflows.page.inspector.none')}</Text> : null}
+          {/* Read-only, the declared inputs read by their titles, never their wire keys. */}
+          {inputs.map((input) => (
+            <Text key={input.name} style={workflowEditorStyles.metaText}>
+              {formatWorkflowFieldLabel(input.name, resolveWorkflowInputTitle(input))}
+            </Text>
+          ))}
+          <Text style={styles.note}>{t('workflows.page.sections.asksNote')}</Text>
+        </>
+      )}
+    </View>
   );
 }
 
