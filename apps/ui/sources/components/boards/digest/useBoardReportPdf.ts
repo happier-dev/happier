@@ -35,11 +35,12 @@ function hasUnreadData({ document, frozenByPath, documentSourcePending }: Widget
     const pending = [{ node: document.root, path: 'root' }];
     while (pending.length > 0) {
         const { node, path } = pending.pop()!;
-        const record = node as Readonly<{ kind: string; path?: string; children?: unknown }>;
+        const record = node as Readonly<{ kind: string }>;
+        const { path: ownPath, children } = node as Readonly<{ path?: unknown; children?: unknown }>;
         if (isPluginDeclarativeDataNodeV1(record) && record.data.kind !== 'value'
-            && !frozenByPath.has(typeof record.path === 'string' ? record.path : path)) return true;
-        if (Array.isArray(record.children)) {
-            for (const [index, child] of record.children.entries()) {
+            && !frozenByPath.has(typeof ownPath === 'string' ? ownPath : path)) return true;
+        if (Array.isArray(children)) {
+            for (const [index, child] of children.entries()) {
                 pending.push({ node: child, path: `${path}.children[${index}]` });
             }
         }
