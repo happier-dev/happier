@@ -398,7 +398,7 @@ describe('O-DEPLOY Wave 2 server query-cost contracts (W2-S1..W2-S7)', () => {
             if (!loaded.ok) throw new Error('load failed');
             reset();
             const res = await admitDeploymentTeardownEnvironmentRemovalInTx(tx, { loaded, targetLinkId: links[0]! });
-            expect(res).toBeNull();
+            expect(res).toEqual({ ok: true, transferredLinkIds: [] });
             // Batched via single $queryRaw (readLatestDeploymentTeardownsInTx), zero per-link Deployment findFirst queries
             expect(countReads('Deployment')).toBe(0);
             expect(countRaw()).toBeLessThanOrEqual(1);

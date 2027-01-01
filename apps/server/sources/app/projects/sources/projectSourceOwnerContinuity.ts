@@ -14,12 +14,12 @@ import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/sett
 import { readSavedSecretResourcesForPrincipalInTx, validateSavedSecretResourceReferenceCapturesV1 } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { admitDeploymentMachinesInTx } from '@/app/deployments/deploymentAdmission';
 import { deploymentInProgressStates, readDeploymentAcceptedExecution } from '@/app/deployments/deploymentAcceptedExecution';
-import { hasCompleteTeardownInTx } from '@/app/deployments/deploymentDispositionService';
-import { readDeploymentTeardownInstallationsInTx, selectLatestDeploymentTeardownFromRows } from '@/app/deployments/deploymentTeardownProof';
+import { hasCompleteTeardownInTx, readDeploymentDispositionInTx } from '@/app/deployments/deploymentDispositionService';
+import { readDeploymentTeardownInstallationsInTx, indexLatestDeploymentTeardowns } from '@/app/deployments/deploymentTeardownProof';
 import { readDeploymentEnvironmentRequiredSecretUsesInTx } from '@/app/deployments/deploymentEnvironmentService';
 import { readEnvironmentsMachineSecretGrantsInTx } from '@/app/deployments/environmentSecretGrantRepository';
 import { admitDeploymentStoredContentReadsInTx } from '@/app/deployments/deploymentStoredContent';
-import { projectDeploymentTargetHeader, readDeploymentCurrentMachineInstallationsByIdsInTx, readDeploymentTargetLinkState, readDeploymentTargetRuntimeInstallations } from '@/app/deployments/deploymentTargetLinkService';
+import { readDeploymentCurrentMachineInstallationsByIdsInTx, readDeploymentTargetLinkState, readDeploymentTargetRuntimeInstallations } from '@/app/deployments/deploymentTargetLinkService';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { resolveProjectSourceAudiencesInTx } from './projectSourceService';
@@ -191,19 +191,14 @@ export async function readProjectSourceOwnerContinuityInTx(tx: Tx, actorAccountI
     const machines: Parameters<typeof admitDeploymentMachinesInTx>[2][number][] = [];
     const savedSecretRevisions: Array<{ resourceId: string; expectedRevision: number }> = [];
     const active = new Set<string>(deploymentInProgressStates());
-    const linkTeardowns = new Map<string, ReturnType<typeof selectLatestDeploymentTeardownFromRows>>();
+    const environmentTeardowns = new Map<string, ReturnType<typeof indexLatestDeploymentTeardowns>>();
     const teardownMachineIds: string[] = [];
     const activeSecretMachineIds: string[] = [];
     for (const environment of environments) {
-        for (const link of environment.targetLinks) {
-            const retained = link.deletedAt !== null || readDeploymentTargetLinkState(link) === 'detached'
-                || environment.deletedAt !== null;
-            if (!retained) continue;
-            const selected = selectLatestDeploymentTeardownFromRows(environment.deployments, link.id);
-            linkTeardowns.set(link.id, selected);
-            if (selected.teardown.proof) {
-                teardownMachineIds.push(...selected.teardown.proof.machines.map(member => member.machineId));
-            }
+        const teardowns = indexLatestDeploymentTeardowns(environment.deployments, environment.targetLinks.map(link => link.id));
+        environmentTeardowns.set(environment.id, teardowns);
+        for (const { proof } of teardowns.values()) {
+            if (proof) teardownMachineIds.push(...proof.machines.map(member => member.machineId));
         }
         if (environment.deletedAt === null) {
             if (environment.runtimeTargetLinkId) {
@@ -220,12 +215,13 @@ export async function readProjectSourceOwnerContinuityInTx(tx: Tx, actorAccountI
     const currentMachines = await readDeploymentCurrentMachineInstallationsByIdsInTx(tx, activeSecretMachineIds);
     const requiredSecretUsesByEnvironment = new Map<string, Awaited<ReturnType<typeof readDeploymentEnvironmentRequiredSecretUsesInTx>>['requiredSecretUses']>();
     for (const environment of environments) {
-        const knownLinks = environment.targetLinks.map(projectDeploymentTargetHeader);
+        const retainedLinks = environment.targetLinks.filter(link =>
+            link.deletedAt !== null || readDeploymentTargetLinkState(link) === 'detached' || environment.deletedAt !== null);
+        const disposition = await readDeploymentDispositionInTx(tx, environment.id, environment.runtimeTargetLinkId,
+            environment.targetLinks, retainedLinks, { teardowns: environmentTeardowns.get(environment.id)!, readInstallations });
+        const retainedIds = new Set(retainedLinks.map(link => link.id));
         for (const link of environment.targetLinks) {
-            const retained = link.deletedAt !== null || readDeploymentTargetLinkState(link) === 'detached'
-                || environment.deletedAt !== null;
-            if (retained && await hasCompleteTeardownInTx(tx, link, undefined, environment.runtimeTargetLinkId, knownLinks,
-                { ...linkTeardowns.get(link.id), readInstallations })) continue;
+            if (retainedIds.has(link.id) && await hasCompleteTeardownInTx(tx, link, undefined, environment.runtimeTargetLinkId, disposition)) continue;
             machines.push(...link.machines.map(member => ({ machineId: member.machineId,
                 installationId: member.installationId, role: 'target' as const })));
             if (link.machineId) machines.push({ machineId: link.machineId, role: 'target',

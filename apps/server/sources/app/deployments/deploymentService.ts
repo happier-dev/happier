@@ -1,3 +1,4 @@
+import { z } from 'zod/mini';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -66,6 +67,10 @@ import { projectDeploymentReviewedCandidateV1 } from '@happier-dev/protocol/depl
 import { readFailedDeploymentRolloutForRecoveryInTx, type DeploymentRolloutRecoveryAdmission } from './deploymentPreparationAuthorization';
 import { DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { readDeploymentRolloutRecoveryInputDigestV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
+
+const deploymentTeardownDispositionSchema = z.extend(DeploymentTeardownDispositionV1Schema, {
+    transferredLinkIds: z.optional(z.array(z.string())),
+});
 
 type Receipt = NonNullable<Awaited<ReturnType<Tx['deployment']['findUnique']>>>;
 /** Detach and Environment removal retire the association while retaining native resource custody. */
@@ -566,10 +571,12 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
     if (operation === 'teardown' && teardownMachines.some(machineId => !link.machines.some(member => member.machineId === machineId))) {
         return deploymentFailure('deployment_conflict');
     }
+    let teardownDisposition: { removeEnvironment: true; transferredLinkIds: string[] } | undefined;
     if (removeEnvironment) {
         if (link.machines.some(member => !teardownMachines.includes(member.machineId))) return deploymentFailure('deployment_conflict');
         const disposition = await admitDeploymentTeardownEnvironmentRemovalInTx(tx, { loaded, targetLinkId: link.id });
-        if (disposition) return disposition;
+        if (!disposition.ok) return disposition;
+        teardownDisposition = { removeEnvironment: true, transferredLinkIds: disposition.transferredLinkIds };
     }
     let rollbackSource: Receipt | null = null;
     if (operation === 'rollback') {
@@ -711,7 +718,7 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
         ...(selectiveTeardown || removeEnvironment ? { teardownProof: {
             ...(selectiveTeardown ? { admittedMachines: link.machines.filter(member => teardownMachines.includes(member.machineId))
                 .map(member => ({ machineId: member.machineId, installationId: member.installationId })) } : {}),
-            ...(removeEnvironment ? { removeEnvironment: true } : {}),
+            ...teardownDisposition,
         } } : {}),
         predecessorDeploymentId: link.activeDeploymentId, rollbackOfDeploymentId, restoreBackupId,
         ...(promotedFromDeploymentId ? { promotedFromDeploymentId } : {}), ...content,
@@ -817,8 +824,12 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
 ) {
     const { acceptedExecution, isController, isMember, authentication, executionBinding, forwardManagedWebhook, hosted,
         recoveringHostedObservation, supersededPushes = [] } = authority;
-    const removeEnvironment = row.operation === 'teardown' && DeploymentTeardownDispositionV1Schema.safeParse(row.teardownProof).success;
+    const disposition = row.operation === 'teardown' ? deploymentTeardownDispositionSchema.safeParse(row.teardownProof) : undefined;
+    const removeEnvironment = disposition?.success === true;
     const removedReplay = removeEnvironment && row.state === 'succeeded' && input.state === 'succeeded';
+    if (disposition?.success && !disposition.data.transferredLinkIds && row.state !== 'succeeded') {
+        return deploymentFailure('deployment_conflict');
+    }
     const retiredProviderEffect = input.state === 'failed' && hosted?.outcome && 'error' in hosted.outcome
         && hosted.outcome.error === hostedProviderRetirementCause(row);
     const link = row.targetLink.environmentId === input.environmentId ? row.targetLink : null;
@@ -1132,9 +1143,10 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
     if (input.teardownProof && completeTeardown) {
         await tx.deploymentTargetLink.update({ where: { id: link.id }, data: { activeDeploymentId: null,
             state: input.teardownProof.retainedProviderResource ? 'provisioned' : 'configured', revision: { increment: 1 } }, select: { id: true } });
-        if (removeEnvironment) {
+        if (disposition?.success) {
             const removed = await removeAdmittedDeploymentEnvironmentInTx(tx, { environment: loaded.row,
-                source: loaded.source, now, knownAccountIds: accountIds, revokeAppMachines, forwardManagedWebhook });
+                source: loaded.source, now, knownAccountIds: accountIds, revokeAppMachines, forwardManagedWebhook,
+                transferredLinkIds: disposition.data.transferredLinkIds });
             if (typeof removed !== 'number') return removed;
             environmentRevision = removed;
         } else {

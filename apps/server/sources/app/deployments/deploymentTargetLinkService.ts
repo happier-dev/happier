@@ -239,6 +239,14 @@ export function loadDeploymentTargetRowsInTx(tx: Tx, environmentId: string) {
         include: { machines: { orderBy: { position: 'asc' } } }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
 }
 
+/** A Machine selected again after reinstall rejoins without a member drain. */
+export function readDroppedDeploymentFleetMembers<Member extends { machineId: string }>(
+    previous: readonly Member[], selected: readonly { machineId: string }[],
+): Member[] {
+    const selectedMachines = new Set(selected.map(member => member.machineId));
+    return previous.filter(member => !selectedMachines.has(member.machineId));
+}
+
 /** One demanded Environment read carries current and retained link custody. */
 export async function readDeploymentTargetsInTx(tx: Tx, environmentId: string) {
     const rows = await loadDeploymentTargetRowsInTx(tx, environmentId);
@@ -495,8 +503,7 @@ export async function linkDeploymentTargetForAdmittedEnvironmentInTx(tx: Tx, act
         // A member whose Machine stays selected was admitted by the writer at that Machine's
         // current installation, so a different recorded one is retired: that Machine
         // was reinstalled and rejoins through Deploy; it has no removal to prove.
-        const selectedMachines = new Set(input.machines.map(member => member.machineId));
-        const removed = previous.machines.filter(member => !selectedMachines.has(member.machineId));
+        const removed = readDroppedDeploymentFleetMembers(previous.machines, input.machines);
         const retainsMembers = removed.length < previous.machines.length;
         // A fleet reduction consumes the existing signed member teardown. A Move
         // to disjoint Machines retains predecessor custody through disposition.

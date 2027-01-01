@@ -7,7 +7,7 @@ import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { readDeploymentAcceptedExecution } from './deploymentAcceptedExecution';
 
-type TeardownAttempt = Pick<Deployment, 'id' | 'targetLinkId' | 'operation' | 'state' | 'startedAt' | 'settledAt'
+type TeardownAttempt = Pick<Deployment, 'id' | 'targetLinkId' | 'operation' | 'state' | 'requestedAt' | 'startedAt' | 'settledAt'
     | 'teardownProof' | 'acceptedControllerMachineId' | 'acceptedControllerInstallationId'
     | 'acceptedBuildMachineId' | 'acceptedBuildInstallationId'>;
 
@@ -18,24 +18,31 @@ function projectLatestTeardown(latest: TeardownAttempt | null) {
         && latest.settledAt && accepted && parsed.success ? parsed.data : null };
 }
 
-/** Derive the latest non-skipped receipt from already-loaded Environment deployments without extra SQL. */
-export function selectLatestDeploymentTeardownFromRows(
-    deployments: readonly (TeardownAttempt & Pick<Deployment, 'requestedAt'>)[],
-    targetLinkId: string,
-): Readonly<{ teardown: ReturnType<typeof projectLatestTeardown>; hasEarlierNonSkipped: boolean }> {
-    let latest: (TeardownAttempt & Pick<Deployment, 'requestedAt'>) | null = null;
-    let nonSkippedCount = 0;
+export function isNewerDeploymentAttempt(candidate: TeardownAttempt, previous: TeardownAttempt): boolean {
+    const timeDiff = candidate.requestedAt.getTime() - previous.requestedAt.getTime();
+    return timeDiff > 0 || (timeDiff === 0 && candidate.id > previous.id);
+}
+
+const noAttempt = { ...projectLatestTeardown(null), hasEarlierNonSkipped: false };
+export type LatestDeploymentTeardowns = ReadonlyMap<string, typeof noAttempt>;
+
+/** Index already-loaded Environment receipts once with the same ordering as the scoped SQL read. */
+export function indexLatestDeploymentTeardowns(deployments: readonly TeardownAttempt[],
+    targetLinkIds: readonly string[],
+): LatestDeploymentTeardowns {
+    const attempts = new Map<string, { latest: TeardownAttempt; hasEarlierNonSkipped: boolean }>();
     for (const row of deployments) {
-        if (row.targetLinkId !== targetLinkId || row.state === DEPLOYMENT_SKIPPED_STATE_V1) continue;
-        nonSkippedCount += 1;
-        if (!latest) {
-            latest = row;
-            continue;
-        }
-        const timeDiff = row.requestedAt.getTime() - latest.requestedAt.getTime();
-        if (timeDiff > 0 || (timeDiff === 0 && row.id > latest.id)) latest = row;
+        if (row.state === DEPLOYMENT_SKIPPED_STATE_V1) continue;
+        const previous = attempts.get(row.targetLinkId);
+        attempts.set(row.targetLinkId, {
+            latest: !previous || isNewerDeploymentAttempt(row, previous.latest) ? row : previous.latest,
+            hasEarlierNonSkipped: previous !== undefined,
+        });
     }
-    return { teardown: projectLatestTeardown(latest), hasEarlierNonSkipped: nonSkippedCount > 1 };
+    return new Map(targetLinkIds.map(id => {
+        const attempt = attempts.get(id);
+        return [id, attempt ? { ...projectLatestTeardown(attempt.latest), hasEarlierNonSkipped: attempt.hasEarlierNonSkipped } : noAttempt];
+    }));
 }
 
 export const TEARDOWN_ATTEMPT_SELECT = {
@@ -43,6 +50,7 @@ export const TEARDOWN_ATTEMPT_SELECT = {
     targetLinkId: true,
     operation: true,
     state: true,
+    requestedAt: true,
     startedAt: true,
     settledAt: true,
     teardownProof: true,
@@ -59,7 +67,6 @@ export async function readLatestDeploymentTeardownInTx(tx: Tx, link: Readonly<{ 
 }
 
 export async function readLatestDeploymentTeardownsInTx(tx: Tx, environmentId: string, targetLinkIds: readonly string[]) {
-    const noAttempt = { ...projectLatestTeardown(null), hasEarlierNonSkipped: false };
     const uniqueTargetLinkIds = [...new Set(targetLinkIds)];
     const teardowns = new Map(uniqueTargetLinkIds.map(id => [id, noAttempt]));
     const { sql, raw, join } = getActivePrismaRuntime();
@@ -69,7 +76,7 @@ export async function readLatestDeploymentTeardownsInTx(tx: Tx, environmentId: s
     for (const ids of portableQueryChunks({ values: uniqueTargetLinkIds, bindingsPerValue: 1, fixedBindings: 2 })) {
         const rows = await tx.$queryRaw<Array<TeardownAttempt & { attempt_count: number | bigint | string }>>(sql`
             SELECT d.id, d.${identifier('targetLinkId')}, d.operation, d.state, d.${identifier('startedAt')},
-                d.${identifier('settledAt')}, d.${identifier('teardownProof')}, d.${identifier('acceptedControllerMachineId')},
+                d.${identifier('settledAt')}, d.${identifier('requestedAt')}, d.${identifier('teardownProof')}, d.${identifier('acceptedControllerMachineId')},
                 d.${identifier('acceptedControllerInstallationId')}, d.${identifier('acceptedBuildMachineId')},
                 d.${identifier('acceptedBuildInstallationId')}, latest.attempt_count
             FROM ${identifier('Deployment')} d

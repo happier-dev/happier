@@ -11,12 +11,20 @@ import {
   DeploymentPendingDeployV1Schema,
   buildDeploymentAccountChangeV1,
   DeploymentEnvironmentDeleteResultV1Schema,
+  DeploymentReceiptResultV1Schema,
+  DeploymentTargetLinkResultV1Schema,
   DeploymentTargetUnlinkResultV1Schema,
   type DeploymentTransitionInputV1,
 } from '@happier-dev/protocol';
 import { createDeploymentEnvironmentV1 } from '@happier-dev/deployments/testing/v1';
 import { AutomationDefinitionCreateRequestSchema } from '@happier-dev/protocol/automations/automationApiV3';
-import { ExternalActionExecutionAuthorizationBindingV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionExecutionAuthorizationBindingV1Schema, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+    EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
+    EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
+import { computeExternalActionRequestEnvelopeDigestV1,
+    encodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { auth } from '@/app/auth/auth';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { deleteAccountForErasure } from '@/app/plugins/data/accountDataErase';
@@ -52,8 +60,8 @@ const publishedMachine = { metadata: encodePlainMachineStoredContent({ host: 'Di
 const serverId = `srv_${'e'.repeat(32)}`;
 let harness: LightSqliteHarness;
 beforeAll(async () => { harness = await createLightSqliteHarness({
-    tempDirPrefix: 'happier-deployment-disposition-', initEncrypt: true,
-    env: { HAPPIER_SERVER_IDENTITY_ID: serverId },
+    tempDirPrefix: 'happier-deployment-disposition-', initEncrypt: true, initAuth: true,
+    env: { HAPPIER_SERVER_IDENTITY_ID: serverId, AUTH_REQUIRED_LOGIN_PROVIDERS: '' },
 }); }, 180_000);
 afterAll(async () => { await harness?.close(); });
 
@@ -1059,6 +1067,260 @@ it('admits a fresh signed preview close Run on the original receipt and removes 
     }))).toMatchObject({ ok: true, detached: false });
     expect(await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: f.environment.id } }))
         .toMatchObject({ deletedAt: expect.any(Date) });
+});
+
+type FleetMember = { machineId: string; installationId: string };
+
+async function withFleetDisposition(run: (fleet: {
+    f: Awaited<ReturnType<typeof fixture>>;
+    a: FleetMember;
+    b: FleetMember;
+    addMachine: () => Promise<FleetMember>;
+    select: (machines: FleetMember[], drainedDeploymentId?: string) => Promise<string>;
+    detach: () => Promise<void>;
+    stopAndUnlink: () => Promise<void>;
+    deleteUnlinked: () => Promise<void>;
+    deploy: () => Promise<string>;
+    drain: (member: FleetMember) => Promise<string>;
+    failTeardown: (targetLinkId: string, member: FleetMember) => Promise<string>;
+    remove: (mode: 'delete' | 'combined', expected: 'removed' | 'refused') => Promise<void>;
+}) => Promise<void>) {
+    const f = await fixture();
+    await db.deploymentEnvironment.update({ where: { id: f.environment.id }, data: { buildMachineId: f.machine.id } });
+    const addMachine = async () => {
+        const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: f.owner.id,
+            ...publishedMachine, installationId: crypto.randomUUID() } });
+        return { machineId: machine.id, installationId: machine.installationId! };
+    };
+    const a = { machineId: f.machine.id, installationId: f.machine.installationId! };
+    const b = await addMachine();
+    const target = { kind: 'machine', machineId: a.machineId } as const;
+    const url = `/v1/deployments/environments/${f.environment.id}`;
+    const headers = { 'x-test-user-id': f.owner.id };
+    const environment = () => db.deploymentEnvironment.findUniqueOrThrow({ where: { id: f.environment.id } });
+    const current = async () => {
+        const row = await environment();
+        const link = row.runtimeTargetLinkId ? await db.deploymentTargetLink.findUniqueOrThrow({
+            where: { id: row.runtimeTargetLinkId }, include: { machines: { orderBy: { position: 'asc' } } },
+        }) : null;
+        return { input: { ...f.base, expectedRevision: row.revision, requestKey: crypto.randomUUID() }, link };
+    };
+
+    await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
+        await withAuthenticatedTestApp(registerDeploymentRoutes, async real => {
+            const post = (path: string, payload: object) => app.inject({ method: 'POST', url: url + path, headers, payload });
+            const select = async (machines: FleetMember[], drainedDeploymentId?: string) => {
+                const { input, link } = await current();
+                const linked = await post('/targets', { ...input, targetId: 'own-server', role: 'runtime', machines,
+                    ...link && { replacesLinkId: link.id, expectedTargetLinkRevision: link.revision },
+                    ...drainedDeploymentId && { drainedDeploymentId }, ...await f.content('deployment-target-link.v1') });
+                expect(linked.statusCode, linked.body).toBe(200);
+                const result = DeploymentTargetLinkResultV1Schema.parse(linked.json());
+                if (!result.ok) throw new Error(linked.body);
+                return result.targetLinkId;
+            };
+            const detach = async () => {
+                const { input, link } = await current();
+                if (!link) throw new Error('Expected selected fleet');
+                const result = await post(`/targets/${link.id}/unlink`, { ...input, targetLinkId: link.id,
+                    expectedTargetLinkRevision: link.revision, detachKeepRunning: true });
+                expect(result.statusCode, result.body).toBe(200);
+                expect(result.json()).toMatchObject({ ok: true, detached: true });
+            };
+            const operate = async (operation: 'deploy' | 'teardown', options: {
+                member?: FleetMember; combined?: true; failedTargetLinkId?: string; refused?: true;
+            } = {}) => {
+                const { input, link: selected } = await current();
+                const link = options.failedTargetLinkId ? await db.deploymentTargetLink.findUniqueOrThrow({
+                    where: { id: options.failedTargetLinkId }, include: { machines: { orderBy: { position: 'asc' } } },
+                }) : selected;
+                if (!link) throw new Error('Expected selected fleet');
+                const intent = { ...input, targetLinkId: link.id, expectedTargetLinkRevision: link.revision,
+                    ...operation === 'teardown' && { reason: 'manual' as const },
+                    ...options.member && { machines: [options.member.machineId] },
+                    ...options.combined && { removeEnvironment: true }, ...await f.content('deployment-receipt.v1') };
+                const envelope = { v: 1 as const, requestId: crypto.randomUUID(), target, input: intent };
+                const actionId = operation === 'deploy' ? 'deployments.deploy' : 'deployments.teardown';
+                const authorization = await auth.mintExternalActionExecutionAuthorization({
+                    serverIdentityId: serverId, accountId: f.owner.id, authentication: { kind: 'account', tokenEpoch: f.owner.tokenEpoch },
+                    actionId, machineId: a.machineId, target, requestId: envelope.requestId,
+                    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+                }, { input: intent });
+                const actionOperationId = crypto.randomUUID();
+                const payload = { ...intent, actionOperationId };
+                const path = `${url}/${operation}`;
+                const response = await real.inject({ method: 'POST', url: path, payload, headers: {
+                    [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
+                    [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
+                    [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+                    [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
+                        authorizationToken: authorization.token, effectActionId: actionId, target, installationId: a.installationId,
+                        requestId: envelope.requestId, method: 'POST', path, body: payload, privateKey: f.keys.secretKey }),
+                } });
+                expect(response.statusCode, response.body).toBe(options.refused ? 409 : 200);
+                if (options.refused) {
+                    expect(response.json()).toMatchObject({ ok: false, error: 'deployment_teardown_required' });
+                    return '';
+                }
+                const receipt = DeploymentReceiptResultV1Schema.parse(response.json());
+                if (!receipt.ok || !('deploymentId' in receipt)) throw new Error(response.body);
+                const { deploymentId } = receipt;
+                const transition = async (body: Omit<DeploymentTransitionInputV1, 'proof'>) => {
+                    const transitioned = await post(`/deployments/${deploymentId}/transitions`, { ...body, proof: signMachineInstallationProof({
+                        privateKey: f.keys.secretKey, payload: { version: 1, ...a, accountId: f.owner.id, deploymentTransition: {
+                            serverId, environmentId: f.environment.id, deploymentId, actionOperationId,
+                            expectedRevision: body.expectedRevision, requestBodyDigest: computeDeploymentTransitionRequestDigestV1(body),
+                        } },
+                    }) });
+                    expect(transitioned.statusCode, transitioned.body).toBe(200);
+                    return transitioned.json();
+                };
+                const stage = { serverId, environmentId: f.environment.id, deploymentId, actionOperationId,
+                    ...a, expectedRevision: receipt.deploymentRevision, kind: 'stage', state: 'running' } as const;
+                const running = DeploymentReceiptResultV1Schema.parse(await transition(stage));
+                if (!running.ok || !('deploymentRevision' in running)) throw new Error('Expected running receipt');
+                const state = options.failedTargetLinkId ? 'failed' : 'succeeded';
+                const machines = options.member ? [options.member] : link.machines.map(({ machineId, installationId }) => ({ machineId, installationId }));
+                const [first, ...rest] = machines;
+                if (!first) throw new Error('Expected at least one fleet member');
+                const settled = await transition({ ...stage, kind: 'settle', state, expectedRevision: running.deploymentRevision,
+                    ...state === 'succeeded' && (operation === 'deploy' ? { expectedTargetLinkRevision: link.revision } : {
+                        teardownProof: { targetLinkRevision: link.revision, machines: [first, ...rest], workloadAbsent: true,
+                            retainedProviderResource: false, steps: ['admit', 'settleDeploy', 'removeTarget', 'removeDomain',
+                                'removeRelease', 'withdrawBindings', 'verify'] },
+                    }),
+                });
+                expect(settled).toMatchObject({ ok: true, state, ...options.combined && { environmentRemoved: true } });
+                return deploymentId;
+            };
+            const remove = async (mode: 'delete' | 'combined', expected: 'removed' | 'refused') => {
+                const refused = expected === 'refused';
+                if (mode === 'combined') {
+                    await operate('teardown', { combined: true, ...refused && { refused: true } });
+                } else {
+                    const deploymentId = await operate('teardown');
+                    const stopped = await current();
+                    expect(stopped.link).toMatchObject({ state: 'configured', activeDeploymentId: null });
+                    const result = await post('/delete', { ...stopped.input, teardownDeploymentIds: [deploymentId] });
+                    expect(result.statusCode, result.body).toBe(refused ? 409 : 200);
+                    expect(result.json()).toMatchObject(refused ? { ok: false, error: 'deployment_teardown_required' } : { ok: true });
+                }
+                expect((await environment()).deletedAt).toEqual(refused ? null : expect.any(Date));
+                const list = await app.inject({ method: 'GET', url: `/v1/deployments/environments?serverId=${serverId}&environmentIds=${f.environment.id}`, headers });
+                expect(list.statusCode, list.body).toBe(200);
+                expect(list.json()).toMatchObject({ items: refused ? [expect.objectContaining({ id: f.environment.id })] : [] });
+            };
+            const stopAndUnlink = async () => {
+                const teardownDeploymentId = await operate('teardown');
+                const { input, link } = await current();
+                if (!link) throw new Error('Expected selected fleet');
+                const result = await post(`/targets/${link.id}/unlink`, { ...input, targetLinkId: link.id,
+                    expectedTargetLinkRevision: link.revision, teardownDeploymentId });
+                expect(result.statusCode, result.body).toBe(200);
+                expect((await environment()).runtimeTargetLinkId).toBeNull();
+            };
+            const deleteUnlinked = async () => {
+                const { input } = await current();
+                const result = await post('/delete', input);
+                expect(result.statusCode, result.body).toBe(200);
+                expect(DeploymentEnvironmentDeleteResultV1Schema.parse(result.json())).toMatchObject({ ok: true });
+                expect((await environment()).deletedAt).toEqual(expect.any(Date));
+            };
+            await run({ f, a, b, addMachine, select, detach, stopAndUnlink, deleteUnlinked, deploy: () => operate('deploy'),
+                drain: member => operate('teardown', { member }),
+                failTeardown: (failedTargetLinkId, member) => operate('teardown', { failedTargetLinkId, member }), remove });
+        }, { authentication: 'real' });
+    });
+}
+
+it.each(['delete', 'combined'] as const)('removes a stopped app via %s after four signed fleet reductions', async mode => {
+    await withFleetDisposition(async fleet => {
+        await fleet.deploy();
+        for (let resize = 0; resize < 4; resize++) {
+            await fleet.select([fleet.a, fleet.b]);
+            if (resize === 0 || resize === 3) await fleet.deploy();
+            await fleet.select([fleet.a], await fleet.drain(fleet.b));
+        }
+        const links = await db.deploymentTargetLink.findMany({ where: { environmentId: fleet.f.environment.id },
+            orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
+        expect(links).toHaveLength(9);
+        expect(links.map(link => link.predecessorTargetLinkId)).toEqual([null, ...links.slice(0, -1).map(link => link.id)]);
+        expect(links.every(link => link.state === 'deployed' && link.deletedAt === null)).toBe(true);
+        await fleet.remove(mode, 'removed');
+        expect(await db.deploymentTargetLink.count({ where: { environmentId: fleet.f.environment.id, deletedAt: null } })).toBe(0);
+    });
+});
+
+it('carries a member drain across an earlier fleet link without its own teardown receipt', async () => {
+    await withFleetDisposition(async fleet => {
+        await fleet.deploy();
+        await fleet.select([fleet.a, fleet.b]);
+        await fleet.deploy();
+        await fleet.select([fleet.b, fleet.a]);
+        await fleet.select([fleet.a], await fleet.drain(fleet.b));
+        await fleet.remove('delete', 'removed');
+    });
+});
+
+it.each(['kept running', 'failed drain', 'separate server'] as const)('refuses Environment removal when a historical workload is unresolved (%s)', async cause => {
+    await withFleetDisposition(async fleet => {
+        await fleet.deploy();
+        const predecessor = await fleet.select([fleet.a, fleet.b]);
+        await fleet.deploy();
+        if (cause === 'kept running') {
+            await fleet.select([fleet.a, fleet.b, await fleet.addMachine()]);
+            await fleet.detach();
+            await fleet.select([fleet.a]);
+        } else if (cause === 'failed drain') {
+            const drain = await fleet.drain(fleet.b);
+            await fleet.select([fleet.a], drain);
+            await fleet.failTeardown(predecessor, fleet.b);
+        } else {
+            await fleet.select([await fleet.addMachine()]);
+        }
+        await fleet.deploy();
+        await fleet.remove('combined', 'refused');
+        await fleet.remove('delete', 'refused');
+    });
+});
+
+it.each(['delete', 'combined'] as const)('independent review: refuses %s after a newer failed teardown on an inherited predecessor', async mode => {
+    await withFleetDisposition(async fleet => {
+        await fleet.deploy();
+        const predecessor = await fleet.select([fleet.a, fleet.b]);
+        await fleet.deploy();
+        await fleet.select([fleet.b, fleet.a]);
+        await fleet.select([fleet.a], await fleet.drain(fleet.b));
+        await fleet.failTeardown(predecessor, fleet.b);
+        await fleet.remove(mode, 'refused');
+    });
+});
+
+it('independent review: deletes after repeated drains, stop and unlink', async () => {
+    await withFleetDisposition(async fleet => {
+        await fleet.deploy();
+        for (let cycle = 0; cycle < 2; cycle++) {
+            await fleet.select([fleet.a, fleet.b]);
+            await fleet.deploy();
+            await fleet.select([fleet.a], await fleet.drain(fleet.b));
+        }
+        await fleet.stopAndUnlink();
+        await fleet.deleteUnlinked();
+    });
+});
+
+it('independent review: refuses removal after redeploying a drained member and moving away', async () => {
+    await withFleetDisposition(async fleet => {
+        await fleet.deploy();
+        await fleet.select([fleet.a, fleet.b]);
+        await fleet.deploy();
+        await fleet.select([fleet.a], await fleet.drain(fleet.b));
+        await fleet.select([fleet.a, fleet.b]);
+        await fleet.deploy();
+        await fleet.select([await fleet.addMachine()]);
+        await fleet.deploy();
+        await fleet.remove('delete', 'refused');
+    });
 });
 
 async function joinAndRemove(options: {
