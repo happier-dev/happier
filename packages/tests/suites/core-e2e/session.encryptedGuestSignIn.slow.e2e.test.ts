@@ -5,6 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { resolveOrganizationPolicyFilePath } from '@happier-dev/cli-common/organizationPolicy/readOrganizationPolicyFile';
 import { describe, expect, it, onTestFailed, onTestFinished } from 'vitest';
+import { z } from 'zod';
 import { installBundledPluginUiDeclarationsForTests, installPersonFirstUseAnswerBoundary, installPersonTransientConfirmationBoundary } from '@happier-tests/ui-action-client';
 import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
 import { ActionExecuteResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -1473,13 +1474,15 @@ describe('Guest sign-in and secret restoration', () => {
       try {
         expect(await compose(sessionId, `after-end-${randomUUID()}`)).toMatchObject({ type: 'success' });
         const readSession = () => fetchSessionV2(baseUrl, guest.auth.token, sessionId);
-        await waitFor(async () => (await readSession()).pendingActivationAuthorization?.status === 'failed',
+        const readActivation = (session: Awaited<ReturnType<typeof readSession>>) =>
+          z.object({ status: z.string(), requestId: z.string() }).safeParse(session.pendingActivationAuthorization).data;
+        await waitFor(async () => readActivation(await readSession())?.status === 'failed',
           { timeoutMs: 65_000, context: 'the computer’s refusal reaches the waiting message at Home' });
         const session = await readSession();
         expect(session).toMatchObject({ active: false, pendingActivationFailureDetails: { reason: 'identity-unavailable' } });
         const queue = await listPendingQueueV2({ baseUrl, token: guest.auth.token, sessionId });
         expect(queue.data.pending).toEqual([expect.objectContaining({
-          localId: session.pendingActivationAuthorization?.requestId,
+          localId: readActivation(session)?.requestId,
           status: 'queued',
           deliveryStatus: expect.objectContaining({ status: 'blocked', reason: 'session_input_target_unavailable' }),
         })]);
