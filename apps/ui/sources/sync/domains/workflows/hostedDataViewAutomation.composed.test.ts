@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { encodeAnalyticsViewArtifact, SAVED_DATABASE_QUERY_READ_ACTION_V1, SavedDatabaseQueryReadResultV1Schema } from '@happier-dev/database-protocol/v1';
 import { DatabaseOperationResultV1Schema } from '@happier-dev/plugin-sdk/database';
@@ -5,6 +6,9 @@ import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInv
 import { resolveExternalActionTargetFromInputV1 } from '@happier-dev/protocol/actions/externalActionTargetSelectors';
 import { ACTION_INVOKE_ACTION_ID_V1, WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ANALYTICS_VIEW_ACTION_IDS } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
+import { AutomationDefinitionDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { WorkflowAnomalyBacktestResultV1Schema } from '@happier-dev/protocol/workflows/workflowAnomalyBacktestV1';
@@ -30,7 +34,8 @@ const { readHostedDataViewBacktestInput, readHostedDataViewBacktestSetup } = awa
 
 it.each(['creating', 'reenabling'])('shows the Home’s exact first run before %s a recurring hosted View', async mode => {
     const [{ Platform }, { Modal }, { captureActiveServerAccountScopeLifetime }, { createWorkflowAutomationDetailFixture },
-        { formatNextScheduledRunAccessibilityLabel }, {
+        { formatNextScheduledRunAccessibilityLabel }, { captureLazyActionAccountContext }, { bindUiBrokerAccount }, appConfig,
+        { prepareHostedDataViewBrokerDelivery }, {
             newHostedDataViewAutomationDraft, renewHostedDataViewAutomation, saveHostedDataViewAutomation,
         }] = await Promise.all([
         import('react-native'),
@@ -38,39 +43,80 @@ it.each(['creating', 'reenabling'])('shows the Home’s exact first run before %
         import('@/sync/domains/scope/activeServerAccountScope'),
         import('@/dev/testkit/harness/workflowAutomationHttpBoundary'),
         import('@/components/workflows/triggers/formatTriggerSummary'),
+        import('@/sync/ops/actions/actionAccountContext'),
+        import('@/sync/ops/connectedAccounts/connectedAccountBroker'),
+        import('@/sync/runtime/appConfig'),
+        import('./hostedDataViewDeliveryBroker'),
         import('./hostedDataViewAutomation'),
     ]);
     const platform = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
     Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
     onTestFinished(() => Object.defineProperty(Platform, 'OS', platform));
-    await account.restore({ serverIdentityId: 'srv_data_view', currentAccount: true });
+    const homeId = `srv_${'d'.repeat(32)}`;
+    await account.restore({ serverIdentityId: homeId, currentAccount: true });
     onTestFinished(() => account.reset());
     const accountLifetime = captureActiveServerAccountScopeLifetime()!;
     const { scope } = accountLifetime;
-    const artifactId = 'sales-view';
-    const artifact = encodeAnalyticsViewArtifact({ title: 'Sales', source: { kind: 'database-query',
-        savedQuery: { ownerAccountId: scope.accountId, rowId: 'sales-query', revision: 1 } }, presentation: { kind: 'table' } });
+    const signal = new AbortController().signal;
+    const actionAccount = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
+    onTestFinished(() => actionAccount.dispose());
+    const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(71));
+    const appConfigOverride = vi.spyOn(appConfig, 'loadAppConfig').mockReturnValue({
+        ...appConfig.loadAppConfig(),
+        happierCloudBrokerPin: {
+            v: 1, brokerId: 'schedule-broker', homeId, homeOrigin: new URL(actionAccount.endpointUrl).origin,
+            callbackUrl: 'https://broker.test/v1/broker/oauth/callback',
+            appCallbackUrl: 'https://app.test/oauth/connected-account/callback',
+            wrappingKey: { keyId: 'schedule-key', publicKey: encodeBase64(recipient.publicKey, 'base64url') },
+            proofLifetimeMs: 30_000,
+        },
+    });
+    onTestFinished(() => { appConfigOverride.mockRestore(); });
+
+    const artifactId = 'audience-view';
+    const environmentId = randomUUID();
+    const trend = { operation: 'trend' as const, input: { environmentId, since: 0, until: 60_000, bucketMs: 60_000 } };
+    const artifact = encodeAnalyticsViewArtifact({ title: 'Audience', source: { kind: 'product-analytics',
+        query: { ...trend, input: { ...trend.input, serverId: scope.serverId } } },
+        presentation: { kind: 'chart', measure: 'uniqueActors' } });
     account.home.artifacts(scope.serverId).replaceStoredRow(createPlainArtifactHttpFixture({
-        ...artifact, id: artifactId, sourceServerId: scope.serverId, title: 'Sales', isDecrypted: true,
+        ...artifact, id: artifactId, sourceServerId: scope.serverId, title: 'Audience', isDecrypted: true,
         ownerAccountId: scope.accountId, access: 'owner', storageMode: 'plain',
         headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
     }, scope.accountId));
     await account.home.setActionPolicy(scope.serverId, ['artifact.get', 'workflow.trigger.list'], 'ui', 'allowed');
     const schedule = { kind: 'interval', everyMs: 900_000, scheduleExpr: null, timezone: null } as const;
-    const automationId = 'sales-schedule';
+    const automationId = 'audience-schedule';
+    const nextRunAt = Date.now() + schedule.everyMs + 120_000;
     if (mode === 'reenabling') {
+        const triggerId = 'c0aecc53-6cca-4a2d-b103-f3d0947abedf';
         const { executionRecipe: _recipe, ...definition } = createWorkflowAutomationDetailFixture({
-            id: automationId, revision: 1, triggerId: 'c0aecc53-6cca-4a2d-b103-f3d0947abedf',
+            id: automationId, revision: 1, triggerId,
         });
-        account.home.answer(scope.serverId, `GET /v3/automations/${automationId}`, { body: {
+        const binding = bindUiBrokerAccount(actionAccount, signal);
+        if (binding.kind !== 'bound') throw new Error('Expected the installed Broker for this Home');
+        const target = { dataViewId: randomUUID(), revision: 1 };
+        const { brokerDelivery, brokerDeliveryReview } = await prepareHostedDataViewBrokerDelivery(binding.broker, {
+            automationId, triggerId, artifactId, target, triggerRevision: 1, schedule, startsAt: nextRunAt - 240_000,
+            delivery: { kind: 'read' }, entries: [],
+            source: { kind: 'analytics_view', projectId: randomUUID(), environmentId,
+                definition: { ...trend, input: { ...trend.input, serverId: homeId }, measure: 'uniqueActors' } },
+        });
+        const row = AutomationDefinitionDetailSchema.parse({
             ...definition, enabled: false, hostedDataViewArtifactId: artifactId, assignments: [],
-            observationOnly: { kind: 'observationOnly', templateVersion: 1 },
-            hostedDataViewDeliveryReview: { kind: 'source_only' },
+            observationOnly: { kind: 'observationOnly', templateVersion: 1, brokerDelivery, brokerDeliveryReview },
+            hostedDataViewDeliveryReview: { kind: 'broker_delivery', target, brokerDelivery, brokerDeliveryReview },
             triggers: definition.triggers.map(trigger => ({ ...trigger, enabled: false, schedule })),
+        });
+        account.home.answer(scope.serverId, `GET /v3/automations/${automationId}`, { select: (_raw, { url }) => {
+            expect(new URL(url).searchParams.get('dataViewReview')).toBe('1');
+            return { body: row };
         } });
     }
-    const nextRunAt = Date.now() + 900_000;
-    account.home.answer(scope.serverId, 'POST /v3/automations/query', { body: { status: 'ready', nextRunAt } });
+    account.home.answer(scope.serverId, 'POST /v3/automations/query', { select: input => {
+        expect(input).toEqual({ proposedSchedule: schedule });
+        return { body: { status: 'ready', nextRunAt } };
+    } });
     const presented = Promise.withResolvers<Parameters<typeof Modal.show>[0]['props']>();
     vi.mocked(Modal.show).mockImplementationOnce(config => {
         presented.resolve(config.props);
@@ -78,9 +124,7 @@ it.each(['creating', 'reenabling'])('shows the Home’s exact first run before %
     });
     const draft = newHostedDataViewAutomationDraft(artifactId);
     const pending = mode === 'reenabling'
-        ? renewHostedDataViewAutomation({ automationId, artifactId }, draft, {
-            accountLifetime, signal: new AbortController().signal,
-        }, true)
+        ? renewHostedDataViewAutomation({ automationId, artifactId }, draft, { accountLifetime, signal }, true)
         : saveHostedDataViewAutomation(draft, { kind: 'schedule', enabled: true, schedule }, accountLifetime);
     const props = await Promise.race([presented.promise, pending.then(() => {
         throw new Error('Expected hosted terms before the save settled');
