@@ -230,6 +230,7 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
         const machine = await tx.machine.findUnique({ where: { id: machineId }, select: { accessClass: true } });
         let signedPublication = false;
         let signedStepTeamModel = false;
+        let heldWorkflowBrokerPick = false;
         let signedMove: { homeId: string; fromMachineId: string; fromInstallationId: string } | undefined;
         if (publicationProof && (admission.custodianAccountId !== actorAccountId || machine?.accessClass === 'restricted')
             && session.runtimeMachineTarget != null) {
@@ -274,14 +275,19 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
                 }) : null;
                 signedPublication = binding.accountEncryptionMode === 'plain'
                     || Boolean(binding.restrictedSessionSpawnCodec && key?.machineEnvelope);
-                if (signedPublication && actor.enrolledStepIssuer && request.operation === 'pick') {
-                    const model = binding.enrolledWorkflowRunStep?.teamModel;
+                if (signedPublication && request.operation === 'pick') {
                     const [pick] = request.teamCredentialBindings;
-                    if (model && request.teamCredentialBindings.length === 1 && pick
-                        && pick.slot.kind === 'provider_model' && pick.resourceId === model.resourceId
-                        && pick.teamId === model.teamId && pick.deliveryMode === 'brokered' && pick.nativeDelivery === undefined
-                        && sameStrictJsonValue(pick.providerModelSelection, { agentTargetKey: model.agentTargetKey, modelId: model.modelId })) {
-                        signedStepTeamModel = true;
+                    if (request.teamCredentialBindings.length === 1 && pick?.slot.kind === 'provider_model'
+                        && pick.deliveryMode === 'brokered' && pick.nativeDelivery === undefined) {
+                        const model = binding.enrolledWorkflowRunStep?.teamModel;
+                        signedStepTeamModel = Boolean(actor.enrolledStepIssuer && model
+                            && pick.resourceId === model.resourceId && pick.teamId === model.teamId
+                            && sameStrictJsonValue(pick.providerModelSelection, { agentTargetKey: model.agentTargetKey, modelId: model.modelId }));
+                        // A held Full step publishes under the requester's sign-in. Its saved choice names the model,
+                        // and the usual binding writer accepts the current resource only while that model is still shared.
+                        heldWorkflowBrokerPick = session.originKind === 'run_step' && !moves && binding.sealsRequesterSignIn === true
+                            && binding.authentication.kind === 'terminal' && actor.machineSignInId !== undefined
+                            && pick.providerModelSelection !== undefined;
                     }
                 }
                 if (signedPublication && leaves) {
@@ -336,7 +342,7 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
             }
             const picked = await writeSessionTeamCredentialBindingsInTx(tx, { sessionId: target.sessionId,
                 accountId: actorAccountId, intents: request.teamCredentialBindings, authentication: actor.authentication,
-                useCurrentWorkflowModelRevision: signedStepTeamModel });
+                useCurrentWorkflowModelRevision: signedStepTeamModel || heldWorkflowBrokerPick });
             return picked.ok ? { ok: true, grants: [] } : failure('grant_invalid', picked.reason);
         }
 

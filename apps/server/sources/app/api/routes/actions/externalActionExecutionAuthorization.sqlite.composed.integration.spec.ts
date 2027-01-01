@@ -7886,6 +7886,9 @@ describe("external Action execution authorization", () => {
             const { loadXWingDraft11 } = await import('@happier-dev/protocol/crypto/xWingDraft11');
             const { sealWorkflowStepSessionBirthV1 } = await import('@happier-dev/protocol/workflows/workflowStepSessionV1');
             const { readCurrentAccountResourceRecipientsInTx } = await import('@/app/encryption/accountContentKeyAdmission');
+            const { storedPlainPrivateLabel } = await import('@/testkit/privateLabelFixture');
+            vi.stubEnv('HAPPIER_FEATURE_TEAMS__ENABLED', '1');
+            vi.stubEnv('HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED', '1');
             const shared = await sharedFullMachine('plain');
             const { app, fixture, requester, classic, homeId, machineId, installationId } = shared;
             try {
@@ -7918,7 +7921,7 @@ describe("external Action execution authorization", () => {
                     expect(minted.statusCode, minted.body).toBe(200);
                     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
                     expect(authorization.binding).toMatchObject({ accountId: requester.accountId, custodianAccountId: fixture.account.id,
-                        restrictedTarget: true, restrictedSessionSpawnCodec: true });
+                        restrictedTarget: true, restrictedSessionSpawnCodec: true, sealsRequesterSignIn: true });
                     authorizationRequests.set(authorization.token, { target: authorization.binding.target, installationId, requestId: creationKey });
                     const sealed = sealWorkflowStepSessionBirthV1({ runDataKey: randomBytes(32), sessionId: crypto.randomUUID(),
                         ownerMetadata: { v: 1 }, recipient, kem: await loadXWingDraft11(), randomBytes });
@@ -8023,6 +8026,66 @@ describe("external Action execution authorization", () => {
                 expect(await lentRows()).toBe(0);
                 await lend(guestBearer);
                 expect(await lentRows()).toBe(1);
+
+                const lender = await db.account.create({ data: { encryptionMode: 'plain' } });
+                const team = await db.team.create({ data: { name: 'Workflow model Team', memberships: { create: [
+                    { accountId: lender.id, role: 'owner' }, { accountId: requester.accountId, role: 'member' },
+                ] } }, include: { memberships: { where: { accountId: requester.accountId } } } });
+                const borrower = team.memberships[0]!;
+                const broker = await db.machine.create({ data: {
+                    id: crypto.randomUUID(), accountId: lender.id, active: true, kind: 'persistent', metadata: '{}',
+                    operationProtocolCapabilities: { providerBrokerIngress: { protocolVersions: [1] },
+                        irohMachineEndpoint: { protocolVersions: [1], endpointId: '2'.repeat(64) } },
+                    operationProtocolCapabilitiesRevision: 1,
+                } });
+                const requestPolicy = (allowedModelIds: string[]) => JSON.stringify({
+                    allowedModelIds, allowedProtocolKinds: null, reasoningEffort: null,
+                });
+                const resource = await db.teamCredentialResource.create({ data: {
+                    teamId: team.id, custodianAccountId: lender.id, displayName: storedPlainPrivateLabel('Workflow Team model'),
+                    requestPolicyJson: requestPolicy(['lent-model']),
+                    disclosureCeiling: 'brokered_only', sessionUsePolicy: 'personal_allowed', brokerMachineId: broker.id,
+                    sourceBindingJson: JSON.stringify({ v: 1, kind: 'provider_connection', connectionId: 'pc_workflow',
+                        connectionSecurityFingerprint: 'connection-security:v1:' + 'a'.repeat(64), credentialSlotId: 'apiKey' }),
+                    memberGrants: { create: { teamMembershipId: borrower.id, deliveryMode: 'brokered' } },
+                } });
+                const pick = { v: 1 as const, slot: { kind: 'provider_model' as const }, teamId: team.id, resourceId: resource.id,
+                    expectedResourceRevision: resource.revision, deliveryMode: 'brokered' as const,
+                    providerModelSelection: { agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'lent-model' } };
+                const publishModel = async () => {
+                    const step = await start(runId);
+                    expect(step.response.statusCode, step.response.body).toBe(200);
+                    const installation = step.authorization.installationRecipient;
+                    if (!installation) throw new Error('Expected the Full installation recipient');
+                    await publishRestrictedSpawnSessionV1({ authorization: step.authorization, installation,
+                        sessionId: step.sessionId, dataKey: step.dataKey, randomBytes, checkCurrent: () => {},
+                        createSessionCipher: createSessionDataKeyCipher, selected: [], teamCredentialBindings: [pick],
+                        request: requestGrant(guestBearer),
+                    });
+                    return step.sessionId;
+                };
+                const first = await publishModel();
+                expect(await db.sessionTeamCredentialBinding.findFirst({ where: { sessionId: first } }))
+                    .toMatchObject({ resourceId: resource.id, resourceRevision: resource.revision });
+                const memberGrant = { resourceId: resource.id, teamMembershipId: borrower.id, deliveryMode: 'brokered' as const };
+                await db.teamCredentialMemberGrant.deleteMany({ where: { resourceId: resource.id, teamMembershipId: borrower.id } });
+                await expect(publishModel()).rejects.toMatchObject({ code: 'team_credential_access_removed' });
+                await db.teamCredentialMemberGrant.create({ data: memberGrant });
+                const restored = await db.teamCredentialResource.update({ where: { id: resource.id }, data: { revision: { increment: 1 } } });
+                const next = await publishModel();
+                expect(await db.sessionTeamCredentialBinding.findFirst({ where: { sessionId: next } }))
+                    .toMatchObject({ resourceId: resource.id, resourceRevision: restored.revision });
+
+                await db.teamCredentialResource.update({ where: { id: resource.id }, data: {
+                    requestPolicyJson: requestPolicy(['other-model']), revision: { increment: 1 },
+                } });
+                await expect(publishModel()).rejects.toMatchObject({ code: 'team_credential_model_not_allowed' });
+                const allowedAgain = await db.teamCredentialResource.update({ where: { id: resource.id }, data: {
+                    requestPolicyJson: requestPolicy(['lent-model']), revision: { increment: 1 },
+                } });
+                const reused = await publishModel();
+                expect(await db.sessionTeamCredentialBinding.findFirst({ where: { sessionId: reused } }))
+                    .toMatchObject({ resourceId: resource.id, resourceRevision: allowedAgain.revision });
             } finally { await app.close(); }
         });
 

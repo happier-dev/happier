@@ -241,7 +241,7 @@ export async function writeSessionTeamCredentialBindingsInTx(
         creationAuthorization?: ExternalActionExecutionAuthorizationBindingV1;
         teamVisibilityGrantConsent?: Readonly<{ teamId: string }>;
         sealedDirectModelGrant?: string;
-        /** Publication already verified this single brokered pick against the signed Workflow step. */
+        /** A verified Workflow step publication accepts the resource's current revision. */
         useCurrentWorkflowModelRevision?: boolean;
         /** Agent cutover owns the complete target witness set, including an empty set. */
         replaceExisting?: boolean;
@@ -1628,8 +1628,9 @@ function validateResolvedSessionTeamCredentialBindingIntent(
     if (intent.resourceId !== null && (intent.teamId !== undefined || result.binding.teamId === null) && result.binding.teamId !== intent.teamId) {
         return { ok: false, reason: "invalid_input" };
     }
-    // The member's picked Direct model is admitted here, before their device publishes the sealed key.
-    if (intent.resourceId === null || intent.slot.kind !== "provider_model" || result.binding.deliveryMode !== "direct") {
+    const deliveryMode = result.binding.deliveryMode;
+    if (intent.resourceId === null || intent.slot.kind !== "provider_model"
+        || (deliveryMode !== "direct" && deliveryMode !== "brokered")) {
         return { ok: true };
     }
     const selected = intent.providerModelSelection;
@@ -1642,11 +1643,12 @@ function validateResolvedSessionTeamCredentialBindingIntent(
         if (!parsed.success) return { ok: false, reason: "resource_corrupt" };
         policy = parsed.data;
     }
-    const { allowedModelIds, allowedProtocolKinds, reasoningEffort } = policy ?? {};
-    const { directAdmission: _claimed, requestedReasoningEffort, nativeSource: _native, ...authored } = selected;
-    if (!isTeamCredentialModelAllowed(allowedModelIds ?? null, authored.modelId)) {
+    if (!isTeamCredentialModelAllowed(policy?.allowedModelIds ?? null, selected.modelId)) {
         return { ok: false, reason: "model_not_allowed" };
     }
+    if (deliveryMode !== "direct") return { ok: true };
+    const { allowedProtocolKinds, reasoningEffort } = policy ?? {};
+    const { directAdmission: _claimed, requestedReasoningEffort, nativeSource: _native, ...authored } = selected;
     const applicationProtocol = authored.application?.protocol;
     const protocolKind = applicationProtocol && readTeamCredentialRequestProtocolKindForApplicationV1(applicationProtocol);
     if (applicationProtocol && allowedProtocolKinds && (!protocolKind || !allowedProtocolKinds.includes(protocolKind))) {

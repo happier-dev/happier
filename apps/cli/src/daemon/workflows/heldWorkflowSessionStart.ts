@@ -38,6 +38,7 @@ import { mintExternalActionExecutionAuthorization } from '@/api/externalActionAu
 import { projectExternalActionRequesterHttpAuthorization, type ExternalActionMachineRequestSigningKey } from '@/api/externalActionExecutionAuthorization';
 import { matchesRestrictedPressedWorkflowRunV1 } from '@happier-dev/protocol/auth/authToken';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
+import { describeTeamCredentialRefusal } from '@/cli/commands/session/shared/teamCredentialRefusalText';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
 import { retainRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
@@ -143,7 +144,8 @@ function prepareWorkflowStepSessionPublication(input: Readonly<{
       if (failure.errorCode === 'outcome_unknown' || SessionSecretGrantErrorV1Schema.safeParse(failure.errorCode).success) throw error;
       const modelId = teamModelPick.resourceId === null ? undefined : teamModelPick.providerModelSelection?.modelId;
       throw createActionExecuteFailureError(poolName ? nameSharedPoolStartFailureV1(poolName, failure)
-        : modelId ? { ...failure, error: describeUnavailableStepTeamModel(modelId) } : failure);
+        : modelId ? { ...failure, error: describeTeamCredentialRefusal(failure.errorCode, failure.details)
+          ?? describeUnavailableStepTeamModel(modelId) } : failure);
     } finally { dataKey?.fill(0); }
   };
 }

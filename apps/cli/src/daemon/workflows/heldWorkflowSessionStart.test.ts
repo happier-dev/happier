@@ -277,7 +277,7 @@ async function createFixture(homeNames: keyof typeof secrets,
   const home = { installationXWingPk: installed.installationXWingPk, recipientChanged: false, accessEnded: false, servesKeyCopy: false, sealsRequesterSignIn: false, keyCopy: null as string | null, grants: new Array<SessionSecretGrantRequestV1>() };
   const teamPicks = new Map<string, SessionTeamCredentialBindingIntentV1>();
   const sharedAccount = {
-    lender: 'carol', borrower: 'bob', available: true,
+    lender: 'carol', borrower: 'bob', available: true, modelAllowed: true,
     withdraw(lenderToken: string) {
       expect(lenderToken).toBe(token(this.lender));
       this.available = false;
@@ -345,6 +345,7 @@ async function createFixture(homeNames: keyof typeof secrets,
         expect(bearer).not.toBe(`Bearer ${token(sharedAccount.lender)}`);
         expect(config?.headers?.[RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER]).toBe('home-signed-spawn');
         if (!sharedAccount.available) return { status: 400, data: { ok: false, error: 'grant_invalid', reason: 'access_removed' } };
+        if (!sharedAccount.modelAllowed) return { status: 400, data: { ok: false, error: 'grant_invalid', reason: 'model_not_allowed' } };
         expect(body.teamCredentialBindings).toHaveLength(1);
         teamPicks.set(body.sessionId, body.teamCredentialBindings[0]!);
         return { status: 200, data: { ok: true, grants: [] } };
@@ -1102,11 +1103,19 @@ describe('prepareHeldWorkflowSessionStart', () => {
         sessionId, teamModel: { resourceId: modelSelection.ref.resourceId, providerModelSelection: { modelId: modelSelection.ref.modelId } },
       }]);
 
+      f.sharedAccount.modelAllowed = false;
+      const modelRemoved = await f.prepare(f.held, `workflow:${runId}:after-model-removal`,
+        undefined, undefined, teamModelAgent, undefined, undefined, modelSelection);
+      expect(await f.launch(modelRemoved)).toMatchObject({ ok: false, result: {
+        errorMessage: "This share doesn't allow that model. Choose another one.",
+        errorDetail: { failureCause: { actionCause: { errorCode: 'team_credential_model_not_allowed' } } },
+      } });
+
       f.sharedAccount.withdraw(token('carol'));
       const next = await f.prepare(f.held, `workflow:${runId}:after-withdrawal`,
         undefined, undefined, teamModelAgent, undefined, undefined, modelSelection);
       expect(await f.launch(next)).toMatchObject({ ok: false, result: {
-        errorMessage: expect.stringContaining(teamModel.modelId),
+        errorMessage: 'You no longer have access to this shared model. Choose another model.',
         errorDetail: { failureCause: { actionCause: { errorCode: 'team_credential_access_removed' } } },
       } });
       expect(f.nativeLaunches).toHaveLength(1);
