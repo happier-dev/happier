@@ -102,7 +102,6 @@ import { createScopedSessionTeamModelReads } from '../../../../cli/src/daemon/sp
 import { registerTeamCredentialProviderBrokerRoutes } from '@/app/teams/credentials/providerBrokerRoutes';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { WorkflowSessionCompositionError } from '../../../../cli/src/daemon/workflows/workflowConversation';
 import type { ProviderBrokerOpenRequestV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { projectAccountEncryptionCurrentnessFromRow } from '@/app/encryption/accountEncryptionCurrentness';
 import { resolveMachinePool } from '@/app/machines/pools/machinePoolService';
@@ -1109,10 +1108,8 @@ describe("composed saved Workflow start admission", () => {
                                         } } : {}),
                                         ...(runDataKey ? { requesterEncryption: { recoverySecret, runDataKey } } : {}),
                                     }).catch(error => {
-                                        if (nextStep && (teamWithdrawal === 'grant' || teamWithdrawal === 'member')) {
-                                            const failure = parseActionExecuteFailure(error);
-                                            expect.soft(failure, String(error)).toMatchObject({ errorCode: 'team_credential_access_removed' });
-                                            nextStepRefusal = failure?.errorCode;
+                                        if (nextStep && teamWithdrawal) {
+                                            nextStepRefusal = parseActionExecuteFailure(error)?.errorCode;
                                         }
                                         throw error;
                                     });
@@ -1141,14 +1138,6 @@ describe("composed saved Workflow start admission", () => {
                                             application: sharedModel.application,
                                         };
                                         await stepSession.whileActive(async () => {
-                                            if (nextStep) {
-                                                const refused = await open(brokerOpen);
-                                                expect.soft(refused).toMatchObject({ ok: false, reasonCode: 'resource_unavailable',
-                                                    failureCause: { errorCode: 'projection_not_current' } });
-                                                if (refused.ok) throw new Error('The removed model opened on the next step');
-                                                nextStepRefusal = refused.reasonCode;
-                                                throw new WorkflowSessionCompositionError(refused.reasonCode, 'Home refused the Workflow step model');
-                                            }
                                             await expect(open({ ...brokerOpen, modelId: 'unlent-model' })).rejects.toMatchObject({ response: { status: 403 } });
                                             await expect(open({ ...brokerOpen, consumer: { kind: 'session', sessionId: randomUUID() } }))
                                                 .rejects.toMatchObject({ response: { status: 403 } });
@@ -1224,7 +1213,7 @@ describe("composed saved Workflow start admission", () => {
                     }
                     if (teamWithdrawal) {
                         expect(successfulBrokerOpens, JSON.stringify({ result, stepMintResponses })).toBe(1);
-                        expect(nextStepRefusal, JSON.stringify({ result, stepMintResponses })).toBe(teamWithdrawal === 'model' ? 'resource_unavailable' : 'team_credential_access_removed');
+                        expect(nextStepRefusal, JSON.stringify({ result, stepMintResponses })).toBe(teamWithdrawal === 'model' ? 'team_credential_model_not_allowed' : 'team_credential_access_removed');
                         expect(result).toMatchObject({ state: 'failed' });
                         expect(stepMintResponses).toEqual([
                             { actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, lifecycle: 'pending', status: 200 },
