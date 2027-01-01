@@ -4417,6 +4417,7 @@
 | `./sessions` | `openSessionInputAuthoringV1` | value | any |
 | `./sessions` | `openSessionInputDestinationV1` | value | any |
 | `./sessions` | `parseSpecialCommand` | value | any |
+| `./sessions` | `prepareSessionInputCompositionV1` | value | any |
 | `./sessions` | `prepareSessionStartV1` | value | any |
 | `./sessions` | `projectProviderSessionFailureCause` | value | daemon |
 | `./sessions` | `projectSessionInputLifecycleFailureV1` | value | any |
