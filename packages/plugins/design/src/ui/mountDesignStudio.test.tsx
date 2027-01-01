@@ -5068,14 +5068,36 @@ it('fills one repository design and undoes the saved frame edits', async () => {
   expect((await fixture.open()).work.parameters).toEqual(before.work.parameters);
 });
 
-it.each(['unlocked content', 'locked content'] as const)('undoes and redoes two Single fills across frames and defaults with %s', async scenario => {
-  const locked = scenario === 'locked content';
+it.each([
+  { scenario: 'unlocked content', locked: false, theme: false, text: true, inherited: false },
+  { scenario: 'locked content', locked: true, theme: false, text: true, inherited: false },
+  { scenario: 'Theme only', locked: false, theme: true, text: false, inherited: false },
+  { scenario: 'Theme and text', locked: false, theme: true, text: true, inherited: false },
+  { scenario: 'Theme and text with an inherited mode', locked: false, theme: true, text: true, inherited: true },
+])('undoes and redoes two Single fills across frames and defaults with $scenario', async ({ locked, theme, text, inherited }) => {
+  const themeParameter = { key: 'theme', kind: 'mode', label: 'Theme', required: false, defaultModeId: 'light' } as const;
+  const before = { headline: 'Original', frameMode: theme && !inherited ? 'light' : undefined, defaultMode: 'light' };
+  const fills = [
+    { headline: text ? 'First value' : before.headline, frameMode: 'dark', defaultMode: 'dark', label: 'Dark' },
+    { headline: text ? 'Second value' : before.headline, frameMode: 'light', defaultMode: 'light', label: 'Light' },
+  ] as const;
   const fixture = await mountCheckoutFill(false, work => {
     work.frames.checkout!.layerTree = importDesignHtml(
       `<h2 data-node-id="headline" data-design-param="headline"${locked ? ' data-design-lock="content"' : ''}>Original</h2>`
         + '<p data-node-id="peer">Team plan</p>',
       { repo: { issue: () => {}, frameStyles: () => {} } },
     );
+    if (theme) {
+      work.themeModes = [
+        { id: 'light', name: 'Light', kind: 'light', tokens: {} },
+        { id: 'dark', name: 'Dark', kind: 'dark', tokens: {} },
+      ];
+      work.parameters!.push(themeParameter);
+      for (const frame of Object.values(work.frames)) {
+        if (before.frameMode) frame.modeId = before.frameMode;
+        else delete frame.modeId;
+      }
+    }
   });
   let nextRead: (() => void) | undefined;
   const studio = await fixture.mount(REPO.path, async (id, value) => {
@@ -5084,25 +5106,30 @@ it.each(['unlocked content', 'locked content'] as const)('undoes and redoes two 
     return result;
   });
   const press = async (label: string) => { await act(async () => button(studio.root, label).click()); };
-  const expectSaved = async (headline: string) => {
+  const expectSaved = async ({ headline, frameMode, defaultMode }: typeof before) => {
     await act(async () => vi.waitFor(async () => {
       const { work } = await fixture.open();
       expect([filledHeadline(work), filledHeadline(work, 'checkout')]).toEqual([headline, headline]);
       const layer = work.frames.checkout!.layerTree.nodes.headline;
       expect(layer?.kind === 'element' && layer.attributes['data-design-lock']).toBe(locked ? 'content' : undefined);
-      expect(work.parameters).toEqual([{ ...repoBulkWork().parameters![0], defaultValue: headline }]);
+      expect(work.parameters).toEqual([
+        { ...repoBulkWork().parameters![0], defaultValue: headline },
+        ...(theme ? [{ ...themeParameter, defaultModeId: defaultMode }] : []),
+      ]);
+      if (theme) expect([work.frames[FRAME]!.modeId, work.frames.checkout!.modeId]).toEqual([frameMode, frameMode]);
     }));
   };
 
-  for (const value of ['First value', 'Second value']) {
+  for (const fill of fills) {
     await press('Fill');
     await press('Single');
-    await setFillHeadline(studio.root, value);
+    if (text) await setFillHeadline(studio.root, fill.headline);
+    if (theme) await press(fill.label);
     await press('Create design');
-    await expectSaved(value);
+    await expectSaved(fill);
     await press('Design');
   }
-  expect(button(studio.root, 'Undo').disabled).toBe(false);
+  await vi.waitFor(() => expect(button(studio.root, 'Undo').disabled).toBe(false));
 
   const file = join(dirname(join(fixture.directory, REPO.path)), fixture.manifest.frames.checkout!.file);
   const original = await readFile(file, 'utf8');
@@ -5117,7 +5144,7 @@ it.each(['unlocked content', 'locked content'] as const)('undoes and redoes two 
   });
 
   for (const [direction, value] of [
-    ['Undo', 'First value'], ['Undo', 'Original'], ['Redo', 'First value'], ['Redo', 'Second value'],
+    ['Undo', fills[0]], ['Undo', before], ['Redo', fills[0]], ['Redo', fills[1]],
   ] as const) {
     await vi.waitFor(() => expect(button(studio.root, direction).disabled).toBe(false));
     await press(direction);
@@ -5127,8 +5154,8 @@ it.each(['unlocked content', 'locked content'] as const)('undoes and redoes two 
   await vi.waitFor(() => expect(button(studio.root, 'Redo').disabled).toBe(true));
   await studio.unmount();
   const reopened = await fixture.mount();
-  expect(mountedFillHeadline(reopened.root)).toBe('Second value');
-  await expectSaved('Second value');
+  expect(mountedFillHeadline(reopened.root)).toBe(fills[1].headline);
+  await expectSaved(fills[1]);
 });
 
 it.each(['unchanged', 'earlier edit', 'new edit'] as const)(

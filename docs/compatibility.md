@@ -16166,6 +16166,12 @@ An older development App may reject that receipt with a typed parse failure
 after the Machine saves the edit. Update the App and daemon to the same cut,
 then refresh the Work to see the saved edit.
 
+In unreleased 0.3, the Design layer edit Action accepts `set_frame_mode` with
+a mode ID or `null` to restore an inherited mode. Studio replays this edit in
+the same checkout Fill history as text and parameter defaults. A strict older
+development reader cannot replay this operation. Use matching Design Action
+and Studio builds for Theme Undo and Redo. Checkout files keep their formats.
+
 In unreleased 0.3, a plugin Agent's `runtime` declaration can identify an ACP
 `readOnlyPermissionModeConfigOptionId`. Draft catalogs and running Sessions
 use the same admitted declaration. A vendor preset remains visible on running

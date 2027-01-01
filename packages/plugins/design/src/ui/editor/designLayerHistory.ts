@@ -144,7 +144,9 @@ export function designHistoryOverlaps(entry: DesignLayerHistoryEntry, previous: 
     if (!before || !after) return true;
     // An Agent's edit is offered for the exact frame revision it produced.
     if (before.frameRevision !== after.frameRevision && (entry.agentFrameRevision !== undefined
-      || step.inverse.some(edit => editedLayerChanged(before.layerTree, after.layerTree, edit)))) return true;
+      || step.inverse.some(edit => edit.op === 'set_frame_mode'
+        ? before.modeId !== after.modeId
+        : editedLayerChanged(before.layerTree, after.layerTree, edit)))) return true;
   }
   return false;
 }
