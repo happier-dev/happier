@@ -10,7 +10,7 @@ import { SessionModelSourceBrowseHandoffContext } from '@/components/sessions/mo
 import { ProviderIcon } from '@/providers/connection/ProviderIcon';
 import { oneEndpointPerConnectedAccountModel, sessionModelConnectionTitle } from '@/components/sessions/modelPicker/buildSessionModelPickerSections';
 import { useGatewaySlotTitle } from '@/components/sessions/modelPicker/useGatewaySlotTitle';
-import { useProviderModelProjection, useProviderPickerMachineIsShared } from '@/providers/hooks/useProviderModelProjection';
+import { useProviderModelProjection, useProviderPickerMachineUsesAccountSources } from '@/providers/hooks/useProviderModelProjection';
 import { useProviderConnections } from '@/providers/hooks/useProviderConnections';
 import { buildSessionRouteSourceRows, presentSessionRouteSourceSubtitle, type SessionRouteSourceRow } from '@/providers/session/buildSessionRouteSourceRows';
 import { t } from '@/text';
@@ -63,10 +63,10 @@ export function useSessionRouteSourceSections(
     add: readonly SelectionListSectionDescriptor[] }> {
     const handoff = React.useContext(SessionModelSourceBrowseHandoffContext);
     const browse = handoff?.browse;
-    const sharedMachine = useProviderPickerMachineIsShared(sources?.serverId, sources?.machineId);
+    const useAccountSources = useProviderPickerMachineUsesAccountSources(sources?.serverId, sources?.machineId);
     const connections = useProviderConnections({
         enabled: sources !== undefined && browse !== undefined,
-        machineId: sharedMachine ? null : sources?.machineId ?? null,
+        machineId: useAccountSources ? null : sources?.machineId ?? null,
         serverId: sources?.serverId ?? null,
     });
     const views = connections.data?.connections;

@@ -44,6 +44,11 @@ export function createUiProviderActionExecuteV1(account: LazyActionAccountContex
           actionId: request.actionId, input: request.input, requestId: context.actionRequestId,
           authority: context.authority, actionCaller: context.actionCaller, signal, foreignTargetOnly: true,
           requesterContext: context,
+          ...(request.actionId === 'providers.connections.enabled.set'
+            || request.actionId === 'providers.models.projection' && (request.input.mode === undefined || request.input.mode === 'picker')
+              && !request.input.application && !request.input.providerConnection && !request.input.connectedAccountTarget
+            ? { answerOnOwnRestrictedMachine: () => executeAccount(request, { ...context, signal }, { machineId, ownRestricted: true }) }
+            : {}),
           onTransportIssued: () => { context.signal?.throwIfAborted(); account.assertCurrent(); options?.onRpcDispatched?.(); },
         });
         if (execution) {
@@ -77,51 +82,56 @@ export function createUiProviderActionExecuteV1(account: LazyActionAccountContex
     setDefault: (input, context) => account.mutateRawSettings(raw => applyProviderDefaultModelSelectionV1(raw, input),
       { signal: context.signal, observeOutcome: true, confirmOnReadback: true }),
     enablesWithoutMachine: true,
-    account: (request, context, machineGrant) => {
-      const machineId = 'machineId' in request.input ? request.input.machineId : null;
-      const readDeclarationProjection = async () => {
-        // Account-only actions retain bundled declarations; installed sources
-        // require the invocation's explicitly addressed Machine authority.
-        if (!machineId) return null;
-        const inputs = await loadDaemonMergedProjectionInputs({ machineId, serverId: account.serverId,
-          accountLifetime: account.accountLifetime, signal: context.signal, sections: PROVIDER_DECLARATION_CONTEXT_SECTIONS });
-        context.signal?.throwIfAborted(); account.assertCurrent();
-        return inputs?.pluginProjectionV2 ?? null;
-      };
-      const usage = createUiAccountProviderUsage(account);
-      const execute = createAccountProviderActionExecuteV1({
-        assertCurrent: () => { context.signal?.throwIfAborted(); account.assertCurrent(); },
-        // Reads own first-use admission even without a mounted catalog observer.
-        // Mutations still require the admitted row and never activate an inactive source.
-        readCatalog: async () => {
-          if (getActionSpec(request.actionId).sideEffectClass !== 'read') {
-            return readProviderCatalogForMutationInContext(account, context.signal, { allowFirstEdit: true });
-          }
-          const scope = { serverId: account.serverId, accountId: account.accountId };
-          const catalog = await readProviderCatalogForAction(scope, context.signal);
-          context.signal?.throwIfAborted(); account.assertCurrent();
-          return catalog;
-        },
-        writeCatalog: input => writeProviderCatalogAndPublishInContext(account, input, context.signal),
-        writeInitialCatalog: input => writeProviderCatalogAndPublishInContext(account, input, context.signal),
-        readDefinitions: async () => {
-          const projection = await readDeclarationProjection();
-          const scope = { serverId: account.serverId, accountId: account.accountId };
-          const disabledPluginIds = new Set(readDisabledAccountPluginIds(scope, readProviderDeclarationPluginIds(projection)));
-          return readAccountProviderDeclarations({ kind: 'account', projection, disabledPluginIds });
-        },
-        readAgentProviderRequirements: async agentTargetKey => readAccountAgentProviderRequirements(agentTargetKey, providerDeclarationContext(machineId, await readDeclarationProjection())),
-        usage: {
-          ...usage,
-          read: request => withActionAccountRequestSignal(account, request.signal,
-            signal => usage.read({ ...request, signal })),
-        },
-        probe: request => withActionAccountRequestSignal(account, request.signal,
-          signal => usage.probe({ ...request, signal })),
-        now: Date.now,
-        isOwnMachine: id => readOwnMachines(account).some(machine => machine.id === id),
-      });
-      return execute(request, context, machineGrant);
-    },
+    account: executeAccount,
   });
+
+  function executeAccount(
+    ...[request, context, machineGrant]: Parameters<NonNullable<Parameters<typeof createProviderActionExecuteV1>[0]['account']>>
+  ) {
+    const ownRestricted = machineGrant && 'ownRestricted' in machineGrant;
+    const machineId = !ownRestricted && 'machineId' in request.input ? request.input.machineId : null;
+    const readDeclarationProjection = async () => {
+      // Account-only actions retain bundled declarations; installed sources
+      // require the invocation's explicitly addressed Machine authority.
+      if (!machineId) return null;
+      const inputs = await loadDaemonMergedProjectionInputs({ machineId, serverId: account.serverId,
+        accountLifetime: account.accountLifetime, signal: context.signal, sections: PROVIDER_DECLARATION_CONTEXT_SECTIONS });
+      context.signal?.throwIfAborted(); account.assertCurrent();
+      return inputs?.pluginProjectionV2 ?? null;
+    };
+    const usage = createUiAccountProviderUsage(account);
+    const execute = createAccountProviderActionExecuteV1({
+      assertCurrent: () => { context.signal?.throwIfAborted(); account.assertCurrent(); },
+      // Reads own first-use admission even without a mounted catalog observer.
+      // Mutations still require the admitted row and never activate an inactive source.
+      readCatalog: async () => {
+        if (getActionSpec(request.actionId).sideEffectClass !== 'read') {
+          return readProviderCatalogForMutationInContext(account, context.signal, { allowFirstEdit: true });
+        }
+        const scope = { serverId: account.serverId, accountId: account.accountId };
+        const catalog = await readProviderCatalogForAction(scope, context.signal);
+        context.signal?.throwIfAborted(); account.assertCurrent();
+        return catalog;
+      },
+      writeCatalog: input => writeProviderCatalogAndPublishInContext(account, input, context.signal),
+      writeInitialCatalog: input => writeProviderCatalogAndPublishInContext(account, input, context.signal),
+      readDefinitions: async () => {
+        const projection = await readDeclarationProjection();
+        const scope = { serverId: account.serverId, accountId: account.accountId };
+        const disabledPluginIds = new Set(readDisabledAccountPluginIds(scope, readProviderDeclarationPluginIds(projection)));
+        return readAccountProviderDeclarations({ kind: 'account', projection, disabledPluginIds });
+      },
+      readAgentProviderRequirements: async agentTargetKey => readAccountAgentProviderRequirements(agentTargetKey, providerDeclarationContext(machineId, await readDeclarationProjection())),
+      usage: {
+        ...usage,
+        read: request => withActionAccountRequestSignal(account, request.signal,
+          signal => usage.read({ ...request, signal })),
+      },
+      probe: request => withActionAccountRequestSignal(account, request.signal,
+        signal => usage.probe({ ...request, signal })),
+      now: Date.now,
+      isOwnMachine: id => readOwnMachines(account).some(machine => machine.id === id),
+    });
+    return execute(request, context, machineGrant);
+  }
 }

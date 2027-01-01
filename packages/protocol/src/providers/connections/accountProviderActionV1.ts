@@ -193,12 +193,16 @@ function machineGrantCovers(connection: ProviderConnectionV1, source: NonNullabl
     !isProviderDestinationGrantFingerprintV2(grant.connectionSecurityFingerprint));
 }
 
-/** Another person's Machine that can't be asked, with the cause of the refusal that decided it. */
-export type ProviderMachineNotAskedV1 = Readonly<{ machineId: string; cause: NonNullable<ActionExecuteFailure['failureCause']> }>;
+type ProviderMachineRefusalCause = NonNullable<ActionExecuteFailure['failureCause']>;
+
+/** The Account can answer for its own Restricted Machine, or after a foreign Machine's typed refusal. */
+export type ProviderMachineNotAskedV1 =
+  | Readonly<{ machineId: string; ownRestricted: true; cause?: never }>
+  | Readonly<{ machineId: string; cause: ProviderMachineRefusalCause }>;
 
 /** What the person said about this connection for one Machine. The Machine itself still decides at the start. */
 function readMachineGrantState(settings: Pick<ProviderSettingsV1, 'machineGrants'>, connection: ProviderConnectionV1,
-  source: ReturnType<typeof sourceFor>, { machineId, cause }: Readonly<{ machineId: string; cause?: ProviderMachineNotAskedV1['cause'] }>) {
+  source: ReturnType<typeof sourceFor>, { machineId, cause }: Readonly<{ machineId: string; cause?: ProviderMachineRefusalCause }>) {
   // A gateway runs on the person's connected accounts. Without their sign-in there it can't start, so the refusal stands.
   if (connection.deployment.kind === 'managedLocal') {
     return { state: 'absent', error: createProviderErrorV1(cause ? 'agent_error' : 'provider_not_enabled_on_machine',
@@ -519,7 +523,8 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
     const declarationKeys = readAccountProviderDeclarationDemandV1(request, captured.catalog);
     const definitions = declarationKeys?.length === 0 ? [] : await host.readDefinitions(declarationKeys); host.assertCurrent();
     const now = host.now();
-    const notAsked = machineGrant && 'cause' in machineGrant ? machineGrant : undefined;
+    const returnedGrant = machineGrant && 'connectionId' in machineGrant ? machineGrant : undefined;
+    const notAsked = machineGrant && !('connectionId' in machineGrant) ? machineGrant : undefined;
     const find = (id: string) => settings.connections.find(connection => connection.id === id) ?? refuse('provider_connection_not_found', id);
     const requireSource = (connection: ProviderConnectionV1) => sourceFor(connection, definitions) ?? refuse('provider_contribution_unavailable', connection.id);
     const readingInApp = context.surface === 'ui' && context.authority === 'present_user' && context.actionCaller?.kind === 'host';
@@ -1012,7 +1017,7 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
             if (source && !accountEndpoints(connection, source, machineId).some(endpoint => endpoint.ready)) {
               refuse('provider_connection_invalid', connection.id);
             }
-            const grant = source ? machineGrantFor(connection, source, machineId, now) : machineGrant && 'cause' in machineGrant ? undefined : machineGrant;
+            const grant = source ? machineGrantFor(connection, source, machineId, now) : returnedGrant;
             if (grant && (grant.connectionId !== connection.id || grant.machineId !== machineId)) refuse('provider_connection_invalid', connection.id);
             const next = grant ? { ...removed, machineGrants: [...removed.machineGrants, grant] } : removed;
             mutation = next !== settings;

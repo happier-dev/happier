@@ -4204,6 +4204,7 @@ type OriginalAccountMachineActionParams = DeploymentReviewTransport & ScopedSess
      */
     foreignCustodyInput?: (signal: AbortSignal | undefined, custodianAccountId: string) => Promise<Readonly<{ input: unknown;
         approvedAsk?: ApprovedAskForForeignMachine; approvedAction?: CarriedAskV1['approvedAction']; secretAnswer?: RequestedSecretAnswerV1 }> | ActionExecuteFailure | null>;
+    answerOnOwnRestrictedMachine?: () => Promise<ActionExecuteResult>;
     executorKeyPin?: InstallationKeyPinV1;
     /** The current mounted host retained this binding on the contributed dispatch. */
     pluginInvocation?: ExternalActionRequestEnvelopeV2['pluginInvocation'];
@@ -4435,7 +4436,7 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
     let row = currentOwnRow ?? homeRead?.row ?? null;
     const machineAccess = row?.access;
     if (machineAccess && row?.accessClass === undefined
-        && (directMachineRunOrReview || (machineAccess.custodian.accountId === account.accountId ? isDeploymentCarrierRead || pressedWorkflow
+        && (directMachineRunOrReview || (machineAccess.custodian.accountId === account.accountId ? isDeploymentCarrierRead || pressedWorkflow || params.answerOnOwnRestrictedMachine !== undefined
             : needsAccessClass || params.actionId === REVIEW_ENGINES_LIST_ACTION_ID_V1))
         && getCachedServerFeaturesSnapshot({ serverId: account.serverId })?.status !== 'ready') {
         const features = await withActionAccountRequestSignal(account, params.signal, signal =>
@@ -4490,6 +4491,11 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         return refusal;
     }
     const foreignCustody = custody !== null && custody.custodian.accountId !== account.accountId;
+    if (params.answerOnOwnRestrictedMachine && custody?.accessClass === 'restricted' && !foreignCustody) {
+        params.signal?.throwIfAborted();
+        account.assertCurrent();
+        return params.answerOnOwnRestrictedMachine();
+    }
     if (reviewedWorkflow && custody?.custodian.accountId !== reviewedWorkflow.custodianAccountId) {
         return { ...failure('target_unavailable'), effectAttempted: false };
     }

@@ -74,10 +74,14 @@ function useProviderPickerMachineAccess(serverId: string | null | undefined, mac
         });
 }
 
-export function useProviderPickerMachineIsShared(serverId: string | null | undefined, machineId: string | null | undefined,
+export function useProviderPickerMachineUsesAccountSources(serverId: string | null | undefined, machineId: string | null | undefined,
     restrictedOnly = false) {
-    const access = useProviderPickerMachineAccess(serverId, machineId);
+    const access = useProviderPickerMachineAccess(serverId, machineId, true);
     return access !== null && (!restrictedOnly || access !== 'full');
+}
+
+export function useProviderPickerMachineIsShared(serverId: string | null | undefined, machineId: string | null | undefined) {
+    return useProviderPickerMachineAccess(serverId, machineId) !== null;
 }
 
 export function useProviderModelProjection(query: Readonly<{
@@ -293,7 +297,7 @@ export function useProviderModelProjection(query: Readonly<{
                 : null;
             const saved = await describeProviderModels({
                 // Keep the refresh discriminator correlated with its required machine.
-                ...(forceRefresh && input.machineId && !wholeRestrictedPicker && !fullEncryptedGuestPicker
+                ...(forceRefresh && input.machineId && !requesterPersonalProjection && !fullEncryptedGuestPicker
                     ? { machineId: input.machineId, forceRefresh: true as const }
                     : input.machineId ? { machineId: input.machineId } : {}),
                 serverId: input.serverId,
@@ -384,7 +388,7 @@ export function useProviderModelProjection(query: Readonly<{
         ready,
         input.agentTargetKey,
         scopeEnabled,
-        wholeRestrictedPicker,
+        requesterPersonalProjection,
         fullGuestPicker,
         sourceConnectionId,
         input.machineId,

@@ -13,6 +13,7 @@ import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protoc
 import { openExternalActionInvocationTransportKeyV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { getRandomBytes } from '@/platform/cryptoRandom';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
@@ -483,6 +484,55 @@ describe('SessionModelPicker source browsing', () => {
         discoveryRequests: 0, guestProviderVisible: true, projectionError: undefined,
       });
     });
+  });
+
+  it('lets the member choose a bundled model on their own Restricted Machine without a saved model', async () => {
+    await account.reset();
+    const connectionId = ProviderConnectionIdSchema.parse('pc_member_deepseek');
+    const machine = createMachineFixture({ id: CUSTOM_PROVIDER_MACHINE, activeAt: Date.now(), accessClass: 'restricted',
+      installationId: 'member-restricted-installation', installationPublicKey: encodeBase64(nacl.sign.keyPair().publicKey),
+      managedMachineRef: { homeId: 'srv_provider_own_restricted', managedId: 'member-container' } });
+    rpc.state.machines.splice(0, rpc.state.machines.length, machine);
+    let catalog: ProviderConnectionsCatalogV1 = { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+      connections: [{
+        v: 1, id: connectionId, source: { kind: 'contribution', contributionKey: 'happier.provider.deepseek/deepseek' },
+        role: 'named', displayName: 'Member DeepSeek', displayNameMode: 'custom',
+        deployment: { kind: 'external' }, revision: 1, createdAt: 1, updatedAt: 1,
+      }], secretBindingsByConnectionId: { [connectionId]: { account: { apiKey: formatSharedSavedSecretRefV1('member-key') } } },
+    };
+    const { createAccountProviderActionExecuteV1 } = await import('@happier-dev/protocol/providers/connections/accountProviderActionV1');
+    const { readAccountProviderDeclarations } = await import('@/providers/catalog/accountProviderDeclarations');
+    const enable = createAccountProviderActionExecuteV1({
+      assertCurrent() {},
+      readCatalog: async () => ({ status: 'ready', revision: 1, catalog }),
+      writeCatalog: async update => { catalog = update.catalog; return { status: 'updated' }; },
+      readDefinitions: async () => readAccountProviderDeclarations({ kind: 'account' }),
+      now: () => 2,
+    });
+    expect(await enable({ actionId: 'providers.connections.enabled.set', input: {
+      action: 'setEnabled', scope: 'machine', enabled: true, machineId: machine.id, connectionId,
+    } }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } },
+    { machineId: machine.id, ownRestricted: true })).toMatchObject({
+      ok: true, result: { status: 'success', connection: { authorized: true, grants: { machineState: 'valid' } } },
+    });
+    const member = await account.restore({ accountId: 'picker-member', currentAccount: true,
+      serverIdentityId: 'srv_provider_own_restricted', machines: [machine], catalog });
+
+    const agentTargetKey = 'agent:happier.agent.claude/claude';
+    const choose = vi.fn();
+    const screen = await renderScreen(<SessionModelPicker agentTargetKey={agentTargetKey}
+      declarationContext={{ kind: 'account' }} nativeModels={[]} providerGroups={[]} providerProjectionAuthoritative
+      selected={null} onSelect={choose} sourceBrowse={{ machineId: machine.id, serverId: member.serverId }}
+      hiddenSources={[{ connectionId, providerName: 'DeepSeek', connectionName: 'Member DeepSeek',
+        connectionRole: 'named', connectionDisplayNameMode: 'custom', modelCount: 2 }]} />);
+    await screen.pressByTestIdAsync(`model-picker-hidden-source:${connectionId}`);
+    const ref = { agentTargetKey, providerConnectionId: connectionId, modelId: 'deepseek-v4-pro' };
+    const row = `model-picker-overlay-option:${sessionModelSelectionKey(ref)}`;
+    await waitForHomeGovernance(() => expect(screen.findByTestId(row)).not.toBeNull());
+    await screen.pressByTestIdAsync(row);
+    expect(choose).toHaveBeenCalledWith(ref);
+    expect(projectionRequests).toHaveLength(0);
+    expect(account.home.requestsFor('/v1/actions/providers.models.projection')).toHaveLength(0);
   });
 
   it('offers only the encrypted Team member’s enabled Provider models in New Session', async () => {

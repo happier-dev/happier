@@ -122,7 +122,10 @@ describe('shared Provider Account Action producer', () => {
       .resolves.toMatchObject({ ok: true, result: { status: 'error', error: { code: 'provider_machine_unavailable', action: 'retry' } } });
   });
 
-  it('projects the saved OpenRouter model on personal picker demand and preserves failures beside the rows', async () => {
+  it.each([
+    ['a shared Machine', false],
+    ['the Account’s own Restricted Machine', true],
+  ] as const)('projects the saved OpenRouter model for %s and preserves failures beside the rows', async (_title, ownRestricted) => {
     const contributionKey = 'happier.provider.openrouter/openrouter';
     const connectionId = 'pc_catalog_demand';
     const modelId = 'nvidia/nemotron-3.5-lightning:free';
@@ -169,7 +172,8 @@ describe('shared Provider Account Action producer', () => {
         compatibility: { confirmed: true, result: { selectedProtocol: 'openai-chat' } } }],
     }] } });
     const machineId = 'team-container';
-    const restricted = { machineId, cause: refuseActionOnSessionWithoutRequesterSignInV1().failureCause };
+    const restricted = ownRestricted ? { machineId, ownRestricted: true } as const
+      : { machineId, cause: refuseActionOnSessionWithoutRequesterSignInV1().failureCause };
     const sharedPicker = parseProviderActionRequestV1('providers.models.projection', { agentTargetKey, machineId });
     await expect(row.execute(sharedPicker, person, restricted)).resolves.toMatchObject({
       ok: true, result: { status: 'success', groups: [] },
