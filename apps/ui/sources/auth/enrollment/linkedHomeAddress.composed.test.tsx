@@ -19,8 +19,8 @@ import { acquireHomeAuthenticationTransport } from '@/auth/enrollment/homeEnroll
 import { withHomeAuthenticationTransport } from '@/auth/flows/withHomeAuthenticationTransport';
 import { HappyError } from '@/utils/errors/errors';
 import { readStorageScopeFromEnv, scopedStorageId } from '@/utils/system/storageScope';
-import { primeServerFeaturesSnapshot, probeServerFeaturesAtUrl, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
-import { adoptHomeProfile, captureActiveServerRuntimeTarget, consumeWebServerUrlOverrideFromLocation, getAccountServiceEndpointSnapshot, getServerProfileById, publishActiveServerRuntimeOrigin, readWebServerEntry, resolveHomeCarrierDescriptor, resolveLinkOnlyHomeDescriptor, resolveServerProfileForPortableIdentity, setActiveServerId, setServerProfileIdentityForUrl, upsertServerProfile, type ServerProfile } from '@/sync/domains/server/serverProfiles';
+import { primeServerFeaturesSnapshot, probeServerFeaturesAtUrl, refreshAuthenticatedServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
+import { adoptHomeProfile, captureActiveServerRuntimeTarget, consumeWebServerUrlOverrideFromLocation, getAccountServiceEndpointSnapshot, getActiveServerSnapshot, getServerProfileById, publishActiveServerRuntimeOrigin, readWebServerEntry, resolveHomeCarrierDescriptor, resolveLinkOnlyHomeDescriptor, resolveServerProfileForPortableIdentity, setActiveServerId, setServerProfileIdentityForUrl, upsertServerProfile, type ServerProfile } from '@/sync/domains/server/serverProfiles';
 import { getIrohHomeTunnelRuntime, disposeIrohHomeTunnelRuntime } from '@/sync/runtime/nativeIrohTunnels/runtime';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
@@ -75,7 +75,7 @@ let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
 let restoreStorage: () => void;
 
 /** Whoever holds either address answers as the Home: the public questions cannot tell them apart. */
-function answerAsHome(claimed: string, publishes = claimed.startsWith('https:')) {
+function answerAsHome(claimed: string, publishes = claimed.startsWith('https:'), readAuthenticatedAddress?: () => string | undefined) {
     const features = createRootLayoutFeaturesResponse({
         features: { auth: { recovery: { providerReset: { enabled: true } } } },
         capabilities: {
@@ -90,7 +90,14 @@ function answerAsHome(claimed: string, publishes = claimed.startsWith('https:'))
             bearer: new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined)).get('authorization') });
         const authenticate = { kind: 'authenticate', methodId: 'email_password', mode: 'keyless', origin: 'home', presentation: { displayName: 'Email' } };
         switch (url.pathname) {
-            case '/v1/features': return Response.json({ ...features,
+            case '/v1/features/authenticated': {
+                const authenticatedAddress = readAuthenticatedAddress?.();
+                if (authenticatedAddress) return Response.json({ ...features,
+                    homeConnectionDescriptor: descriptorOf({ claimed, leadsTo: authenticatedAddress }) });
+                return Response.json({ error: 'refused' }, { status: 404 });
+            }
+            case '/v1/features': return Response.json(readAuthenticatedAddress && !readAuthenticatedAddress()
+                ? createRootLayoutFeaturesResponse() : { ...features,
                 // A Home publishes no plain HTTP address.
                 ...(publishes ? { homeConnectionDescriptor: descriptorOf({ claimed, leadsTo: claimed }) } : {}) });
             case '/health': case '/v1/auth/ping': return Response.json({ ok: true });
@@ -503,6 +510,72 @@ describe('a page address that names the Home', () => {
 });
 
 describe('after signing in at an address the person chose', () => {
+    it('returns the terminal question when the Home announces a different canonical address', async () => {
+        const canonical = 'http://canonical-home.localhost:19500';
+        let authenticatedAddress: string | undefined;
+        answerAsHome(canonical, false, () => authenticatedAddress);
+        const home = await upsertServerProfile({ serverUrl: TRUSTED, source: 'manual' });
+        await setActiveServerId(home.id, { scope: 'device' });
+        await mount(<></>);
+
+        const { captureTerminalConnect, resolveTerminalConnectPostAuthResume } = await import('@/auth/terminal/terminalConnectContinuation');
+        const { getPendingTerminalConnect } = await import('@/sync/domains/pending/pendingTerminalConnect');
+        const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const connection = await import('@/sync/runtime/orchestration/connectionManager');
+        expect(getServerProfileById(home.id)?.serverIdentityId).toBeUndefined();
+        const createdAtMs = Date.now();
+        const pairing = { secretB64Url: 'AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE', createdAtMs, expiresAtMs: createdAtMs + 60_000 };
+        expect(captureTerminalConnect({
+            wireVersion: 4, publicKeyB64Url: KEY, serverUrl: TRUSTED, serverIdentityId: IDENTITY, pairing,
+        }, TRUSTED, undefined, null)).toBe(true);
+        expect(getPendingTerminalConnect()?.serverUrl).toBe(TRUSTED);
+
+        const { setPendingNotificationNav, getPendingNotificationNav, clearPendingNotificationNav } = await import('@/sync/domains/pending/pendingNotificationNav');
+        const notification = { serverUrl: TRUSTED, route: '/session/linked', accountId: 'terminal-account' };
+        setPendingNotificationNav(notification);
+        expect(getPendingNotificationNav()).toEqual(notification);
+
+        const credentials = { token: createAccountTokenForTests('terminal-account') };
+        try {
+            await act(async () => {
+                await expect(getCurrentAuth()!.loginWithCredentials(credentials), 'sign-in at the chosen address').resolves.toEqual({ kind: 'completed' });
+                expect(getActiveServerSnapshot().serverUrl).toBe(TRUSTED);
+                expect(getServerProfileById(home.id)?.serverIdentityId).toBeUndefined();
+                expect(resolveTerminalConnectPostAuthResume()).toMatchObject({ kind: expect.stringMatching(/^(ready|awaiting_account)$/) });
+                expect(getPendingTerminalConnect()).toMatchObject({ serverUrl: TRUSTED, serverIdentityId: IDENTITY, pairing });
+            });
+            await act(async () => {
+                await expect(connection.switchConnectionToActiveServer(), 'apply the signed-in connection at the chosen address').resolves.toEqual(credentials);
+            });
+            expect(getServerProfileById(home.id)?.serverIdentityId).toBeUndefined();
+            expect(getPendingTerminalConnect()).toMatchObject({ serverUrl: TRUSTED, serverIdentityId: IDENTITY, pairing });
+
+            authenticatedAddress = TRUSTED;
+            await act(async () => {
+                await expect(refreshAuthenticatedServerFeaturesSnapshot({ credentials, force: true }), 'learn the identity and canonical address').resolves.toMatchObject({ status: 'ready' });
+            });
+            expect(getActiveServerSnapshot()).toMatchObject({ serverUrl: canonical, selectedConnectionAddress: TRUSTED });
+            expect(getPendingTerminalConnect()).toMatchObject({ serverUrl: TRUSTED, serverIdentityId: IDENTITY, pairing });
+            await act(async () => {
+                await expect(connection.switchConnectionToActiveServer(), 'apply the identified Home').resolves.toEqual(credentials);
+            });
+            expect(getActiveServerAccountScope()).toMatchObject({ serverId: IDENTITY, accountId: 'terminal-account' });
+            expect(askedFor('/v1/features/authenticated')).toContain(TRUSTED);
+            expect([...new Set(asked.filter(({ bearer }) => bearer).map(({ origin }) => origin))]).toEqual([TRUSTED]);
+
+            expect(resolveTerminalConnectPostAuthResume()).toEqual({ kind: 'ready', href: '/terminal/connect' });
+            expect(getPendingTerminalConnect()).toMatchObject({ serverUrl: TRUSTED, serverIdentityId: IDENTITY, pairing });
+
+            expect(getPendingNotificationNav()).toBeNull();
+            const canonicalNotification = { ...notification, serverUrl: canonical };
+            setPendingNotificationNav(canonicalNotification);
+            expect(getPendingNotificationNav()).toEqual(canonicalNotification);
+        } finally {
+            clearPendingNotificationNav();
+            await act(async () => { await connection.disconnectActiveServerConnection(); });
+        }
+    });
+
     it('sends the sign-in only there', async () => {
         const link = LINKS['claims the trusted address and leads elsewhere'];
         answerAsHome(link.claimed);

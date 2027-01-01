@@ -9,7 +9,6 @@ import { homeAdministrationOverviewPath } from '@/components/settings/home/gover
 import { HOME_OVERVIEW_SETTINGS } from '@/components/settings/home/governance/homeOverviewSettings';
 import { confirmForgetServerProfile, removeServerProfileUiAction } from '@/components/serverProfiles/removeServerProfileUiAction';
 import { presentFirstKeyCredentialLifecycle } from '@/components/account/presentFirstKeyCredentialLifecycle';
-import { retargetPendingTerminalConnectToServerUrl } from '@/sync/domains/pending/retargetPendingTerminalConnectToServerUrl';
 
 import { readServerAuthStatus, type ServerAuthStatus } from './useServerAuthStatusByServerId';
 import type { ActiveServerSwitchResult } from '@/sync/domains/server/activeServerSwitch';
@@ -34,7 +33,6 @@ export function useServerSettingsServerProfileActions(params: Readonly<{
         const switched =
             await params.onSwitchServerById(scopeId, scope);
         if (switched === 'blocked') return;
-        retargetPendingTerminalConnectToServerUrl(profile.serverUrl);
         if (authStatus === 'signedOut') {
             params.onAfterSignedOutSwitch();
         }

@@ -117,19 +117,27 @@ describe('useServerSettingsServerProfileActions (remove server)', () => {
             .resolves.toMatchObject({ value: pending, serverMismatch: false });
     });
 
-    it('retargets an unclaimed pending terminal connect when the user manually switches Homes', async () => {
+    it('keeps an unclaimed terminal question with its original Home when switching Homes', async () => {
         const profiles = await import('@/sync/domains/server/serverProfiles');
-        const from = await profiles.upsertServerProfile({ serverUrl: 'https://wrong.example.test', name: 'Wrong' });
-        const to = await profiles.upsertServerProfile({ serverUrl: 'https://correct.example.test', name: 'Correct' });
+        const from = await profiles.adoptHomeProfile({
+            descriptor: { serverUrl: 'https://original.example.test', homeServerIdentityId: 'srv_original_home' },
+            source: 'manual',
+        });
+        const to = await profiles.adoptHomeProfile({
+            descriptor: { serverUrl: 'https://other.example.test', homeServerIdentityId: 'srv_other_home' },
+            source: 'manual',
+        });
         await profiles.setActiveServerId(from.id, { scope: 'device' });
         const pending = await import('@/sync/domains/pending/pendingTerminalConnect');
-        pending.setPendingTerminalConnect({ publicKeyB64Url: 'abc123', serverUrl: from.serverUrl, serverIdentityId: 'srv_original_home' });
-        const actions = await actionsFor({ authStatusByServerId: { [to.id]: 'signedOut' } });
+        const captured = { publicKeyB64Url: 'abc123', serverUrl: from.serverUrl, serverIdentityId: 'srv_original_home' };
+        pending.setPendingTerminalConnect(captured, null);
+        const actions = await actionsFor({ authStatusByServerId: { srv_other_home: 'signedOut', srv_original_home: 'signedOut' } });
+
         await actions.onSwitchServer(to);
-        expect(pending.getPendingTerminalConnect()).toMatchObject({
-            publicKeyB64Url: 'abc123', serverUrl: to.serverUrl, serverIdentityId: 'srv_original_home',
-        });
-        expect(profiles.getActiveServerId()).toBe(to.id);
+        expect(profiles.getActiveServerId()).toBe('srv_other_home');
+        expect(pending.getPendingTerminalConnect()).toBeNull();
+        await actions.onSwitchServer(from);
+        expect(pending.getPendingTerminalConnect()).toMatchObject(captured);
     });
 
     it('selects a signed-out Home and continues to target-specific auth without another prompt', async () => {
@@ -159,19 +167,23 @@ describe('useServerSettingsServerProfileActions (remove server)', () => {
         expect(onAfterSignedOutSwitch).not.toHaveBeenCalled();
     });
 
-    it('does not retarget pending terminal state when the containing switch refuses', async () => {
+    it('keeps the terminal question when the containing switch refuses', async () => {
         const profiles = await import('@/sync/domains/server/serverProfiles');
-        const from = await profiles.upsertServerProfile({ serverUrl: 'https://active.example.test', name: 'Active' });
+        const from = await profiles.adoptHomeProfile({
+            descriptor: { serverUrl: 'https://active.example.test', homeServerIdentityId: 'srv_original_home' },
+            source: 'manual',
+        });
         const to = await profiles.upsertServerProfile({ serverUrl: 'https://blocked.example.test', name: 'Blocked' });
         await profiles.setActiveServerId(from.id, { scope: 'device' });
         const pending = await import('@/sync/domains/pending/pendingTerminalConnect');
         pending.setPendingTerminalConnect({ publicKeyB64Url: 'abc123', serverUrl: from.serverUrl, serverIdentityId: 'srv_original_home' });
         const before = pending.getPendingTerminalConnect();
+        expect(before?.serverUrl).toBe(from.serverUrl);
         const setRevision = vi.fn();
         const actions = await actionsFor({ setRevision, onSwitchServerById: async () => 'blocked', authStatusByServerId: { [to.id]: 'signedOut' } });
         await actions.onSwitchServer(to);
         expect(pending.getPendingTerminalConnect()).toEqual(before);
-        expect(profiles.getActiveServerId()).toBe(from.id);
+        expect(profiles.getActiveServerId()).toBe('srv_original_home');
         expect(setRevision).not.toHaveBeenCalled();
     });
 

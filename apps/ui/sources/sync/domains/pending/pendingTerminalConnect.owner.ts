@@ -12,7 +12,7 @@ import {
     type PendingTerminalConnectPreAuthEnvelope,
     type PendingTerminalConnectRecord,
 } from './pendingTerminalConnect.shared';
-import { isPendingServerUrlActive, normalizePendingServerUrl } from './pendingServerScopedKeys';
+import { isPendingServerActive, normalizePendingServerUrl } from './pendingServerScopedKeys';
 
 export type PendingTerminalConnectPersistence = Readonly<{
     readPreAuth: () => string | null | undefined;
@@ -97,7 +97,7 @@ export function createPendingTerminalConnectOwner(persistence: PendingTerminalCo
         if (existingPreAuth && arePendingTerminalConnectRecordsSameRequest(existingPreAuth.record, record)) {
             record = existingPreAuth.record;
         }
-        if (openingAccount !== null && activeScope && isPendingServerUrlActive(serverUrl)) {
+        if (openingAccount !== null && activeScope && isPendingServerActive(record)) {
             const existingScoped = readStoredRecord(activeScope);
             if (existingScoped && arePendingTerminalConnectRecordsSameRequest(existingScoped, record)) record = existingScoped;
             const claimed = { record, claimedScope: activeScope };
@@ -118,13 +118,14 @@ export function createPendingTerminalConnectOwner(persistence: PendingTerminalCo
         const activeScope = account === null ? null : getActiveServerAccountScope();
         if (account && !areServerAccountScopesEqual(account, activeScope)) return null;
         const envelope = readPreAuthEnvelope();
-        const eligiblePreAuth = envelope && isPendingServerUrlActive(envelope.record.serverUrl) ? envelope : null;
+        const eligiblePreAuth = envelope && isPendingServerActive(envelope.record) ? envelope : null;
         if (!activeScope) {
             return eligiblePreAuth && !eligiblePreAuth.claimedScope
                 ? pendingTerminalConnectFromParsedRecord(eligiblePreAuth.record)
                 : null;
         }
-        const scopedRecord = readStoredRecord(activeScope);
+        const storedRecord = readStoredRecord(activeScope);
+        const scopedRecord = storedRecord && isPendingServerActive(storedRecord) ? storedRecord : null;
         if (!eligiblePreAuth) return scopedRecord ? pendingTerminalConnectFromParsedRecord(scopedRecord) : null;
         if (eligiblePreAuth.claimedScope && !areServerAccountScopesEqual(eligiblePreAuth.claimedScope, activeScope)) {
             return scopedRecord ? pendingTerminalConnectFromParsedRecord(scopedRecord) : null;
@@ -152,18 +153,9 @@ export function createPendingTerminalConnectOwner(persistence: PendingTerminalCo
         const raw = persistence.readLegacy();
         if (!raw) return;
         const record = parsePendingTerminalConnectRecord(parseJson(raw));
-        if (!record || (isPendingServerUrlActive(record.serverUrl) && (!request || isSameTerminalConnectRequest(record, request)))) {
+        if (!record || (isPendingServerActive(record) && (!request || isSameTerminalConnectRequest(record, request)))) {
             persistence.clearLegacy();
         }
-    };
-
-    const retargetPendingTerminalConnectToServerUrl = (serverUrl: string): void => {
-        const targetServerUrl = normalizePendingServerUrl(serverUrl);
-        if (!targetServerUrl || !isPendingServerUrlActive(targetServerUrl)) return;
-        const envelope = readPreAuthEnvelope();
-        if (!envelope || envelope.claimedScope || envelope.record.homeConnectionDescriptor) return;
-        if (normalizePendingServerUrl(envelope.record.serverUrl) === targetServerUrl) return;
-        writePreAuthEnvelope({ record: { ...envelope.record, serverUrl: targetServerUrl } });
     };
 
     const migratePendingTerminalConnectScopes = (
@@ -186,7 +178,6 @@ export function createPendingTerminalConnectOwner(persistence: PendingTerminalCo
         setPendingTerminalConnect,
         getPendingTerminalConnect,
         clearPendingTerminalConnect,
-        retargetPendingTerminalConnectToServerUrl,
         migratePendingTerminalConnectScopes,
     };
 }
