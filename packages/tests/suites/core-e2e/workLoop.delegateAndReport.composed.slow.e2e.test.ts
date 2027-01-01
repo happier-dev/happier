@@ -369,8 +369,8 @@ it('organises two helpers from ordinary Send and takes each saved Task before pr
           return response.result;
         };
         const listRuns = async () => ExecutionRunListResponseSchema.parse(await act('execution.run.list', { sessionId })).runs;
-        const send = async (message: string, projectDefaults?: Parameters<typeof compose>[5]) => {
-          expect(await compose(sessionId, message, undefined, undefined, undefined, projectDefaults)).toMatchObject({ type: 'success' });
+        const send = async (message: string) => {
+          expect(await compose(sessionId, message)).toMatchObject({ type: 'success' });
         };
         const waitForAnswer = async (text: string) => {
           await waitFor(async () => (await messages()).some(item => item.role === 'assistant' && item.text === text),
@@ -406,11 +406,17 @@ it('organises two helpers from ordinary Send and takes each saved Task before pr
         const observed = ProjectSessionDefaultsGetOutputV1Schema.parse(await act('projects.sessionDefaults.get', projectContext));
         expect(observed.context.projectDefaults?.settings?.coordinationSaveAsTasks).toBe(saveAsTasks);
         const appSettingsReadsBeforeSend = countAppSettingsReads();
-        await send(request, observed.context);
+        await send(request);
         expect(countAppSettingsReads()).toBe(appSettingsReadsBeforeSend);
         const progress = `The ${season} sale page report is in. The pictures are still in progress.`;
         const combined = `Combined ${season} answer: sale page verified; pictures ready for existing customers.`;
         await waitForAnswer(progress);
+        const sent = SessionTranscriptGetSemanticSuccessSchema.parse(await act('session.transcript.get', {
+          sessionId, scope: 'main', includeRaw: true,
+        })).items.find(item => item.role === 'user' && item.text === request);
+        expect(TranscriptRawRecordV1Schema.parse(sent?.raw).meta?.workStartPreferencesV1).toMatchObject({
+          v: 1, saveAsTasks, saveAsTasksSource: 'project',
+        });
         expect((await messages()).filter(item => item.role === 'assistant' && item.text === combined)).toEqual([]);
         const leadTurn = (await readLog()).find(event =>
           event.type === 'sdk_stdin' && typeof event.userText === 'string' && event.userText.includes(request));
@@ -467,11 +473,17 @@ it('organises two helpers from ordinary Send and takes each saved Task before pr
               && typeof event.userText === 'string' && event.userText.includes(helper.prompt));
             const receivedAt = worker?.ts;
             if (typeof receivedAt !== 'number') throw new Error('The helper did not receive its provider input');
-            const tasks = inventory.todos.filter(row => row.attemptBinding?.runId === helper.runId);
-            expect(tasks).toEqual([expect.objectContaining({
-              state: 'started', attemptBinding: { sessionId, runId: helper.runId },
-            })]);
+            const attempt = { sessionId, runId: helper.runId };
+            // The sale-page report can arrive before the inventory read, after its active claim has been settled.
+            const tasks = parts.filter(row => row.attemptBinding?.runId === helper.runId
+              || row.lastReturned?.by.runId === helper.runId);
+            expect(tasks, helper.prompt).toHaveLength(1);
             const task = tasks[0]!;
+            if (helper.runId === pageRunId && task.state === 'ready_for_review') {
+              expect(task.lastReturned?.by).toMatchObject(attempt);
+            } else {
+              expect(task).toMatchObject({ state: 'started', attemptBinding: attempt });
+            }
             const writesBeforeProvider = requestProxy.entries().filter(entry => entry.statusCode !== null
               && entry.statusCode >= 200 && entry.statusCode < 300
               && entry.endedAtMs !== null && entry.endedAtMs <= receivedAt);
