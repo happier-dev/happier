@@ -338,6 +338,8 @@ without reopening the dropdown.
 
 **Auto** uses Claude's own Auto mode. Claude can still ask, for example before it changes a file it treats as sensitive. If you answer such a request with **Yes, allow all edits during this session**, the session stays in Auto. From **Default**, the same answer switches Claude to **Accept Edits**, which automatically approves most file edits.
 
+In **YOLO**, Claude Code can still ask if it detects a dangerous file removal or cannot rule one out. In development builds, [File removal safety checks](/agents/claude#file-removal-safety-checks-in-yolo) controls how Happier handles those requests in Claude's SDK sessions.
+
 ### Codex (App Server default, ACP optional, MCP for fresh sessions)
 
 Codex can run via different backends:

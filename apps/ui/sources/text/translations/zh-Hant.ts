@@ -4338,6 +4338,24 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                         title: "使用 Agent SDK 後備",
                         subtitle: "當統一終端執行階段關閉時，透過 Agent SDK 執行由 Happier 控制的 Claude 工作階段。"
                     },
+                    claudeYoloRemovalSafetyPolicy: {
+                        title: "檔案刪除安全檢查",
+                        subtitle: "當 Happier 在使用 Agent SDK 或 stream JSON 執行器的 YOLO 工作階段中辨識出 Claude 的檔案刪除安全檢查時適用。",
+                        options: {
+                            ask: {
+                                title: "詢問",
+                                subtitle: "顯示要求並等待你的決定。"
+                            },
+                            deny: {
+                                title: "自動拒絕",
+                                subtitle: "無需詢問，直接拒絕要求。"
+                            },
+                            allow_once: {
+                                title: "自動核准",
+                                subtitle: "對每項符合條件的指令給予一次性核准。指令無需審查即可執行。"
+                            }
+                        }
+                    },
                     claudeRemoteDebugEnabled: {
                         title: "除錯模式",
                         subtitle: "啟用 Claude Code 除錯日誌（等同於 --debug）。"

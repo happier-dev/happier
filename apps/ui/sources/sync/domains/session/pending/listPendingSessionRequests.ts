@@ -23,6 +23,7 @@ export type SessionPendingRequest = Readonly<{
     kind: AgentRequestKind;
     arguments: unknown;
     createdAt: number | null;
+    promptDescription?: string;
     permissionSuggestions?: unknown;
 }>;
 
@@ -108,6 +109,10 @@ function mergePendingRequestMetadata(
         ...preferred,
         arguments: typeof preferred.arguments !== 'undefined' ? preferred.arguments : secondary.arguments,
         createdAt: preferred.createdAt ?? secondary.createdAt,
+        // Equivalent inputs can belong to distinct provider prompts.
+        ...(preferred.id === secondary.id && secondary.promptDescription
+            ? { promptDescription: secondary.promptDescription }
+            : {}),
         ...(preferred.permissionSuggestions
             ? { permissionSuggestions: preferred.permissionSuggestions }
             : secondary.permissionSuggestions
@@ -318,6 +323,7 @@ function listPendingAgentStateRequests(agentState: AgentState | null | undefined
             }),
             arguments: request.arguments,
             createdAt,
+            ...(request.promptDescription ? { promptDescription: request.promptDescription } : {}),
             ...(getRequestPermissionSuggestions(request) ? { permissionSuggestions: getRequestPermissionSuggestions(request) } : {}),
         }];
     });
@@ -470,10 +476,10 @@ export function listPendingSessionRequests(
                 continue;
             }
 
-            const transcriptMatch = pendingTranscriptRequests.find((transcriptRequest) =>
-                arePendingRequestsEquivalent(transcriptRequest, request)
-            );
-            if (transcriptMatch) {
+            const transcriptMatch = transcriptState?.status === 'pending'
+                ? transcriptState.request
+                : pendingTranscriptRequests.find((transcriptRequest) => arePendingRequestsEquivalent(transcriptRequest, request));
+            if (transcriptMatch && arePendingRequestsEquivalent(transcriptMatch, request)) {
                 pending.set(
                     transcriptMatch.id,
                     mergePendingRequestMetadata(

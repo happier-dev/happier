@@ -5011,6 +5011,24 @@ export const it: TranslationStructure = {
                         title: "Usa fallback Agent SDK",
                         subtitle: "Quando il runtime terminale unificato è disattivato, instrada le sessioni Claude controllate da Happier tramite l'Agent SDK."
                     },
+                    claudeYoloRemovalSafetyPolicy: {
+                        title: "Controlli di sicurezza per la rimozione dei file",
+                        subtitle: "Si applica quando Happier riconosce un controllo di sicurezza di Claude per la rimozione di file in una sessione YOLO che usa l’Agent SDK o il runner stream JSON.",
+                        options: {
+                            ask: {
+                                title: "Chiedi",
+                                subtitle: "Mostra la richiesta e attendi la tua decisione."
+                            },
+                            deny: {
+                                title: "Nega automaticamente",
+                                subtitle: "Rifiuta la richiesta senza chiederti conferma."
+                            },
+                            allow_once: {
+                                title: "Approva automaticamente",
+                                subtitle: "Approva una sola volta ogni comando corrispondente. Il comando viene eseguito senza revisione."
+                            }
+                        }
+                    },
                     claudeRemoteDebugEnabled: {
                         title: "Modalita debug",
                         subtitle: "Abilita i log di debug di Claude Code (equivalente a --debug)."

@@ -4548,6 +4548,24 @@ export const zhHans: TranslationStructure = {
                         title: "使用 Agent SDK 回退",
                         subtitle: "当统一终端运行时关闭时，通过 Agent SDK 运行由 Happier 控制的 Claude 会话。"
                     },
+                    claudeYoloRemovalSafetyPolicy: {
+                        title: "文件删除安全检查",
+                        subtitle: "当 Happier 在使用 Agent SDK 或 stream JSON 运行器的 YOLO 会话中识别出 Claude 的文件删除安全检查时适用。",
+                        options: {
+                            ask: {
+                                title: "询问",
+                                subtitle: "显示请求并等待你的决定。"
+                            },
+                            deny: {
+                                title: "自动拒绝",
+                                subtitle: "无需询问，直接拒绝请求。"
+                            },
+                            allow_once: {
+                                title: "自动批准",
+                                subtitle: "对每条符合条件的命令给予一次性批准。命令无需审核即可运行。"
+                            }
+                        }
+                    },
                     claudeRemoteDebugEnabled: {
                         title: "调试模式",
                         subtitle: "启用 Claude Code 调试日志（等同于 --debug）。"

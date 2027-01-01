@@ -655,7 +655,7 @@ async function runSdkStreamUntilEof() {
     };
   }
 
-  function createPermissionControlRequest(toolName, input, toolUseId) {
+  function createPermissionControlRequest(toolName, input, toolUseId, decisionReason) {
     return {
       type: 'control_request',
       request_id: `permission_${randomUUID()}`,
@@ -664,6 +664,7 @@ async function runSdkStreamUntilEof() {
         tool_name: toolName,
         input,
         tool_use_id: toolUseId,
+        ...(decisionReason ? { decision_reason: decisionReason } : {}),
       },
     };
   }
@@ -922,7 +923,7 @@ async function runSdkStreamUntilEof() {
       ]);
 
       emitSdk(assistant);
-      emitSdk(createPermissionControlRequest('Write', writeInput, writeToolUseId));
+      emitSdk(createPermissionControlRequest('Write', writeInput, writeToolUseId, 'This file is outside the project directory.'));
       // Intentionally omit the result message: the agent SDK will pause the turn
       // until the client approves/denies the permission and provides a tool_result.
       continue;

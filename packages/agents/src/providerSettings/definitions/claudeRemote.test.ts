@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { getProviderSettingsDefinition } from '../registry.js';
 import {
   buildClaudeRemoteOutgoingMessageMetaExtras,
   CLAUDE_UNIFIED_TERMINAL_WORKSPACE_TRUST_POLICIES,
@@ -7,7 +8,27 @@ import {
   CLAUDE_UNIFIED_TERMINAL_HOSTS,
   CLAUDE_REMOTE_PROVIDER_SETTINGS_DEFAULTS,
   CLAUDE_REMOTE_PROVIDER_FIELDS,
+  resolveClaudeYoloRemovalSafetyPolicy,
 } from './claudeRemote.js';
+
+describe('Claude YOLO removal safety policy', () => {
+  it('is an opt-in Account preference with three explicit choices', () => {
+    const policy = getProviderSettingsDefinition('claude')?.fields.claudeYoloRemovalSafetyPolicy;
+    expect(policy).toMatchObject({ storageScope: 'account', default: 'ask' });
+    const { schema } = policy!;
+    expect(schema.parse('ask')).toBe('ask');
+    expect(schema.parse('deny')).toBe('deny');
+    expect(schema.parse('allow_once')).toBe('allow_once');
+    expect(schema.safeParse('allow_all').success).toBe(false);
+  });
+
+  it('only acts automatically on an explicit valid account value', () => {
+    expect(resolveClaudeYoloRemovalSafetyPolicy('deny')).toBe('deny');
+    expect(resolveClaudeYoloRemovalSafetyPolicy('allow_once')).toBe('allow_once');
+    expect(resolveClaudeYoloRemovalSafetyPolicy(undefined)).toBe('ask');
+    expect(resolveClaudeYoloRemovalSafetyPolicy('allow_all')).toBe('ask');
+  });
+});
 
 describe('buildClaudeRemoteOutgoingMessageMetaExtras', () => {
   it('keeps idle reclamation opt-in and carries a validated duration', () => {

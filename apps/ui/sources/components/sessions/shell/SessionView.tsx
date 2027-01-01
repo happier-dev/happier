@@ -1165,6 +1165,7 @@ function areAgentInputRequestListsEqual(
         if (leftRequest.kind !== rightRequest.kind) return false;
         if (leftRequest.tool !== rightRequest.tool) return false;
         if (leftRequest.createdAt !== rightRequest.createdAt) return false;
+        if (leftRequest.promptDescription !== rightRequest.promptDescription) return false;
         if (
             stringifyAgentInputRequestArguments(leftRequest.arguments)
             !== stringifyAgentInputRequestArguments(rightRequest.arguments)

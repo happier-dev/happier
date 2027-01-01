@@ -86,6 +86,64 @@ function runStoppedProcessFixture(child: ControlledProcess, evidence: ReturnType
 }
 
 describe('claudeRemoteAgentSdk owned process exit', () => {
+    it.runIf(process.platform !== 'win32')('carries typed removal safety provenance through the installed SDK', async () => {
+        const dir = await mkdtemp(join(tmpdir(), 'happier-sdk-removal-'));
+        const providerPath = join(dir, 'provider');
+        const repliesPath = join(dir, 'replies');
+        const inputFinished = createDeferred<void>();
+        await writeFile(providerPath, `#!${process.execPath}
+            const fs = require('node:fs');
+            const send = value => console.log(JSON.stringify(value));
+            const replies = [];
+            require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+                const message = JSON.parse(line);
+                if (message.type === 'control_request') {
+                    send({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id,
+                        response: { commands: [], models: [], agents: [] } } });
+                } else if (message.type === 'user') {
+                    send({ type: 'system', subtype: 'init', session_id: 'removal-session' });
+                    for (const source of ['safetyCheck', 'hook']) {
+                        send({ type: 'control_request', request_id: source, request: {
+                            subtype: 'can_use_tool', tool_use_id: 'tool-' + source, tool_name: 'Bash',
+                            input: { command: 'rm -rf "$TARGET/.cache"' },
+                            decision_reason: 'Dangerous rm operation on possibly-empty variable path',
+                            decision_reason_type: source, suppress_always_allow_rule: true,
+                        } });
+                    }
+                } else if (message.type === 'control_response') {
+                    replies.push(message.response);
+                    if (replies.length === 2) {
+                        fs.writeFileSync(${JSON.stringify(repliesPath)}, JSON.stringify(replies));
+                        process.stdout.end(() => process.exit(0));
+                    }
+                }
+            });
+        `, { mode: 0o755 });
+        let submitted = false;
+        try {
+            await claudeRemoteAgentSdk({
+                sessionId: null, transcriptPath: null, path: dir, claudeExecutablePath: providerPath,
+                isAborted: () => false,
+                canCallTool: async (_name, input, _mode, options) => options.removalSafetyCheck
+                    ? { behavior: 'allow', updatedInput: input as Record<string, unknown> }
+                    : { behavior: 'deny', message: 'A human decision is required' },
+                nextMessage: async () => {
+                    if (submitted) { await inputFinished.promise; return null; }
+                    submitted = true;
+                    return { message: 'test native permission transport', mode: makeMode() };
+                },
+                onReady: () => {}, onMessage: () => {}, onSessionFound: () => {},
+            });
+            expect(JSON.parse(await readFile(repliesPath, 'utf8'))).toEqual(expect.arrayContaining([
+                expect.objectContaining({ request_id: 'safetyCheck', response: expect.objectContaining({ behavior: 'allow' }) }),
+                expect.objectContaining({ request_id: 'hook', response: expect.objectContaining({ behavior: 'deny' }) }),
+            ]));
+        } finally {
+            inputFinished.resolve();
+            await rm(dir, { recursive: true, force: true });
+        }
+    });
+
     it.runIf(process.platform !== 'win32')('accepts and releases an attributed result through the installed SDK and a real native process', async () => {
         const dir = await mkdtemp(join(tmpdir(), 'happier-sdk-result-attribution-'));
         const providerPath = join(dir, 'provider');
@@ -301,6 +359,7 @@ describe('claudeRemoteAgentSdk owned process exit', () => {
                     '-e',
                     "process.on('SIGTERM', () => {}); console.log('ready'); setInterval(() => {}, 1000);",
                 ], { stdio: 'pipe' });
+                childCreated.resolve(spawnedChild);
                 return spawnedChild;
             },
             createQuery: ({ options }) => {
@@ -312,12 +371,8 @@ describe('claudeRemoteAgentSdk owned process exit', () => {
                     env: process.env,
                     signal: controller.signal,
                 });
-                if (!(owned instanceof ChildProcess)) throw new Error('Expected real owned OS child');
-                childCreated.resolve(owned);
-                let stderr = '';
-                owned.stderr?.on('data', (data: Buffer) => { stderr += data.toString(); });
-                owned.stdout?.once('data', () => ready.resolve());
-                owned.once('exit', (code, signal) => ready.reject(new Error(`Owned OS fixture exited before transport readiness (${code}, ${signal}): ${stderr}`)));
+                owned.stdout.once('data', () => ready.resolve());
+                owned.once('exit', (code, signal) => ready.reject(new Error(`Owned OS fixture exited before transport readiness (${code}, ${signal})`)));
                 // The SDK handles AbortError from the OS spawn signal and then closes transport.
                 owned.on('error', (error) => {
                     if (!controller.signal.aborted) ready.reject(error);

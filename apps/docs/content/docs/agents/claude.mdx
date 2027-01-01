@@ -115,6 +115,12 @@ Those choices affect what happens **after** Claude leaves plan mode:
 
 If you request changes, Claude stays in plan mode and revises the plan instead of starting execution.
 
+### File removal safety checks in YOLO
+
+Claude can ask for approval in YOLO when it detects a dangerous file removal or cannot rule one out. In development builds, use **File removal safety checks** in the Claude settings to choose **Ask** (the default), **Deny automatically**, or **Approve automatically** for these requests in sessions using the Agent SDK or stream JSON runner. Automatic approval applies to the matching command once. Claude can run the command without review.
+
+In Unified Terminal sessions, respond to Claude's own permission dialog. If your response location includes the app, Happier mirrors supported terminal dialogs there.
+
 ### Local ↔ remote switching
 
 Permission mode is stored canonically in **session metadata**, so it follows the session when you:

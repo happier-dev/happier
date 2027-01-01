@@ -4367,6 +4367,24 @@ export const en = {
                         title: "Use Agent SDK fallback",
                         subtitle: "When unified terminal runtime is off, route Happier-controlled Claude sessions through the Agent SDK."
                     },
+                    claudeYoloRemovalSafetyPolicy: {
+                        title: "File removal safety checks",
+                        subtitle: "Applies when Happier recognizes a Claude file removal safety check in a YOLO session using the Agent SDK or stream JSON runner.",
+                        options: {
+                            ask: {
+                                title: "Ask",
+                                subtitle: "Show the request and wait for your decision."
+                            },
+                            deny: {
+                                title: "Deny automatically",
+                                subtitle: "Decline the request without asking you."
+                            },
+                            allow_once: {
+                                title: "Approve automatically",
+                                subtitle: "Approve each matching command once. The command runs without review."
+                            }
+                        }
+                    },
                     claudeRemoteDebugEnabled: {
                         title: "Debug mode",
                         subtitle: "Enables Claude Code debug logs (same as passing --debug)."

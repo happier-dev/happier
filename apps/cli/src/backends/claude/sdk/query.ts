@@ -3,6 +3,7 @@
  * Handles spawning Claude process and managing message streams
  */
 
+import { readClaudeNativePermissionFacts } from '../utils/claudeRemovalSafetyCheck'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { existsSync } from 'node:fs'
@@ -275,11 +276,6 @@ export class Query implements AsyncIterableIterator<SDKMessage> {
             }
             const agentId = readNonBlankOpaqueIdentifier(request.request.agent_id ?? request.request.agentId)
             const { permission_suggestions, blocked_path, decision_reason } = request.request
-            const requireExplicitApproval = request.request.requires_user_interaction === true
-                || request.request.suppress_always_allow_rule === true
-                || request.request.decision_reason_type === 'rule'
-                || (request.request.decision_reason_type === 'hook'
-                    && request.request.decision_reason_hook_event === 'PreToolUse')
             return this.canCallTool(request.request.tool_name, request.request.input, {
                 signal,
                 toolUseId,
@@ -287,7 +283,7 @@ export class Query implements AsyncIterableIterator<SDKMessage> {
                 ...(Array.isArray(permission_suggestions) ? { suggestions: permission_suggestions } : {}),
                 ...(typeof blocked_path === 'string' ? { blockedPath: blocked_path } : {}),
                 ...(typeof decision_reason === 'string' ? { decisionReason: decision_reason } : {}),
-                ...(requireExplicitApproval ? { requireExplicitApproval: true } : {}),
+                ...readClaudeNativePermissionFacts(request.request),
             })
         }
         

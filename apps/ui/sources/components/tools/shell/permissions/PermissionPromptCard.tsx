@@ -148,6 +148,11 @@ export const PermissionPromptCard = React.memo(function PermissionPromptCard(pro
                                 {effectiveSubtitle}
                             </Text>
                         ) : null}
+                        {props.request.promptDescription ? (
+                            <Text testID="permission-prompt-description" style={styles.subtitle}>
+                                {props.request.promptDescription}
+                            </Text>
+                        ) : null}
                     </View>
                     {headerActions ? <View style={styles.headerActions}>{headerActions}</View> : null}
                     {canOpenToolRoute ? (

@@ -15,6 +15,7 @@ type ShellVisibleAgentStateRequestSignature = ReadonlyArray<readonly [
         source: string | null;
         arguments: unknown;
         createdAt: number | null;
+        promptDescription: string | null;
         permissionSuggestions: unknown;
         completedAt: number | null;
         completedStatus: string | null;
@@ -53,6 +54,7 @@ function buildShellVisibleAgentStateRequestSignatureValue(
                     source: typeof request.source === 'string' ? request.source : null,
                     arguments: typeof request.arguments === 'undefined' ? null : request.arguments,
                     createdAt: typeof request.createdAt === 'number' ? request.createdAt : null,
+                    promptDescription: request.promptDescription ?? null,
                     permissionSuggestions: typeof request.permissionSuggestions === 'undefined'
                         ? null
                         : request.permissionSuggestions,

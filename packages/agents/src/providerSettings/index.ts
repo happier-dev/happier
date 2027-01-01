@@ -60,6 +60,7 @@ export {
   type ClaudeUnifiedTerminalResponseLocation,
   type ClaudeUnifiedTerminalWorkspaceTrust,
   type ClaudeUnifiedTerminalWorkspaceTrustPolicy,
+  type ClaudeYoloRemovalSafetyPolicy,
   CLAUDE_REMOTE_PROVIDER_SETTINGS_DEFINITION,
   CLAUDE_REMOTE_PROVIDER_FIELDS,
   MAX_CLAUDE_REMOTE_IDLE_RECLAIM_TIMEOUT_MINUTES,
@@ -75,4 +76,5 @@ export {
   normalizeClaudeRemoteAdvancedOptionsJson,
   resolveClaudeCodeIncludeInNativeHistory,
   resolveClaudeUnifiedTerminalResponseLocations,
+  resolveClaudeYoloRemovalSafetyPolicy,
 } from './definitions/claudeRemote.js';

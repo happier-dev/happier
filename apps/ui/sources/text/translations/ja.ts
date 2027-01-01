@@ -4958,6 +4958,24 @@ localTailscale: {
                         title: "Agent SDK フォールバックを使用",
                         subtitle: "統合ターミナルランタイムがオフの場合、Happier が制御する Claude セッションを Agent SDK 経由で実行します。"
                     },
+                    claudeYoloRemovalSafetyPolicy: {
+                        title: "ファイル削除の安全確認",
+                        subtitle: "Agent SDK または stream JSON ランナーを使用する YOLO セッションで、Claude によるファイル削除の安全確認を Happier が認識した場合に適用されます。",
+                        options: {
+                            ask: {
+                                title: "確認する",
+                                subtitle: "リクエストを表示し、あなたの判断を待ちます。"
+                            },
+                            deny: {
+                                title: "自動で拒否",
+                                subtitle: "確認せずにリクエストを拒否します。"
+                            },
+                            allow_once: {
+                                title: "自動で承認",
+                                subtitle: "該当するコマンドをその都度、一回限り承認します。コマンドは事前確認なしで実行されます。"
+                            }
+                        }
+                    },
                     claudeRemoteDebugEnabled: {
                         title: "デバッグモード",
                         subtitle: "Claude Code のデバッグログを有効にします（--debug と同等）。"

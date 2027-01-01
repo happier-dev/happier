@@ -350,6 +350,7 @@ const AgentStateObjectSchema = z.object({
         arguments: z.any(),
         createdAt: z.number().nullish(),
         pushNotifiedAt: z.number().optional(),
+        promptDescription: z.string().optional().catch(undefined),
         /**
          * Optional provider-provided permission suggestions for this request.
          * (e.g. Claude Agent SDK `permission_suggestions`).

@@ -965,6 +965,23 @@ describe('ProviderSettingsScreen', () => {
         expect(applySettingsMock).not.toHaveBeenCalled();
     });
 
+    it('saves the chosen remote YOLO removal policy to Account settings', async () => {
+        mockProviderId = 'claude';
+        const { CLAUDE_PROVIDER_SETTINGS_PLUGIN } = await import('@/agents/providers/claude/settings/plugin');
+        mockProviderSettingsPlugin.mockReturnValue(CLAUDE_PROVIDER_SETTINGS_PLUGIN);
+
+        const screen = await renderProviderSettingsScreen();
+        const menu = screen.findAllByType('DropdownMenu').find((node) =>
+            node.findAllByProps({ testID: 'settings-provider-field-claudeYoloRemovalSafetyPolicy' }).length > 0);
+        if (!menu) throw new Error('Remote YOLO removal policy menu is missing');
+        expect(menu.props.selectedId).toBe('ask');
+        expect(menu.props.items.map((item: { id: string }) => item.id)).toEqual(['ask', 'deny', 'allow_once']);
+        for (const policy of ['deny', 'allow_once', 'ask']) {
+            await act(async () => { menu.props.onSelect(policy); });
+            expect(applySettingsMock).toHaveBeenLastCalledWith({ claudeYoloRemovalSafetyPolicy: policy });
+        }
+    });
+
     it('hides feature-gated provider setting sections when the feature is disabled', async () => {
         mockProviderId = 'claude';
         mockProviderSettingsPlugin.mockReturnValue(createClaudeUnifiedTerminalSettingsPlugin());

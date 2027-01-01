@@ -902,6 +902,8 @@ export type AgentState = {
           createdAt: number
           /** Opaque identity of this permission occurrence, safe to include in notification data. */
           occurrenceId?: string
+          /** Provider-provided explanation shown while awaiting approval. */
+          promptDescription?: string
           /**
            * Optional provider-provided permission suggestions for this request.
            * (e.g. Claude Agent SDK `permission_suggestions`).
