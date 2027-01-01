@@ -157,7 +157,7 @@ const scheduledDate = (id: string, title: string, daysAgo: number, overrides: Pa
 const DATES = [
     scheduledDate('row-status-date-waiting', 'Weekly stock check', 2, {}),
     scheduledDate('row-status-date-bot', 'Weekly stock check of a Bot', 2, { automationScopeSessionId: 'row-status-bot' }),
-    scheduledDate('row-status-date-moved', 'Weekly stock check', 3, { state: 'running', machineId: 'row-status-studio' }),
+    scheduledDate('row-status-date-moved', 'Weekly stock check', 2, { state: 'running', machineId: 'row-status-studio' }),
     scheduledDate('row-status-date-asleep', 'Morning price list', 0, { machineId: 'row-status-cloud' }),
     scheduledDate('row-status-date-skipped', 'Weekly stock check', 9, { state: 'cancelled', wasTaken: false, finishedAt: new Date(NOW - 8 * DAY).toISOString() }),
     scheduledDate('row-status-date-project', 'Release notes', 1, { machineId: 'row-status-studio', state: 'failed',

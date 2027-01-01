@@ -152,6 +152,7 @@ function SetupPartlyOnFrame({ serverId }: Readonly<{ serverId: string }>) {
   const [asked, setAsked] = React.useState<readonly string[]>([]);
   const onAsked = React.useCallback((key: string) => setAsked([key]), []);
   const refused = React.useRef(false);
+  const [nextRunAt] = React.useState(() => { const at = new Date(); at.setDate(at.getDate() + 1); at.setHours(8, 0, 0, 0); return at.getTime(); });
   const need = React.useMemo(() => {
     const { source } = listBundledBotTemplates().find(entry => entry.source.contributionId === 'morning-summary')!;
     return readBundledBotTemplate(source)!.release.content.pausedWorkflows!.find(workflow => workflow.kind === 'inline')!;
@@ -159,7 +160,7 @@ function SetupPartlyOnFrame({ serverId }: Readonly<{ serverId: string }>) {
   if (need.kind !== 'inline' || need.trigger.kind !== 'schedule') return null;
   const address = { serverId, sessionId: 'specimen-morning-summary' };
   const step: BotFinishSetupState['steps'][number] = {
-    kind: 'starterAutomation', key: need.key, need, templateId: 'morning-summary', schedule: need.trigger.schedule,
+    kind: 'starterAutomation', key: need.key, need, templateId: 'morning-summary', schedule: need.trigger.schedule, nextRunAt,
     status: on ? 'complete' : 'open', open: () => {}, later: async () => {},
     turnOn: async () => {
       if (!refused.current) {

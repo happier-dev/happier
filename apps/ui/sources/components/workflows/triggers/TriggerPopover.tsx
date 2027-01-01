@@ -779,7 +779,7 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
             {({ maxHeight, placement, presentation }) => <TriggerApprovalHostContext.Provider value={approvalHost}><TriggerPushedPageHost page={props.pushedPage} presentation={presentation}
                 renderPage={(page, sheetHeaderBack) => (
                 // Its own scroller: reusing the form's kept the form's scroll offset and hid Back and the title (D13).
-                <FloatingOverlay key="pushed-page" maxHeight={maxHeight} scrollEnabled edgeFades={TRIGGER_POPOVER_EDGE_FADES} surfaceChrome="theme" arrow={placement ? { placement } : false}>
+                <FloatingOverlay key="pushed-page" maxHeight={maxHeight} scrollEnabled edgeFades={TRIGGER_POPOVER_EDGE_FADES} surfaceChrome="theme" arrow={placement ? { placement, align: 'end' } : false}>
                     <ListPresentationProvider value="page" pageInsets="contained">
                         <View style={styles.surface}>
                             {sheetHeaderBack ? null : <View style={styles.back}><ToolbarButton testID={`${props.testID}-back`}
@@ -799,7 +799,7 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
                     editing onEditingChange={setEventEditing} editorMaxHeight={maxHeight} />
             ) : (
                 // The floating theme surface every popover shares (DESIGN.md floating glass).
-                <FloatingOverlay maxHeight={maxHeight} scrollEnabled edgeFades={TRIGGER_POPOVER_EDGE_FADES} surfaceChrome="theme" arrow={placement ? { placement } : false} footer={<RoundButtonSizeScope size="small" presentation="uniform"><View style={styles.foot}>
+                <FloatingOverlay maxHeight={maxHeight} scrollEnabled edgeFades={TRIGGER_POPOVER_EDGE_FADES} surfaceChrome="theme" arrow={placement ? { placement, align: 'end' } : false} footer={<RoundButtonSizeScope size="small" presentation="uniform"><View style={styles.foot}>
                             {problemMessage === null ? null : <Text testID={`${props.testID}-failure`} accessibilityLiveRegion="polite" style={styles.failure}>{problemMessage}</Text>}
                             {!isNew && failureMessage !== null && props.submitRefusal === undefined ? <View>{completion}</View> : null}
                             {isNew ? (
@@ -1020,7 +1020,7 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
                                     { id: 'ask', label: t('settingsApiTokens.grant.deployApproval.ask') },
                                     { id: 'automatic', label: t('settingsApiTokens.grant.deployApproval.automatic') },
                                 ]} />
-                                : props.manual || observationOnly || then.kind === 'sendPrompt'
+                                : props.manual || observationOnly || then.kind === 'sendPrompt' || then.kind === 'notifyMe'
                                 || when.kind === 'pluginEvent' || when.kind === 'prComment' || when.kind === 'ciFailed' ? null
                                 : <Item testID={`${props.testID}-steps-dont-ask`} mode="info" title={t('workflows.triggers.popover.stepsDontAsk')}
                                     titleLines={0} showChevron={false} />}

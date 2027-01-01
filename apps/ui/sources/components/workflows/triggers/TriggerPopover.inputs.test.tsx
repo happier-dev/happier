@@ -25,6 +25,7 @@ import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/
 import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { getVitestNodeBuiltin } from '@/dev/vitestNodeBuiltins';
 import type { ActionInputForm } from '@/components/plugins/actions/actionInputForm';
+import type { TriggerFormValue } from './sessionTriggerForm';
 
 const lastMonth = (at: number) => previousCalendarMonth(at, 'UTC')!;
 const monthField = (screen: Awaited<ReturnType<typeof renderScreen>>) => screen.root.findByType(HappierInputField);
@@ -2056,6 +2057,18 @@ describe('Run a workflow trigger inputs', () => {
                 expect(screen.findAllByType(WebAlertModal).length).toBe(0);
             } else expect(screen.findAllByType(WebAlertModal).length).toBe(0);
         });
+    it('says that steps run without asking only where the trigger runs steps', async () => {
+        const { createDefaultWhen } = await import('./sessionTriggerForm');
+        const render = (then: TriggerFormValue['then']) => renderScreen(<TriggerPopover testID="asks" anchorRef={React.createRef()}
+            onRequestClose={vi.fn()} whenKinds={['schedule']} sessionId={null} initial={{ when: createDefaultWhen('schedule'), enabled: true, then }}
+            workflowOptions={[]} onSubmit={vi.fn<ExistingTriggerSubmit>(async () => {})} />);
+        const workflow = await render({ kind: 'runWorkflow', ref: null, inputs: {} });
+        expect(workflow.findByTestId('asks-steps-dont-ask')).not.toBeNull();
+        await workflow.unmount();
+        const reminder = await render({ kind: 'notifyMe', title: 'Report', message: 'Ready to read', channels: [] });
+        expect(reminder.findByTestId('asks-send-to')).not.toBeNull();
+        expect(reminder.findByTestId('asks-steps-dont-ask')).toBeNull();
+    });
     it('points the trigger form back to its resolved anchor', async () => {
         const screen = await renderScreen(<TriggerPopover testID="anchored-trigger" anchorRef={React.createRef()}
             onRequestClose={vi.fn()} whenKinds={['turnEnds']} sessionId="session-1" initial={null}

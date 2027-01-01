@@ -153,6 +153,8 @@ export type FloatingOverlayArrow =
              * edge (closest to the anchor), so `placement="bottom"` results in a top arrow.
              */
             placement: 'top' | 'bottom' | 'left' | 'right';
+            /** A popover hung above or below on its anchor's right edge points there; omitted, at its middle. */
+            align?: 'end';
             /** Square size in px (default 12). */
             size?: number;
         }>;
@@ -270,9 +272,10 @@ export const FloatingOverlay = React.memo((props: FloatingOverlayProps) => {
 
     const arrowCfg = React.useMemo(() => {
         if (!arrow) return null;
-        if (arrow === true) return { placement: 'bottom' as const, size: 12 } as const;
+        if (arrow === true) return { placement: 'bottom' as const, align: undefined, size: 12 } as const;
         return {
             placement: arrow.placement,
+            align: arrow.align,
             size: typeof arrow.size === 'number' ? arrow.size : 12,
         };
     }, [arrow]);
@@ -430,7 +433,7 @@ export const FloatingOverlay = React.memo((props: FloatingOverlayProps) => {
     // popover into a phone sheet and back keeps its rows (typed text, a picked source). Only props change: inside a
     // sheet the surface paints nothing of its own (the sheet is the surface) and draws no arrow.
     const arrowNode = !insideSheet && arrowCfg && arrowSide ? renderFloatingOverlayArrow({
-        arrowSize: arrowCfg.size, arrowSide, fadeColor, backdropTone, theme,
+        arrowSize: arrowCfg.size, arrowSide, align: arrowCfg.align, fadeColor, backdropTone, theme,
     }) : null;
     return <ListPresentationProvider value="grouped" floating>
         <Animated.View style={insideSheet ? [{ maxHeight, flexShrink: 1, minHeight: 0 }, containerStyle, containerPaint] : [
@@ -467,6 +470,7 @@ function renderFloatingOverlayArrow(input: Readonly<{
     arrowSize: number;
     /** Where a top or bottom arrow's tip stands along the edge; omitted, the edge's middle. */
     centerX?: number;
+    align?: 'end';
     arrowSide: 'top' | 'bottom' | 'left' | 'right';
     theme: ReturnType<typeof useUnistyles>['theme'];
 }> & (Readonly<{
@@ -544,6 +548,7 @@ function renderFloatingOverlayArrow(input: Readonly<{
             break;
     }
 
+    if (input.align === 'end' && (arrowSide === 'top' || arrowSide === 'bottom')) Object.assign(arrowWrapperStyle, { alignItems: 'flex-end', paddingRight: FLOATING_OVERLAY_METRICS.radiusPx });
     if (input.centerX !== undefined) Object.assign(arrowWrapperStyle, { left: input.centerX - arrowSize / 2, right: undefined, width: arrowSize });
 
     return (

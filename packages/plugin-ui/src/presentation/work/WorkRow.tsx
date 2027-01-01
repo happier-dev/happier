@@ -95,7 +95,7 @@ const TITLE_HEAD_STYLE: HappierPortableStyle = { flexShrink: 1, minWidth: 0 };
 const TITLE_TAIL_STYLE: HappierPortableStyle = { flexShrink: 0, maxWidth: '100%' };
 /** Keeps the word gap between the two runs of a split title; an ordinary space would collapse. */
 const NON_BREAKING_SPACE = '\u00A0';
-const TRAILING_STATE_STYLE: HappierPortableStyle = { flexShrink: 0, maxWidth: '45%', marginLeft: HAPPIER_COLLECTION_ROW_METRICS.trailingGap };
+const TRAILING_STATE_STYLE: HappierPortableStyle = { flexShrink: 0, maxWidth: '50%', marginLeft: HAPPIER_COLLECTION_ROW_METRICS.trailingGap };
 /**
  * A row with its own control (Review, Settle, ⋯): the control keeps the row's inset from the sheet's
  * edge and a row padding's breath after the row's meta, so it never sits flush on the edge (lab

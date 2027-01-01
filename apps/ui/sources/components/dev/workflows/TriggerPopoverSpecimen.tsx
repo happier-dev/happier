@@ -8,7 +8,7 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 import { HostedDataViewScheduleFields, initialHostedScheduleDelivery, type HostedScheduleDeliveryDraft } from '@/components/workflows/triggers/HostedDataViewScheduleFields';
 import { ScheduleLimitPause } from '@/components/workflows/triggers/ScheduleLimitPause';
 import { ScheduleSpendingLimit, type ScheduleLimit } from '@/components/workflows/triggers/ScheduleSpendingLimit';
-import { formatNextScheduledRun } from '@/components/workflows/triggers/formatTriggerSummary';
+import { useProposedScheduleOccurrence } from '@/components/workflows/triggers/useProposedScheduleOccurrence';
 import { TriggerPopover } from '@/components/workflows/triggers/TriggerPopover';
 import { TriggerRunsOnRow } from '@/components/workflows/triggers/TriggerRunsOnRow';
 import { TriggerTurnOffPendingCard } from '@/components/workflows/triggers/TriggerTurnOffPendingCard';
@@ -17,7 +17,7 @@ import { readHostedWorkflowChoice, readUnheldTriggerCustody, TriggerArmCustodyRo
 import type { HostedWorkflowCustody } from '@/components/automations/settings/useHostedWorkflowCustody';
 import type { AutomationArmingPlacementV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import type { WorkflowRunsOnTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
-import type { TriggerFormValue } from '@/components/workflows/triggers/sessionTriggerForm';
+import { buildTriggerDefinition, type TriggerFormValue } from '@/components/workflows/triggers/sessionTriggerForm';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useActiveServerAccountScope } from '@/sync/store/hooks';
 import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
@@ -200,6 +200,10 @@ export function TriggerPopoverSpecimen(props: Readonly<{ scene: Scene; approvals
   const [saved] = React.useState(() => props.scene === 'pull-request' ? pullRequestForm(approvals)
     : props.scene in FORMS ? FORMS[props.scene as SavedScene] : props.scene.startsWith('not-held') ? DAILY_FORM : null);
   const pullRequest = saved?.when.kind === 'prComment';
+  // The next time is the schedule's own, as its Home works it out; a paused one has none.
+  const savedTrigger = saved?.when.kind === 'schedule' && props.scene !== 'limit-paused'
+    ? buildTriggerDefinition({ when: saved.when, enabled: true, sessionId: null }) : null;
+  const next = useProposedScheduleOccurrence(savedTrigger?.kind === 'schedule' ? savedTrigger.schedule : null);
   // The approval profiles are this Account's own, as in the Account's trigger list.
   const account = useServerCredentialAccountScopeBinding(useActiveServerAccountScope()?.serverId);
   const placement = props.scene in CUSTODY_PLACEMENTS ? CUSTODY_PLACEMENTS[props.scene as CustodyScene] : null;
@@ -249,7 +253,7 @@ export function TriggerPopoverSpecimen(props: Readonly<{ scene: Scene; approvals
           {...(saved === null
             ? {}
             : {
-                ...(pullRequest ? {} : { subtitle: props.scene === 'hourly' ? formatNextScheduledRun(Date.now() + 22 * 60_000) : props.scene === 'limit-paused' ? undefined : props.scene === 'monthly' || props.scene.startsWith('limit') ? formatNextScheduledRun(Date.now() + 5 * 24 * 60 * 60_000) : 'Next: tonight at 02:00' }),
+                savedNextRunAt: next?.status === 'ready' ? next.nextRunAt : null,
                 onHistory: noop,
                 onToggleEnabled: { enabled: true, onPress: noop },
                 onDelete: noopAsync,
