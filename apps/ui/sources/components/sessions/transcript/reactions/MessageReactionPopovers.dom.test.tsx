@@ -170,6 +170,27 @@ it('shows who reacted in the bottom sheet the reaction picker uses on a phone', 
   }
 });
 
+it('shows Unicode reactor names in reaction order after the viewer', async () => {
+  const names: Record<string, string> = { first: 'İpek🚀', second: 'Ayşe Işık' };
+  const screen = await renderAt({ width: 1440, height: 900 }, { x: 364, y: 196 }, (anchorRef) => (
+    <MessageReactorListPopover
+      testID="unicode-reactors" open anchorRef={anchorRef} initialKey={null} viewerAccountId="viewer"
+      pills={[{ key: 'unicode:👍', reaction: { kind: 'unicode', emoji: '👍' }, count: 3,
+        actorIds: ['first', 'viewer', 'second'], mine: true, viewerToken: null }]}
+      resolveActor={id => ({ label: names[id] ?? id, avatar: { id, imageUrl: null } })}
+      onClose={() => {}}
+    />
+  ));
+  try {
+    const rows = [...screen.panel()!.querySelectorAll('[data-testid^="unicode-reactors:actor:"]')];
+    expect(rows.map(row => row.getAttribute('data-testid'))).toEqual([
+      'unicode-reactors:actor:viewer', 'unicode-reactors:actor:first', 'unicode-reactors:actor:second',
+    ]);
+    expect(rows[1]?.textContent).toContain(names.first);
+    expect(rows[2]?.textContent).toContain(names.second);
+  } finally { await screen.unmount(); }
+});
+
 it('shows all remaining reactors when the selected reaction is optimistically removed', async () => {
   const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
   const { useMessageReactionToggle } = await import('./MessageReactions');

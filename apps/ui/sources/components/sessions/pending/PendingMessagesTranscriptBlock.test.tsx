@@ -144,6 +144,7 @@ const pendingWrites: Array<{ home: string; accountId: string | null; method: str
 
 let actionPolicy = createAllowedActionPolicy();
 let pendingProtocolVersion = 3;
+let reactionWakeStatus: 'already_delivered' | undefined;
 let waitingInputMachine: ReturnType<typeof createPlainSharedMachineRowFixture> | null = null;
 function createAllowedActionPolicy() {
     return normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: {
@@ -347,6 +348,7 @@ describe('PendingMessagesTranscriptBlock', () => {
         navigation.pushes.length = 0;
         actionPolicy = createAllowedActionPolicy();
         pendingProtocolVersion = 3;
+        reactionWakeStatus = undefined;
         waitingInputMachine = null;
         installDisconnectedServerSocketBoundary((socket, serverUrl) => {
             socket.connect = vi.fn(() => { socket.connected = true;
@@ -411,7 +413,7 @@ describe('PendingMessagesTranscriptBlock', () => {
                     v: 1, sessionId: decodeURIComponent(turns[1]!), updatedAt: 1, turns: [],
                 });
                 if (request.method === 'PUT' && request.path === buildSessionMessageReactionsPathV1('s1', 'committed-1')) {
-                    return Response.json({ facts: [] });
+                    return Response.json({ facts: [], wakeStatus: reactionWakeStatus });
                 }
                 if (request.method === 'GET' && request.path.includes('/messages/by-local-id/')) return storedMessageResponse?.()
                     ?? Response.json({ error: 'Message not found' }, { status: 404 });
@@ -510,7 +512,9 @@ describe('PendingMessagesTranscriptBlock', () => {
         return list.props.messages.map((message: PendingMessage) => message.id);
     }
 
-    it('undoes only the viewer’s admitted queued reaction through the exact Home Action', async () => {
+    it.each([undefined, 'already_delivered'] as const)(
+        'reconciles the displayed queue after Undo on the exact Home (wake status: %s)', async wakeStatus => {
+        reactionWakeStatus = wakeStatus;
         const equalityToken = 'A'.repeat(43);
         const ownWake: PendingMessage = {
             ...queuedMessage('own-wake', 1), localId: 'reaction:own',

@@ -401,6 +401,34 @@ describe('SessionMessageReactionsStrip (E-R-02)', () => {
         );
     });
 
+    it('keeps the reactor list closed when another reaction arrives after the last removal', async () => {
+        const { SessionMessageReactionsStrip } = await import('./SessionMessageReactionsStrip');
+        const serverId = await homes.addHome({ name: 'Focused', serverUrl: 'https://strip-reopen.test', accountId: 'alice', currentAccount: true });
+        const lifetime = await viewerLifetime(serverId);
+        const reaction: MessageReactionV1 = { kind: 'unicode', emoji: '🚀' };
+        const fact = (actorId: string) => ({
+            actorId,
+            equalityToken: deriveMessageReactionEqualityTokenV1(
+                { targetKind: 'session_message', targetId: 'msg-1', actorId }, reaction, null),
+            reaction,
+        });
+        setSessionMessageReactions(lifetime, 'sess-1', 'msg-1', [fact('alice')]);
+        const screen = await renderScreen(
+            <SessionMessageReactionsStrip sessionId="sess-1" viewerScope={lifetime.scope} messageId="msg-1" />,
+        );
+        const open = () => act(async () => {
+            screen.findByTestId('session-message-reactions:msg-1:pill:unicode:🚀')!.props.onLongPress();
+        });
+        await open();
+        expect(screen.findByTestId('session-message-reactors:msg-1')).not.toBeNull();
+        await act(async () => setSessionMessageReactions(lifetime, 'sess-1', 'msg-1', []));
+        expect(screen.findByTestId('session-message-reactors:msg-1')).toBeNull();
+        await act(async () => setSessionMessageReactions(lifetime, 'sess-1', 'msg-1', [fact('bob')]));
+        expect(screen.findByTestId('session-message-reactors:msg-1')).toBeNull();
+        await open();
+        expect(screen.findByTestId('session-message-reactors:msg-1:actor:bob')).not.toBeNull();
+    });
+
     it('opens who reacted from a long press on a pill, naming the viewer as You (matching Discussion)', async () => {
         const { SessionMessageReactionsStrip } = await import('./SessionMessageReactionsStrip');
         const serverId = await homes.addHome({ name: 'Focused', serverUrl: 'https://strip-reactors.test', accountId: 'alice', currentAccount: true });

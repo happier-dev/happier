@@ -310,8 +310,8 @@ export function readComposerSuggestionCatalogs(sessionId: string): ComposerSugge
 }
 
 export function matchesComposerSuggestionQuery(value: string, query: string): boolean {
-    const haystack = value.trim().toLowerCase();
-    const needle = query.trim().toLowerCase();
+    const haystack = value.trim().normalize('NFC').toLowerCase();
+    const needle = query.trim().normalize('NFC').toLowerCase();
     return needle.length === 0 || haystack.includes(needle);
 }
 

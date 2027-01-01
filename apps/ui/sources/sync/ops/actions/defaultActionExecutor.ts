@@ -7175,7 +7175,8 @@ function deferActionPort<T>(create: () => T): () => T {
         targetPosition: input.targetPosition,
         home: accountContext.accountLifetime.scope, signal,
       });
-      if (outcome.kind === 'succeeded' && input.change.operation === 'remove' && input.change.wakeLocalId && !outcome.wakeStatus) {
+      if (outcome.kind === 'succeeded' && input.change.operation === 'remove' && input.change.wakeLocalId
+        && (!outcome.wakeStatus || outcome.wakeStatus === 'already_delivered')) {
         const { accountLifetime } = accountContext;
         fireAndForget(sync.fetchPendingMessages(input.sessionId, accountLifetime.scope, undefined, {
           accountLifetime, invalidateSnapshot: true,

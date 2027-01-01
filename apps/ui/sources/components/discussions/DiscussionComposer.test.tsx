@@ -782,7 +782,11 @@ describe('DiscussionComposer (the one composer with the discussion adapter)', ()
         } finally { await screen.unmount(); await homes.reset(); }
     });
 
-    it.each(['Home directory', 'Discussion roster'] as const)('posts an account mention found by username in the %s', async (source) => {
+    it.each([
+        { source: 'Home directory', typed: 'releasewatch', name: 'Alice Ng' },
+        { source: 'Discussion roster', typed: 'releasewatch', name: 'Alice Ng' },
+        { source: 'Discussion roster', typed: 'I\u0307pek🚀Joséı', name: 'İpek🚀Jose\u0301ı' },
+    ] as const)('posts the selected Account from the $source when searching for $typed', async ({ source, typed, name }) => {
         const homes = createHomeGovernanceHarness();
         installHomeGovernanceBoundaries(homes);
         await homes.reset();
@@ -792,8 +796,8 @@ describe('DiscussionComposer (the one composer with the discussion adapter)', ()
                 name: 'Discussion Home', serverUrl: 'https://discussion-mentions.test', accountId,
                 currentAccount: true, conversationsEnabled: true,
             });
-            const person = { ...ALICE, profile: { ...ALICE.profile, username: 'releasewatch' } };
-            const query = '/v1/user/search?query=releasewatch&purpose=collaboration';
+            const person = { ...ALICE, profile: { ...ALICE.profile, name, username: 'releasewatch' } };
+            const query = `/v1/user/search?query=${encodeURIComponent(typed)}&purpose=collaboration`;
             const users = source === 'Home directory' ? [{
                 id: person.accountId, name: person.profile.name, username: person.profile.username,
                 firstName: person.profile.firstName, lastName: person.profile.lastName,
@@ -810,9 +814,9 @@ describe('DiscussionComposer (the one composer with the discussion adapter)', ()
                 lifetime={{ ...accountLifetime, scope: { serverId, accountId } }} />);
 
             await act(async () => { composerInput(screen).props.onComposerFocus?.(); });
-            await act(async () => { changeTextTestInstance(composerInput(screen), '@releasewatch'); });
+            await act(async () => { changeTextTestInstance(composerInput(screen), `@${typed}`); });
             await waitForHomeGovernance(() => expect(homes.requestsFor(query)).toHaveLength(1));
-            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Alice Ng'));
+            await waitForHomeGovernance(() => expect(screen.getTextContent().normalize('NFC')).toContain(name.normalize('NFC')));
             expect(homes.requests.filter(request => request.path.startsWith('/v1/user/search?')).map(request => request.path)).toEqual([query]);
 
             await act(async () => {

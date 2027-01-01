@@ -112,7 +112,7 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { SaveMemoryDecisionSheet } from '@/components/memory/SaveMemoryDecisionSheet';
 import { seedMemoryDecisionFromMessage } from '@/components/memory/memoryDecisionSeed';
 import { DiscussionMessageMenu, type DiscussionMessageMenuItemId } from './DiscussionMessageMenu';
-import { MessageReactionPills, useMessageReactionToggle, useResolvedReactionAssetUris, type MessageReactionChange } from '@/components/sessions/transcript/reactions/MessageReactions';
+import { MessageReactionPills, useMessageReactionToggle, useMessageReactorSelection, useResolvedReactionAssetUris, type MessageReactionChange } from '@/components/sessions/transcript/reactions/MessageReactions';
 import { MessageQuickReactionPopover, MessageReactionPickerPopover, MessageReactorListPopover, type MessageReactorPresentation } from '@/components/sessions/transcript/reactions/MessageReactionPopovers';
 import { resolveMessageReactorPresentation } from '@/components/sessions/transcript/reactions/messageReactorPresentation';
 import { DISCUSSION_QUICK_REACTIONS } from '@/components/expressions/quickReactions';
@@ -2874,7 +2874,6 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
     const reactorsAnchorRef = React.useRef<View>(null);
     const [quickReactOpen, setQuickReactOpen] = React.useState(false);
     const [reactPickerOpen, setReactPickerOpen] = React.useState(false);
-    const [reactorsTab, setReactorsTab] = React.useState<Readonly<{ key: string | null }> | null>(null);
     const { onMutateReaction } = props;
     const mutateReaction = React.useCallback((change: MessageReactionChange) => onMutateReaction
         ? onMutateReaction(message.id, change) : Promise.resolve({ kind: 'failed' }), [message.id, onMutateReaction]);
@@ -2883,16 +2882,17 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
     const { toggle: toggleReaction } = reactionToggle;
     const pickReaction = React.useCallback((reaction: Parameters<typeof toggleReaction>[0]) => { void toggleReaction(reaction); }, [toggleReaction]);
     const reactionPills = isCommittedDisplayMessage(message) ? reactionToggle.pills : NO_REACTIONS_PILLS;
+    const { reactorsTab, openReactors, closeReactors } = useMessageReactorSelection(reactionPills.length > 0, reactionToggle.busy);
     const resolveReactionAssetUri = useResolvedReactionAssetUris(reactionPills, props.accountLifetime);
     const { onReply } = props;
     const chooseMenuItem = React.useCallback((id: DiscussionMessageMenuItemId) => {
         if (id === 'reply') onReply?.(message.id);
         else if (id === 'react') setQuickReactOpen(true);
-        else if (id === 'reactions') setReactorsTab({ key: null });
+        else if (id === 'reactions') openReactors(null);
         else if (id === 'send') setSendRequested(true);
         else if (id === 'saveDecision') setDecisionOpen(true);
         else toggleSelection();
-    }, [message.id, onReply, toggleSelection]);
+    }, [message.id, onReply, openReactors, toggleSelection]);
     const messageMenu = <View ref={decisionAnchorRef} collapsable={false}>
         <DiscussionMessageMenu messageId={message.id} speakerLabel={speaker} select={actions} passOn={passOn}
             sendLabel={props.renderReplySend && (!props.replySendShown || props.replyReturned) && !sendRequested ? props.replySendLabel : null}
@@ -3045,7 +3045,7 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
                 <MessageReactionPills testID={`session-discussion-reactions-${message.id}`} pills={reactionPills}
                     resolveAssetUri={resolveReactionAssetUri}
                     disabled={reactionToggle.busy} onToggle={reactable ? pickReaction : undefined}
-                    onOpenReactors={(key) => setReactorsTab({ key })} />
+                    onOpenReactors={openReactors} />
             </View> : null}
             {/* Open run belongs to the Run: its header under the asking message carries it, and no reply repeats it
                 (a Session's answer in a round is that Session's words; a Workflow's result is its message). */}
@@ -3081,7 +3081,7 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
             {reactorsTab && reactionPills.length > 0 ? <DiscussionReactorList
                 testID={`session-discussion-reactors-${message.id}`} open anchorRef={reactorsAnchorRef} pills={reactionPills} reactions={message.reactions}
                 initialKey={reactorsTab.key} viewerAccountId={props.viewerAccountId} resolveAssetUri={resolveReactionAssetUri}
-                onToggle={reactable ? pickReaction : undefined} onClose={() => setReactorsTab(null)} /> : null}
+                onToggle={reactable ? pickReaction : undefined} onClose={closeReactors} /> : null}
             {decisionOpen && decisionSource ? <SaveMemoryDecisionSheet
                 seed={seedMemoryDecisionFromMessage(decisionSource, textOf(message, props.resolveAccountLabel, props.resolveSessionLabel))}
                 anchorRef={decisionAnchorRef} onClose={() => setDecisionOpen(false)}

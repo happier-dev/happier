@@ -17,6 +17,7 @@ import { useSessionMessageReactions } from '@/sync/api/session/sessionMessageRea
 import {
     MessageReactionPills,
     useMessageReactionToggle,
+    useMessageReactorSelection,
     useResolvedReactionAssetUris,
     type ReactionAssetUriResolver,
     type MessageReactionChange,
@@ -94,9 +95,8 @@ export function SessionMessageReactionsStrip(props: Readonly<{
         if (!readOnly) void toggle(reaction);
     }, [readOnly, toggle]);
     // Pills and the message menu open the same list. Its profile reads mount only while open.
-    const [reactorsTab, setReactorsTab] = React.useState<Readonly<{ key: string | null }> | null>(null);
     const reactorsAnchorRef = React.useRef<View | null>(null);
-    const openReactors = React.useCallback((key: string | null) => setReactorsTab({ key }), []);
+    const { reactorsTab, openReactors, closeReactors } = useMessageReactorSelection(pills.length > 0, busy);
     const reactorsLifetime = pills.length > 0 ? pickerLifetime : null;
     const canOpenReactors = reactorsLifetime !== null;
     React.useLayoutEffect(() => {
@@ -104,17 +104,17 @@ export function SessionMessageReactionsStrip(props: Readonly<{
         onReactorsActionChange({ open: () => openReactors(null) });
         return () => onReactorsActionChange(null);
     }, [canOpenReactors, onReactorsActionChange, openReactors]);
-    const closeReactors = React.useCallback(() => setReactorsTab(null), []);
     const openReplacementPicker = React.useCallback((token: string) => {
-        setReactorsTab(null);
+        closeReactors();
         setReplacementToken(token);
-    }, []);
+    }, [closeReactors]);
     const closeReplacementPicker = React.useCallback(() => setReplacementToken(null), []);
     const pickReplacement = React.useCallback((reaction: MessageReactionV1) => {
         if (!readOnly && replacementToken) void replace(replacementToken, reaction);
     }, [readOnly, replace, replacementToken]);
     const replacing = !readOnly && replacementToken !== null
         && pills.some((pill) => pill.viewerToken === replacementToken);
+    if (replacementToken !== null && !replacing && !busy) setReplacementToken(null);
     const unavailable = availability === 'encrypted_content_unavailable';
     if (pills.length === 0 && !showQuickPopover && !showPickerPopover && !unavailable) return null;
     return (

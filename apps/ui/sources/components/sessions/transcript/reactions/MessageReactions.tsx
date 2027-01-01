@@ -159,6 +159,15 @@ export function useMessageReactionToggle(
   return { pills, toggle, replace, busy };
 }
 
+/** Keep an open list across an optimistic change, then close when its settled list is empty. */
+export function useMessageReactorSelection(hasReactors: boolean, busy: boolean) {
+  const [reactorsTab, setReactorsTab] = React.useState<Readonly<{ key: string | null }> | null>(null);
+  if (reactorsTab !== null && !hasReactors && !busy) setReactorsTab(null);
+  const openReactors = React.useCallback((key: string | null) => setReactorsTab({ key }), []);
+  const closeReactors = React.useCallback(() => setReactorsTab(null), []);
+  return { reactorsTab, openReactors, closeReactors };
+}
+
 export type ReactionAssetUriResolver = (reaction: PackAssetExpressionRefV1) => string | null;
 
 export function useResolvedReactionAssetUris(
