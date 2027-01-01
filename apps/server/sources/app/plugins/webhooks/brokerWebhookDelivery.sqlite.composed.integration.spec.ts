@@ -175,9 +175,9 @@ describe("Broker webhook delivery through the App and Home", () => {
             proofLifetimeMs: 60_000, submissionTokens: [{ homeId: scope.homeId, token: submitToken }],
             fetchProvider, resolveProviderAddresses: async () => ['93.184.215.14'] });
         const home = createAuthenticatedTestApp();
-        const env = { HAPPIER_FEATURE_PLUGINS__ENABLED: '1', HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: '1' };
         vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', origin);
         vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', submitToken);
+        const env = { ...process.env, HAPPIER_FEATURE_PLUGINS__ENABLED: '1', HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: '1' };
         let brokerResponseBody = '';
         const relay = vi.spyOn(globalThis, 'fetch').mockImplementation(async (target, init) => {
             const url = new URL(String(target));
