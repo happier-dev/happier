@@ -29,7 +29,7 @@ import {
 import { GITLAB_CONNECTED_ACCOUNT_PURPOSE } from './contribution.js';
 import type { GitlabConnectedAccounts } from './http/gitlabClient.js';
 import { admitGitlabV1Deployment, normalizeGitlabConfiguredBaseUrl } from './origin.js';
-import { projectGitlabSourceFailure } from './sourceFailure.js';
+import { projectGitlabAccountListingReconnectFailure, projectGitlabSourceFailure } from './sourceFailure.js';
 
 type InstanceFailure = Readonly<{
   binding: TriageSourceAccountBindingV1;
@@ -63,7 +63,7 @@ export async function listGitlabTriageInstances(
     // The source learned nothing at all: not an empty account set.
     return {
       kind: 'failed',
-      failure: {
+      failure: projectGitlabAccountListingReconnectFailure(outcome.reason, outcome.error) ?? {
         class: outcome.reason === 'failed' ? 'unknown' : 'transient',
         code: outcome.reason === 'deadline'
           ? 'deadline-exceeded'

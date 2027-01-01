@@ -369,6 +369,27 @@ describe('Azure DevOps Triage listInstances', () => {
     }
   });
 
+  it.each([
+    { scenario: 'alone', healthy: [] },
+    { scenario: 'beside a connected account at the same base', healthy: [listedAccount({ accountId: 'healthy' })] },
+  ])('reports a signed-out account $scenario as an authentication failure', async ({ healthy }) => {
+    const signedOut = { ...listedAccount({ accountId: 'old' }), state: 'reconnectRequired' };
+    const result = await runAzureTriageListInstances({
+      connectedAccounts: lister({ status: 'complete', accounts: [signedOut, ...healthy] }),
+      signal: new AbortController().signal,
+    });
+
+    expect(TriageListInstancesResultV1Schema.parse(result)).toEqual(result);
+    expect(result).toMatchObject({
+      kind: 'complete',
+      candidates: healthy.map(({ account }) => ({ binding: { account }, localInstanceKey: BASE_URL })),
+      failures: [{
+        binding: { account: signedOut.account },
+        failure: { class: 'authentication', code: 'azure-devops/account-not-connected' },
+      }],
+    });
+  });
+
   it('carries every configured-base candidate instead of imposing a local thirty-two-instance ceiling', async () => {
     const result = await runAzureTriageListInstances({
       connectedAccounts: lister({

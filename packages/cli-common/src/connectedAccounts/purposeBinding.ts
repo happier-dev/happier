@@ -283,8 +283,11 @@ export function createConnectedAccountPurposePort<TMaterial>(source: ConnectedAc
         resolveConnectedAccountEndpoints: source.resolveConnectedAccountEndpoints,
       });
       const accounts = await listing.projectAccounts(inventory.entries, input.signal);
-      const byBase = projectUniqueConfiguredAccountBases(accounts.map(account => ({ account, bases: account.connectedAccountBases })));
+      const byBase = projectUniqueConfiguredAccountBases(accounts
+        .filter(account => account.state === 'connected')
+        .map(account => ({ account, bases: account.connectedAccountBases })));
       const selected = accounts.flatMap(account => {
+        if (account.state !== 'connected') return [account];
         const bases = account.connectedAccountBases.filter(base => byBase.get(base) === account);
         return bases.length === 0 ? [] : [{ ...account, connectedAccountBases: bases,
           connectedAccountOrigins: [...new Set(bases.map(base => new URL(base).origin))] }];

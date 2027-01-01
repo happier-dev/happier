@@ -131,6 +131,48 @@ describe('Account purpose selection through the shared Credentials owner', () =>
     })).rejects.toMatchObject({ code: 'connected_service_credential_reconnect_required', account, displayName: 'Work' });
   });
 
+  describe('unselected configured-account listing', () => {
+    const oldAccount = { service, accountId: 'old' };
+    const previous = { ...profile, ref: oldAccount, displayName: 'Old Cloud' };
+    const signedOut = { ...previous, status: 'needs_reauth' as const };
+    const expired = { ...previous, expiresAt: 1 };
+    const unavailable = { ...previous, authenticationModeId: 'removed-mode' };
+    const origin = 'https://cloud.example.test';
+    const base = `${origin}/organization`;
+    const retained = (state: 'reconnectRequired' | 'expired' | 'unavailable') => ({
+      account: oldAccount, displayName: 'Old Cloud', state,
+      connectedAccountOrigins: [origin], connectedAccountBases: [base],
+    });
+    const connected = {
+      account, displayName: 'Cloud', state: 'connected',
+      connectedAccountOrigins: [origin], connectedAccountBases: [base],
+    };
+
+    it.each([
+      { scenario: 'keeps the only signed-out account with its configured base', profiles: [signedOut],
+        expected: [retained('reconnectRequired')] },
+      { scenario: 'keeps a signed-out account and the connected account at the same base', profiles: [signedOut, profile],
+        expected: [retained('reconnectRequired'), connected] },
+      { scenario: 'keeps an expired account and the connected account at the same base', profiles: [expired, profile],
+        expected: [retained('expired'), connected] },
+      { scenario: 'keeps an unavailable account and the connected account at the same base', profiles: [unavailable, profile],
+        expected: [retained('unavailable'), connected] },
+      { scenario: 'omits both connected accounts at the same base', profiles: [previous, profile], expected: [] },
+    ])('$scenario', async ({ profiles, expected }) => {
+      const port = createConnectedAccountPurposePort({
+        available: true,
+        resolveService: async () => ({ service, authentication }),
+        listAccounts: async () => profiles,
+        resolveConnectedAccountEndpoints: async () => [{ base, origin }],
+        materializeAccount: async () => { throw new Error('Listing must not acquire credentials'); },
+      });
+
+      await expect(port.listUnselectedConfiguredAccounts({
+        purpose, serviceRefs: [service], purposeBindings: { v: 1, bindings: [] }, signal: new AbortController().signal,
+      })).resolves.toEqual({ status: 'complete', accounts: expected });
+    });
+  });
+
   it('acquires listed material once without postread metadata or configuration acquisitions', async () => {
     let materialized = false;
     let acquisitions = 0;
