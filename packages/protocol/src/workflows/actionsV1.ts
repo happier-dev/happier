@@ -484,6 +484,11 @@ const WorkflowRunListSelectionV1Schema = lazyZodSchema(() => z.strictObject({
   triggerId: zMini.optional(AutomationTriggerIdSchema),
   /** The admitted occurrence within an exact Workflow. */
   occurrenceKey: z.optional(AutomationOccurrenceKeyV1Schema),
+  /** Select these admitted occurrences in the same Run list and caller audience. */
+  occurrences: z.optional(z.array(z.strictObject({
+    automationId: asProtocolZod(AutomationIdV1Schema),
+    occurrenceKey: AutomationOccurrenceKeyV1Schema,
+  })).check(z.minLength(1))),
   /** Opt in to the bounded disposition trail on the first private page of an exact trigger. */
   includeTriggerDispositions: z.optional(z.literal(true)),
   machineId: zMini.optional(WorkflowMachineIdV1Schema),
@@ -501,6 +506,9 @@ function checkWorkflowRunListSelectionV1(
   }
   if (value.occurrenceKey && !value.automationId) {
     context.addIssue({ code: 'custom', path: ['occurrenceKey'], message: 'An occurrence requires an exact Workflow' });
+  }
+  if (value.occurrences !== undefined && value.occurrenceKey !== undefined) {
+    context.addIssue({ code: 'custom', path: ['occurrences'], message: 'Select one occurrence or a batch of occurrences' });
   }
   if (value.includeTriggerDispositions && (!value.triggerId || Object.keys(value).some(key =>
     key !== 'triggerId' && key !== 'automationId' && key !== 'occurrenceKey' && key !== 'limit' && key !== 'includeTriggerDispositions' && key !== 'machineId'))) {

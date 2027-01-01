@@ -2546,6 +2546,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
     accountId: string; runId?: string; origin?: "automation" | "direct"; states?: readonly WorkflowRunState[]; attention?: "required";
     starter?: WorkflowRunListRequestV1['starter'];
     occurrenceKey?: WorkflowRunListRequestV1['occurrenceKey'];
+    occurrences?: WorkflowRunListRequestV1['occurrences'];
     starterOrigin?: WorkflowStarterOriginV1;
     subjectIndex?: WorkflowRunTriageSubjectIndexV1;
     runIds?: readonly string[];
@@ -2573,7 +2574,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
     // to pages that name authored steps, or for Runs admitted before summaries.
     const programRequired = addressed || !publicSelection && workflowRunListRequiresAcceptedProgramV1(params);
     const { subjectIndex: subject } = params;
-    if (publicSelection || params.repositoryWorkflowLookupKeys !== undefined) {
+    if (publicSelection || params.repositoryWorkflowLookupKeys !== undefined || params.occurrences !== undefined || params.occurrenceKey !== undefined) {
         const { accountId: _accountId, pageByteLimit: _pageByteLimit, subjectIndex: _subjectIndex,
             activeOrPendingCustody: _activeOrPendingCustody, authentication: _authentication, retainedHistory: _retainedHistory, ...request } = params;
         if (!WorkflowRunListRequestV1Schema.safeParse(request).success) throw new WorkflowRunServiceError("invalid_input");
@@ -2589,6 +2590,11 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
         : params.sourceArtifactId === undefined ? [...new Set(params.sourceArtifactIds)].sort()
             : params.sourceArtifactIds.includes(params.sourceArtifactId) ? [params.sourceArtifactId] : [];
     const repositoryWorkflowLookupKeys = params.repositoryWorkflowLookupKeys?.slice().sort();
+    const occurrenceSelection = params.occurrences ?? (params.automationId && params.occurrenceKey
+        ? [{ automationId: params.automationId, occurrenceKey: params.occurrenceKey }] : undefined);
+    const occurrencePairs = occurrenceSelection === undefined ? undefined : [...new Map(occurrenceSelection.map(pair =>
+        [JSON.stringify([pair.automationId, pair.occurrenceKey]), pair] as const)).entries()]
+        .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([, pair]) => pair);
     const repositoryRequiresSettledCustody = params.states?.every(state =>
         AUTOMATION_RUN_TERMINAL_STATES.some(terminal => terminal === state)) ?? true;
     const queryKey = JSON.stringify({ accountId: params.accountId, sourceArtifactId: params.sourceArtifactId ?? null,
@@ -2598,10 +2604,12 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
         runId: params.runId ?? null,
         runIds: params.runIds ? [...params.runIds].sort() : null, invocationProvenance: params.invocationProvenance ?? null,
         ...(addressed ? { addressedSummaries: true } : {}),
-        origin: params.origin ?? null, states: [...(params.states ?? [])].sort(), attention: params.attention ?? null, originSessionId: params.originSessionId ?? null, targetSessionId: params.targetSessionId ?? null, underSessionId: params.underSessionId ?? null, automationId: params.automationId ?? null, machineId: params.machineId ?? null,
+        origin: params.origin ?? null, states: [...(params.states ?? [])].sort(), attention: params.attention ?? null, originSessionId: params.originSessionId ?? null, targetSessionId: params.targetSessionId ?? null, underSessionId: params.underSessionId ?? null, automationId: params.occurrenceKey ? null : params.automationId ?? null, machineId: params.machineId ?? null,
         ...(params.workSessionId === undefined ? {} : { workSessionId: params.workSessionId }),
         ...(params.triggerId ? { triggerId: params.triggerId } : {}),
-        ...(params.occurrenceKey ? { occurrenceKey: params.occurrenceKey } : {}),
+        ...(occurrencePairs === undefined ? {} : { occurrences:
+            computeCanonicalDomainSeparatedDigest("workflow-run-list-occurrences-v1",
+                occurrencePairs.flatMap(({ automationId, occurrenceKey }) => [automationId, occurrenceKey])) }),
         ...(params.starter ? { starter: params.starter } : {}),
         ...(params.starterOrigin === undefined ? {} : { starterOrigin: params.starterOrigin }),
         ...(params.includeActiveWaits ? { includeActiveWaits: true } : {}),
@@ -2639,8 +2647,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
         ...(params.states ? { state: { in: [...params.states] } } : {}),
         ...(params.originSessionId ? { originSessionId: params.originSessionId } : {}),
         ...(params.originDiscussionId ? { originDiscussionId: params.originDiscussionId } : {}),
-        ...(params.automationId ? { automationId: params.automationId } : {}),
-        ...(params.occurrenceKey ? { occurrenceKey: params.occurrenceKey } : {}),
+        ...(params.automationId && !params.occurrenceKey ? { automationId: params.automationId } : {}),
         ...(params.machineId ? { assignments: { some: { machineId: params.machineId } } } : {}),
         AND: [
             ...(params.triggerId ? [{ OR: [
@@ -2662,15 +2669,20 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
             ] }] : []),
         ],
     } satisfies Prisma.AutomationRunWhereInput);
-    const workArms = params.workSessionId === undefined ? null : workflowResultRecipientArms(params.workSessionId);
+    const workArms = params.workSessionId === undefined ? [{}] : workflowResultRecipientArms(params.workSessionId);
+    const occurrenceArms: Prisma.AutomationRunWhereInput[] = occurrencePairs === undefined ? [{}]
+        : Array.from({ length: Math.ceil(occurrencePairs.length / WORKFLOW_PAGE_DATABASE_BATCH_ROWS) }, (_, index) => {
+            const start = index * WORKFLOW_PAGE_DATABASE_BATCH_ROWS;
+            return { OR: occurrencePairs.slice(start, start + WORKFLOW_PAGE_DATABASE_BATCH_ROWS) };
+        });
+    const selectionArms = workArms.flatMap(work => occurrenceArms.map(occurrence => ({ ...work, ...occurrence })));
     const readVisibility = (tx: Tx, triggerAudience?: WorkflowRunAudiencePair) => {
         if (ownerOnly || selectedSourceIds?.length === 0) return [];
         return selectedSourceIds !== undefined && params.runId === undefined && params.runIds === undefined
             ? withWorkflowRunAccess(() => resolveWorkflowRunVisibilityScopesInTx(tx, { actorAccountId: accountId, sourceArtifactIds: selectedSourceIds,
                 authentication: params.authentication }))
-            : readWorkflowRunCandidateVisibilityInTx(tx, accountId, workArms === null ? [filters(afterDate, afterId)]
-                : workArms.map(arm => ({ ...filters(afterDate, afterId), ...arm })), triggerAudience, params.authentication,
-            params.runId !== undefined || params.runIds !== undefined);
+            : readWorkflowRunCandidateVisibilityInTx(tx, accountId, selectionArms.map(arm => ({ ...filters(afterDate, afterId), ...arm })),
+                triggerAudience, params.authentication, params.runId !== undefined || params.runIds !== undefined || occurrencePairs !== undefined);
     };
     const captureBatch = async (tx: Tx, callerScope: Prisma.AutomationRunWhereInput,
         readPageKeys: ReturnType<typeof createWorkflowRunKeyProjectionReader> | null,
@@ -2685,9 +2697,9 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
             select: { ...workflowRunListSelect, workflowAcceptedSnapshotEnvelope: programRequired, workflowDisplaySummaryEnvelope: !membershipOnly,
                 repositoryWorkflowLookupKey: repositoryWorkflowLookupKeys !== undefined },
         }) as Promise<WorkflowRunListCapturedRow[]>;
-        // The two disjoint Work arms use the Session indexes before merging into the existing cursor order.
-        const rows = workArms === null ? await readArm({})
-            : (await Promise.all(workArms.map(readArm))).flat().sort(compareWorkflowRunListOrder);
+        // Merge disjoint Work indexes or occurrence chunks in the list's existing cursor order.
+        const rows = selectionArms.length === 1 ? await readArm(selectionArms[0]!)
+            : (await Promise.all(selectionArms.map(readArm))).flat().sort(compareWorkflowRunListOrder);
         const scanned = rows.slice(0, scanSize);
         const index = await readWorkflowRunAttentionIndexInTx(tx, scanned.filter(row => row.workflowCustodyState !== null), accountId);
         // These query rows belong to this batch. Attach list facts before projecting the answer.

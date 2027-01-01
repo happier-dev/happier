@@ -491,6 +491,63 @@ describe("workflowRunService (integration)", () => {
         } finally { await app.close(); }
     });
 
+    it("lists exact occurrence pairs through storage using one Run selection per page", async () => {
+        const owner = await seed();
+        const outsider = await seed();
+        async function automation(accountId: string) {
+            return db.automation.create({ data: { accountId, name: "Occurrence", targetType: null, templateCiphertext: "{}" } });
+        }
+        const [first, second, foreign] = await Promise.all([automation(owner.accountId), automation(owner.accountId), automation(outsider.accountId)]);
+        const key = (n: number) => Buffer.alloc(32, n).toString("base64url");
+        async function run(source: typeof first, occurrenceKey: string) {
+            const now = new Date();
+            const cause = AutomationRunCauseSchema.parse({ kind: "trigger", triggerKind: "schedule",
+                triggerId: source.id, triggerRevision: 1, occurrenceKey, occurredAt: now.getTime(),
+                evidence: { scheduledFor: now.getTime() } });
+            return db.automationRun.create({ data: { accountId: source.accountId, automationId: source.id,
+                originKind: "automation", ...encodeAutomationRunCause(cause), state: "queued", workflowCustodyState: "pending",
+                scheduledAt: now, dueAt: now } });
+        }
+        const [r1, r2] = await Promise.all([
+            run(first, key(1)), run(second, key(2)), run(first, key(2)), run(second, key(1)), run(foreign, key(3)),
+        ]);
+        const pairs = [
+            { automationId: first.id, occurrenceKey: key(1) },
+            { automationId: second.id, occurrenceKey: key(2) },
+        ];
+        const { app, headers } = await createReviewStorageApp(owner.accountId);
+        const read = async (filter: object) => {
+            const response = await app.inject({ method: "POST", url: "/v3/automations/runs/workflow-storage",
+                headers, payload: { operation: "list", request: { projection: "membership", ...filter },
+                    pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } });
+            expect(response.statusCode, response.body).toBe(200);
+            return response.json<Awaited<ReturnType<typeof listWorkflowRuns>>>();
+        };
+        try {
+            const batch = [ ...pairs, { automationId: foreign.id, occurrenceKey: key(3) },
+                ...Array.from({ length: 126 }, (_, index) => ({ automationId: first.id, occurrenceKey: key(index + 4) })) ];
+            for (const [occurrences, expectedSelections] of [[pairs, 1], [batch.slice(0, 20), 1], [batch, 2]] as const) {
+                let selections = 0;
+                const stop = observeSqliteRequests({ before(query) {
+                    if (query.model === "AutomationRun" && query.action === "findMany") selections++;
+                } });
+                const page = await read({ occurrences }).finally(stop);
+                expect(page.runs.map(run => run.id).sort()).toEqual([r1.id, r2.id].sort());
+                expect(selections).toBe(expectedSelections);
+            }
+            const single = await read(pairs[0]!);
+            expect(single.runs.map(run => run.id)).toEqual([r1.id]);
+
+            const page = await read({ occurrences: pairs, limit: 1 });
+            expect(page.runs).toHaveLength(1);
+            expect(page.nextCursor).toBeDefined();
+            const next = await read({ occurrences: [...pairs].reverse(), limit: 1, cursor: page.nextCursor });
+            expect([...page.runs, ...next.runs].map(run => run.id).sort()).toEqual([r1.id, r2.id].sort());
+        } finally {
+            await app.close();
+        }
+    });
+
     async function seed() {
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" }, select: { id: true } });
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id,

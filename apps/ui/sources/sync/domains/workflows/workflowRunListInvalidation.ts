@@ -68,6 +68,8 @@ export function subscribeVisibleWorkflowRunListInvalidation(params: Readonly<{
         readNotCurrent: () => boolean;
         getHeldMachineId?: () => string | undefined;
     }>;
+    /** Companion Automations whose exact occurrence Runs this visible batch can discover. */
+    occurrenceAutomationIds?: ReadonlySet<string>;
     /** Exact source whose live grants determine this demanded Run's access. */
     sourceArtifactId?: string | null;
     /** Sources currently demanded by the query owner, including exact Run-set windows. */
@@ -131,9 +133,14 @@ export function subscribeVisibleWorkflowRunListInvalidation(params: Readonly<{
         const occurrence = params.occurrence;
         const heldMachineId = event.source !== 'catch-up-pending' && event.changeKinds?.includes('machine') === true
             ? occurrence?.getHeldMachineId?.() : undefined;
-        const occurrenceChanged = occurrence !== undefined && (params.runId === undefined
-            ? event.entityIds?.some(id => readAutomationRunSummaryAutomationIdV1(id) === occurrence.automationId) === true
-            : (
+        const batch = params.occurrenceAutomationIds;
+        const occurrenceChanged = params.runId === undefined
+            ? event.entityIds?.some(id => {
+                const automationId = readAutomationRunSummaryAutomationIdV1(id);
+                return automationId !== null && automationId !== undefined
+                    && (automationId === occurrence?.automationId || batch?.has(automationId) === true);
+            }) === true
+            : occurrence !== undefined && (
             (heldMachineId !== undefined && entityIdSet?.has(heldMachineId) === true)
             || event.entityIds?.some(id =>
                 // The old coalescing key is still readable from retained change feeds.
@@ -142,13 +149,24 @@ export function subscribeVisibleWorkflowRunListInvalidation(params: Readonly<{
                 // Clearing history or deleting the Automation can remove this occurrence.
                 || (id === occurrence.automationId && event.changeKinds?.includes('automation') === true)
                 || isAccountCurrentnessEntityIdV1(id)) === true
-        ));
+        );
+        const batchRunChanged = batch !== undefined && event.entityIds?.some(id => {
+            if (batch.has(id) && event.changeKinds?.includes('automation') === true) return true;
+            if (!id.startsWith('workflow-run:')) return false;
+            const impact = event.workflowRunChanges?.get(id);
+            if (impact === undefined) return true;
+            const automationId = impact.summary?.automationId;
+            return automationId != null && batch.has(automationId);
+        }) === true;
         const triggerChanged = triggerEntityId !== undefined && (entityIdSet?.has(triggerEntityId) === true
             || (event.workflowRunChanges !== undefined && Array.from(event.workflowRunChanges.values()).some(
                 change => change.summary?.triggerId === params.triggerId,
             )));
         if (occurrence && params.runId === undefined && event.entityIds !== undefined && !occurrenceChanged && !triggerChanged) return;
-        if (!triggerChanged && !accessChanged && !occurrenceChanged && !accountChangeAffectsWorkflowRunList(event, entityIdSet, params.runId, params.source)) return;
+        if (batch && event.entityIds !== undefined && !accessChanged && !occurrenceChanged && !batchRunChanged
+            && !event.entityIds.some(isAccountCurrentnessEntityIdV1)) return;
+        if (!triggerChanged && !accessChanged && !occurrenceChanged && !batchRunChanged
+            && !accountChangeAffectsWorkflowRunList(event, entityIdSet, params.runId, params.source)) return;
         if (!params.isVisibleWindowLoaded()) return;
         if (triggerChanged) {
             params.invalidate({ summaryCurrent: false });

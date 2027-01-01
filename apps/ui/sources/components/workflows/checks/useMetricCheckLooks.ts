@@ -7,7 +7,6 @@ import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workf
 
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { metricCheckCrossing, type MetricCheckLook } from '@/components/projects/deployments/metricCheckRows';
-import { useWorkflowAutomationSummaries } from '@/components/workflows/library/useWorkflowLibrarySummaries';
 import { isTerminalWorkflowRunState } from '@/components/work/status/resolveWorkStatusTone';
 import { clampPreviewLines, normalizeWorkflowRunResultPreview } from '@/components/workflows/presentation/resultPreview';
 import { useWorkflowReferenceTitles } from '@/components/workflows/presentation/workflowReferenceOptions';
@@ -17,7 +16,7 @@ import { startHomeViewCheckResponse } from '@/sync/api/automations/apiAutomation
 import { captureActionAccountTransport } from '@/sync/ops/actions/actionAccountContext';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { subscribeVisibleWorkflowRunListInvalidation } from '@/sync/domains/workflows/workflowRunListInvalidation';
-import { listWorkflowRuns } from '@/sync/domains/workflows/workflowRunListActions';
+import { listAllWorkflowRuns, listWorkflowRuns } from '@/sync/domains/workflows/workflowRunListActions';
 import { createWorkflowInvocationRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { useServerScopedMachine, useServerScopedMachineLabel, useWorkflowRun } from '@/sync/store/hooks';
 import { t } from '@/text';
@@ -92,15 +91,62 @@ export function useMetricCheckLooks(metrics: readonly MetricCheckRow[], history:
         const crossing = metric.looksInto && metric.canChange ? metricCheckCrossing(history.get(metric.key) ?? []) : null;
         return crossing ? [{ metric, crossing }] : [];
     }), [metrics, history]);
-    const apart = React.useMemo(() => told.flatMap(({ metric }) => metric.looksInto?.automationId ?? []), [told]);
-    const { summaries } = useWorkflowAutomationSummaries(apart, { accountLifetime: lifetime, demanded: enabled });
-    const crossings = React.useMemo(() => told.flatMap(({ metric, crossing }): MetricCheckCrossing[] => {
-        const automationId = metric.looksInto?.automationId;
-        if (!automationId) return [{ metric, runId: crossing.runId }];
-        const last = summaries?.get(automationId)?.lastRun;
-        // One from before belongs to an earlier crossing.
-        return last && Date.parse(last.createdAt) >= crossing.at ? [{ metric, runId: last.id, run: last }] : [];
-    }), [told, summaries]);
+    const companions = React.useMemo(() => told.flatMap(({ metric, crossing }) => {
+        const { automationId, homeOccurrence } = metric.looksInto ?? {};
+        const at = readCrossingEnd(crossing);
+        if (!automationId || !homeOccurrence || at === null) return [];
+        const { occurrenceKey } = buildHomeViewCheckReachedOccurrenceV1({ ...homeOccurrence, at });
+        return [{ metric, automationId, occurrenceKey }];
+    }), [told]);
+    const [found, setFound] = React.useState<{
+        lifetime: ServerAccountScopeLifetime;
+        companions: typeof companions;
+        runs: readonly WorkflowRunSummaryV1[];
+    } | null>(null);
+    React.useEffect(() => {
+        if (!enabled || !lifetime?.isCurrent() || companions.length === 0) return;
+        const occurrences = companions.map(({ automationId, occurrenceKey }) => ({ automationId, occurrenceKey }));
+        let pending: AbortController | undefined;
+        const read = () => {
+            pending?.abort();
+            const controller = pending = new AbortController();
+            void listAllWorkflowRuns({ projection: 'membership', filter: { occurrences },
+                accountLifetime: lifetime, signal: controller.signal }).then(({ runs }) => {
+                if (!controller.signal.aborted && lifetime.isCurrent()) setFound({ lifetime, companions, runs });
+            }, () => {
+                // A failed look keeps what was found; the next change asks again.
+            });
+        };
+        const release = subscribeVisibleWorkflowRunListInvalidation({
+            lifetime, occurrenceAutomationIds: new Set(occurrences.map(pair => pair.automationId)),
+            isVisibleWindowLoaded: () => true, invalidate: read,
+        });
+        const retirement = lifetime.onRetire(() => pending?.abort());
+        read();
+        return () => {
+            pending?.abort();
+            retirement.dispose();
+            release();
+        };
+    }, [companions, enabled, lifetime]);
+    const crossings = React.useMemo(() => {
+        const local = told.flatMap(({ metric, crossing }): MetricCheckCrossing[] =>
+            metric.looksInto?.automationId ? [] : [{ metric, runId: crossing.runId }]);
+        if (!enabled || !found || found.lifetime !== lifetime || found.companions !== companions) return local;
+        const runsByOccurrence = new Map<string, Map<AutomationOccurrenceKeyV1, WorkflowRunSummaryV1>>();
+        for (const run of found.runs) {
+            const { origin } = run;
+            if (origin.kind !== 'automation' || origin.cause?.kind !== 'trigger' || origin.cause.triggerKind !== 'pluginEvent') continue;
+            const runs = runsByOccurrence.get(origin.automationId) ?? new Map<AutomationOccurrenceKeyV1, WorkflowRunSummaryV1>();
+            runs.set(origin.cause.occurrenceKey, run);
+            runsByOccurrence.set(origin.automationId, runs);
+        }
+        for (const { metric, automationId, occurrenceKey } of companions) {
+            const run = runsByOccurrence.get(automationId)?.get(occurrenceKey);
+            if (run) local.push({ metric, runId: run.id, run });
+        }
+        return local;
+    }, [companions, enabled, found, lifetime, told]);
     return useCrossingLooks(crossings, lifetime, enabled);
 }
 

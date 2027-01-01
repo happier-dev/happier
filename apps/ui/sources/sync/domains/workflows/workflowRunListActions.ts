@@ -72,6 +72,7 @@ export type WorkflowRunListFilter = Readonly<{
     automationId?: string;
     triggerId?: string;
     occurrenceKey?: WorkflowRunListRequestV1['occurrenceKey'];
+    occurrences?: ReadonlyArray<Readonly<{ automationId: string; occurrenceKey: NonNullable<WorkflowRunListRequestV1['occurrenceKey']> }>>;
     includeTriggerDispositions?: WorkflowRunListRequestV1['includeTriggerDispositions'];
     originSessionId?: string;
     workSessionId?: string;
@@ -166,6 +167,7 @@ export async function listWorkflowRuns(params: Readonly<{
 
 /** Complete membership for a demanded relation, following the server's response-byte continuations. */
 export async function listAllWorkflowRuns(params: Readonly<{
+    projection?: 'membership';
     filter: WorkflowRunListFilter;
     signal: AbortSignal;
     accountLifetime?: ServerAccountScopeLifetime | null;

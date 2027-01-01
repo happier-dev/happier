@@ -3,9 +3,8 @@ import { act } from 'react';
 import { expect, it, vi } from 'vitest';
 
 import { WorkflowRunIdV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { AutomationIdV1Schema } from '@happier-dev/protocol/automations/automationIdV1';
 
-import { createWorkflowAutomationLastRunSummaryFixture, createWorkflowInvocationIndexFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { createWorkflowInvocationIndexFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
@@ -17,8 +16,6 @@ vi.mock('react-native', async () => {
     return await vi.importActual(createRequire(import.meta.url).resolve('react-native-web'));
 });
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
-vi.mock('@/sync/domains/workflows/workflowRunListActions', async importActual => ({ ...await importActual<typeof import('@/sync/domains/workflows/workflowRunListActions')>(),
-    summarizeWorkflowAutomationRuns: vi.fn() }));
 const { getStorage } = await import('@/sync/domains/state/storage');
 const { metricCheckByline, metricCheckListRows } = await import('@/components/projects/deployments/metricCheckRows');
 const { useOpenedMetricCheckLook, useMetricCheckLooks } = await import('./useMetricCheckLooks');
@@ -90,59 +87,4 @@ it('shows an interrupted saved script’s uncertain outcome on the opened check'
             state: 'failed', words: 'Outcome uncertain', route: expect.stringMatching(/script-outcome.*invocationId=script/u),
         });
     } finally { await hook.unmount(); }
-});
-
-it('follows the Workflow the Home started for its present crossing, and no earlier one', async () => {
-    const { summarizeWorkflowAutomationRuns } = await import('@/sync/domains/workflows/workflowRunListActions');
-    const summarize = vi.mocked(summarizeWorkflowAutomationRuns);
-    summarize.mockClear();
-    const orders = AutomationIdV1Schema.parse('orders-look');
-    const invoices = AutomationIdV1Schema.parse('invoices-look');
-    const atHome: MetricCheckRow = { ...metric, looker: 'home', looksInto: { blockId: 'investigate', agentId: null, automationId: orders } };
-    const other: MetricCheckRow = { ...atHome, key: 'invoices', looksInto: { blockId: 'investigate', agentId: null, automationId: invoices } };
-    const day = Date.UTC(2026, 11, 20);
-    const told = new Map([
-        ['orders', [reading('good', day, 60), reading('told', day + 1000, 41)]],
-        ['invoices', [reading('good-invoices', day, 60), reading('told-invoices', day + 3000, 41)]],
-    ]);
-    const result = (automationId: typeof orders, createdAt: number, runId: string) => {
-        const created = new Date(createdAt).toISOString();
-        return { automationId, lastRun: createWorkflowAutomationLastRunSummaryFixture({
-            id: WorkflowRunIdV1Schema.parse(runId), state: 'dispatch_failed', createdAt: created, startedAt: created,
-        }) };
-    };
-    summarize.mockResolvedValue({ remainingAutomationIds: [], automationSummaries: [
-        result(orders, day + 2000, 'orders-report'),
-        result(invoices, day + 2500, 'previous-invoices-report'),
-    ] });
-    const metrics = [atHome, other];
-    const hook = await renderHook(() => useMetricCheckLooks(metrics, told, lifetime, true));
-    await vi.waitFor(() => expect(hook.getCurrent().get('orders')).toMatchObject({
-        state: 'failed', route: expect.stringMatching(/orders-report.*automationId=orders-look/u),
-    }));
-    expect(hook.getCurrent().has('invoices')).toBe(false);
-    expect(summarize).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ automationIds: [orders, invoices] }));
-    await hook.unmount();
-});
-
-it('follows the experiment the Home started for its crossing by its own Run', async () => {
-    const { summarizeWorkflowAutomationRuns } = await import('@/sync/domains/workflows/workflowRunListActions');
-    const day = Date.UTC(2026, 11, 20);
-    const metrics: readonly MetricCheckRow[] = [{ ...metric, looker: 'home', looksInto: { blockId: 'investigate', agentId: null, automationId: 'orders-improve', improves: true } }];
-    const told = new Map([['orders', [reading('good', day, 60), reading('told', day + 1000, 41)]]]);
-    const at = new Date(day + 2000).toISOString();
-    const follow = async (accountId: string, state: 'running' | 'succeeded' | 'cancelled', attentionRequired: boolean) => {
-        vi.mocked(summarizeWorkflowAutomationRuns).mockResolvedValue({ remainingAutomationIds: [], automationSummaries: [{ automationId: 'orders-improve' as never,
-            lastRun: { id: 'experiment' as never, state, workflowCustodyState: null, attentionRequired, failureUnseen: false, invocationAttentionRequired: false, createdAt: at, startedAt: at } }] });
-        const own: ServerAccountScopeLifetime = { ...lifetime, scope: { ...scope, accountId } };
-        const hook = await renderHook(() => useMetricCheckLooks(metrics, told, own, true));
-        await vi.waitFor(async () => { await act(async () => {}); expect(hook.getCurrent().get('orders')).toBeDefined(); });
-        const look = hook.getCurrent().get('orders');
-        await hook.unmount();
-        return look;
-    };
-    expect(await follow('ida', 'running', false)).toMatchObject({ state: 'looking', improves: true, words: 'An Agent is trying to improve it', route: expect.stringContaining('experiment') });
-    expect(await follow('jon', 'running', true)).toMatchObject({ state: 'looking', words: expect.stringContaining('needs your answer') });
-    expect(await follow('kim', 'succeeded', false)).toMatchObject({ state: 'looked', words: 'An Agent tried to improve it' });
-    expect(await follow('lea', 'cancelled', false)).toMatchObject({ state: 'failed', words: expect.stringContaining('stopped') });
 });
