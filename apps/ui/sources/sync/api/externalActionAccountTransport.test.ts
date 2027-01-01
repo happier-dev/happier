@@ -3838,14 +3838,15 @@ describe('captured Account Action response decoding', () => {
         expect(homes.requestsFor(actionPath).at(-1)?.input).toMatchObject({ envelope: { input: { connectedServices: ownCodex.selection } } });
     });
 
-    it.each(['with a helper account', 'without a helper account', 'with Ask First for helpers'] as const)(
+    it.each(['with a helper account', 'before account names load', 'without a helper account', 'with Ask First for helpers'] as const)(
         'answers for helpers in a plain Account’s start on another person’s Restricted Machine %s', async choice => {
         // The App shows this Home, so it can ask the computer which Agents it has.
         account?.dispose();
         serverId = await homes.addHome({ name: 'Plain guest Home', serverUrl: 'https://plain-guest.test',
             serverIdentityId: binding.serverIdentityId, accountId: binding.accountId, currentAccount: true });
         const guest = account = await captureLazyActionAccountContext(serverId);
-        const lends = choice === 'with a helper account';
+        const cold = choice === 'before account names load';
+        const lends = choice === 'with a helper account' || cold;
         const [{ primeServerFeaturesSnapshot }, { clearDaemonMergedProjectionCacheForTests }, { sealConnectedAccountCatalogContentV1 },
             { CONNECTED_PRESENTATION_ROWS_ROUTE_V1, CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1, sealConnectedPresentationContentV1,
                 sealConnectedAcknowledgementsContentV1 }] = await Promise.all([
@@ -3869,11 +3870,14 @@ describe('captured Account Action response decoding', () => {
         homes.answer(serverId, 'GET /v1/account/profile', { body: { id: guest.accountId, connectedAccountsV4: [{ ref: helperRef, status: 'connected',
             authenticationModeId: 'oauth', revisionSemantics: 'revisioned', credentialRevision: ownCodex.revision, configurationReady: false,
             configurationRevision: null, kind: 'oauth', expiresAt: Number(ownCodex.expiry), scopes: [] }] } });
-        homes.answer(serverId, `GET ${CONNECTED_PRESENTATION_ROWS_ROUTE_V1}`, { body: { status: 'present', revision: 1,
+        homes.answer(serverId, `GET ${CONNECTED_PRESENTATION_ROWS_ROUTE_V1}`, { body: cold ? { status: 'absent' } : { status: 'present', revision: 1,
             content: sealConnectedPresentationContentV1({ ...plain, record: { v: 1, entries: [
                 { v: 1, subject: { kind: 'account', account: helperRef }, label: 'Guest Codex Work' }] } }) } });
         homes.answer(serverId, `GET ${CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1}`, { body: { status: 'present', revision: 1,
             content: sealConnectedAcknowledgementsContentV1({ ...plain, record: { v: 1, entries: [] } }) } });
+        if (cold) {
+            homes.answer(serverId, `POST ${CONNECTED_PRESENTATION_ROWS_ROUTE_V1}`, { body: { status: 'updated', revision: 1, cursor: 1 } });
+        }
         const features = createRootLayoutFeaturesResponse({ features: { machines: { enabled: true, sessionHelperAccountLoans: { enabled: true } } },
             capabilities: { serverIdentity: { serverIdentityId: homeId } } });
         homes.answer(serverId, '/v1/features', { body: features });
@@ -3955,7 +3959,7 @@ describe('captured Account Action response decoding', () => {
         // The person is told which account goes along before the start leaves.
         expect(notices).toHaveLength(1);
         expect(homes.requests.indexOf(notices[0]!)).toBeLessThan(homes.requests.findIndex(({ path }) => path === actionPath));
-        expect(readPresentationNotice()).toMatchObject({ message: expect.stringContaining('Guest Codex Work') });
+        expect(readPresentationNotice()).toMatchObject({ message: cold ? expect.any(String) : expect.stringContaining('Guest Codex Work') });
     });
 
     it('opens a Team’s directly shared model for a plain Account’s Session on another person’s Restricted Machine', async () => {

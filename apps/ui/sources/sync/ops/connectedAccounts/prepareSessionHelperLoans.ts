@@ -136,7 +136,7 @@ export async function prepareSessionHelperLoans(input: Readonly<{
                 ? retainedProfile : readConnectedMetadataProfileInContext(account),
             !retainedCatalog.presentationStale && (retainedCatalog.presentation.status === 'ready' || retainedCatalog.presentation.status === 'partial')
                 ? retainedCatalog.presentation
-                : readConnectedMetadataCatalogInContext(account, signal, undefined, false).then(catalog => catalog.presentation),
+                : readConnectedMetadataCatalogInContext(account, signal, { presentationOnly: true }).then(catalog => catalog.presentation),
         ]);
         if (presentation.status !== 'ready' && presentation.status !== 'partial') return withoutLoans;
         const now = Date.now();
