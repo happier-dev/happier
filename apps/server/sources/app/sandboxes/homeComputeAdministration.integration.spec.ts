@@ -2131,7 +2131,7 @@ it.each(['dailySpendUsd', 'monthlySpendUsd'] as const)('enforces the Team payer 
         accountId: member.id, teamId, bucket, credits, key: randomUUID(), kind: 'team_provider_spend', createdAt: today,
     });
     await db.sandboxCreditEntry.createMany({ data: [
-        spend(team.id, entries[0]!.id, 500), spend(team.id, entries[1]!.id, 495), spend(outside.id, outsideProvider.entry.id, 1000),
+        spend(team.id, entries[0]!.id, 500), spend(team.id, entries[1]!.id, 495), { ...spend(outside.id, outsideProvider.entry.id, 1000), settledSpendMilliUsd: 1000n },
     ] });
     const startFirst = await saveComputerChoice({ owner: member }, team.id);
     const startSecond = await saveComputerChoice({ owner: otherMember }, team.id);
@@ -2170,6 +2170,88 @@ it.each(['dailySpendUsd', 'monthlySpendUsd'] as const)('enforces the Team payer 
                 entry: { ...entries[0]!, id, state: 'paused' }, encryptedSecrets: new Uint8Array() };
         }) });
         expect(await refusedAt() - atTwo).toBe(0);
+    }
+}, 60_000);
+
+it.each([
+    { payer: 'Home', window: 'dailySpendUsd', change: 'remove' },
+    { payer: 'Home', window: 'dailySpendUsd', change: 'reprice' },
+    { payer: 'Home', window: 'monthlySpendUsd', change: 'remove' },
+    { payer: 'Home', window: 'monthlySpendUsd', change: 'reprice' },
+    { payer: 'Team', window: 'monthlySpendUsd', change: 'remove' },
+    { payer: 'Team', window: 'monthlySpendUsd', change: 'reprice' },
+] as const)('applies the $payer $window after a $change of a used provider', async ({ payer, window, change }) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2029-01-31T22:30:00Z'));
+    onTestFinished(() => { vi.useRealTimers(); });
+
+    const home = await openHome();
+    const member = await home.signIn('member');
+    const admin = payer === 'Team' ? await home.signIn('member') : home.owner;
+    const team = payer === 'Team' ? await db.team.create({ data: { name: 'Compute payer',
+        memberships: { create: [{ accountId: admin.id, role: 'owner' }, { accountId: member.id, role: 'member' }] } } }) : undefined;
+    const scope = team ? { teamId: team.id } : {};
+    const route = team ? '/v1/teams/compute' : '/v1/home/compute';
+    const read = async () => {
+        const response = await admin.post(route + '/get', scope);
+        expect(response.status, response.text).toBe(200);
+        return (team ? TeamComputeReadV1Schema : HomeComputeReadV1Schema).parse(response.body);
+    };
+    for (let i = 0; i < 2; i++) {
+        const { revision } = await read();
+        const connected = await admin.post(route + '/providers/connect', { ...scope, expectedRevision: revision, provider: e2b, key });
+        expect(connected.status, connected.text).toBe(200);
+    }
+    const { revision, providers } = await read();
+    const first = { ...providers[0]!.entry, allowedSizes: ['small'], standardHourUsd: 4 };
+    const second = { ...providers[1]!.entry, allowedSizes: ['standard'], standardHourUsd: 0.5 };
+    const limits = { [window]: 1 };
+    const configured = await admin.post(route + '/providers/set', {
+        ...scope, expectedRevision: revision, providers: [first, second],
+        ...(team ? { memberLimit: { expectedRevision: 0, payerSpendLimits: limits } } : limits),
+    });
+    expect(configured.status, configured.text).toBe(200);
+
+    const { managedId, isAt, worker } = await orderComputer({ ...home, owner: member }, home.web.request, team?.id);
+    await isAt('running');
+    const lease = await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managedId } });
+    expect(lease.provider).toBe(first.id);
+
+    vi.setSystemTime(new Date('2029-01-31T23:00:00Z'));
+    const { intentRevision } = await db.managedMachine.findUniqueOrThrow({ where: { id: managedId } });
+    expect(await member.post('/v1/machines/managed/controller/admit-control', {
+        action: 'machines.managed.delete', requestId: randomUUID(),
+        input: { homeId, managedId, when: 'now', expectedRevision: intentRevision, intent: 'delete', reviewedDependencies: true },
+    })).toMatchObject({ status: 200 });
+    await isAt('settled');
+    await worker.stop();
+    expect(home.web.sandboxes.has(lease.providerResourceId!)).toBe(false);
+    expect(await db.sandboxCreditEntry.findMany({ where: { accountId: member.id, bucket: first.id } }))
+        .toMatchObject([{ credits: 250, kind: team ? 'team_provider_spend' : 'provider_spend' }]);
+
+    const startSecond = await saveComputerChoice({ owner: member }, team?.id, 'standard');
+    expect(await startSecond()).toMatchObject({ status: 409, body: { code: 'spend_limit_reached' } });
+    const current = await read();
+    const edited = change === 'remove'
+        ? await admin.post(route + '/providers/remove', { ...scope, expectedRevision: current.revision, providerId: first.id })
+        : await admin.post(route + '/providers/set', {
+            ...scope, expectedRevision: current.revision, providers: [{ ...first, standardHourUsd: 0.5 }, second],
+        });
+    expect(edited.status, edited.text).toBe(200);
+
+    const retry = await startSecond();
+    if (window === 'dailySpendUsd') {
+        expect(retry.status, retry.text).toBe(200);
+        expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: retry.body.machine.id } }))
+            .toMatchObject({ provider: second.id });
+    } else {
+        expect.soft(retry).toMatchObject({ status: 409, body: { code: 'spend_limit_reached' } });
+
+        vi.setSystemTime(new Date('2029-02-01T00:00:00Z'));
+        const nextMonth = await startSecond();
+        expect(nextMonth.status, nextMonth.text).toBe(200);
+        expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: nextMonth.body.machine.id } }))
+            .toMatchObject({ provider: second.id });
     }
 }, 60_000);
 

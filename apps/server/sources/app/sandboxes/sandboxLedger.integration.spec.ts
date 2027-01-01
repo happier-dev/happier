@@ -1,13 +1,15 @@
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import type { HomeComputeProviderV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
+import { reopenHomeComputerInTx } from './homeComputeProviders';
 import {
     anonymizeAccountProviderSpendInTx,
     beginHostedSandboxLeaseInTx,
     extendHostedSandboxLeaseInTx,
+    readHomeComputeSpendInTx,
     readHomeProviderUsageInTx,
     recordSandboxCreditEntryInTx,
     recordHostedSandboxResourceInTx,
@@ -73,6 +75,78 @@ it('retains the current UTC day across Account erasure and discards it at the ne
         { days: [['2029-02-01', 250], ['2029-02-02', 500]], retained: { ...retained, dailyMillicredits: 500 } },
         { days: [['2029-02-01', 750]], retained: { ...retained, dailyMillicredits: 0 } },
     ]);
+});
+
+it('prices a settlement only once and keeps its amount through Account erasure', async () => {
+    const startedAt = new Date('2029-03-01T10:00:00Z');
+    const endedAt = new Date('2029-03-01T10:30:00Z');
+    const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const provider = { id: randomUUID(), provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' },
+        state: 'active', standardHourUsd: 2.001 } satisfies HomeComputeProviderV1;
+    vi.stubEnv('HAPPIER_COMPUTE_PROVIDERS', JSON.stringify([provider]));
+    vi.stubEnv('HAPPIER_COMPUTE_ACCESS', JSON.stringify({ who: 'everyone', standardHoursPerPersonPerMonth: 10 }));
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    const lease = await reserveHostedSandboxLease({ accountId: account.id, managedMachineId: randomUUID(), provider: provider.id,
+        resourceTier: 'large_4vcpu_8gb', now: startedAt });
+    await inTx(tx => beginHostedSandboxLeaseInTx(tx, { leaseId: lease.id, fenceToken: lease.fenceToken,
+        providerResourceId: lease.id, resource: { machineId: lease.id }, startedAt }));
+    const settle = () => inTx(tx => settleHostedSandboxLeaseInTx(tx, { leaseId: lease.id, fenceToken: lease.fenceToken,
+        endedAt, status: 'settled' }));
+    const outcomes = await Promise.allSettled([settle(), settle()]);
+    expect(outcomes.map(result => result.status).sort()).toEqual(['fulfilled', 'rejected']);
+    await expect(settle()).rejects.toMatchObject({ code: 'lease_unavailable' });
+    expect(await db.sandboxCreditEntry.findMany({ where: { accountId: account.id, kind: 'provider_spend' } }))
+        .toMatchObject([{ credits: 500, settledSpendMilliUsd: 1001n }]);
+    // A customer refund has no effect on the provider's measured spend.
+    await inTx(tx => recordSandboxCreditEntryInTx(tx, { accountId: account.id, key: randomUUID(),
+        kind: 'refund', credits: 500, createdAt: endedAt }));
+    const read = (monthlySpendUsd: number, entries: readonly HomeComputeProviderV1[] = [], at = endedAt) =>
+        inTx(tx => readHomeComputeSpendInTx(tx, [], at, { entries, limits: { monthlySpendUsd } }));
+    const check = async () => {
+        await expect(read(1.001)).resolves.toMatchObject({
+            refusal: { code: 'spend_limit_reached', spendingLimit: { period: 'month' } },
+        });
+        expect((await read(1.002, [{ ...provider, standardHourUsd: 50 }])).refusal).toBeUndefined();
+    };
+    await check();
+    await inTx(async tx => {
+        await anonymizeAccountProviderSpendInTx(tx, account.id, endedAt);
+        await tx.account.delete({ where: { id: account.id } });
+    });
+    expect(await db.sandboxCreditEntry.count({ where: { accountId: account.id } })).toBe(0);
+    await check();
+    expect((await read(1.001, [], new Date('2029-04-01T00:00:00Z'))).refusal).toBeUndefined();
+});
+
+it.each(['wake', 'renewal'] as const)('refuses %s after the payer removes a settled provider', async operation => {
+    const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const startedAt = new Date('2029-04-02T10:00:00Z');
+    const endedAt = new Date('2029-04-02T10:30:00Z');
+    const providers = [2, 0].map(standardHourUsd => ({
+        id: randomUUID(), provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' },
+        state: 'active', standardHourUsd,
+    } satisfies HomeComputeProviderV1));
+    vi.stubEnv('HAPPIER_COMPUTE_ACCESS', JSON.stringify({ who: 'everyone', standardHoursPerPersonPerMonth: 10 }));
+    vi.stubEnv('HAPPIER_COMPUTE_PROVIDERS', JSON.stringify(providers));
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+
+    const [used, current] = await Promise.all(providers.map(async provider => {
+        const lease = await reserveHostedSandboxLease({ accountId: account.id, managedMachineId: randomUUID(), provider: provider.id,
+            resourceTier: 'large_4vcpu_8gb', now: startedAt });
+        await inTx(tx => beginHostedSandboxLeaseInTx(tx, { leaseId: lease.id, fenceToken: lease.fenceToken,
+            providerResourceId: lease.id, resource: { machineId: lease.id }, startedAt }));
+        return lease;
+    }));
+    const settle = (lease: typeof used, status: 'settled' | 'hibernated') =>
+        inTx(tx => settleHostedSandboxLeaseInTx(tx, { leaseId: lease.id, fenceToken: lease.fenceToken, endedAt, status }));
+    await settle(used, 'settled');
+    if (operation === 'wake') await settle(current, 'hibernated');
+    vi.stubEnv('HAPPIER_COMPUTE_PROVIDERS', JSON.stringify([providers[1]]));
+    vi.stubEnv('HAPPIER_COMPUTE_MONTHLY_SPEND_USD', '1');
+    const input = { accountId: account.id, managedMachineId: current.managedMachineId, now: endedAt };
+    const refusal = operation === 'wake' ? inTx(tx => reopenHomeComputerInTx(tx, input))
+        : inTx(tx => extendHostedSandboxLeaseInTx(tx, input));
+    await expect(refusal).rejects.toMatchObject({ code: 'spend_limit_reached', spendingLimit: { period: 'month' } });
 });
 
 it('keeps the month and treats legacy erased spend as zero for the day', async () => {

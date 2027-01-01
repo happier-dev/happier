@@ -702,16 +702,40 @@ const mysqlStoppedSentence = 'The MySQL upgrade stopped before it finished. Keep
     });
 }, 300_000);
 
-const deploymentUpgradeCases = [
+async function assertSandboxSpendAmountUpgrade(
+    provider: Provider,
+    db: { execute(sql: string): Promise<unknown>; query(sql: string): Promise<Record<string, unknown>[]> },
+    deploy: () => Promise<unknown>,
+) {
+    const q = (name: string) => provider === 'mysql' ? '`' + name + '`' : '"' + name + '"';
+    const columns = (...names: string[]) => names.map(q).join(', ');
+    const table = q('SandboxCreditEntry');
+    const insertLegacy = (key: string) => db.execute(`INSERT INTO ${table}
+        (${columns('key', 'accountId', 'kind', 'bucket', 'credits', 'createdAt')})
+        VALUES ('${key}', 'spend-owner', 'provider_spend', 'provider', 250, CURRENT_TIMESTAMP)`);
+    await db.execute(`INSERT INTO ${q('Account')} (${columns('id', 'updatedAt')}) VALUES ('spend-owner', CURRENT_TIMESTAMP)`);
+    await insertLegacy('before');
+    await deploy();
+    await insertLegacy('old-writer');
+    await db.execute(`INSERT INTO ${table}
+        (${columns('key', 'accountId', 'kind', 'bucket', 'credits', 'createdAt', 'settledSpendMilliUsd')})
+        VALUES ('new-writer', 'spend-owner', 'provider_spend', 'provider', 250, CURRENT_TIMESTAMP, 5000000000)`);
+    const rows = await db.query(`SELECT ${columns('key', 'credits', 'settledSpendMilliUsd')} FROM ${table} ORDER BY ${q('key')}`);
+    expect(rows.map(row => [row.key, Number(row.credits), row.settledSpendMilliUsd === null ? null : BigInt(String(row.settledSpendMilliUsd))]))
+        .toEqual([['before', 250, null], ['new-writer', 250, 5000000000n], ['old-writer', 250, null]]);
+}
+
+const populatedUpgradeCases = [
     { name: 'retirement', step: '20261226150300_deployment_retired_content', check: assertRetiredDeploymentContentUpgrade },
     { name: 'optional creator', step: '20261229010000_deployment_creator_optional', check: assertOptionalDeploymentCreatorUpgrade },
+    { name: 'sandbox spend amount', step: '20270101190000_sandbox_spend_amount', check: assertSandboxSpendAmountUpgrade },
 ] as const;
 
 for (const provider of ['sqlite', 'postgres', 'mysql'] as const) {
     const url = provider === 'sqlite' ? undefined
         : process.env[provider === 'postgres' ? 'HAPPIER_TEST_POSTGRES_DATABASE_URL' : 'HAPPIER_TEST_MYSQL_DATABASE_URL'];
-    (provider === 'sqlite' || url ? it : it.skip).each(deploymentUpgradeCases)(
-        `preserves the populated Deployment graph through the ${provider} $name migration`, async ({ step, check }) => {
+    (provider === 'sqlite' || url ? it : it.skip).each(populatedUpgradeCases)(
+        `preserves existing rows through the ${provider} $name migration`, async ({ step, check }) => {
             const previous = (await listMigrations(provider)).filter(name => name < step);
             const stepOnly = (stage: string) => copyMigration(provider, stage, step);
             const storage = (client: PrismaClientType) => ({

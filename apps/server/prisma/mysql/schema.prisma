@@ -1472,6 +1472,9 @@ model SandboxCreditEntry {
     credits   Int
     createdAt DateTime @default(now())
 
+    /// Measured provider spend fixed at settlement, in thousandths of a US dollar.
+    settledSpendMilliUsd BigInt?
+
     @@index([accountId, bucket])
 }
 

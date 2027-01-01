@@ -84,11 +84,12 @@ export async function readComputeProviderSlotsInTx(tx: Tx, owner: ComputeProvide
 }
 
 /** Resolves only an extant provider for a standing lease. History uses the lease and ledger's recorded Team. */
-export async function readComputeLeaseEntryInTx(tx: Tx, lease: ProviderLease, env: NodeJS.ProcessEnv) {
+export async function readComputeLeaseEntryInTx(tx: Tx, lease: ProviderLease, env: NodeJS.ProcessEnv | (() => Promise<NodeJS.ProcessEnv>)) {
     const teamEntry = lease.teamId === null ? null : await tx.teamComputeProvider.findFirst({
         where: { id: lease.provider, teamId: lease.teamId }, select: { id: true, entry: true },
     });
-    return resolveComputeLeaseEntry(lease, env, teamEntry ? parseTeamEntry(teamEntry.id, teamEntry.entry) : undefined);
+    if (teamEntry) return { kind: 'team' as const, entry: parseTeamEntry(teamEntry.id, teamEntry.entry) };
+    return resolveComputeLeaseEntry(lease, typeof env === 'function' ? await env() : env, undefined);
 }
 
 function resolveComputeLeaseEntry(lease: ProviderLease, env: NodeJS.ProcessEnv, teamEntry: HomeComputeProviderV1 | null | undefined) {
