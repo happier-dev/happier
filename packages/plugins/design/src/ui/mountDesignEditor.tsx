@@ -2297,9 +2297,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   function markPendingCheckoutOverlaps(checkout: NonNullable<typeof repo>, next: DesignWorkV1, acceptedFrameId?: string) {
     if (checkout.draft) return;
     // A queued edit still belongs to the scene the person saw before this receipt.
+    let hasOverlap = false;
     for (const [entry, overlapped] of checkout.pendingEdits) {
-      if (!overlapped && historyLost(entry, committed, next, acceptedFrameId)) checkout.pendingEdits.set(entry, true);
+      if (overlapped || historyLost(entry, committed, next, acceptedFrameId)) {
+        checkout.pendingEdits.set(entry, true);
+        hasOverlap = true;
+      }
     }
+    return hasOverlap;
   }
 
   async function sendPage(snapshot: DesignWorkV1, refuse: RefuseSave) {
@@ -3877,6 +3882,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (!root || input.signal.aborted || (!recovering && repo.failure)) return;
       const current = await readRepoDesignEditor(input.executeAction, repo.ref, input.signal);
       if (!root || input.signal.aborted) return;
+      if (!recovering && retry?.writes.length && markPendingCheckoutOverlaps(repo, current.work)) {
+        // Retry owns this saved read and can still recover the visible draft on conflict.
+        showSaveRetry(retry);
+        return;
+      }
       const restoredDraft = restoredCheckoutDraft();
       const previous = restoredDraft?.previous ?? committed;
       const draft = previous && (recovering || restoredDraft) && work !== committed

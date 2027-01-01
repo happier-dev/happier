@@ -5711,10 +5711,16 @@ describe('Studio tools on a brand-new Work', () => {
         expect(edits).toBe(2);
     });
 
-    it('retries the checkout read after New page and then saves the waiting sibling edit', async () => {
+    it.each(['direct Retry', 'Refresh after a peer changes the heading', 'Refresh after a peer changes the footer'] as const)(
+        'recovers the waiting checkout edit after a failed New page read (%s)', async recovery => {
         const { DesignRepoPagesResultSchema, DesignRepoWorkReadResultSchema } = await import('../actions/designRepoContracts.js');
         const image = createDesignPackageAssetV1('image/png', checkoutPictures[0]!);
-        const { opened, read, invoke, editFrameFile, frameId, siblingId } = await checkoutStudioFixture(image);
+        const { open, read, invoke, editFrameFile, frameId, siblingId } = await checkoutStudioFixture(image);
+        const siblingTree = (heading: string, footer: string) => importDesignHtml(
+            `<h1 data-node-id="checkout-title">${heading}</h1><p data-node-id="checkout-footer">${footer}</p>`,
+        );
+        await editFrameFile(siblingId, siblingTree('Checkout', 'Footer'));
+        const opened = await open();
         expect(opened.media?.assets.has(image.assetId) ?? false).toBe(false);
         const tree = importDesignHtml('<img alt="Collaborator picture">');
         const picture = tree.nodes[tree.roots[0]!]!;
@@ -5756,27 +5762,53 @@ describe('Studio tools on a brand-new Work', () => {
         await act(async () => studio.button('New page').click());
         await vi.waitFor(() => expect(pageBasis).toBeDefined());
         await reading.promise;
-        const sibling = [...studio.host.querySelectorAll(`[data-dce-placement^="${siblingId}:"]`)]
-            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>('h1[data-sc-layer]')).find(Boolean)!;
-        expect(sibling).toBeDefined();
-        await act(async () => {
-            sibling.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
-            expect(sibling.getAttribute('contenteditable')).toBe('plaintext-only');
-            sibling.textContent = 'Waiting sibling edit';
-            sibling.dispatchEvent(new FocusEvent('blur'));
-        });
+        const sibling = () => checkoutLayer(studio.host, siblingId, 'h1[data-sc-layer]');
+        await typeCheckoutHeading(sibling(), 'Waiting sibling edit');
         expect(siblingWrites).toHaveLength(0);
         await act(async () => failRead.resolve());
         await studio.settle();
         expect(siblingWrites).toHaveLength(0);
+        const overlaps = recovery === 'Refresh after a peer changes the heading';
+        const storedSibling = async () => Object.values((await read()).work.frames[siblingId]!.layerTree.nodes);
+        if (recovery !== 'direct Retry') {
+            const peerTree = structuredClone(opened.work.frames[siblingId]!.layerTree);
+            const node = Object.values(peerTree.nodes).find(node => node.kind === 'text' && node.text === (overlaps ? 'Checkout' : 'Footer'));
+            if (node?.kind !== 'text') throw new Error('Expected the peer’s text layer.');
+            node.text = overlaps ? 'Peer checkout' : 'Peer footer';
+            await editFrameFile(siblingId, peerTree);
+            expect(await storedSibling()).toContainEqual(expect.objectContaining({ text: node.text }));
+            await act(async () => studio.host.querySelector<HTMLButtonElement>('.dce-band-more')!.click());
+            const refresh = studio.button('Refresh checkout');
+            expect(refresh.disabled).toBe(false);
+            const priorStatus = onStatus.mock.calls.length;
+            await act(async () => refresh.click());
+            await act(async () => vi.waitFor(() => expect(onStatus.mock.calls.length).toBeGreaterThan(priorStatus)));
+            expect(siblingWrites).toHaveLength(0);
+        }
         const retry = onStatus.mock.lastCall?.[1];
         expect(retry?.label).toBe('Retry');
         await act(async () => retry!.run());
 
         expect(pageWrites).toHaveLength(1);
-        expect(sceneReads).toBe(2);
+        if (overlaps) {
+            expect(await storedSibling()).toContainEqual(expect.objectContaining({ text: 'Peer checkout' }));
+            expect(siblingWrites).toHaveLength(0);
+            await vi.waitFor(() => expect(studio.button('Refresh')?.disabled).toBe(false));
+            await act(async () => studio.button('Refresh').click());
+            await vi.waitFor(() => expect(sibling().textContent).toBe('Peer checkout'));
+            await act(async () => studio.button('Undo').click());
+            expect(sibling().textContent).toBe('Waiting sibling edit');
+            expect(await storedSibling()).toContainEqual(expect.objectContaining({ text: 'Peer checkout' }));
+            const save = onStatus.mock.lastCall?.[1];
+            expect(save?.label).toBe('Save draft');
+            await act(async () => save!.run());
+            expect(await storedSibling()).toContainEqual(expect.objectContaining({ text: 'Waiting sibling edit' }));
+            return;
+        }
+        expect(sceneReads).toBe(recovery === 'direct Retry' ? 2 : 3);
         expect(siblingWrites).toEqual([expect.objectContaining({ frameId: siblingId, repoSaveBasis: recoveryBasis })]);
-        expect(recoveryBasis).toMatchObject(pageBasis!);
+        if (recovery === 'direct Retry') expect(recoveryBasis).toMatchObject(pageBasis!);
+        else expect(await storedSibling()).toContainEqual(expect.objectContaining({ text: 'Peer footer' }));
         const saved = await read();
         expect(saved.work.roots).toHaveLength(opened.work.roots.length + 1);
         expect(Object.values(saved.work.frames[siblingId]!.layerTree.nodes)).toContainEqual(
