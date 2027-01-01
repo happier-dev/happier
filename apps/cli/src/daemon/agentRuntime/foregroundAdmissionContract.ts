@@ -189,6 +189,8 @@ const PendingForegroundBirthSchema = z.strictObject({
   })),
 });
 
+export const FOREGROUND_ADMISSION_HOME_OBSERVATION_ACCEPT = 'application/json;happier-foreground-home-observation=v1';
+
 export const ForegroundAgentRuntimeAdmissionResponseV1Schema =
   z.discriminatedUnion('ok', [
     z.strictObject({
@@ -201,6 +203,7 @@ export const ForegroundAgentRuntimeAdmissionResponseV1Schema =
         descriptor: AgentRuntimeDaemonSessionDescriptorV1Schema,
       }),
       sessionCreation: z.optional(ForegroundSessionCreationSchema),
+      silentHome: z.optional(z.url()),
       birth: z.optional(PendingForegroundBirthSchema),
       launchPolicy: z.strictObject({
         modelSelection: z.optional(z.nullable(SessionModelSelectionSchema)),

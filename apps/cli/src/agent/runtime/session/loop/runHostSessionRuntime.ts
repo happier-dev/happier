@@ -31,6 +31,7 @@ import { agentReceivesUserMcpServersV1 } from '@happier-dev/protocol/plugins/con
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { refreshSavedSecretCatalogForOperation } from "@/settings/secrets/hydrateSavedSecretCatalog";
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { clearCommandHomeWait, endSessionStartHomeWaits } from '@/api/client/silentHomeWait';
 import { configuration } from '@/configuration';
 import { formatProcessOwnerTag, PROCESS_OWNER_ENV_KEY } from '@/processes/ownerTag';
 import { joinCurrentWindowsSessionProcessCustody } from '@/subprocess/supervision/processCustody';
@@ -1288,6 +1289,10 @@ async function runHostedSessionRuntime(
     ? { ...canonicalRuntimeOpts, accountSettingsContext: null }
     : canonicalRuntimeOpts;
   const invocationOwner = runtimeOpts.foregroundInvocationOwner;
+  const onAgentOpened = () => {
+    endSessionStartHomeWaits();
+    invocationOwner?.onAgentOpened?.();
+  };
   const birthAdmission = runtimeOpts.pendingBirthAdmission;
   let settlePendingBirth!: (ready: boolean) => void;
   let pendingBirthUnsettled = birthAdmission !== undefined;
@@ -1320,6 +1325,8 @@ async function runHostedSessionRuntime(
       }
       if (!pendingBirthUnsettled) return;
       if (result.kind === 'committed') {
+        // This birth's receipt means the Home answered the service.
+        clearCommandHomeWait(resolveServerHttpBaseUrl());
         pendingBirthUnsettled = false;
         settlePendingBirth(true);
         return;
@@ -4171,7 +4178,7 @@ async function runHostedSessionRuntime(
         };
       },
     } : {}),
-    onAgentOpened: invocationOwner?.onAgentOpened,
+    onAgentOpened,
     waitForJoinedAuthority: invocationOwner?.waitForJoinedAuthority,
     waitForProviderSessionIdPublication: async (providerSessionId, signal) => {
       if (!runtimePublicationMetadata) {
@@ -5588,7 +5595,7 @@ async function runHostedSessionRuntime(
           await commitNativeForkOpen();
         }
         const presentation = await createdRuntime.prepareStartupPresentation?.();
-        if (!presentation?.terminalRemoteModeLoop) invocationOwner?.onAgentOpened?.();
+        if (!presentation?.terminalRemoteModeLoop) onAgentOpened();
         recordStartupPhase('startup_presentation');
         return presentation ?? {
           terminalRemoteModeLoop: initialTerminalRemoteModeLoop ?? null,

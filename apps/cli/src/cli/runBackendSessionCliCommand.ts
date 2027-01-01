@@ -25,6 +25,7 @@ import type { BackendTargetRefV2Input, PluginSourceCustodyV1 } from '@happier-de
 
 import type { StoredCredentials } from '@/persistence';
 import { readStoredCredentials } from '@/persistence';
+import { acceptAdmissionSilentHome, beginSessionStartHomeWaits } from '@/api/client/silentHomeWait';
 import { returnNullOnCliReloginRequired } from '@/auth/returnNullOnCliReloginRequired';
 import type { CommandContext } from '@/cli/commandRegistry';
 import type { AccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
@@ -284,6 +285,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
         return;
       }
 
+      beginSessionStartHomeWaits();
       const existingSessionId = parsed.existingSessionId;
       const resume = parsed.resume;
       const profileQuery = parsed.profileQuery ?? '';
@@ -729,6 +731,9 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
               }, attemptId);
             }
             throw createForegroundAdmissionError(admission.error);
+          }
+          if (admission.silentHome) {
+            acceptAdmissionSilentHome(admission.silentHome);
           }
           if (admission.birth && requireCommittedBirth) {
             await releaseAttempt({

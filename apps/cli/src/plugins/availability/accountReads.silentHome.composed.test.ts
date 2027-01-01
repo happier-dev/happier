@@ -7,7 +7,7 @@ import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugi
 
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { waitOnceForSilentHomes } from '@/api/client/silentHomeWait';
+import { beginSessionStartHomeWaits, waitOnceForSilentHomes } from '@/api/client/silentHomeWait';
 import { refreshServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { StoredCredentials } from '@/persistence';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -39,23 +39,24 @@ it('ends an unanswered plugin read on the command wait and skips subsequent Home
     const listPath = PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list'];
     const readPath = PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read'];
     const endFirstCommand = waitOnceForSilentHomes();
+    beginSessionStartHomeWaits();
     try {
         try {
             // The test watchdog settles the RED even while the transport has no deadline.
             await expect(readNamedAccountPluginIntentReads({ credentials, serverUrl,
                 pluginIds: [pluginId], signal: AbortSignal.timeout(3_000) })).rejects.toMatchObject({ code: 'ECONNABORTED' });
             await expect(readCurrentAccountPluginIntent({ credentials, serverUrl,
-                pluginId, signal: AbortSignal.timeout(3_000) })).rejects.toMatchObject({ code: 'ECONNABORTED' });
+                pluginId, signal: AbortSignal.timeout(3_000) })).rejects.toMatchObject({ code: 'ECONNREFUSED' });
             await expect(refreshServerFeaturesSnapshot({ serverUrl, token: credentials.token }))
-                .resolves.toMatchObject({ status: 'error', reason: 'timeout' });
+                .resolves.toMatchObject({ status: 'error', reason: 'network' });
             await expect(fetchAccountEncryptionCurrentness({ token: credentials.token, serverBaseUrl: serverUrl,
                 signal: AbortSignal.timeout(3_000) }))
-                .rejects.toMatchObject({ cause: { code: 'ECONNABORTED' } });
+                .rejects.toMatchObject({ cause: { code: 'ECONNREFUSED' } });
             await runWithServerHttpBaseUrl(serverUrl, async () => {
                 setActiveAccountSettingsSnapshot({ source: 'cache', settings: accountSettingsParse({}), settingsVersion: 1,
                     loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
                 const catalog = createCliConnectedAccountCatalogStore({ credentials, signal: AbortSignal.timeout(3_000) });
-                await expect(catalog.readRow('purposes')).rejects.toMatchObject({ code: 'ECONNABORTED' });
+                await expect(catalog.readRow('purposes')).rejects.toMatchObject({ code: 'ECONNREFUSED' });
             });
             expect(requests).toEqual([listPath]);
         } finally {
@@ -129,7 +130,7 @@ it.each(['plain', 'encrypted'])('reads newer Home plugin intent answers for a %s
         for (const additive of [false, true]) {
             variant = additive ? 'newer' : 'current';
             await expect(read()).resolves.toEqual(answer);
-            await expect(list()).resolves.toEqual(new Map([[pluginId, answer], [siblingId, siblingAnswer]]));
+            await expect(list()).resolves.toEqual(new Map<string, typeof answer | typeof siblingAnswer>([[pluginId, answer], [siblingId, siblingAnswer]]));
         }
         variant = 'unknown-restriction';
         await expect(read()).rejects.toMatchObject({ issues: expect.arrayContaining([

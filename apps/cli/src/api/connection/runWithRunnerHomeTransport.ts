@@ -42,13 +42,14 @@ export async function runWithTypedCommandHomeTransport<T>(run: () => Promise<T>,
   waitingLine?: boolean;
 }> = {}): Promise<T> {
   const endHomeWaits = waitOnceForSilentHomes();
-  const connection = await openTypedCommandHomeConnection(options).catch((error: unknown) => {
-    logger.warnLocalFile('[CLI] No private connection to the Home for this command', {
-      message: error instanceof Error ? error.message : 'unavailable' });
-    options.onUnavailable?.(error);
-    return null;
-  });
+  let connection: RunnerHomeConnection | null = null;
   try {
+    connection = await openTypedCommandHomeConnection(options).catch((error: unknown) => {
+      logger.warnLocalFile('[CLI] No private connection to the Home for this command', {
+        message: error instanceof Error ? error.message : 'unavailable' });
+      options.onUnavailable?.(error);
+      return null;
+    });
     return await run();
   } finally {
     endHomeWaits();

@@ -1688,7 +1688,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
           let projectPrepared = false;
           let agentProjectPreparation: import('@/plugins/runtime/invocation/services/exec').AgentProjectPreparation = null;
           const setupQuestion = runSnapshot ? createRunSetupQuestion() : undefined;
-          const prepareAgentNativeLaunch: ReturnType<typeof createRunnerAgentProjectLaunchInvocation>['prepareAgentNativeLaunch'] = async (...args) => {
+          const prepareProjectLaunch: ReturnType<typeof createRunnerAgentProjectLaunchInvocation>['prepareAgentNativeLaunch'] = async (...args) => {
             if (!projectLaunchInvocation) {
               // Resume and Account refresh may leave no current context on the
               // tracked runner. The existing Session resolver owns recovery;
@@ -1825,6 +1825,15 @@ getApiMachineForSessions: () => ApiMachineClient | null;
               ...(prepared.setupHold ? { setupHold: prepared.setupHold } : {}),
             };
             return prepared;
+          };
+          const prepareAgentNativeLaunch: typeof prepareProjectLaunch = async (...args) => {
+            if (runSnapshot || projectPrepared || !tracked.readPendingForegroundLaunch?.(sessionId)) {
+              return await prepareProjectLaunch(...args);
+            }
+            // The first native preparation continues the service-admitted foreground birth.
+            const { runWithAdmissionHomeWait } = await import('@/api/client/savedHttpHomeAnswer');
+            const { result } = await runWithAdmissionHomeWait(params.serverBaseUrl, () => prepareProjectLaunch(...args));
+            return result;
           };
           const readMemberTranscriptFilesystem = runSnapshot ? async () => {
             const operation = await prepareNativeOperation?.(signal);

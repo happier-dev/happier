@@ -25,7 +25,7 @@ import {
   readProtectedHomeConnectionFailure,
   type HomeClientCertificateFiles,
 } from '@/server/homeClientCertificateFiles';
-import { assertSavedHttpHomeAnswering } from '@/api/client/savedHttpHomeAnswer';
+import { assertSavedHttpHomeAnswering, recordSavedHomeHttpResponse } from '@/api/client/savedHttpHomeAnswer';
 import { readInvocationServerProfileId } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
 import { sameFileRevision } from '@/utils/fs/sameFileRevision';
@@ -313,13 +313,26 @@ async function fetchWithSelectedHomeTransport(
   recheckManaged: boolean,
   observation?: 'fresh' | 'initial_readiness',
 ) {
-  const fresh = observation !== undefined;
   const url = input instanceof Request ? input.url : String(input);
   const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
   const authorization = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined)).get('authorization');
   if (authorization !== null) {
     await assertSavedHttpHomeAnswering(url, { signal, token: authorization.replace(/^Bearer /u, '') });
   }
+  const response = await sendWithSelectedHomeTransport(input, init, url, signal, recheckManaged, observation);
+  if (/^https?:/iu.test(url)) recordSavedHomeHttpResponse(url);
+  return response;
+}
+
+async function sendWithSelectedHomeTransport(
+  input: string | URL | Request,
+  init: RequestInit | undefined,
+  url: string,
+  signal: AbortSignal | undefined,
+  recheckManaged: boolean,
+  observation?: 'fresh' | 'initial_readiness',
+) {
+  const fresh = observation !== undefined;
   const transport = await resolveConfiguredHomeTransportForUrl(url, signal, process.env, recheckManaged);
   const resolution = transport ? undefined : resolveProxyForUrl({ targetUrl: url, env: process.env });
   const origin = URL.parse(url)?.origin;

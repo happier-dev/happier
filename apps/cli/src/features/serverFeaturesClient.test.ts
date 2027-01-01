@@ -268,6 +268,35 @@ describe('fetchServerFeaturesSnapshot', () => {
     expect(new Headers(fetchMock.mock.calls[2]?.[1]?.headers).get('if-none-match')).toBe('"home-features"');
   });
 
+
+  it.each(['known silence', 'startup deadline'] as const)('uses the last ready public Features after %s, as for refusal', async failure => {
+    const { beginSessionStartHomeWaits, recordSilentHome, waitOnceForSilentHomes } = await import('@/api/client/silentHomeWait');
+    vi.useFakeTimers();
+    const serverUrl = 'http://127.0.0.1:8082';
+    const fetchBoundary = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        features: {},
+        capabilities: { serverIdentity: { serverIdentityId: 'srv_retained' } },
+      }), { status: 200, headers: { 'content-type': 'application/json' } }))
+      .mockImplementation(async (_input, init) => await new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+      }));
+    vi.stubGlobal('fetch', fetchBoundary);
+    try {
+      const ready = await fetchServerFeaturesSnapshot({ serverUrl });
+      vi.setSystemTime(Date.now() + 11 * 60_000);
+      const endStartup = waitOnceForSilentHomes();
+      beginSessionStartHomeWaits();
+      try {
+        if (failure === 'known silence') recordSilentHome(serverUrl);
+        const snapshot = fetchServerFeaturesSnapshot({ serverUrl });
+        await vi.advanceTimersByTimeAsync(15_000);
+        await expect(snapshot).resolves.toBe(ready);
+        expect(fetchBoundary).toHaveBeenCalledTimes(failure === 'known silence' ? 1 : 2);
+      } finally { endStartup(); }
+    } finally { vi.useRealTimers(); }
+  });
+
   it('keeps the request-owned deadline classified as a timeout', async () => {
     vi.useFakeTimers();
     try {

@@ -390,6 +390,237 @@ it('says that a silent Home is unreachable, without a second wait or an open con
   });
 });
 
+
+it('resumes a long-lived command Home read after its silent mark expires', async () => {
+  let answering = false;
+  const home = createServer((_request, response) => {
+    if (answering) response.writeHead(200).end();
+  });
+  await new Promise<void>(resolve => home.listen(0, '127.0.0.1', resolve));
+  stops.push(async () => await new Promise<void>(resolve => {
+    home.close(() => resolve());
+    home.closeAllConnections();
+  }));
+  const base = `http://127.0.0.1:${(home.address() as AddressInfo).port}`;
+  env.patch({ HAPPIER_CONNECTED_SERVICES_API_TIMEOUT_MS: '1000' });
+  const { waitOnceForSilentHomes, readWithCommandHomeWait } = await import('./silentHomeWait');
+  const endCommand = waitOnceForSilentHomes();
+  const read = () => readWithCommandHomeWait(base, {}, timeout => axios.get(base, { timeout }));
+  try {
+    await expect(read()).rejects.toMatchObject({ code: 'ECONNABORTED' });
+    answering = true;
+    const advanceClock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2000);
+    try {
+      await expect(read()).resolves.toMatchObject({ status: 200 });
+    } finally { advanceClock.mockRestore(); }
+  } finally { endCommand(); }
+});
+
+it('preserves the caller deadline for ordinary command credentialed Home reads', async () => {
+  const home = createServer((_request, response) => {
+    const timer = setTimeout(() => response.writeHead(200).end(), 1300);
+    response.once('close', () => clearTimeout(timer));
+  });
+  await new Promise<void>(resolve => home.listen(0, '127.0.0.1', resolve));
+  stops.push(async () => await new Promise<void>(resolve => {
+    home.close(() => resolve());
+    home.closeAllConnections();
+  }));
+  const base = `http://127.0.0.1:${(home.address() as AddressInfo).port}`;
+  env.patch({ HAPPIER_CONNECTED_SERVICES_API_TIMEOUT_MS: '1000' });
+  const { waitOnceForSilentHomes } = await import('./silentHomeWait');
+  const { default: credentialAxios } = await import('./credentialAxios');
+  const endCommand = waitOnceForSilentHomes();
+  try {
+    await expect(credentialAxios.get(`${base}/v2/sessions`, { timeout: 4000 }))
+      .resolves.toMatchObject({ status: 200 });
+  } finally { endCommand(); }
+});
+
+it('waits once for a silent Home across reads until the command startup ends', async () => {
+  const sockets = new Set<Socket>();
+  let accepted = 0;
+  let answering = false;
+  const home = createTcpServer(socket => {
+    sockets.add(socket);
+    accepted++;
+    socket.on('close', () => sockets.delete(socket));
+    socket.on('error', () => {});
+    socket.once('data', () => {
+      if (answering) socket.end('HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
+    });
+    socket.resume();
+  });
+  await new Promise<void>(resolve => home.listen(0, '127.0.0.1', resolve));
+  stops.push(async () => {
+    for (const socket of sockets) socket.destroy();
+    await new Promise<void>(resolve => home.close(() => resolve()));
+  });
+  const base = `http://127.0.0.1:${(home.address() as AddressInfo).port}`;
+  env.patch({ HAPPIER_CONNECTED_SERVICES_API_TIMEOUT_MS: '1000' });
+  const { beginSessionStartHomeWaits, waitOnceForSilentHomes, readWithCommandHomeWait } = await import('./silentHomeWait');
+  const { default: credentialAxios } = await import('./credentialAxios');
+  const endStartup = waitOnceForSilentHomes();
+  beginSessionStartHomeWaits();
+  try {
+    await expect(readWithCommandHomeWait(base, {}, timeout => axios.get(`${base}/v2/account/settings`, { timeout })))
+      .rejects.toMatchObject({ code: 'ECONNABORTED' });
+    const advanceClock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2000);
+    try {
+      await expect(credentialAxios.get(`${base}/v1/account/entity-rows/prompt-library`))
+        .rejects.toThrow();
+      expect(accepted).toBe(1);
+    } finally { advanceClock.mockRestore(); }
+    answering = true;
+  } finally { endStartup(); }
+  await expect(credentialAxios.get(`${base}/v1/account/entity-rows/prompt-library`, { timeout: 1000 }))
+    .rejects.toMatchObject({ response: { status: 403 } });
+  expect(accepted).toBe(2);
+});
+
+it('keeps silence scoped to a Home and clears it on a real refusal during startup', async () => {
+  let completePendingRequest!: () => void;
+  let receivedPendingRequest!: () => void;
+  const pendingRequestReceived = new Promise<void>(resolve => { receivedPendingRequest = resolve; });
+  let firstRequests = 0;
+  let recovered = false;
+  const primary = createServer((request, response) => {
+    firstRequests++;
+    if (request.method === 'POST') {
+      completePendingRequest = () => {
+        recovered = true;
+        response.writeHead(403).end();
+      };
+      receivedPendingRequest();
+    } else if (recovered) response.writeHead(200).end();
+  });
+  const second = await listen(SAVED, []);
+  await new Promise<void>(resolve => primary.listen(0, '127.0.0.1', resolve));
+  stops.push(async () => await new Promise<void>(resolve => {
+    primary.close(() => resolve());
+    primary.closeAllConnections();
+  }));
+  const base = `http://127.0.0.1:${(primary.address() as AddressInfo).port}`;
+  env.patch({ HAPPIER_CONNECTED_SERVICES_API_TIMEOUT_MS: '1000' });
+  const { beginSessionStartHomeWaits, waitOnceForSilentHomes } = await import('./silentHomeWait');
+  const { default: credentialAxios } = await import('./credentialAxios');
+  const endStartup = waitOnceForSilentHomes();
+  beginSessionStartHomeWaits();
+  try {
+    const pending = credentialAxios.post(`${base}/held-request`, {}, { validateStatus: () => true });
+    await pendingRequestReceived;
+    await expect(credentialAxios.get(`${base}/first-read`)).rejects.toMatchObject({ code: 'ECONNABORTED' });
+    await expect(credentialAxios.get(`${second.serverUrl}/v1/features`)).resolves.toMatchObject({ status: 200 });
+    await expect(credentialAxios.get(`${base}/skipped-read`)).rejects.toMatchObject({ code: 'ECONNREFUSED' });
+    expect(firstRequests).toBe(2);
+
+    completePendingRequest();
+    await expect(pending).resolves.toMatchObject({ status: 403 });
+    await expect(credentialAxios.get(`${base}/read-after-refusal`)).resolves.toMatchObject({ status: 200 });
+    expect(firstRequests).toBe(3);
+  } finally { endStartup(); }
+});
+
+it('uses a Home that answers after five seconds during startup', async () => {
+  const slow = createServer((_request, response) => {
+    const timer = setTimeout(() => response.writeHead(200).end(), 5_000);
+    response.once('close', () => clearTimeout(timer));
+  });
+  await new Promise<void>(resolve => slow.listen(0, '127.0.0.1', resolve));
+  const port = (slow.address() as AddressInfo).port;
+  const stop = async () => {
+    if (slow.listening) await new Promise<void>(resolve => {
+      slow.close(() => resolve());
+      slow.closeAllConnections();
+    });
+  };
+  stops.push(stop);
+  env.patch({ HAPPIER_CONNECTED_SERVICES_API_TIMEOUT_MS: '10000' });
+  const { beginSessionStartHomeWaits, waitOnceForSilentHomes } = await import('./silentHomeWait');
+  const { default: credentialAxios } = await import('./credentialAxios');
+  const endStartup = waitOnceForSilentHomes();
+  beginSessionStartHomeWaits();
+  try {
+    const url = `http://127.0.0.1:${port}/v2/account/settings`;
+    await expect(credentialAxios.get(url)).resolves.toMatchObject({ status: 200 });
+    await expect(credentialAxios.get(url, { signal: AbortSignal.abort() })).rejects.toMatchObject({ code: 'ERR_CANCELED' });
+    await stop();
+    // A kept connection can close under the request instead of refusing it.
+    await expect(credentialAxios.get(url)).rejects.toMatchObject({ code: expect.stringMatching(/^ECONN(REFUSED|RESET)$/) });
+  } finally { endStartup(); }
+}, 15_000);
+
+it.each([401, 403, 503])('ends known-silent admission reads at once, until HTTP %i answers', async status => {
+  await withTempDir('happier-saved-home-admission-', async homeDir => {
+    let responses = false;
+    let requests = 0;
+    const home = createServer((_request, response) => {
+      requests++;
+      if (responses) response.writeHead(status).end();
+    });
+    await new Promise<void>(resolve => home.listen(0, '127.0.0.1', resolve));
+    stops.push(async () => await new Promise<void>(resolve => {
+      home.close(() => resolve());
+      home.closeAllConnections();
+    }));
+    const base = `http://127.0.0.1:${(home.address() as AddressInfo).port}`;
+    await saveHome(homeDir, base);
+    env.patch({ HAPPIER_CONNECTED_SERVICES_API_TIMEOUT_MS: '1000' });
+    const { default: credentialAxios } = await import('./credentialAxios');
+    const { createLoopbackHomeIdentityProbe } = await import('@/api/connection/createLoopbackReadinessProbe');
+    const owner = await import('./savedHttpHomeAnswer');
+    const read = () => credentialAxios.get(`${base}/v2/account/settings`, { timeout: 1000 });
+    await expect(createLoopbackHomeIdentityProbe({ serverUrl: base, savedServerIdentityIds: [SAVED] })())
+      .resolves.toMatchObject({ status: 'server_unreachable' });
+    const start = () => read().catch((error: unknown) => error);
+    const taken = await owner.runWithAdmissionHomeWait(base, start);
+    expect(taken.result).toMatchObject({ code: 'ECONNREFUSED' });
+    expect(taken.silentHome).toBe(base);
+    expect(requests).toBe(1);
+
+    responses = true;
+    await expect(credentialAxios.get(`${base}/v1/features`)).rejects.toMatchObject({ response: { status } });
+    const recovered = await owner.runWithAdmissionHomeWait(base, start);
+    expect(recovered.result).toMatchObject({ response: { status } });
+    expect(recovered.silentHome).toBeUndefined();
+    expect(requests).toBe(3);
+  });
+});
+
+it('keeps simultaneous foreground admission waits independent of each other and daemon work', async () => {
+  let requests = 0;
+  const home = createServer((request, response) => {
+    requests++;
+    if (request.url === '/alive') response.writeHead(200).end();
+  });
+  await new Promise<void>(resolve => home.listen(0, '127.0.0.1', resolve));
+  stops.push(async () => await new Promise<void>(resolve => {
+    home.close(() => resolve());
+    home.closeAllConnections();
+  }));
+  const base = `http://127.0.0.1:${(home.address() as AddressInfo).port}`;
+  env.patch({ HAPPIER_CONNECTED_SERVICES_API_TIMEOUT_MS: '1000' });
+  const { default: credentialAxios } = await import('./credentialAxios');
+  const owner = await import('./savedHttpHomeAnswer');
+  const timedOut = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const first = owner.runWithAdmissionHomeWait(base, async () => {
+    await expect(credentialAxios.get(`${base}/silent`)).rejects.toMatchObject({ code: 'ECONNABORTED' });
+    timedOut.resolve();
+    await finish.promise;
+  });
+  await Promise.race([first, timedOut.promise]);
+  try {
+    const second = owner.runWithAdmissionHomeWait(base, () => credentialAxios.get(`${base}/alive`));
+    await expect(credentialAxios.get(`${base}/alive`)).resolves.toMatchObject({ status: 200 });
+    await expect(second).resolves.toMatchObject({ result: { status: 200 } });
+    expect(requests).toBe(3);
+  } finally {
+    finish.resolve();
+    await expect(first).resolves.toMatchObject({ silentHome: undefined });
+  }
+});
+
 it('compares with an entry saved while the process runs once its connection is lost', async () => {
   await withTempDir('happier-saved-http-home-gate-added-', async homeDir => {
     const first = await listen(SAVED, []);

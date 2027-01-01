@@ -13,7 +13,8 @@ import { HOME_CARRIER_ADMISSION_HEADER, sendAdmittedHomeCarrierRequest } from '@
 import { readConfiguredHomeGatewayRefusal, resolveConfiguredAccountServiceTransportForUrl, resolveConfiguredHomeTransportForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
 import type { CertificateScope } from '@/utils/proxy/resolveManagedHomeHttpsTransport';
 import { HomeClientCertificateUnavailableError, readProtectedHomeConnectionFailure } from '@/server/homeClientCertificateFiles';
-import { assertSavedHttpHomeAnswering } from './savedHttpHomeAnswer';
+import { assertSavedHttpHomeAnswering, recordSavedHomeHttpResponse, resolveSavedHomeRequestAddress } from './savedHttpHomeAnswer';
+import { hasSessionStartHomeWaits, readWithCommandHomeWait } from './silentHomeWait';
 import { cliRequestOrigin } from './requestOrigin';
 import { serializeAxiosErrorForLog } from './serializeAxiosErrorForLog';
 import { sessionSignInToken, updateHeldSessionSignIn } from './sessionSignInToken';
@@ -154,6 +155,7 @@ async function scopeRequest(client: AxiosInstance, config: AxiosRequestConfig | 
       CREDENTIAL_REQUEST_REDIRECT_POLICY.maxRedirects),
     fetchOptions: { ...config?.fetchOptions, redirect: CREDENTIAL_REQUEST_REDIRECT_POLICY.redirect },
     beforeRedirect(options, response, request) {
+      if (purpose === 'home') recordSavedHomeHttpResponse(requestUrl ?? url);
       beforeRedirect?.(options, response, request);
       // Axios owns this untyped native-options boundary; normalize its headers immediately.
       const rawHeaders: unknown = options.headers;
@@ -172,19 +174,38 @@ async function scopeRequest(client: AxiosInstance, config: AxiosRequestConfig | 
       if (next.crossOrigin || (next.dropBody && executionProof === 'body')) executionProof = false;
     },
   };
-  return {
-    config: scopedConfig,
-    settle: (send: () => Promise<AxiosResponse<unknown>>) => settle(sendAdmittedHomeCarrierRequest(url, admission => {
-      carrierAdmission = admission;
-      return send();
-    }), () => {
+  const homeAddress = purpose === 'home' && hasSessionStartHomeWaits() && /^https?:/iu.test(url)
+    ? resolveSavedHomeRequestAddress(url) : undefined;
+  const readOnly = /^(get|head)$/iu.test(method);
+  const sendRequest = (send: (config: AxiosRequestConfig) => Promise<AxiosResponse<unknown>>) => {
+    const sendObserved = async (config: AxiosRequestConfig) => {
+      try {
+        const response = await sendAdmittedHomeCarrierRequest(url, admission => {
+          carrierAdmission = admission;
+          return send(config);
+        });
+        if (purpose === 'home' && /^https?:/iu.test(url)) recordSavedHomeHttpResponse(requestUrl ?? url);
+        return response;
+      } catch (error) {
+        if (purpose === 'home' && /^https?:/iu.test(url) && axios.isAxiosError(error) && error.response) {
+          recordSavedHomeHttpResponse(requestUrl ?? url);
+        }
+        throw error;
+      }
+    };
+    // Axios itself reports a request that was cancelled before it is sent.
+    if (!homeAddress || !readOnly || signal?.aborted) return sendObserved(scopedConfig);
+    const timeoutMs = scopedConfig.timeout ?? client.defaults.timeout;
+    return readWithCommandHomeWait(homeAddress, { timeoutMs, signal }, timeout => sendObserved({ ...scopedConfig, timeout }));
+  };
+  return (send: (config: AxiosRequestConfig) => Promise<AxiosResponse<unknown>>) =>
+    settle(sendRequest(send), () => {
       const signed = executionProof === undefined
         ? Object.entries(config?.headers ?? {}).some(([name, value]) =>
           name.toLowerCase() === EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER && carriesExecutionAuthorization(value))
         : executionProof !== false;
       return signed ? requestUrl ?? client.getUri(config) : undefined;
-    }, homeTransport !== undefined, managedHome, purpose === 'home' ? url : undefined),
-  };
+    }, homeTransport !== undefined, managedHome, purpose === 'home' ? url : undefined);
 }
 
 function assertCredentialResponseAllowed(status: number, payload: unknown, readSignedRequestUrl: () => string | undefined): void | Promise<void> {
@@ -310,8 +331,8 @@ function credentialClient<T extends AxiosInstance>(client: T, purpose: Certifica
       ? { ...(second as AxiosRequestConfig | undefined), url: first }
       : first as AxiosRequestConfig;
     return sendWithCurrentSignIn(client, config, undefined, purpose, config?.data, async current => {
-      const scoped = await scopeRequest(client, current, purpose);
-      return scoped.settle(() => client.request(scoped.config));
+      const send = await scopeRequest(client, current, purpose);
+      return send(config => client.request(config));
     });
   };
   return new Proxy(client, {
@@ -330,15 +351,16 @@ function credentialClient<T extends AxiosInstance>(client: T, purpose: Certifica
           const config = args[configIndex] as AxiosRequestConfig | undefined;
           const body = hasBody ? args[1] : config?.data;
           return sendWithCurrentSignIn(client, config, String(args[0]), purpose, body, async current => {
-            const scoped = await scopeRequest(client, {
+            const send = await scopeRequest(client, {
               ...current,
               url: String(args[0]), method: key.replace('Form', ''),
               ...(hasBody ? { data: body } : {}),
             }, purpose);
-            args[configIndex] = scoped.config;
-            // Axios owns these public method signatures; the decorator changes only config.
-            const instance: AxiosInstance = target;
-            return scoped.settle(() => Reflect.apply(Reflect.get(instance, key), target, args) as Promise<AxiosResponse<unknown>>);
+            return send(scopedConfig => {
+              args[configIndex] = scopedConfig;
+              // Axios owns these public method signatures; the decorator changes only config.
+              return Reflect.apply(Reflect.get(target, key), target, args) as Promise<AxiosResponse<unknown>>;
+            });
           });
         };
       } else return Reflect.get(target, key, receiver);

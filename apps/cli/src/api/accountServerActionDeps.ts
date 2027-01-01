@@ -22,6 +22,7 @@ import { isManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/m
 import { openManagedMachineRead } from '@/machines/managed/readManagedMachine';
 import { externalActionHeaderRefusalFailure, refuseExternalActionHeaders, requireExternalActionHeaders } from '@/api/externalActionHeaderRefusal';
 import axios from '@/api/client/credentialAxios';
+import { readWithSessionStartHomeWait } from '@/api/client/silentHomeWait';
 import { requestOriginHeaders } from '@/api/client/requestOrigin';
 import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, ACCOUNT_ERASURE_TEAM_CONTENT_ITEMS_DETAIL_V1, AccountErasurePreviewResponseV1Schema, accountErasureReviewUnavailable,
@@ -441,18 +442,22 @@ export function createAccountServerActionDeps(input: Readonly<{
 
     let requestIssued = false;
     const issueRequest = async (): Promise<Readonly<{ ok: true; response: AxiosResponse<unknown> }> | ActionExecuteFailure> => {
-      const response = await axios.request<unknown>({
+      const endpoint = params.exactEndpointUrl ?? serverHttpBaseUrl;
+      const send = (timeout: number | undefined) => axios.request<unknown>({
         method: params.method,
-        url: `${params.exactEndpointUrl ?? serverHttpBaseUrl}${params.path}`,
+        url: `${endpoint}${params.path}`,
         ...(params.exactEndpointUrl ? { maxRedirects: 0 } : {}),
         ...(params.body === undefined ? {} : { data: params.body }),
         headers: { ...params.headers, 'Content-Type': 'application/json', ...(params.accept ? { Accept: params.accept } : {}) },
         // The Action signal owns cancellation. Optional credential discovery
         // also uses the connected-services transport's existing read deadline.
-        timeout: params.timeoutMs ?? 0,
+        timeout: timeout ?? 0,
         ...(params.signal ? { signal: params.signal } : {}),
         validateStatus: () => true,
       });
+      const response = mutation || /^(GET|HEAD)$/iu.test(params.method)
+        ? await send(params.timeoutMs)
+        : await readWithSessionStartHomeWait(endpoint, params, send);
       const scopeDenial = readActionCredentialScopeDeniedHttpFailureV1(response.status, response.data);
       return scopeDenial ?? { ok: true, response };
     };

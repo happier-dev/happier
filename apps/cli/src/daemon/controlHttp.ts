@@ -27,6 +27,7 @@ type DaemonPostOptions = Omit<DaemonControlRequestOptions, 'target'> & {
   includeFailureDiagnostics?: true;
   reportNoDaemonBeforeDispatch?: true;
   onJsonLine?: (value: unknown) => void;
+  accept?: string;
 };
 
 type LoadedUndiciAgentCtor = Awaited<ReturnType<typeof loadUndici>>['Agent'];
@@ -274,7 +275,7 @@ export async function daemonPost(path: string, body?: unknown, options: DaemonPo
         ...buildDaemonControlHttpHeaders(authToken),
         ...authorityHeaders,
         ...(options.homeProfileId !== undefined ? { [DAEMON_CONTROL_HOME_PROFILE_HEADER]: options.homeProfileId } : {}),
-        ...(options.onJsonLine ? { Accept: 'application/x-ndjson' } : {}),
+        ...(options.onJsonLine ? { Accept: 'application/x-ndjson' } : options.accept ? { Accept: options.accept } : {}),
       },
       ...(signal ? { signal } : {}),
       ...(options.onJsonLine ? { onJsonLine: options.onJsonLine } : {}),

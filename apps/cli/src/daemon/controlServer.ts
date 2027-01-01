@@ -255,6 +255,7 @@ import {
   FOREGROUND_AGENT_RUNTIME_COMMIT_BIRTH_PATH,
   FOREGROUND_AGENT_RUNTIME_RELEASE_PATH,
   FOREGROUND_AGENT_RUNTIME_SESSION_OPTIONS_PATH,
+  FOREGROUND_ADMISSION_HOME_OBSERVATION_ACCEPT,
   ForegroundAgentRuntimeAdmissionRequestV1Schema,
   ForegroundAgentRuntimeAdmissionResponseV1Schema,
   ForegroundAgentRuntimeClaimRequestV1Schema,
@@ -4542,7 +4543,15 @@ export function createDaemonControlApp({
     if (admission.sessionBirth) lifetime.signal.addEventListener('abort', cancelBirth, { once: true });
     try {
       lifetime.signal.throwIfAborted();
-      return await foregroundAgentRuntimeAdmission.admit(admission, lifetime.signal);
+      if (request.headers.accept !== FOREGROUND_ADMISSION_HOME_OBSERVATION_ACCEPT) {
+        return await foregroundAgentRuntimeAdmission.admit(admission, lifetime.signal);
+      }
+      const [{ runWithAdmissionHomeWait }, { resolveServerHttpBaseUrl }] = await Promise.all([
+        import('@/api/client/savedHttpHomeAnswer'), import('@/api/client/serverHttpBaseUrl'),
+      ]);
+      const { result, silentHome } = await runWithAdmissionHomeWait(resolveServerHttpBaseUrl(), () =>
+        foregroundAgentRuntimeAdmission.admit(admission, lifetime.signal));
+      return result.ok && silentHome ? { ...result, silentHome } : result;
     } finally {
       const disposeLifetime = () => {
         lifetime.signal.removeEventListener('abort', cancelBirth);

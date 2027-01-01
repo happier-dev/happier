@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readTurnSourceInput } from '@happier-dev/agent-session-host/runtimeTurnAdmissionWitness';
 import { createHelperQuietDeadline, DEFAULT_TELL_LEAD_WHEN_QUIET_AFTER_MS, formatHelperQuietForLead, projectHelperQuietFacts } from '../activity/helperQuietDeadline';
 import { resolveSessionModeKind } from '@happier-dev/agents/sessionModes';
+import { endSessionStartHomeWaits } from '@/api/client/silentHomeWait';
 import { applyRunnerMcpSessionContext } from '@/mcp/runtime/applyRunnerMcpSessionContext';
 import { isFromAnotherPersonV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -2537,6 +2538,8 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         runRemote: async () => {
           if (shouldExit) return 'exit';
           activeTerminalRemoteMode = 'remote';
+          // Remote control uses the already-open Agent without a terminal started event.
+          endSessionStartHomeWaits();
           return await terminalRemoteModeLoop.runRemote();
         },
         onModeChange: async (mode) => {

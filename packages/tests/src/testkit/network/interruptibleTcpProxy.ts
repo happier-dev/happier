@@ -59,6 +59,7 @@ export async function startInterruptibleTcpProxy(upstreamUrl: string, { latencyM
   }
   const connections = new Set<{ close: () => void; blackhole: () => boolean }>();
   let interrupted = false;
+  let silent = false;
   const server = createServer({ allowHalfOpen: true }, (downstream) => {
     if (interrupted) {
       downstream.destroy();
@@ -95,6 +96,7 @@ export async function startInterruptibleTcpProxy(upstreamUrl: string, { latencyM
     outgoing.once('error', () => { if (!blackholed) close(); });
     downstream.once('close', () => onClose(downstream));
     outgoing.once('close', () => { if (!blackholed) onClose(outgoing); });
+    if (silent) connection.blackhole();
   });
   const listen = (port: number) => new Promise<void>((resolve, reject) => {
     server.once('error', reject);
@@ -115,7 +117,14 @@ export async function startInterruptibleTcpProxy(upstreamUrl: string, { latencyM
       interrupted = true;
       for (const connection of connections) connection.close();
     },
-    resume() { interrupted = false; },
+    silence() {
+      silent = true;
+      for (const connection of connections) connection.close();
+    },
+    resume() {
+      if (silent) for (const connection of connections) connection.close();
+      interrupted = silent = false;
+    },
     /** Unbind the client endpoint so fresh TCP connections receive ECONNREFUSED. */
     async refuse() {
       interrupted = true;

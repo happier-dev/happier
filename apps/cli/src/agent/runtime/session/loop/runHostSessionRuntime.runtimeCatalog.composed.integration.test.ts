@@ -19200,6 +19200,100 @@ describe('runHostSessionRuntime', () => {
     expect(renderFn).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { entry: 'explicit remote mode', hasTTY: true, startingMode: 'remote' },
+    { entry: 'no TTY', hasTTY: false, startingMode: undefined },
+  ] as const)('ends the Session start Home wait for $entry', async ({ hasTTY, startingMode }) => {
+    const [{ default: credentialAxios }, { beginSessionStartHomeWaits, hasSessionStartHomeWaits, waitOnceForSilentHomes },
+      { createEmptyBackendExecutionSurfaces }] = await Promise.all([
+      import('@/api/client/credentialAxios'), import('@/api/client/silentHomeWait'),
+      import('@/agent/runtime/registry/engineRegistryTypes'),
+    ]);
+    const harness = createHarness();
+    const agentId = 'acme-terminal-screen';
+    const { backend, agent } = createExternalContributionFixtures(agentId);
+    const launch = vi.fn(async () => ({ type: 'process_exited' as const, exitCode: 0 }));
+    const prepareTerminalPresentation = vi.fn(async () => ({ kind: 'terminal_launch' as const, plan: { argv: ['--terminal'] } }));
+    const generation = new AbortController();
+    const enteredRemote = Promise.withResolvers<boolean>();
+    const plan = await createNativeAgentRuntimeSessionPlanFixture({
+      backend, agent, lease: createReplacementLease(agentId), generationSignal: generation.signal,
+      createSessionHostServiceOwners: createReplacementHostOwners,
+      sessionInput: buildPluginSessionBindingInput({ credentials: harness.opts.credentials,
+        startedBy: 'terminal', ...(startingMode ? { startingMode } : {}) }),
+      runtime: { sessions: { open: async () => ({
+        prepareTerminalPresentation,
+        send: async () => ({ status: 'admitted' }),
+        watch: () => ({ dispose() {} }),
+        async dispose() {},
+      }) }, surfaces: { terminal: { resolveLaunch: () => ({ argv: ['--terminal'] }) } } },
+      executionSurfaces: { ...createEmptyBackendExecutionSurfaces(), terminalRuntime: { launch } },
+    });
+    setSessionRuntimeFactory(harness.config, async params => {
+      const created = await plan.config.createSessionRuntime(params);
+      return { ...created, async prepareStartupPresentation() {
+        const presentation = await created.prepareStartupPresentation?.();
+        const loop = presentation?.terminalRemoteModeLoop;
+        if (!loop) throw new Error('Expected the Agent terminal mode loop');
+        return { ...presentation, terminalRemoteModeLoop: { ...loop, async runRemote() {
+          enteredRemote.resolve(hasSessionStartHomeWaits());
+          return await loop.runRemote();
+        } } };
+      } };
+    });
+
+    const authorizations: Array<string | undefined> = [];
+    let answering = false;
+    const home = createServer((request, response) => {
+      authorizations.push(request.headers.authorization);
+      if (answering) response.writeHead(200).end('home is back');
+    });
+    await new Promise<void>(resolve => home.listen(0, '127.0.0.1', resolve));
+    const address = home.address();
+    if (!address || typeof address === 'string') throw new Error('Expected a TCP Home address');
+    const url = `http://127.0.0.1:${address.port}/session-read`;
+    const authorization = `Bearer ${harness.opts.credentials.token}`;
+    const client = credentialAxios.create({ proxy: false });
+    const readHome = () => client.get(url, { timeout: 15_000, headers: { Authorization: authorization } });
+    const endWait = waitOnceForSilentHomes();
+    beginSessionStartHomeWaits();
+    expect(hasSessionStartHomeWaits()).toBe(true);
+    const descriptors = [process.stdin, process.stdout].map(stream =>
+      ({ stream, descriptor: Object.getOwnPropertyDescriptor(stream, 'isTTY') }));
+    for (const { stream } of descriptors) Object.defineProperty(stream, 'isTTY', { configurable: true, value: hasTTY });
+    try {
+      await runHostSessionRuntime({ ...harness.opts, startedBy: 'terminal', ...(startingMode ? { startingMode } : {}) }, harness.config, {
+        ...harness.deps,
+        startRemoteModeStaticControlFn: () => ({ stop: async () => undefined }),
+        runPermissionModePromptLoopFn: async ({ getAbortSignal }: Parameters<typeof runPermissionModePromptLoop>[0]) => {
+          try {
+            const waitStillOpen = await Promise.race([enteredRemote.promise, new Promise<never>((_, reject) => {
+              const signal = getAbortSignal();
+              signal.addEventListener('abort', () => reject(new Error('Agent exited before remote mode opened')), { once: true });
+            })]);
+            expect.soft(waitStillOpen).toBe(false);
+            await expect(readHome()).rejects.toMatchObject({ code: 'ECONNABORTED' });
+            answering = true;
+            await expect.soft(readHome()).resolves.toMatchObject({ status: 200, data: 'home is back' });
+            expect.soft(authorizations).toEqual([authorization, authorization]);
+          } finally {
+            generation.abort();
+          }
+        },
+      });
+      expect(prepareTerminalPresentation).toHaveBeenCalledOnce();
+      expect(launch).not.toHaveBeenCalled();
+    } finally {
+      generation.abort();
+      endWait();
+      for (const { stream, descriptor } of descriptors) {
+        if (descriptor) Object.defineProperty(stream, 'isTTY', descriptor);
+        else Reflect.deleteProperty(stream, 'isTTY');
+      }
+      await new Promise<void>(resolve => { home.close(() => resolve()); home.closeAllConnections(); });
+    }
+  }, 45_000);
+
   it('yields the runner TTY to a provider attach and restores the remote display afterward', async () => {
     const harness = createHarness();
     const { runPermissionModePromptLoop } = await import('@/agent/runtime/runPermissionModePromptLoop');

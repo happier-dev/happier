@@ -9,6 +9,7 @@ import {
     type ManagedConnectionSupervisor,
     type ManagedProbeReportScope,
 } from '@happier-dev/connection-supervisor';
+import { withoutSessionStartHomeWaits } from '@/api/client/silentHomeWait';
 import { closeIdleHomeConnections } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { createLoopbackReadinessProbe, isInstalledAccountAuthRefusal } from '@/api/connection/createLoopbackReadinessProbe';
 import { describeConnectionState } from '@/api/connection/describeConnectionState';
@@ -146,10 +147,11 @@ export function initializeSessionClientConnection(
             invalidated ? composeInvalidatedSessionClientConnectionContract(invalidated) : null,
         );
     };
-    const probeReadiness = createLoopbackReadinessProbe({
+    const checkHomeReadiness = createLoopbackReadinessProbe({
         serverUrl: params.transport.serverUrl,
         token: params.token,
     });
+    const probeReadiness = () => withoutSessionStartHomeWaits(checkHomeReadiness);
     let signInCheck: ReturnType<typeof probeReadiness> | null = null;
     /**
      * One request's 401 or 403 can come from a proxy or concern that request only, and a refused sign-in ends the

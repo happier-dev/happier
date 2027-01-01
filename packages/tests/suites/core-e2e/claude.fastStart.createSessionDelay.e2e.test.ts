@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, onTestFinished } from 'vitest';
 import { randomUUID } from 'node:crypto';
+import { V2SessionRecordSchema } from '@happier-dev/protocol';
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -138,6 +139,7 @@ describe('core e2e: foreground Claude attachment', () => {
     { mode: 'e2ee', recovery: 'lost-receipt' },
     { mode: 'plain', recovery: 'second-outage' },
     { mode: 'plain', recovery: 'refused-unread-inventory' },
+    { mode: 'plain', recovery: 'silent-unread-inventory' },
     { mode: 'e2ee', recovery: 'end' },
     { mode: 'e2ee', recovery: 'first-start-online' },
     { mode: 'e2ee', recovery: 'acp' },
@@ -148,7 +150,7 @@ describe('core e2e: foreground Claude attachment', () => {
     await mkdir(workspaceDir);
     await mkdir(cliHome);
     const acp = recovery === 'acp';
-    const unreadInventory = recovery === 'refused-unread-inventory';
+    const unreadInventory = recovery === 'refused-unread-inventory' || recovery === 'silent-unread-inventory';
     const gemini = join(testDir, 'gemini');
     if (acp) {
       const fixture = fileURLToPath(new URL('../../fixtures/acp-stub-provider/acp-stub-provider.mjs', import.meta.url));
@@ -243,7 +245,9 @@ describe('core e2e: foreground Claude attachment', () => {
         context: 'Home has answered the daemon’s Account prompt inventory and Claude settings reads before transport is cut',
       });
     }
-    if (!firstStartOnline) proxy.interrupt();
+    if (recovery === 'silent-unread-inventory') proxy.silence();
+    else if (recovery === 'refused-unread-inventory') await proxy.refuse();
+    else if (!firstStartOnline) proxy.interrupt();
     const { spawn } = await import('@homebridge/node-pty-prebuilt-multiarch');
     const terminal = spawn(cli.command, [...cli.args, acp ? 'gemini' : 'claude', ...(firstStartOnline ? [] : ['--auth', 'native'])], {
       cwd: workspaceDir,
@@ -352,8 +356,9 @@ ${diagnostics.internal ?? diagnostics.stderr ?? ''}`);
     const credentials = decodeStoredCredentials(buildTestAccountCliAuthCredentials(account));
     if (!credentials) throw new Error('Home outage fixture credentials could not be decoded');
     const transcript = async (id: string) => {
+      const session = await fetchSessionV2(home, auth.token, id);
       const { crypto } = await openSessionForRead({
-        rawSession: await fetchSessionV2(home, auth.token, id),
+        rawSession: { ...session, runtimePlacement: V2SessionRecordSchema.shape.runtimePlacement.parse(session.runtimePlacement) },
         accountEncryptionMode: mode,
         credentials,
       });

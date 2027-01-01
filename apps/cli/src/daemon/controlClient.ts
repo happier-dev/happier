@@ -871,6 +871,7 @@ export async function admitDaemonForegroundAgentRuntime(
 ): Promise<ForegroundAgentRuntimeAdmissionResponseV1> {
   const {
     FOREGROUND_AGENT_RUNTIME_ADMISSION_PATH,
+    FOREGROUND_ADMISSION_HOME_OBSERVATION_ACCEPT,
     ForegroundAgentRuntimeAdmissionRequestV1Schema,
     ForegroundAgentRuntimeAdmissionResponseV1Schema,
   } = await import('./agentRuntime/foregroundAdmissionContract');
@@ -884,6 +885,7 @@ export async function admitDaemonForegroundAgentRuntime(
     {
       ...options,
       ...defaultTimeout,
+      accept: FOREGROUND_ADMISSION_HOME_OBSERVATION_ACCEPT,
       includeFailureDiagnostics: true,
     },
   );

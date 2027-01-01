@@ -10,7 +10,7 @@ import { isNativeHomeTlsErrorCode } from '@/api/client/tlsError';
 import { configuration } from '@/configuration';
 import { resolveConnectedServicesServerApiTimeoutMs } from '@/api/client/connectedServicesServerApiTimeout';
 import { resolveLoopbackHttpUrl } from '@/api/client/loopbackUrl';
-import { holdsSignedRequests, readSavedHttpHomeAnnouncedWait, readSavedHttpHomeIdentityIds, recordSavedHttpHomeAnswer } from '@/api/client/savedHttpHomeAnswer';
+import { captureSavedHomeProbe, holdsSignedRequests, readSavedHttpHomeAnnouncedWait, readSavedHttpHomeIdentityIds, recordSavedHttpHomeAnswer } from '@/api/client/savedHttpHomeAnswer';
 import { readServerHttpRuntimeHomeRecovery, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { observeServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -93,6 +93,7 @@ export function createLoopbackHomeIdentityProbe(params: Readonly<{
     try {
       params.signal?.throwIfAborted();
       const fetchHomeConnectionObservation = createHomeConnectionObservationFetch(true, { readMissingCertificateOnFirstConnection: true });
+      const recordSilence = captureSavedHomeProbe(serverUrl);
       const snapshot = await observeServerFeaturesSnapshot({
         serverUrl,
         projection: 'public',
@@ -103,6 +104,7 @@ export function createLoopbackHomeIdentityProbe(params: Readonly<{
         signal: params.signal,
       });
       params.signal?.throwIfAborted();
+      if (snapshot.status === 'error' && snapshot.reason === 'timeout') recordSilence?.();
 
       if (snapshot.status === 'unsupported') {
         if (!snapshot.homeRefused) {

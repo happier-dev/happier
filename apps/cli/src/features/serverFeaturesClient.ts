@@ -12,7 +12,7 @@ import { normalizeBaseUrl, withAbortTimeout } from '../diagnostics/httpClient';
 import { decodeBoundedJsonResponseBody, decodeBoundedResponseText, parseFeatureResponseJson, parseServerFeatures } from './serverFeaturesParse';
 import { createHttpStatusError, isHomeGatewayPageStatus, isHomeRefusalBody, readHomeGatewayPageError, readServerRefusalCode } from '@/api/client/httpStatusError';
 import { isNativeHomeTlsErrorCode } from '@/api/client/tlsError';
-import { isSilentHome, recordSilentHome, resolveHomeAnswerTimeoutMs } from '@/api/client/silentHomeWait';
+import { hasSessionStartHomeWaits, isSilentHome, observeCommandHomeWait, resolveHomeAnswerTimeoutMs, withoutSessionStartHomeWaits } from '@/api/client/silentHomeWait';
 import { sessionSignInToken } from '@/api/client/sessionSignInToken';
 import { fetchWithConfiguredHomeTransport, hasConfiguredHomeCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
@@ -147,17 +147,16 @@ function ttlForSnapshot(snapshot: CliServerFeaturesSnapshot): number {
   return snapshot.reason === 'response_status' ? RESPONSE_ERROR_TTL_MS : TRANSIENT_TTL_MS;
 }
 
+function retainReadyPublicSnapshot(key: string, snapshot: CliServerFeaturesSnapshot): CliServerFeaturesSnapshot {
+  if (!isServerFeaturesProbeRetryable(snapshot)) return snapshot;
+  const previous = publicCache.get(key);
+  return previous?.kind === 'success' && previous.value.status === 'ready' ? previous.value : snapshot;
+}
+
 function writePublicSnapshot(key: string, snapshot: CliServerFeaturesSnapshot): CliServerFeaturesSnapshot {
-  if (isServerFeaturesProbeRetryable(snapshot)) {
-    const previousEntry = publicCache.get(key);
-    const previous = previousEntry?.kind === 'success' ? previousEntry.value : undefined;
-    if (previous?.status === 'ready') {
-      publicCache.setSuccess(key, previous, { ttlMs: ttlForSnapshot(snapshot) });
-      return previous;
-    }
-  }
-  publicCache.setSuccess(key, snapshot, { ttlMs: ttlForSnapshot(snapshot) });
-  return snapshot;
+  const retained = retainReadyPublicSnapshot(key, snapshot);
+  publicCache.setSuccess(key, retained, { ttlMs: ttlForSnapshot(snapshot) });
+  return retained;
 }
 
 async function requestServerFeaturesSnapshot(
@@ -171,8 +170,16 @@ async function requestServerFeaturesSnapshot(
   const fetchImpl = params.fetchImpl ?? fetchWithConfiguredHomeTransport;
   const observedServerUrl = normalizeBaseUrl(params.serverUrl);
   params.signal?.throwIfAborted();
-  if (isSilentHome(observedServerUrl)) return { status: 'error', reason: 'timeout' };
+  if (isSilentHome(observedServerUrl)) {
+    return { status: 'error', reason: hasSessionStartHomeWaits() ? 'network' : 'timeout' };
+  }
   const timeoutMs = resolveHomeAnswerTimeoutMs(params.timeoutMs);
+  const observation = observeCommandHomeWait(observedServerUrl);
+  const observedFetch: typeof fetch = observation ? async (input, init) => {
+    const response = await fetchImpl(input, init);
+    observation.answered();
+    return response;
+  } : fetchImpl;
 
   try {
     return await withAbortTimeout<CliServerFeaturesSnapshot>(timeoutMs, async (signal) => {
@@ -195,11 +202,11 @@ async function requestServerFeaturesSnapshot(
         && projection === 'public' && !token && !params.resolveAuthorizationHeaders
         && observedServerUrl.startsWith('https:')
         ? async (input, init) => {
-          const response = await fetchImpl(input, init);
+          const response = await observedFetch(input, init);
           firstResponse ??= response;
           return response;
         }
-        : fetchImpl;
+        : observedFetch;
       let response = await fetchWithCredentialRedirectRefusal(`${observedServerUrl}${requestPath}`, {
         method: 'GET',
         redirect: params.redirect ?? 'manual',
@@ -213,7 +220,7 @@ async function requestServerFeaturesSnapshot(
           method: 'GET',
           redirect: params.redirect ?? 'manual',
           signal,
-        }, fetchImpl);
+        }, observedFetch);
       }
 
       if (response.status === 304 && projection === 'public' && conditionalPublic?.retained) {
@@ -280,7 +287,7 @@ async function requestServerFeaturesSnapshot(
     if (error instanceof CredentialRequestRedirectError) throw error;
     if (error instanceof HomeClientCertificateUnavailableError || error instanceof InvalidHomeProxyConfigurationError) throw error;
     const isTimeout = error instanceof Error && error.name === 'AbortError';
-    if (isTimeout) recordSilentHome(observedServerUrl, timeoutMs);
+    if (isTimeout) observation?.timedOut(timeoutMs);
     const cause = error instanceof Error ? error.cause : undefined;
     const code = cause && typeof cause === 'object' && 'code' in cause ? cause.code
       : error && typeof error === 'object' && 'code' in error ? error.code : undefined;
@@ -294,7 +301,11 @@ async function readSharedPublicSnapshot(
   key: string,
   params: Pick<FetchServerFeaturesSnapshotParams, 'timeoutMs' | 'signal'>,
 ): Promise<CliServerFeaturesSnapshot> {
-  const waitBudgetMs = params.timeoutMs;
+  params.signal?.throwIfAborted();
+  const startup = hasSessionStartHomeWaits();
+  if (startup && isSilentHome(key)) return retainReadyPublicSnapshot(key, { status: 'error', reason: 'network' });
+  const waitBudgetMs = startup ? resolveHomeAnswerTimeoutMs(params.timeoutMs) : params.timeoutMs;
+  const observation = startup ? observeCommandHomeWait(key) : undefined;
   const waitController = typeof waitBudgetMs === 'number' && Number.isFinite(waitBudgetMs) && waitBudgetMs > 0
     ? new AbortController()
     : undefined;
@@ -306,10 +317,10 @@ async function readSharedPublicSnapshot(
     : undefined;
   try {
     return await publicCache.runDedupe(key, async (context) => {
-      const snapshot = await requestServerFeaturesSnapshot(
+      const snapshot = await withoutSessionStartHomeWaits(() => requestServerFeaturesSnapshot(
         { serverUrl: key, signal: context.signal },
         { key, retained: publicEtags.get(key) },
-      );
+      ));
       if (snapshot.status !== 'ready' && !isServerFeaturesProbeRetryable(snapshot)) {
         publicEtags.delete(key);
       }
@@ -317,7 +328,12 @@ async function readSharedPublicSnapshot(
     }, { signal });
   } catch (error) {
     if (params.signal?.aborted) params.signal.throwIfAborted();
-    if (waitController?.signal.aborted) return { status: 'error', reason: 'timeout' };
+    if (waitController?.signal.aborted) {
+      if (observation?.timedOut(waitBudgetMs)) {
+        return retainReadyPublicSnapshot(key, { status: 'error', reason: 'network' });
+      }
+      return { status: 'error', reason: 'timeout' };
+    }
     throw error;
   } finally {
     cancelDeadline?.();

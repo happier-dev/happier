@@ -7,6 +7,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { AxiosResponse } from 'axios';
 import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import axios from '@/api/client/credentialAxios';
+import { readWithSessionStartHomeWait } from '@/api/client/silentHomeWait';
 
 import {
   PROJECT_ACCOUNT_ROWS_ROUTE_V1, PROJECT_ACCOUNT_ROWS_KV_PREFIX_V1,
@@ -466,9 +467,12 @@ export async function mutateProjectAccountRows(input: ReadInput & Readonly<{
 async function fetchStoredRows(input: ReadInput, selection: ProjectAccountRowListSelection | Readonly<{ key: ProjectAccountRowKeyV1 }>): Promise<readonly ProjectAccountRowV1[]> {
   const path = `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/${'key' in selection ? 'read' : 'list'}`;
   const admittedHeaders = await timeWebLatencyPhase('projectRows.requestAdmission', () => requestHeaders(input, path, selection));
-  const send = (signal?: AbortSignal) => axios.post<unknown>(`${baseUrl(input)}${path}`, selection, {
-    headers: admittedHeaders, validateStatus: () => true, ...(signal ? { signal } : {}),
-  });
+  const base = baseUrl(input);
+  const send = (signal?: AbortSignal) => readWithSessionStartHomeWait(base, { signal }, timeout =>
+    axios.post<unknown>(`${base}${path}`, selection, {
+      headers: admittedHeaders, validateStatus: () => true, ...(signal ? { signal } : {}),
+      ...(timeout !== undefined ? { timeout } : {}),
+    }));
   const response = await timeWebLatencyPhase('projectRows.http', () => 'key' in selection || selection.kinds?.includes('project-keyword-lists')
     ? send(input.signal) : readHeldSessionProjectRowList(input, selection, send));
   // The predecessor Home has no Project-row route. Keep unsupported distinct
