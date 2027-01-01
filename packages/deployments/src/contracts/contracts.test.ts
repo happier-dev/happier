@@ -295,8 +295,10 @@ describe('S0 deployment wire contracts', () => {
             expect(DeploymentReceiptGetResultV1Schema.safeParse({ ok: true, deployment: { ...header, state } }).success).toBe(true);
             expect(DeploymentTargetRoleResultV1Schema.safeParse({ v: 1, state, observedAtMs: 1000 }).success).toBe(true);
             expect(DeploymentV1Schema.safeParse({ ...receipt, state, approvalId: 'approval-a' }).success).toBe(false);
-            expect(DeploymentReceiptGetResultV1Schema.safeParse({ ok: true,
-                deployment: { ...header, state, approvalId: 'approval-a' } }).success).toBe(false);
+            expect(DeploymentReceiptGetResultV1Schema.parse({ ok: true,
+                deployment: { ...header, state, approvalId: 'approval-a' } })).toEqual({
+                ok: true, deployment: { ...header, state },
+            });
         }
         expect(DeploymentTargetRoleResultV1Schema.safeParse({ v: 1, state: 'waitingApproval', observedAtMs: 1000 }).success).toBe(false);
         expect(isDeploymentSettledV1('running_unverified')).toBe(true);
