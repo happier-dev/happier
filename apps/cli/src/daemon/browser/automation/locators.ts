@@ -21,8 +21,18 @@ export function synthesizeLocatorTargetExpression(locator: ParsedLocator, mode: 
     ${JSON.stringify(locator)})`;
 }
 
+/** What the page functions below read; this package has no browser types. */
+type PageElement = Readonly<{
+  shadowRoot: Readonly<{ elementFromPoint?(x: number, y: number): PageElement | null }> | null;
+  assignedSlot: PageElement | null;
+  parentElement: PageElement | null;
+  control?: PageElement | null;
+  getRootNode(): Readonly<{ host?: PageElement }>;
+  matches(selector: string): boolean;
+}>;
+
 /** The native hit is retargeted to the host at each open shadow boundary. */
-function readBrowserHit(document: Document, x: number, y: number): Element | null {
+function readBrowserHit(document: Readonly<{ elementFromPoint(x: number, y: number): PageElement | null }>, x: number, y: number): PageElement | null {
   let hit = document.elementFromPoint(x, y);
   while (hit?.shadowRoot) {
     const inner = hit.shadowRoot.elementFromPoint?.(x, y);
@@ -36,12 +46,12 @@ export function synthesizeBrowserHitExpression(x: string, y: string): string {
   return `(${readBrowserHit.toString()})(document, ${x}, ${y})`;
 }
 
-function hitNamesClickTarget(hit: Element | null, target: Element, activatesLabel: boolean): boolean {
+function hitNamesClickTarget(hit: PageElement | null, target: PageElement, activatesLabel: boolean): boolean {
   // Interactive content inside a label receives its own click without activating the label's control.
   const interactive = 'a[href],audio[controls],button,details,embed,iframe,img[usemap],input,label,select,textarea,video[controls]';
-  for (let element = hit; element; element = element.assignedSlot ?? element.parentElement ?? (element.getRootNode() as ShadowRoot).host ?? null) {
+  for (let element: PageElement | null = hit; element; element = element.assignedSlot ?? element.parentElement ?? element.getRootNode().host ?? null) {
     if (element === target) return true;
-    if (activatesLabel && element instanceof HTMLLabelElement && element.control === target) return true;
+    if (activatesLabel && element.matches('label') && element.control === target) return true;
     if (activatesLabel && element.matches(interactive)) activatesLabel = false;
   }
   return false;
