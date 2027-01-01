@@ -53,6 +53,7 @@ describe("W68-SERVER-P8 Scale-to-500k SQL N+1, Credential/Automation Batching & 
     let harness: LightSqliteHarness | undefined;
     let maxObservedBinds = 0;
     let maxObservedSql = "";
+    let dueEndpointCustodySelects = 0;
     const homeId = `srv_${"c".repeat(32)}`;
 
     function resetBindTracker() {
@@ -79,6 +80,9 @@ describe("W68-SERVER-P8 Scale-to-500k SQL N+1, Credential/Automation Batching & 
             initEncrypt: true,
             initFiles: false,
             onSqliteStatementAttempt: (sql) => {
+                if (/\bAS "privateCredentialJson"\s+FROM "PluginWebhookEndpoint"\s/.test(sql)) {
+                    dueEndpointCustodySelects += 1;
+                }
                 const binds = countSqlBindParameters(sql);
                 if (binds > maxObservedBinds) {
                     maxObservedBinds = binds;
@@ -511,6 +515,7 @@ describe("W68-SERVER-P8 Scale-to-500k SQL N+1, Credential/Automation Batching & 
             });
         }
 
+        dueEndpointCustodySelects = 0;
         const observedSecrets = new Map<string, string | undefined>();
         const capture = await captureSqlTelemetry(() =>
             sweepSep3415WebhookSubscriptionRenewalsV1({
@@ -532,8 +537,11 @@ describe("W68-SERVER-P8 Scale-to-500k SQL N+1, Credential/Automation Batching & 
         const routeSelects = countTableVerb(summary, "SELECT", "PluginWebhookRoute");
         const credSelects = countTableVerb(summary, "SELECT", "PluginWebhookCredential");
 
-        // Cost contract: 15 renewable endpoints load credentials in 1 batched route query (not 15)
-        expect(routeSelects).toBeLessThanOrEqual(1);
+        // The due-endpoint SELECT is attributed to the Route table because its
+        // custody subquery contains the first FROM. Credential loading still
+        // has exactly one batched Route SELECT across all 15 endpoints.
+        expect(dueEndpointCustodySelects).toBe(1);
+        expect(routeSelects - dueEndpointCustodySelects).toBe(1);
         expect(credSelects).toBeLessThanOrEqual(2);
     });
 
