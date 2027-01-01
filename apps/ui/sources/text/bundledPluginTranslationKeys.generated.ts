@@ -12469,7 +12469,10 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.job.tracker.others.one'
     | 'plugins.triage.tasks.job.tracker.others.other'
     | 'plugins.triage.tasks.job.tracker.refused'
-    | 'plugins.triage.tasks.job.tracker.refusedWhy'
+    | 'plugins.triage.tasks.job.tracker.refused.authentication'
+    | 'plugins.triage.tasks.job.tracker.refused.computer'
+    | 'plugins.triage.tasks.job.tracker.refused.permission'
+    | 'plugins.triage.tasks.job.tracker.refused.rateLimit'
     | 'plugins.triage.tasks.job.tracker.send'
     | 'plugins.triage.tasks.job.tracker.sentDetail'
     | 'plugins.triage.tasks.job.tracker.sentPartsTo'
@@ -25457,7 +25460,10 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.job.tracker.others.one",
   "plugins.triage.tasks.job.tracker.others.other",
   "plugins.triage.tasks.job.tracker.refused",
-  "plugins.triage.tasks.job.tracker.refusedWhy",
+  "plugins.triage.tasks.job.tracker.refused.authentication",
+  "plugins.triage.tasks.job.tracker.refused.computer",
+  "plugins.triage.tasks.job.tracker.refused.permission",
+  "plugins.triage.tasks.job.tracker.refused.rateLimit",
   "plugins.triage.tasks.job.tracker.send",
   "plugins.triage.tasks.job.tracker.sentDetail",
   "plugins.triage.tasks.job.tracker.sentPartsTo",
