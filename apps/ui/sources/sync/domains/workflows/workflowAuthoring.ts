@@ -277,14 +277,14 @@ export function readWorkflowApprovalProfileId(draft: Pick<WorkflowDefinitionV1, 
 
 type WorkflowStepLineageSource = Pick<WorkflowDefinitionV1, 'blocks' | 'defaults' | 'onRunFailure' | 'alwaysAtEnd'>;
 
-/** Whether any step writes into a Session that exists before the Run. That Session keeps its own approval settings. */
-export function workflowWritesIntoExistingSession(
-  definition: WorkflowStepLineageSource,
-  inheritsWorkflowProfile = false,
-): boolean {
+/**
+ * The approval choices of the steps that write into a Session that exists before the Run, each once: undefined where a
+ * step follows the Workflow, null where it chose the Account's settings.
+ */
+export function readExistingSessionStepApprovalChoices(definition: WorkflowStepLineageSource): readonly (string | null | undefined)[] {
   const writes = readWorkflowStepLineage(definition);
-  return walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition)).some((block) => block.kind === 'step'
-    && (!inheritsWorkflowProfile || block.execution?.approvalProfileId === undefined) && writes(block));
+  return [...new Set(walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition))
+    .flatMap((block) => block.kind === 'step' && writes(block) ? [block.execution?.approvalProfileId] : []))];
 }
 
 /** The Protocol's Session lineage for one step: a step continuing another writes wherever that one does. */

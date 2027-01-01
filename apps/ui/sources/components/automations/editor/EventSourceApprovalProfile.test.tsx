@@ -55,6 +55,39 @@ it('names the retained Read only profile when reopening a saved Event', async ()
     expect(saved.text).toContain(`${COPY}.applies.runsFollowProfile(profile=settingsApiTokens.detail.readOnlyActions)`);
 });
 
+const KEPT = `workflows.conversation.existingSession · ${COPY}.applies.yourSettings`;
+const existingSessionStep = (id: string, approvalProfileId?: string | null) => ({
+    kind: 'step' as const, id, document: { text: 'Look', references: [], attachments: [] }, input: [], result: { kind: 'text' as const },
+    execution: { conversation: { kind: 'origin_session' as const }, ...(approvalProfileId === undefined ? {} : { approvalProfileId }) },
+});
+
+// "Ask me" holds for the work a Run starts. In a Session that existed before, the step's own choice stands.
+it('names what a step chose for an existing Session, where asking first does not hold', async () => {
+    const line = async (steps: readonly ReturnType<typeof existingSessionStep>[], value: string | null) =>
+        (await lineFor({ definition: { blocks: [...steps], defaults: {} } }, value)).text;
+    const own = existingSessionStep('deliver', null);
+    const only = await line([own], EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID);
+    expect(only).toContain(KEPT);
+    expect(only).not.toContain(`${COPY}.applies.triggerAsksExistingSession`);
+    expect(await line([existingSessionStep('deliver', READ_ONLY_APPROVAL_PROFILE_ID), own], EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID)).toContain(KEPT);
+
+    const mixed = await line([existingSessionStep('reply'), own], EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID);
+    expect(mixed).toContain(`${COPY}.applies.triggerAsksExistingSession`);
+    expect(mixed).toContain(KEPT);
+});
+
+it('adds nothing where the step asks too, starts new work, or the trigger does not ask', async () => {
+    const line = async (step: unknown, value: string | null) =>
+        (await lineFor({ definition: { blocks: [step], defaults: {} } as unknown as TriggerApprovalHost['definition'] }, value)).text;
+    const own = existingSessionStep('deliver', null);
+    for (const text of [
+        await line(existingSessionStep('deliver', EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID), EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID),
+        await line(existingSessionStep('deliver', READ_ONLY_APPROVAL_PROFILE_ID), EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID),
+        await line({ ...own, execution: { ...own.execution, conversation: { kind: 'fresh' } } }, EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID),
+        await line(own, null),
+    ]) expect(text).not.toContain('workflows.conversation.existingSession');
+});
+
 // Owner 12-14: step, then workflow, then trigger. A trigger must not promise what its workflow overrides; asking first is never overridden.
 it('says which choice wins when the workflow or all of its triggers chose a profile', async () => {
     const workflowSettings = { definition: { blocks: [], defaults: { approvalProfileId: null } } };

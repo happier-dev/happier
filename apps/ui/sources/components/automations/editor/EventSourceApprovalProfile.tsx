@@ -18,11 +18,12 @@ const readableId = (id: string | null | undefined) => id == null || getBuiltInAp
  */
 export function EventSourceApprovalProfile({ scope, value, strangersCanWrite, onChange, testID, presentation }: NonNullable<PluginEventAutomationComposerModel['approvalProfileChoice']>
     & Readonly<{ testID?: string; presentation?: 'item' | 'flow' }>) {
-    const { applied, existing } = useTriggerApprovalHost(value);
+    const { applied, existing, existingStepProfileIds } = useTriggerApprovalHost(value);
     const overridden = applied.from === 'workflow' ? 'workflow' : applied.from === 'trigger' && applied.profileId !== value ? 'trigger' : null;
     const appliedId = readableId(applied.profileId);
     const existingId = readableId(existing?.profileId);
-    const alsoNamed = React.useMemo(() => [...new Set([appliedId, existingId].filter(id => id !== undefined))], [appliedId, existingId]);
+    const alsoNamed = React.useMemo(() => [...new Set([appliedId, existingId, ...existingStepProfileIds.map(readableId)].filter(id => id !== undefined))],
+        [appliedId, existingId, existingStepProfileIds]);
     const source = useApprovalProfiles(readableId(value), scope, { demand: false, alsoNamed });
     const profileName = (id: string | null | undefined) => id === null ? t('workflows.triggers.guided.profile.applies.yourSettings')
         : builtInApprovalProfileTitle(id) ?? source.displayProfiles.find((profile) => profile.id === id)?.name;
@@ -33,9 +34,13 @@ export function EventSourceApprovalProfile({ scope, value, strangersCanWrite, on
                 : applied.profileId == null || applied.profileId === EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID
                     ? undefined : t('workflows.triggers.guided.profile.applies.runsFollowProfile', { profile: name });
     const existingName = existing?.from === 'workflow' && applied.from !== 'workflow' ? profileName(existing.profileId) : undefined;
-    const existingSessionNotice = existingName !== undefined
-        ? `${t('workflows.conversation.existingSession')} · ${t('workflows.triggers.guided.profile.applies.fromWorkflow', { profile: existingName })}`
-        : existing?.from === 'trigger' && value != null
+    const keptProfiles = [
+        existingName === undefined ? undefined : t('workflows.triggers.guided.profile.applies.fromWorkflow', { profile: existingName }),
+        ...existingStepProfileIds.map(profileName),
+    ].filter((line) => line !== undefined);
+    const keptProfilesNotice = keptProfiles.length === 0 ? undefined
+        : [t('workflows.conversation.existingSession'), ...keptProfiles].join(' · ');
+    const existingSessionNotice = existing?.from === 'trigger' && value != null
             ? existing.profileId === EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID
                 ? t('workflows.triggers.guided.profile.applies.triggerAsksExistingSession')
                 : t('workflows.triggers.guided.profile.applies.triggerKeepsSession')
@@ -46,7 +51,7 @@ export function EventSourceApprovalProfile({ scope, value, strangersCanWrite, on
         testIDPrefix={prefix}
         presentation={presentation}
         title={t('workflows.triggers.guided.profile.stranger.title')}
-        subtitle={[strangersCanWrite ? t('workflows.triggers.guided.profile.stranger.reaches') : undefined, outcome, existingSessionNotice]
+        subtitle={[strangersCanWrite ? t('workflows.triggers.guided.profile.stranger.reaches') : undefined, outcome, existingSessionNotice, keptProfilesNotice]
             .filter((line) => line !== undefined).join(' ') || undefined}
         value={value === null ? 'run' : value === EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID ? 'ask' : null}
         onChange={(choice) => onChange(choice === 'run' ? null : EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID)}
