@@ -327,7 +327,7 @@ describe('finite Project command Workflow completion', () => {
       }));
       const home = createWorkflowRunStorageTestkit({ runId, accountId, machineId, state: 'claimed', hasCleanup: true,
         origin: { kind: 'automation', automationId }, acceptedEnvelope });
-      const storage = { execute: async (operation: WorkflowRunStorageTestkitOperation, options?: { signal?: AbortSignal }) => {
+      const storage = { observeChanges: home.observeChanges, execute: async (operation: WorkflowRunStorageTestkitOperation, options?: { signal?: AbortSignal }) => {
         options?.signal?.throwIfAborted();
         if (operation.operation === 'recovery.list') {
           // With end steps outstanding and the root cancelling, Home omits
