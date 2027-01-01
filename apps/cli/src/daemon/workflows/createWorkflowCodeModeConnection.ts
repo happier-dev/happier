@@ -18,6 +18,8 @@ import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { describeSessionTool, projectSessionToolSearch } from '@/mcp/runtime/sessionToolActions';
 import type { SessionMcpCustomToolsBridge } from '@/mcp/runtime/sessionMcpToolsBridge';
 import { McpServerCatalogUnavailableError } from '@/mcp/servers/readMcpServersSettingsFromAccountSettings';
+import { SavedSecretResolutionError, savedSecretOperationAdmissionStatus } from '@/settings/secrets/savedSecretCatalog';
+import { SavedSecretOperationAdmissionError } from '@/settings/secrets/savedSecretCatalogRead';
 import type {
   ScriptToolConnection,
   ScriptToolOperation,
@@ -193,7 +195,25 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
       if (refusal) return { failure: toScriptToolFailure(refusal) };
       if (isPluginError(error)) return { failure: { ok: false, errorCode: error.code, error: error.message,
         failureCause: projectActionFailureCauseV1(error, SESSION_TOOLS_CALL_ACTION_ID_V1) } };
-      return projectCatalogFailure(error, signal);
+      if (signal.aborted) {
+        return { failure: { ok: false, errorCode: 'cancelled', error: 'cancelled' } };
+      }
+      if (error instanceof McpServerCatalogUnavailableError) return projectCatalogFailure(error, signal);
+      if (error instanceof SavedSecretOperationAdmissionError || error instanceof SavedSecretResolutionError) {
+        const errorCode = 'saved_secret_resolution_failed' satisfies SavedSecretResolutionError['code'];
+        const reason = error instanceof SavedSecretOperationAdmissionError
+          ? savedSecretOperationAdmissionStatus(error.reason)
+          : error.status;
+        const failureCause = error instanceof SavedSecretOperationAdmissionError ? error.failureCause : undefined;
+        return { failure: {
+          ok: false,
+          errorCode,
+          error: errorCode,
+          details: { reason },
+          ...(failureCause ? { failureCause } : {}),
+        } };
+      }
+      return { failure: { ok: false, errorCode: 'mcp_broker_unavailable', error: 'mcp_broker_unavailable' } };
     });
   };
 
@@ -288,7 +308,7 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
         const action = !sourceFilter || sourceFilter === 'happier'
           ? runAction('action.spec.search', { ...search.data, limit: null }, signal)
           : null;
-        const brokerOpening = sourceFilter === 'happier' ? null : resolveMcpBridge(signal).catch(() => null);
+        const brokerOpening = sourceFilter === 'happier' ? null : resolveMcpBridge(signal);
         const [actionOutcome, broker] = await Promise.all([action, brokerOpening]);
         if (actionOutcome && !actionOutcome.ok && actionOutcome.errorCode === 'cancelled') return actionOutcome;
         const listed = broker && !('failure' in broker)
@@ -316,7 +336,7 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
         if (!tool) {
           return { ok: false, errorCode: 'invalid_parameters', error: 'Tool identifier is required.' };
         }
-        const bridge = source === 'happier' ? null : await resolveMcpBridge(signal).catch(() => null);
+        const bridge = source === 'happier' ? null : await resolveMcpBridge(signal);
         if (bridge && 'failure' in bridge) return bridge.failure;
         if (source !== 'happier' && !bridge?.describe) {
           return await runAction(SESSION_TOOLS_DESCRIBE_ACTION_ID_V1, { source, tool }, signal);
@@ -355,9 +375,7 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
         return { ok: false, errorCode: 'invalid_parameters', error: 'MCP tool arguments must be a JSON object.' };
       }
       const { args = {} } = call.data;
-      const bridge = await resolveMcpBridge(signal).catch((error: unknown): WorkflowCodeMcpBrokerFailure => ({
-        failure: { ok: false, errorCode: 'mcp_broker_unavailable', error: error instanceof Error ? error.message : String(error) },
-      }));
+      const bridge = await resolveMcpBridge(signal);
       if (bridge && 'failure' in bridge) {
         signal.throwIfAborted();
         return bridge.failure;
