@@ -16,8 +16,12 @@ type Authentication =
     | Readonly<{ kind: 'unavailable' }>
     | Readonly<{ kind: 'decidedAtStart'; by: 'accountSelection' }>;
 
+/** A saved step may say `null`: the computer's own sign-in, no connected account. */
+export type StartPreviewInput = Pick<SessionSpawnNewActionAuthoringInputV2, 'modelSelection' | 'teamCredentialBindings'>
+    & Readonly<{ connectedServices?: SessionSpawnNewActionAuthoringInputV2['connectedServices'] | null }>;
+
 type StartFacts = Readonly<{
-    input: Pick<SessionSpawnNewActionAuthoringInputV2, 'modelSelection' | 'connectedServices' | 'teamCredentialBindings'>;
+    input: StartPreviewInput;
     resources?: readonly TeamCredentialResourceCatalogEntryV1[];
     teamName?: (id: string) => string | null;
     keyName?: (id: string) => string | null;

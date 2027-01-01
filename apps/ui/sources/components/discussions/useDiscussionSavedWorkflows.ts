@@ -116,7 +116,7 @@ export function useDiscussionSavedWorkflow({ definitionId, definition }: Discuss
         for (const { selection } of readAuthoredWorkflowSteps(content.definition)) {
             const { agentTarget, modelSelection, connectedServices, teamCredentialBindings } = selection;
             if (!agentTarget) continue;
-            const input = { modelSelection, connectedServices, teamCredentialBindings };
+            const input = { modelSelection: modelSelection ?? undefined, connectedServices, teamCredentialBindings };
             const id = `${buildBackendTargetKeyV2(agentTarget)}:${JSON.stringify(input)}`;
             rows.set(id, { id, target: agentTarget, agentName: workflowAgentName(agentTarget.identity),
                 computer: { id: placedMachineId, name: machineName }, input });

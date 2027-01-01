@@ -14,10 +14,10 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { readSessionStartConnectedServiceFactsInContext } from '@/sync/ops/actions/readSessionStartConnectedServiceFacts';
 import { discoverEntitledTeamCredentialResources } from '@/sync/ops/teams/teamCredentialOperations';
-import { resolveSessionStartPreview } from '@/components/sessions/new/resolveSessionStartPreview';
+import { resolveSessionStartPreview, type StartPreviewInput } from '@/components/sessions/new/resolveSessionStartPreview';
 
 type Prepared = Extract<ReturnType<typeof prepareSessionSpawnStartV1>, { ok: true }>;
-type StartInput = Pick<SessionSpawnNewActionAuthoringInputV2, 'modelSelection' | 'connectedServices' | 'teamCredentialBindings' | 'configuration'>;
+type StartInput = StartPreviewInput & Pick<SessionSpawnNewActionAuthoringInputV2, 'configuration'>;
 type PreviewRow = Readonly<{
     id: string;
     target: AgentExecutionTargetV1;
