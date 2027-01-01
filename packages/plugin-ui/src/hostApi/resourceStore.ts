@@ -1149,11 +1149,11 @@ export function createPluginUiResourceStore(input: Readonly<{
             }
           } else if (live && hadNoLiveSubscribers) {
             startWatch(resolvedEntry);
-            // A static subscriber can keep the entry alive indefinitely. Its
-            // old snapshot is not a live-admission baseline, so promote the
-            // first live subscriber through the same canonical read path.
-            if (input.client.delivery !== 'pages' || resolvedEntry.snapshot.value === undefined)
+            // Join any in-flight baseline. Watch admission reconciles it
+            // against the watch's digest and requests a read if needed.
+            if (!resolvedEntry.reading && (input.client.delivery !== 'pages' || resolvedEntry.snapshot.value === undefined)) {
               requestRead(resolvedEntry, resolvedEntry.snapshot.value === undefined ? 'initial' : 'refresh');
+            }
           }
           let unsubscribed = false;
           return () => {
