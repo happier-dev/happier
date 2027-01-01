@@ -10329,7 +10329,8 @@ the existing viewer family, and the mounted singleton `detailsTab` receives its
 File-host purpose only from an exact current private `openableContent` handoff.
 Persisted destination/input and a viewer declaration do not supply that custody.
 Session and Project `detailsTab` destinations also use the existing pushed phone
-detail host. Other pane destinations retain their desktop/tablet admission policy;
+detail host, and a `detailsPane` opens over the whole phone page with Back and
+Close. Other pane destinations retain their desktop/tablet admission policy;
 no author phone opt-in, new manifest field or transport shape is introduced.
 
 Public `StoredImage` supports the host's shared Media stage through an optional

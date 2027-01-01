@@ -3449,9 +3449,9 @@ contract. Do not run a second platform-specific bundler.
 Artifact targets are not a mobile/tablet availability promise. The current host
 registry admits every declared UI binding on web/desktop and native tablet. On
 native phone it admits only `appPage`/`app`, `settingsPage`/`app`, App and
-Session `rightSidebarTab`, `browserPanel`/`browser`, and
-`servicesPanel`/`services`; Project phone and the other pane cells remain
-unavailable. Let the mount result describe the exact outcome rather than
+Session `rightSidebarTab`, Session and Project `detailsTab` and `detailsPane`,
+`browserPanel`/`browser`, and `servicesPanel`/`services`; the other pane cells
+remain unavailable. Let the mount result describe the exact outcome rather than
 inventing a plugin-local fallback. Loaded mobile and tablet host validation is
 separate from source-level admission.
 
