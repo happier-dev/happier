@@ -238,16 +238,17 @@ describe('Channels V1 compatibility policy and schema projections', () => {
         expect(Object.keys(root).filter((name) => /^(?:latest|current|default)$/i.test(name))).toEqual([]);
     });
 
-    it('projects every public executable schema through its paired JSON-schema export', () => {
-        const entries = schemaEntries();
-        expect(entries.length).toBeGreaterThan(20);
+    const publicSchemaEntries = schemaEntries();
 
-        for (const [name, schema] of entries) {
-            const jsonSchemaName = `${name.slice(0, -'Schema'.length)}JsonSchema`;
-            expect((v1 as Record<string, unknown>)[jsonSchemaName], jsonSchemaName)
-                .toBe(schema.jsonSchema);
-            expect(() => compilePluginJsonSchema(schema.jsonSchema), name).not.toThrow();
-        }
+    it('discovers the public executable schema inventory', () => {
+        expect(publicSchemaEntries.length).toBeGreaterThan(20);
+    });
+
+    it.each(publicSchemaEntries)('projects %s through its paired JSON-schema export', (name, schema) => {
+        const jsonSchemaName = `${name.slice(0, -'Schema'.length)}JsonSchema`;
+        expect((v1 as Record<string, unknown>)[jsonSchemaName], jsonSchemaName)
+            .toBe(schema.jsonSchema);
+        expect(() => compilePluginJsonSchema(schema.jsonSchema), name).not.toThrow();
     });
 
     it('keeps identity, routing, mutation, and lifecycle facts closed at every nested object boundary', () => {
