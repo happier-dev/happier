@@ -24,7 +24,7 @@ import type { VoiceVisualFeatureRegistration } from '@/voice/visual/registerVoic
 import { resolveComputerRegionWatchMessage } from '@/voice/visual/resolveComputerRegionWatchMessage';
 
 import type { HeldComputerAnnotationProps } from './HeldComputerAnnotation';
-import { createComputerGuidancePicture, startComputerRegionWatch } from './computerPicture';
+import { createComputerGuidancePicture, openComputerRegionWatch } from './computerPicture';
 import type { ComputerScreenStreamRequest } from './ComputerScreenStreamScope';
 
 type NativeGuidance = Extract<VoiceVisualGuidancePresentationResult, { ok: true }>;
@@ -146,11 +146,9 @@ export function useMachineComputerVoiceShare(input: Readonly<{
         }
     }
 
-    // The same start serves the button and a spoken "tell me when this changes".
-    const startRegionWatch = active && regionWatch && input.streamInput
-        ? (continuing?: boolean) => startComputerRegionWatch(regionWatch, active, input.streamInput!, continuing) : null;
+    const watchStreamInput = input.streamInput;
     React.useEffect(() => {
-        if (active && startRegionWatch) regionWatch?.offer(active, startRegionWatch);
+        if (active && watchStreamInput) regionWatch?.offer(active, () => openComputerRegionWatch(active, watchStreamInput));
     });
     const onPictureChange = nativeHere ? nativePicture.report : undefined;
     const onFrameChange = nativeHere ? nativePicture.reportFrame : undefined;
@@ -158,7 +156,7 @@ export function useMachineComputerVoiceShare(input: Readonly<{
         const viewer = mount.current?.signal;
         if (!active || !regionWatch || !viewer || viewer.aborted) return;
         if (watchStream) feature?.stopWatching(active);
-        else void startRegionWatch?.();
+        else if (watchStreamInput) void regionWatch.startOffered(active);
     }
     function leaveHeldPicture() {
         setEditing(false);

@@ -592,9 +592,10 @@ export function formatSessionFull(session: Session, messages: Message[], prefs?:
         + JSON.stringify(lines.join('\n\n'));
 }
 
-/** A watch the person asked for reached its result. The words are the ones the screen shows. */
-export function formatWatchReport(message: string): string {
-    return `${message} Report this to the human immediately. The watch has ended. Start another one only when they ask for it.`;
+/** The words are the ones the screen shows. Only a terminal result ends the watch. */
+export function formatWatchReport(message: string, continuing = false): string {
+    return `${message} Report this to the human immediately.`
+        + (continuing ? '' : ' The watch has ended. Start another one only when they ask for it.');
 }
 
 export function formatFailedTurn(message: string, cause: string | null): string {

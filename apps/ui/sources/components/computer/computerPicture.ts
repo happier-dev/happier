@@ -10,19 +10,16 @@ import { readDrawnMarksBounds } from '@/components/ui/media/annotation/imageMark
 import type { LiveStreamPlayerState } from '@/sync/domains/machines/peer/mediation/stream/player';
 import { decodeImageRgba } from '@/utils/image/decodeImageRgba';
 import { readServerAccountScopeOwnerLifetime } from '@/sync/domains/scope/serverAccountScope';
-import type { VoiceVisualFeatureRegistration } from '@/voice/visual/registerVoiceVisualFeature';
 
 import { createComputerWatchStream, type ComputerScreenStreamRequest } from './ComputerScreenStreamScope';
 
 const FRAME_DATA_URL = /^data:(image\/(?:png|jpeg|webp));base64,/;
 
-export function startComputerRegionWatch(
-    watch: Extract<VoiceVisualFeatureRegistration, { available: true }>['regionWatch'],
+export function openComputerRegionWatch(
     binding: VoiceVisualComputerBinding,
     request: ComputerScreenStreamRequest,
-    continuing?: boolean,
-): Promise<string | null> {
-    if (request.sourceId !== binding.sourceId || !request.accountLifetime) return Promise.resolve('voice_watch_unavailable');
+) {
+    if (request.sourceId !== binding.sourceId || !request.accountLifetime) return null;
     const { onStatusChange: _viewerStatus, clipboardShortcut: _viewerClipboard, ...relay } = request;
     const stream = createComputerWatchStream({ ...relay,
         accountLifetime: readServerAccountScopeOwnerLifetime(request.accountLifetime),
@@ -34,7 +31,7 @@ export function startComputerRegionWatch(
         read: () => stream.read()?.playerState,
         subscribe: stream.subscribe,
     });
-    return watch.start(binding, subscribeFrames, stream, continuing);
+    return { frames: subscribeFrames, stream };
 }
 
 type ComputerFrameSource = Readonly<{

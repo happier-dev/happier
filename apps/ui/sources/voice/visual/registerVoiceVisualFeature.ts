@@ -174,10 +174,11 @@ type RegisteredVoiceVisualFeature = Omit<VoiceVisualFeatureModule,
         start(binding: VoiceVisualComputerBinding,
             frames: VoiceVisualComputerFrameSubscription,
             stream?: ComputerWatchStream, continuing?: boolean): Promise<string | null>;
-        /** Voice says the current result aloud, so a screen reader doesn't repeat it. */
+        /** Voice handles the current result, so a screen reader doesn't repeat it. */
         readSpoken(): boolean;
-        /** The viewer of this share is the one that can open its frames; Voice starts the same watch through it. */
-        offer(binding: VoiceVisualComputerBinding, start: (continuing?: boolean) => Promise<string | null>): void;
+        /** The viewer of this share supplies the frames for both Watch entry points. */
+        offer(binding: VoiceVisualComputerBinding, open: () => ComputerRegionWatchFeed | null): void;
+        startOffered(binding: VoiceVisualComputerBinding): Promise<string | null>;
         /** Start watching the current share: what the person marked there, else all of it. A code says why it could not. */
         startShared(continuing?: boolean): Promise<string | null>;
     }>;
@@ -328,6 +329,11 @@ export type RegionWatchState = (
     VoiceVisualWatchState | Readonly<{ kind: 'region'; status: 'watching'; changes: number }>
 ) & Readonly<{ area: VoiceVisualComputerWatchSource['area'] }>;
 
+type ComputerRegionWatchFeed = Readonly<{
+    frames: VoiceVisualComputerFrameSubscription;
+    stream: ComputerWatchStream;
+}>;
+
 type ComputerGuidancePicturePort = Parameters<
     typeof import('../../../../../packages/voice-visual/src/desktopGuidancePresentation').createComputerDesktopGuidanceSource
 >[1];
@@ -458,8 +464,8 @@ export async function registerVoiceVisualFeature(
         import('./sharedBrowserView'),
     ]);
     // However the watch was started, its result is spoken once in this call. A call that ends reports nothing.
-    const report = (message: string | null, isWanted: () => boolean) =>
-        !!message && !attempt.signal.aborted && voiceHooks.onWatchReport(message, isWanted);
+    const report = (message: string | null, isWanted: () => boolean, continuing?: boolean) =>
+        !!message && !attempt.signal.aborted && voiceHooks.onWatchReport(message, isWanted, continuing);
     // An unqualified Stop also takes back reports that are still waiting to be said.
     let runReports = {};
     let regionReports = {};
@@ -810,14 +816,18 @@ export async function registerVoiceVisualFeature(
     } | null = null;
     let regionWatchState: RegionWatchState | null = null;
     let regionWatchSpoken = false;
-    let offeredRegionWatch: Readonly<{ binding: VoiceVisualComputerBinding; start: (continuing?: boolean) => Promise<string | null> }> | null = null;
-    const publishRegion = (state: RegionWatchState) => {
+    let offeredRegionWatch: Readonly<{
+        binding: VoiceVisualComputerBinding;
+        open: () => ComputerRegionWatchFeed | null;
+    }> | null = null;
+    const publishRegion = (state: RegionWatchState, answeredByTool = false) => {
         regionWatchState = state;
         if (state.status === 'unavailable') regionReports = {};
         const reports = regionReports;
         const binding = watchedRegion?.binding;
-        regionWatchSpoken = report(resolveComputerRegionWatchMessage(state),
-            () => regionReports === reports && (state.status === 'unavailable' || binding?.signal.aborted === false));
+        regionWatchSpoken = answeredByTool || report(resolveComputerRegionWatchMessage(state),
+            () => regionReports === reports && (state.status === 'unavailable' || binding?.signal.aborted === false),
+            state.status === 'watching');
         for (const listener of regionWatchListeners) listener();
     };
     const regionWatch = registered.createVoiceWatch(state => {
@@ -830,6 +840,38 @@ export async function registerVoiceVisualFeature(
         if (state.status !== 'watching') watched.stream = undefined;
         publishRegion({ ...state, area: watched.area });
     }, error => fireAndForget(Promise.reject(error), { tag: 'VoiceComputer.regionWatch.cleanup' }));
+    async function startRegionWatch(
+        binding: VoiceVisualComputerBinding,
+        frames: VoiceVisualComputerFrameSubscription | null,
+        stream?: ComputerWatchStream,
+        continueOnChange?: boolean,
+        answeredByTool = false,
+    ): Promise<string | null> {
+        if (attempt.signal.aborted || binding !== registered.readComputerShare()) return 'tool_cancelled';
+        const continuing = continueOnChange ?? readVoiceVisualPreferences(binding.accountScope).observationMode === 'live_watch';
+        const source = frames && registered.createComputerRegionWatchSource(binding, frames, continuing);
+        if (!source) {
+            regionWatch.stop();
+            const area = 'marked_region';
+            const code = frames ? 'target_unavailable' : 'voice_watch_unavailable';
+            watchedRegion = { binding, area, continuing, changes: 0 };
+            publishRegion({ kind: 'region', status: 'unavailable', area, code }, answeredByTool);
+            return code;
+        }
+        watchedRegion = { binding, area: source.area, stream, continuing, changes: 0 };
+        regionWatchState = null;
+        regionReports = {};
+        return new Promise(resolve => {
+            regionWatch.start(source, resolve);
+            // Mount the call's relay while the first frame is still pending.
+            if (regionWatchState === null) for (const listener of regionWatchListeners) listener();
+        });
+    }
+    function startOfferedRegionWatch(binding: VoiceVisualComputerBinding, continuing?: boolean, answeredByTool = false): Promise<string | null> {
+        if (offeredRegionWatch?.binding !== binding) return Promise.resolve('voice_watch_unavailable');
+        const feed = offeredRegionWatch.open();
+        return startRegionWatch(binding, feed?.frames ?? null, feed?.stream, continuing, answeredByTool);
+    }
     const showDesktopGuidance: RegisteredVoiceVisualFeature['showDesktopGuidance'] = async (source, presentation) => {
         try {
             const port = await createDesktopNativeOverlayPort(presentation.route);
@@ -1271,27 +1313,14 @@ export async function registerVoiceVisualFeature(
                 return () => { regionWatchListeners.delete(listener); };
             },
             readSpoken: () => regionWatchSpoken,
-            offer(binding, start) { offeredRegionWatch = { binding, start }; },
+            offer(binding, open) { offeredRegionWatch = { binding, open }; },
+            startOffered: binding => startOfferedRegionWatch(binding),
             async startShared(continuing) {
                 const share = registered.readComputerShare();
                 if (!share || share.signal.aborted) return 'voice_watch_share_required';
-                if (offeredRegionWatch?.binding !== share) return 'voice_watch_unavailable';
-                return offeredRegionWatch.start(continuing);
+                return startOfferedRegionWatch(share, continuing, true);
             },
-            async start(binding, frames, stream, continueOnChange) {
-                if (attempt.signal.aborted || binding !== registered.readComputerShare()) return 'tool_cancelled';
-                const continuing = continueOnChange ?? readVoiceVisualPreferences(binding.accountScope).observationMode === 'live_watch';
-                const source = registered.createComputerRegionWatchSource(binding, frames, continuing);
-                if (!source) return 'target_unavailable';
-                watchedRegion = { binding, area: source.area, stream, continuing, changes: 0 };
-                regionWatchState = null;
-                regionReports = {};
-                return new Promise(resolve => {
-                    regionWatch.start(source, resolve);
-                    // Mount the call's relay while the first frame is still pending.
-                    if (regionWatchState === null) for (const listener of regionWatchListeners) listener();
-                });
-            },
+            start: startRegionWatch,
         },
         showDesktopGuidance,
         async showComputerDesktopGuidance(binding, picture, signal) {

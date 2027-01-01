@@ -77,12 +77,13 @@ export function createVoicePictureMarks<Picture extends HeldPicture = HeldPictur
                 if (picture.chosen && !current.picture.chosen) publish({ ...current, picture });
                 return;
             }
-            if (!picture || picture.chosen) earlierChosen = null;
+            if (!picture) earlierChosen = null;
             else if (current && isChosen(current)) earlierChosen = current;
             publish(picture && unmarkedPicture(picture));
         },
         read: () => current,
         readChosen: () => current && isChosen(current) ? current : earlierChosen,
+        isEarlierChosenCapture: (captureRef: string) => earlierChosen?.picture.id === captureRef,
         setPersonDrawing(drawing: boolean) { personDraws = drawing; },
         didSendDrawing(document: ImageMarksDocumentV1) { sentDrawings.add(document); },
         /** The person finished this drawing and Voice has it, so the next look is live again. */
@@ -103,6 +104,8 @@ export function executeComputerAnnotation(
     marks: Pick<ReturnType<typeof createVoicePictureMarks>, 'read' | 'update'> & Readonly<{
         /** What Voice drew on the picture before this one, while the person still sees it. */
         readEarlier?(): PictureMarks | null;
+        /** Undo can refer to the prior chosen picture of this same computer share. */
+        isEarlierChosenCapture?(captureRef: string): boolean;
     }> | undefined, request: MediaAnnotationActionRequestV1,
 ): MediaAnnotationReadResultV1 | MediaAnnotationApplyResultV1 {
     const unavailable = { status: 'unavailable', reason: 'annotation.targetUnavailable' } as const;
@@ -115,14 +118,14 @@ export function executeComputerAnnotation(
         return { document: { v: 1, image, marks: current.person.marks.map(mark => resizeImageMark(mark, current.picture.image, image)) },
             image, hasBlur: hasBlur(current.person) };
     }
+    if (!current || (!matchesCapture && !marks.isEarlierChosenCapture?.(request.input.target.captureRef))) return unavailable;
     if (request.input.reset) {
-        return !current || marks.update(current.picture, 'voice', []) ? { status: 'reverted' } : unavailable;
+        return marks.update(current.picture, 'voice', []) ? { status: 'reverted' } : unavailable;
     }
     const operations = request.input.operations!;
     // Removing Voice marks needs no coordinates. Other edits still belong to the capture Voice saw.
     if (!matchesCapture && (operations.length === 0 || !operations.every(operation =>
         operation.kind === 'mark.remove' || operation.kind === 'reset'))) return unavailable;
-    if (!current) return { status: 'replaced' };
     // Voice counts in thousandths of the picture, here as in its clicks.
     const { image } = current.picture;
     const earlier = marks.readEarlier?.();

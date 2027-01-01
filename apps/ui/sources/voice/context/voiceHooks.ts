@@ -625,14 +625,14 @@ export const voiceHooks = {
    * can't, so the screen announces it instead. A request is told to the model, which asked for it and may go on; its
    * words are written when they go out.
    */
-  onWatchReport(message: string | VoiceHostTextNow, isWanted: () => boolean): boolean {
+  onWatchReport(message: string | VoiceHostTextNow, isWanted: () => boolean, continuing?: boolean): boolean {
     const snapshot = getVoiceSessionSnapshot();
     if (snapshot.status !== 'connected' || !snapshot.sessionId) return false;
     const sink = getVoiceContextSinkForSession(snapshot.sessionId);
     if (!sink || !sinkAcceptsHostAuthoredContext(sink, 'session_context')) return false;
     if (typeof message === 'function') sink.sendTextMessage(snapshot.sessionId, message, undefined, isWanted);
     else if (sink.announceAssistantText) sink.announceAssistantText(snapshot.sessionId, message, isWanted);
-    else sink.sendTextMessage(snapshot.sessionId, formatWatchReport(message), undefined, isWanted);
+    else sink.sendTextMessage(snapshot.sessionId, formatWatchReport(message, continuing), undefined, isWanted);
     return true;
   },
 

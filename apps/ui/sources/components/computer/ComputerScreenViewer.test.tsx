@@ -79,7 +79,7 @@ it.each([
   ['while the page tree around the call is hidden', false],
 ])('reads only the marked region %s across resize, Stop and remount', async (_where, presented) => {
   const { ActiveComputerWatch } = await import('./ComputerWatchRuntime');
-  const { startComputerRegionWatch } = await import('./computerPicture');
+  const { openComputerRegionWatch } = await import('./computerPicture');
   const { registerVoiceVisualFeature } = await import('@/voice/visual/registerVoiceVisualFeature');
   const { getStorage } = await import('@/sync/domains/state/storage');
   const { installVoicePictureCanvas } = await import('@/dev/testkit/harness/voicePictureCanvas');
@@ -162,7 +162,8 @@ it.each([
   let started: Promise<string | null> | undefined;
   try {
     await vi.waitFor(() => expect(admissions).toHaveLength(1));
-    await act(() => { started = startComputerRegionWatch(feature.regionWatch, binding, stream); });
+    feature.regionWatch.offer(binding, () => openComputerRegionWatch(binding, stream));
+    await act(() => { started = feature.regionWatch.startOffered(binding); });
     await vi.waitFor(() => expect(admissions).toHaveLength(2));
     const activeStream = admissions[1]!;
     expect(deliveries.size).toBe(1);
@@ -211,7 +212,7 @@ it.each([
     await vi.waitFor(() => expect(feature.regionWatch.read(binding)).toMatchObject({ status: 'unavailable', code: 'region_geometry_changed' }));
     expect(readbacks.slice(-2)).toEqual([4 * 4 * 4, 6 * 6 * 4]);
 
-    await act(() => { started = startComputerRegionWatch(feature.regionWatch, binding, stream); });
+    await act(() => { started = feature.regionWatch.startOffered(binding); });
     await vi.waitFor(() => expect(admissions).toHaveLength(3));
     const cancelling = holdNextDecode();
     await relay(1, baseline, admissions[2]);
@@ -226,7 +227,7 @@ it.each([
 
     await act(async () => screen.update(<></>));
     await act(async () => screen.update(<App viewer={false} />));
-    await act(() => { started = startComputerRegionWatch(feature.regionWatch, binding, stream); });
+    await act(() => { started = feature.regionWatch.startOffered(binding); });
     await vi.waitFor(() => expect(admissions).toHaveLength(4));
     const previousReadbacks = readbacks.length;
     await relay(1, cornerFrames[0]!, admissions.at(-1));
@@ -419,9 +420,9 @@ describe('ComputerScreenViewer', () => {
       serverId: scope.serverId, expectedAccountId: scope.accountId, runtimeAccountId: scope.accountId } as const;
     const geometry = { captureWidth: 120, captureHeight: 80, nativeWidth: 120, nativeHeight: 80,
       originX: 0, originY: 0, scaleX: 1, scaleY: 1, crop: { x: 0, y: 0, width: 120, height: 80 } };
-    const capture = async (captureId: string, base64: string) => {
+    const capture = async (captureId: string, base64: string, shared = binding) => {
       const result = await feature.executeComputerAction('computer.capture', {}, scope, async () => ({ ok: true, result: {
-        status: 'captured', sourceId: binding.sourceId, target: source.target, provider: source.provider, captureId, geometry,
+        status: 'captured', sourceId: shared.sourceId, target: shared.source.target, provider: shared.source.provider, captureId, geometry,
         frame: { mimeType: 'image/png', base64 },
       } }));
       if (!result.ok || !result.result || typeof result.result !== 'object' || !('target' in result.result)) {
@@ -489,6 +490,23 @@ describe('ComputerScreenViewer', () => {
       expect(binding.marks.isDrawingAnswered()).toBe(false);
       await screen.pressByTestIdAsync('computer-voice-mark');
       expect(binding.marks.isDrawingAnswered()).toBe(true);
+
+      const next = await feature.reviewComputerShare({
+        source: { ...source, machineId: 'other-machine' }, access: 'use', processingDestination: 'Voice',
+      }, { sourceId: 'other-window', signal: attempt.signal, accountLifetime }).share();
+      if (!('marks' in next)) throw new Error('Expected the other shared window');
+      const third = await capture('third', 'BwgJ', next);
+      expect(await apply(third, { operations: [arrow('voice-arrow', 750)] })).toMatchObject({ ok: true, result: { status: 'replaced' } });
+      const held = next.marks.read()!;
+      next.marks.update(held.picture, 'person', [personMark]);
+      for (const obsolete of [second, { kind: 'capture', captureRef: 'invented' }]) {
+        const remove = { operations: [{ kind: 'mark.remove', id: 'voice-arrow' }] };
+        for (const edit of [remove, { reset: true }, { operations: [{ kind: 'reset' }] }]) {
+          expect(await apply(obsolete, edit)).toMatchObject({ result: { status: 'unavailable', reason: 'annotation.targetUnavailable' } });
+          expect(next.marks.read()?.voice.marks).toMatchObject([{ id: 'voice-arrow' }]);
+          expect(next.marks.read()?.person.marks).toEqual([personMark]);
+        }
+      }
     } finally {
       await screen.unmount();
       attempt.abort();

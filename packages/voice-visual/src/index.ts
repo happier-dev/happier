@@ -39,9 +39,10 @@ function requireUse(access: VoiceVisualAccess): VoiceVisualRefusal | undefined {
 
 export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVisualFeatureModule {
     type ReviewUse = NonNullable<ReturnType<VoiceVisualFeatureModule['reviewUseOfShare']>>;
+    type ComputerBinding = VoiceVisualComputerBinding & { marks: ReturnType<typeof createVoicePictureMarks> };
     type Selection = Readonly<
         | { kind: 'browser'; binding: VoiceVisualSelection; picture: ReturnType<typeof createBrowserPictures>; platform: NonNullable<ReturnType<VoiceVisualBrowserPickerInput['readView']>>['platform']; reviewUse?(): ReviewUse | null; release(): void }
-        | { kind: 'computer'; binding: VoiceVisualComputerBinding; reviewUse?(): ReviewUse | null; release(): void }
+        | { kind: 'computer'; binding: ComputerBinding; reviewUse?(): ReviewUse | null; release(): void }
     > | null;
     let selected: Selection = null;
     let awaitingLook: VoiceVisualSelection | VoiceVisualComputerBinding | null = null;
@@ -123,7 +124,7 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
                 const controller = new AbortController();
                 const previous = selected;
                 let retirement: ReturnType<typeof input.accountLifetime.onRetire> | undefined;
-                const binding: VoiceVisualComputerBinding = {
+                const binding: ComputerBinding = {
                     ...share, sourceId: input.sourceId, accountScope: input.accountLifetime.scope, signal: controller.signal,
                     marks: createVoicePictureMarks(controller.signal),
                     release() {

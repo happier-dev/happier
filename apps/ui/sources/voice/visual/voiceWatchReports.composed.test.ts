@@ -183,11 +183,11 @@ it.each(['its own history', 'a continued Local conversation'])('keeps the mounte
 });
 
 /** The open Computer viewer of one shared display; its live frames and the canvas are the only test-owned parts. */
-async function openSharedViewer(call: { signal: AbortSignal }) {
-    const [{ useMachineComputerVoiceShare }, { ActiveComputerWatch }, { installVoicePictureCanvas }, { captureActiveServerAccountScopeLifetime },
+async function openSharedViewer(call: { signal: AbortSignal }, showControls = false) {
+    const [{ useMachineComputerVoiceShare }, { ActiveComputerWatch }, { HeldComputerAnnotation }, { installVoicePictureCanvas }, { captureActiveServerAccountScopeLifetime },
         { getRegisteredVoiceVisualFeature, getVoiceSessionAttemptId }] = await Promise.all([
         import('@/components/computer/useMachineComputerVoiceShare'), import('@/components/computer/ComputerWatchRuntime'),
-        import('@/dev/testkit/harness/voicePictureCanvas'), import('@/sync/domains/scope/activeServerAccountScope'),
+        import('@/components/computer/HeldComputerAnnotation'), import('@/dev/testkit/harness/voicePictureCanvas'), import('@/sync/domains/scope/activeServerAccountScope'),
         import('@/voice/session/voiceSessionStore'),
     ]);
     const raster = await installVoicePictureCanvas();
@@ -215,9 +215,10 @@ async function openSharedViewer(call: { signal: AbortSignal }) {
     };
     const selection = { sourceId: 'screen', selectedTarget: target, provider: 'cua', access: 'see', consentGranted: true } as unknown as ComputerSelectedTargetResponseV1;
     function Viewer() {
-        useMachineComputerVoiceShare({ feature: feature as Extract<typeof feature, { available: true }>, scope, accountLifetime: accountLifetime!, selection, streamInput,
+        const voice = useMachineComputerVoiceShare({ feature: feature as Extract<typeof feature, { available: true }>, scope, accountLifetime: accountLifetime!, selection, streamInput,
             execute: async () => { throw new Error('No Computer Action belongs to this journey'); } });
-        return null;
+        return showControls ? React.createElement(React.Fragment, null, voice.controls,
+            voice.heldAnnotation ? React.createElement(HeldComputerAnnotation, { annotation: voice.heldAnnotation }) : null) : null;
     }
     const screen = await renderScreen(React.createElement(React.Fragment, null,
         React.createElement(ActiveComputerWatch, { feature }), React.createElement(Viewer)));
@@ -359,6 +360,7 @@ describe('a watch started by speaking', () => {
                 await viewer.show(viewer.raster.picture('#00ff00'));
                 await vi.waitFor(() => expect(reports()).toHaveLength(1));
                 if (mode !== 'once') {
+                    expect(reports()[0]).not.toContain('The watch has ended');
                     expect(viewer.feature.regionWatch.read(viewer.binding)).toMatchObject({ status: 'watching' });
                     call.beginReply('first_change');
                     call.endReply('first_change');
@@ -367,9 +369,47 @@ describe('a watch started by speaking', () => {
                     viewer.feature.stopWatching(viewer.binding);
                     expect(viewer.feature.regionWatch.read(viewer.binding)).toMatchObject({ status: 'stopped' });
                 } else {
+                    expect(reports()[0]).toContain('The watch has ended');
                     expect(viewer.feature.regionWatch.read(viewer.binding)).toMatchObject({ status: 'changed' });
                 }
                 expect(viewer.feature.regionWatch.readStream(viewer.binding)).toBeNull();
+            } finally {
+                share.abort();
+                await viewer.screen.unmount();
+            }
+        });
+    });
+
+    it.each(['button', 'spoken'] as const)('publishes the same refusal for a %s Watch request once', async requestedBy => {
+        const share = new AbortController();
+        await withCall(async call => {
+            const viewer = await openSharedViewer(share, true);
+            try {
+                await act(async () => viewer.binding.marks.present({
+                    id: 'marked-picture', uri: viewer.raster.uri, image: { width: 300, height: 150, scale: 1 }, chosen: true,
+                }));
+                await viewer.screen.pressByTestIdAsync('computer-voice-mark');
+                await act(async () => expect(viewer.feature.recordComputerPoint(viewer.binding, 'marked-picture', { x: 300, y: 80 })).toBe(true));
+                const refusal = { kind: 'region', status: 'unavailable', area: 'marked_region', code: 'target_unavailable' } as const;
+                const message = resolveComputerRegionWatchMessage(refusal);
+                const reports = () => call.spokenTexts().filter(text => text?.includes(message));
+                if (requestedBy === 'button') {
+                    await viewer.screen.pressByTestIdAsync('computer-held-watch-region');
+                    await vi.waitFor(() => expect(reports()).toHaveLength(1));
+                } else {
+                    expect(await call.askFor('Tell me when the marked point changes', 'startVoiceWatch',
+                        { target: { kind: 'marked_region' } })).toMatchObject({ ok: false, errorCode: refusal.code });
+                    call.beginReply('refused');
+                    call.endReply('refused');
+                    await settled();
+                    expect(reports()).toHaveLength(0);
+                }
+                expect(viewer.feature.regionWatch.read(viewer.binding)).toEqual(refusal);
+                const result = viewer.screen.findByTestId('computer-voice-watch-result');
+                expect(result && viewer.screen.getTextContent(result)).toBe(message);
+                const announcement = viewer.screen.findByTestId('computer-voice-watch-announcement');
+                if (announcement) expect(viewer.screen.getTextContent(announcement)).toBe('');
+                expect(viewer.watching()).toBe(0);
             } finally {
                 share.abort();
                 await viewer.screen.unmount();
