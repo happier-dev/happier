@@ -65,7 +65,7 @@ it('retains the chosen feature in the terminal receipt and reopened Review on an
 });
 
 it.each(['receipt', 'receipt.md'])('keeps the automatic selection %s as the same feature after an early failure', async name => {
-  const values = [{ reviewRound: round }, { kind: 'review_session.v1', reviewerId, tryIt, chooseFeatures: true }];
+  const values: Parameters<typeof projectWorkflowSessionReviewResult>[0]['input']['values'] = [{ reviewRound: round }, { kind: 'review_session.v1', reviewerId, tryIt, chooseFeatures: true }];
   const selection = (name: string) => JSON.stringify({ chosenFeatures: [{ name, title: 'Receipt', reason: 'Shows price' }] });
   const row = (seq: number, runtimeTurnId: string, text: string) => ({
     id: 'answer-' + seq, seq, content: { t: 'plain' as const, v: {

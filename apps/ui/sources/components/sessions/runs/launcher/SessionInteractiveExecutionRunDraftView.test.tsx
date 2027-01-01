@@ -5727,7 +5727,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             await reviewers(['claude']);
             await addReviewStep('try');
         };
-        const selection = () => screen.findByType(ReviewStartBody).props.featureSelection!;
+        const selection = () => (screen.findByType(ReviewStartBody).props as React.ComponentProps<typeof ReviewStartBody>).featureSelection!;
         const close = async () => { await act(async () => screen.unmount()); };
         const defer = () => {
             let resolve!: (value: unknown) => void;
