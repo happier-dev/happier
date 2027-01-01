@@ -1727,13 +1727,15 @@ describe('workflow Session step executor', () => {
       const defineStep = { kind: 'step' as const, document: { text: 'Read this event', references: [], attachments: [] },
         input: [], result: { kind: 'text' as const } };
       const directSpawn = 'directSpawn' in testCase;
-      const spawn: WorkflowActionLeafV1 = { kind: 'action', id: 'spawn', actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, input: {
+      const spawnInput: WorkflowActionLeafV1['input'] = {
         executionTarget: { kind: 'literal', value: { serverId: 'server-1', machineId } },
         directory: { kind: 'literal', value: { kind: 'path', path: '/repo' } },
         agentTarget: { kind: 'literal', value: agentTarget },
-        ...('directSpawn' in testCase ? { permissionMode: { kind: 'literal', value: testCase.triggerAsk } } : {}),
-        ...('manualReplayPermission' in testCase ? { permissionMode: { kind: 'literal', value: 'yolo' } } : {}),
-      }, ...(directSpawn ? { execution: { approvalProfileId: 'builtin:full-trust' } }
+      };
+      if (directSpawn) spawnInput.permissionMode = { kind: 'literal', value: testCase.triggerAsk };
+      if ('manualReplayPermission' in testCase) spawnInput.permissionMode = { kind: 'literal', value: 'yolo' };
+      const spawn: WorkflowActionLeafV1 = { kind: 'action', id: 'spawn', actionId: SESSION_SPAWN_NEW_ACTION_ID_V1,
+        input: spawnInput, ...(directSpawn ? { execution: { approvalProfileId: 'builtin:full-trust' } }
         : explicitStepProfile ? { execution: { approvalProfileId: explicitStepProfile } } : {}) };
       const childId = '8814db8b-c9df-4083-a0e3-cdfafd6dc29e';
       const definition: WorkflowDefinitionV1 = { version: 1,

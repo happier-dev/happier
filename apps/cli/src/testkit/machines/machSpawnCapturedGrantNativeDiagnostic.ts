@@ -111,7 +111,7 @@ export async function createNativeSoftwareInstallFixture(options: Readonly<{
   installedToken?: string;
   serverId?: string;
   serverHttpBaseUrl?: string;
-  installationKeyPair?: ReturnType<typeof tweetnacl.sign.keyPair>;
+  installationKeyPair?: ReturnType<typeof installationKeyPairFixture>;
   runtimeOptions?: Parameters<typeof createAuthoredAdmittedPluginRuntimeFixture>[0]['runtimeOptions'];
   additionalPlugins?: Parameters<typeof createAuthoredAdmittedPluginRuntimeFixture>[0]['plugins'];
   sessionStartup?: Pick<Parameters<typeof createRequesterSessionControlRuntimeFixture>[0],

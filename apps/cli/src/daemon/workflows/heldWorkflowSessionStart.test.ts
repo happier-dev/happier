@@ -2541,14 +2541,14 @@ describe('prepareHeldWorkflowSessionStart', () => {
         answerHome('/v4/connect/qualified/credential', { body: credentialRecord });
         const installationId = f.installation.installationId;
         const target = { kind: 'machine' as const, machineId };
-        const custody = { accountMode: 'e2ee' as const, installationId, installationMlDsa65PublicKey: decodeBase64(f.installed.installationMlDsa65Pk, 'base64url'),
+        const custody = { accountMode: 'e2ee' as const, installationId, installationMlDsa65PublicKey: f.installed.installationMlDsa65Pk,
           custodian: { accountId: 'alice', displayName: 'Alice' }, accessClass: 'restricted' as const, sessionStart: 'scoped' as const };
         const machineAdmission = f.admission;
         const actionId = WORKFLOW_RUN_START_ACTION_ID_V1;
         const actionPath = `/v1/actions/${actionId}`;
         const binding = { actionId, requestId: runId, accountId: 'bob', serverIdentityId: homeId, target, authentication: { kind: 'account' as const, tokenEpoch: 0 } };
         answerHome(`/v1/machines/${machineId}`, { body: { machine: { id: machineId, managedMachineRef: null, active: true,
-          accessClass: 'restricted', installationMlDsa65PublicKey: encodeBase64(custody.installationMlDsa65PublicKey, 'base64url'), kind: 'persistent', storageMode: 'plain', metadata: null, daemonState: null,
+          accessClass: 'restricted', installationMlDsa65PublicKey: custody.installationMlDsa65PublicKey, kind: 'persistent', storageMode: 'plain', metadata: null, daemonState: null,
           installationId, revokedAt: null, replacedByMachineId: null, access: { role: 'use', resourceMode: 'plain',
             custodian: custody.custodian, accessState: 'ready', sessionStart: 'scoped', effectiveAccessClass: 'restricted' } } } });
         answerHome(bindExternalActionExecutionAuthorizationHttpPathV1(actionId), { select: raw => {

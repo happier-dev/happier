@@ -3983,7 +3983,7 @@ describe('mounted Usage page scope commands', () => {
         const installation = await readOrCreateInstallationIdentity();
         const { id: machineId } = await db.machine.create({ data: {
             id: randomUUID(), accountId: account.id, installationId: installation.installationId, active: true,
-            installationMlDsa65PublicKey: deriveMachineInstallationMlDsa65PublicKey(decodeBase64(installation.privateKey, 'base64url')),
+            installationMlDsa65PublicKey: new Uint8Array(deriveMachineInstallationMlDsa65PublicKey(decodeBase64(installation.privateKey, 'base64url'))),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
             metadata: encodePlainMachineStoredContent({ host: 'fixture', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier' }),

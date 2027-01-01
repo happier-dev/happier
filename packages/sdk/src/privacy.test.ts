@@ -1,6 +1,6 @@
 import { signRunnerClaimV1, signRunnerMachineContentKeyBindingV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
-import { runnerActivationKeyFixture } from '../../protocol/src/ephemeralRunner/runnerActivationKey.testkit';
-import { installationKeyPairFixture } from '../../protocol/src/machines/identity/installationRecipientV1.testkit';
+import { runnerActivationKeyFixture } from '../../protocol/src/ephemeralRunner/runnerActivationKey.testkit.js';
+import { installationKeyPairFixture } from '../../protocol/src/machines/identity/installationRecipientV1.testkit.js';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -8,7 +8,6 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { once } from 'node:events';
 import { Server as NotificationServer } from 'socket.io';
 
-import tweetnacl from 'tweetnacl';
 import { describe, expect, it } from 'vitest';
 import {
   computeRunnerMachineContentKeyFingerprintV1,
@@ -80,7 +79,7 @@ function buildRunnerClaim(params: Readonly<{
   machineId: string;
   sessionId: string;
   installationId: string;
-  signing: tweetnacl.SignKeyPair;
+  signing: ReturnType<typeof runnerActivationKeyFixture>;
 }>) {
   const installation = installationKeyPairFixture(new Uint8Array(32).fill(12));
   return signRunnerClaimV1({

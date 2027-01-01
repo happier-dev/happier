@@ -45,8 +45,8 @@ interface DeploymentChildRequesterHarness {
     bob: StoredCredentials;
     ann: StoredCredentials;
     receivingCredentials: StoredCredentials;
-    receiver: ReturnType<typeof nacl.sign.keyPair.fromSeed>;
-    controller: ReturnType<typeof nacl.sign.keyPair.fromSeed>;
+    receiver: ReturnType<typeof installationKeyPairFixture>;
+    controller: ReturnType<typeof installationKeyPairFixture>;
     installed: NonNullable<ReturnType<typeof installationStore.readInstallationIdentityIfExistsSync>>;
     secret: Uint8Array<ArrayBuffer>;
     machineKey: ReturnType<typeof deriveAccountMachineKeyFromRecoverySecret>;

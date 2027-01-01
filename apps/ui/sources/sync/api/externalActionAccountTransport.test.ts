@@ -7897,7 +7897,7 @@ describe('captured Account Action response decoding', () => {
         const result = await executeOriginalAccountActionTransport({ account, accountMode: 'plain', binding, input: {}, authority: 'present_user',
             ...(stage === 'mint' ? { machineCustody: { accountMode: 'plain' as const,
                 installationId: 'installation-1', custodian: { accountId: 'foreign-owner' },
-                installationMlDsa65PublicKey: installationKeyPairFixture().publicKey } } : {}) });
+                installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture().publicKey, 'base64url') } } : {}) });
         expect(result).toMatchObject({ ok: false, errorCode: 'credential_scope_denied', effectAttempted: false, failureCause });
         expect(disclosureConsent).not.toHaveBeenCalled();
         if (stage === 'mint') expect(homes.requestsFor(path)).toHaveLength(0);
@@ -9768,7 +9768,7 @@ it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay', 'expli
         } } };
     const dispatch = (input: unknown) => executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee',
         binding: root, authority: 'present_user', input,
-        machineCustody: { accountMode: 'e2ee', installationId, installationPublicKey: installedEd.publicKey, custodian,
+        machineCustody: { accountMode: 'e2ee', installationId, installationMlDsa65PublicKey: installation.installationMlDsa65PublicKey, custodian,
             accessClass: 'restricted', sessionStart: 'scoped' },
     });
     let result: Awaited<ReturnType<typeof dispatch>>;

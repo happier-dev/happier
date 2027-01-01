@@ -442,7 +442,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
   const targetInstallationPath = join(installed.directory, 'target-installation.json');
   await writeFile(targetInstallationPath, JSON.stringify(targetInstallation), { mode: 0o600 });
   const targetXWingRecipient = await xWingRecipientOf(targetInstallation, targetInstallationPath);
-  const publishedKeysOf = (installation: Pick<MachineInstallationIdentityV1, 'publicKey'>, recipient: typeof installedRecipient) => ({
+  const publishedKeysOf = (installation: Pick<MachineInstallationIdentityV1, 'privateKey'>, recipient: typeof installedRecipient) => ({
     installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(decodeBase64(readInstallationMlDsa65PublicKey(installation), 'base64url')),
     installationXWingKeyFingerprint: computeMachineInstallationKeyFingerprintV1(decodeBase64(recipient.installationXWingPublicKey, 'base64url')) });
   const targetMetadata = { host: 'target', platform: 'linux', homeDir: installed.directory,

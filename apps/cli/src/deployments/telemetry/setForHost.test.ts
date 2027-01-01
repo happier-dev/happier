@@ -12,7 +12,7 @@ import { createSavedSecretsCliHttpFixture } from '@/cli/actions/adapters/savedSe
 import { DeploymentDomainHeaderV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import type { MachinePublishedMetadataV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 
-const collectorRoleMetadata: Pick<MachinePublishedMetadataV1, 'rolesV1' | 'installationPublicKey' | 'installationXWingKeyFingerprint'> = {
+const collectorRoleMetadata: Pick<MachinePublishedMetadataV1, 'rolesV1'> = {
   rolesV1: { active: ['happier.telemetry/telemetry'] },
 };
 const rowKey = installationKeyPairFixture().publicKey;
