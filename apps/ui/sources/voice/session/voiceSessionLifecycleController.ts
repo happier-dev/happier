@@ -1294,6 +1294,9 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
                 await Promise.all(retiringStops);
                 if (disposed || pendingStart !== request) return;
                 pendingStart = null;
+                // The queued Connecting snapshot hid the retiring adapter's terminal state.
+                // Publish that state so the store ends its lifetime before the new Start.
+                publishSnapshot();
                 await startConfiguredAdapter(request.requestedTargetSessionAddress, request.conversationSelection, request.startMuted);
             } catch (error) {
                 if (disposed || configuredProviderId !== request.providerId

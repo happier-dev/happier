@@ -19,6 +19,7 @@ import { resetConnectedAccountCatalogSnapshotsForTests } from '@/sync/store/sett
 import { refreshSavedSecretCatalog } from '@/sync/engine/settings/savedSecretCatalogEngine';
 import { loadVitestModuleForNodeRequire } from '@/dev/vitestRnShim';
 import { voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
+import { HAPPIER_HOSTED_VOICE_PROVIDER_ID } from '@happier-dev/protocol/voice/settings/providerSettings';
 import { acceptHostedVoiceProcessing } from '@happier-dev/protocol/voice/settings/providerSelection';
 import { profileDefaults } from '@/sync/domains/profiles/profile';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
@@ -811,7 +812,9 @@ async function mountGeneratedCodexRuntime(input: Readonly<{ global?: boolean; gr
   }
 }
 
-async function prepareMountedOpenAiRuntime(input: Readonly<{ credentialSource?: 'savedSecret' | 'connectedAccount' }> = {}) {
+async function prepareMountedOpenAiRuntime(
+  input: Parameters<typeof import('@/dev/testkit/harness/openAiVoiceRuntime')['createOpenAiVoiceRuntimeEnvironment']>[0] = {},
+) {
   platformOsMock.value = 'web';
   const { createOpenAiVoiceRuntimeEnvironment } = await import('@/dev/testkit/harness/openAiVoiceRuntime');
   const environment = await createOpenAiVoiceRuntimeEnvironment(input);
@@ -847,7 +850,7 @@ async function prepareMountedOpenAiRuntime(input: Readonly<{ credentialSource?: 
   const { getVoiceSessionLifecycleController } = await import('./voiceSessionLifecycleControllerStore');
   const lifecycle = getVoiceSessionLifecycleController();
   if (!lifecycle) throw new Error('Mounted OpenAI lifecycle unavailable');
-  expect(lifecycle.getConfiguredProviderId()).toBe(OPENAI_PROVIDER_ID);
+  expect(lifecycle.getConfiguredProviderId()).toBe(storage.getState().settings.voice.providerId);
   return { environment, browser, screen, lifecycle, runtime };
 }
 
@@ -960,6 +963,97 @@ describe('VoiceSessionRuntime', () => {
     expect(getVoiceSessionLifecycleController()).toBe(lifecycle);
     expect(lifecycle.getSnapshot().canStop).toBe(false);
     expect(sdk.endSession).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    { name: 'offline End with settlement pending', offlineEnd: true, refuseEnd: false },
+    { name: 'offline End with settlement refused', offlineEnd: true, refuseEnd: true },
+    { name: 'quick End and Start', offlineEnd: false, refuseEnd: false },
+  ])('admits live work in a new Hosted call after $name', async ({ offlineEnd, refuseEnd }) => {
+    const { XaiVoiceWebSocket } = await import('@/dev/testkit/harness/xaiVoiceRuntime');
+    const { voiceSessionManager } = await import('./voiceSession');
+    const { getRegisteredVoiceVisualFeature, getVoiceSessionAttemptId, readVoiceSessionDeferredReplyStopSignal } = await import('./voiceSessionStore');
+    const firstSettlement = createDeferred<Response>();
+    const firstSocketIndex = XaiVoiceWebSocket.instances.length;
+    const settlementEntered = createDeferred<void>();
+    let online = true;
+    let leases = 0;
+    vi.stubGlobal('WebSocket', XaiVoiceWebSocket);
+    const { lifecycle } = await prepareMountedOpenAiRuntime({
+      voice: acceptHostedVoiceProcessing(voiceSettingsParse({ providerId: HAPPIER_HOSTED_VOICE_PROVIDER_ID })),
+      serverFeatures: createRootLayoutFeaturesResponse({ features: { voice: { enabled: true, happierVoice: { enabled: true } } } }),
+      voiceRequest(path) {
+        if (path === '/v1/voice/token') {
+          expect(online).toBe(true);
+          const lease = ++leases;
+          return Response.json({ allowed: true, token: `hosted-token-${lease}`, leaseId: `hosted-lease-${lease}`,
+            bindingNonce: `hosted-binding-${lease}`, expiresAtMs: Date.now() + 55_000,
+            endpointUrl: 'wss://hosted.example.test/v1/realtime', reservedSeconds: 55, purpose: 'conversation' });
+        }
+        if (path === '/v1/voice/session/complete' || path === '/v1/voice/session/release') {
+          if (leases === 1) {
+            settlementEntered.resolve();
+            return firstSettlement.promise;
+          }
+          return Response.json({ ok: true });
+        }
+      },
+    });
+    const previousOnline = Object.getOwnPropertyDescriptor(navigator, 'onLine');
+    Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => online });
+    let end: Promise<void> | undefined;
+    let replacement: Promise<void> | undefined;
+    try {
+      await act(async () => { await voiceSessionManager.toggle(null); });
+      expect(lifecycle.getSnapshot()).toMatchObject({ adapterId: HAPPIER_HOSTED_VOICE_PROVIDER_ID, status: 'connected' });
+      const oldSocket = XaiVoiceWebSocket.instances[firstSocketIndex]!;
+      const { sessionId } = lifecycle.getSnapshot();
+      expect(sessionId).toBe(VOICE_AGENT_GLOBAL_SESSION_ID);
+      const oldId = getVoiceSessionAttemptId();
+      const oldSignal = readVoiceSessionDeferredReplyStopSignal(VOICE_AGENT_GLOBAL_SESSION_ID);
+      expect(oldSignal?.aborted).toBe(false);
+      expect(await getRegisteredVoiceVisualFeature()).toBeTruthy();
+
+      if (offlineEnd) {
+        const reconnecting = waitForTestEvent(lifecycle.subscribe, lifecycle.getSnapshot,
+          snapshot => snapshot.presentationState === 'reconnecting');
+        await act(async () => {
+          online = false;
+          oldSocket.emit('close', { code: 1006, reason: '' });
+          await reconnecting;
+        });
+      }
+      await act(async () => { end = voiceSessionManager.stop(VOICE_AGENT_GLOBAL_SESSION_ID); void end.catch(() => {}); });
+      await settlementEntered.promise;
+      expect(oldSignal?.aborted).toBe(true);
+      if (refuseEnd) {
+        await act(async () => {
+          firstSettlement.resolve(Response.json({ ok: false, reason: 'upstream_error' }, { status: 503 }));
+          await Promise.allSettled([end]);
+        });
+      }
+      online = true;
+
+      await act(async () => { replacement = voiceSessionManager.toggle(null); void replacement.catch(() => {}); });
+      if (!refuseEnd) expect(leases).toBe(1);
+      await act(async () => {
+        firstSettlement.resolve(Response.json({ ok: true }));
+        await replacement;
+      });
+      // Join End independently of the queued Start, then read the live call.
+      await Promise.allSettled([end]);
+      expect(lifecycle.getSnapshot()).toMatchObject({ adapterId: HAPPIER_HOSTED_VOICE_PROVIDER_ID, sessionId, status: 'connected' });
+      expect(leases).toBe(2);
+      expect(await getRegisteredVoiceVisualFeature()).toBeTruthy();
+      expect(getVoiceSessionAttemptId()).not.toBe(oldId);
+      expect(readVoiceSessionDeferredReplyStopSignal(VOICE_AGENT_GLOBAL_SESSION_ID)?.aborted).toBe(false);
+      expect(oldSignal?.aborted).toBe(true);
+    } finally {
+      firstSettlement.resolve(Response.json({ ok: true }));
+      await Promise.allSettled([end, replacement]);
+      if (previousOnline) Object.defineProperty(navigator, 'onLine', previousOnline);
+      else Reflect.deleteProperty(navigator, 'onLine');
+    }
   });
 
   it('does not activate a source provider while declaration admission is establishing', async () => {
