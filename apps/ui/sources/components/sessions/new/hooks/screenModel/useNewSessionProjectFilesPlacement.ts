@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { SessionPlacementSelectionV1, SessionProjectFilesSourceV1, SessionProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
+import type { ManagedMachineRefV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { SessionAuthoringDraft } from '@/components/sessions/authoring/draft/sessionAuthoringDraft';
 import type { ManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import {
@@ -7,6 +8,7 @@ import {
     projectFilesValueForOption,
     type ProjectFilesOptionId,
 } from '@/sync/domains/machines/projectFiles/projectFilesOptions';
+import { normalizeWorkspaceRootPath } from '@/sync/domains/workspaces/workspaceScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { normalizeWorkspaceRootPathV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { ScmCredentialFreeRepositorySelectorV1 } from '@happier-dev/protocol/scm/repositoryClone';
@@ -78,11 +80,28 @@ function machinePlacementKey(
         workspace?.workspaceId, workspace?.controller.installationId]);
 }
 
+function isOnSelectedMachine(
+    source: SessionProjectFilesSourceV1,
+    machine: MachineTarget,
+    managedMachine: ManagedMachineRefV1 | null | undefined,
+): boolean {
+    if ('target' in source) {
+        return source.target.machineId === machine.machineId
+            && areServerProfileIdentifiersEquivalent(source.target.serverId, machine.serverId);
+    }
+    const { workspace } = source;
+    return workspace.managedId === managedMachine?.managedId
+        && areServerProfileIdentifiersEquivalent(workspace.serverId, managedMachine.homeId)
+        && areServerProfileIdentifiersEquivalent(workspace.serverId, machine.serverId);
+}
+
 /** Project files is part of the current placement, never an independent preference. */
 export function useNewSessionProjectFilesPlacement(input: Readonly<{
     draftKey: string;
     selectedPath?: string;
     executionTarget: SessionAuthoringDraft['executionTarget'];
+    selectedManagedMachine?: ManagedMachineRefV1 | null;
+    selectedMachineHomeDir?: string | null;
     managedMachineSelection: Pick<ManagedMachineSelectionDraft, 'selection'> | null;
     hydratedPlacement?: SessionPlacementSelectionV1;
     projectFilesSource?: SessionProjectFilesSourceV1;
@@ -91,6 +110,7 @@ export function useNewSessionProjectFilesPlacement(input: Readonly<{
 }>): Readonly<{
     sessionPlacement: SessionPlacementSelectionV1 | undefined;
     localSessionPlacement: SessionPlacementSelectionV1 | undefined;
+    broughtFolder?: SessionProjectFilesSourceV1;
     projectFilesOverride: SessionProjectFilesV1 | undefined;
     projectFilesOutcome: NewSessionProjectFilesOutcome;
     managedProjectPlacement?: ManagedProjectPlacementModel;
@@ -118,7 +138,14 @@ export function useNewSessionProjectFilesPlacement(input: Readonly<{
     const hydrated = input.hydratedPlacement;
     const hydratedSource = hydrated?.kind === 'machine' ? hydrated.projectFilesSource : undefined;
     const hydratedManagedSource = hydratedSource && 'kind' in hydratedSource ? hydratedSource : undefined;
-    const originalWorkspace = hydrated?.kind === 'in_place' ? hydrated.workspace : hydratedManagedSource?.workspace;
+    // A folder picked in the Code menu is separate from the Machine's starting directory.
+    const pickedFolder = hydrated?.kind === 'machine' && hydrated.projectFiles?.kind === 'copy_once'
+        && hydratedSource && input.selectedManagedMachine && placement?.kind === 'machine'
+        && ('target' in hydratedSource || isOnSelectedMachine(hydratedSource, placement.target, input.selectedManagedMachine))
+        ? hydratedSource : undefined;
+    const hydratedProject = pickedFolder && 'workspace' in pickedFolder ? undefined : hydrated;
+    const originalWorkspace = hydratedProject?.kind === 'in_place' ? hydratedProject.workspace
+        : hydratedProject && hydratedManagedSource?.workspace;
     const poolId = input.executionTarget?.kind === 'machine' && input.executionTarget.selectionOrigin?.kind === 'machine_pool'
         ? input.executionTarget.selectionOrigin.poolId : undefined;
     const authoredCopyWorkspace = originalWorkspace && placement?.kind === 'machine' && !input.selectedPath
@@ -126,7 +153,7 @@ export function useNewSessionProjectFilesPlacement(input: Readonly<{
         && edit.key === machinePlacementKey(input.draftKey, placement.target, originalWorkspace, poolId)
         ? originalWorkspace : undefined;
     const managedProject = authoredCopyWorkspace ?? readSelectedManagedProject({
-        selectedPath: input.selectedPath, hydratedPlacement: hydrated,
+        selectedPath: input.selectedPath, hydratedPlacement: hydratedProject,
         machine: placement?.kind === 'machine' ? placement.target : null,
     });
     const placementKey = placement?.kind === 'preset'
@@ -138,7 +165,7 @@ export function useNewSessionProjectFilesPlacement(input: Readonly<{
         : placement?.kind === 'machine' && hydrated?.kind === 'machine'
             && areServerProfileIdentifiersEquivalent(placement.target.serverId, hydrated.target.serverId)
             && placement.target.machineId === hydrated.target.machineId
-            && (!hydratedManagedSource || managedProject)
+            && (!hydratedManagedSource || managedProject || pickedFolder)
             ? hydrated : placement?.kind === 'managed' && hydrated?.kind === 'managed' ? hydrated : undefined;
     const currentEdit = edit?.key === placementKey ? edit : undefined;
     const managedProjectMode = managedProject
@@ -216,7 +243,7 @@ export function useNewSessionProjectFilesPlacement(input: Readonly<{
     const sessionPlacement = React.useMemo(() => {
         if (!placement || inPlace) return undefined;
         const source = projectFilesOverride?.kind === 'none' || projectFilesOverride?.kind === 'git_clone' && projectFilesOverride.source && projectFilesOverride.branch
-            ? undefined : currentEdit?.sourceOverride ?? (managedProject ? { kind: 'managed' as const, workspace: managedProject }
+            ? undefined : currentEdit?.sourceOverride ?? (matchingHydrated ? pickedFolder : undefined) ?? (managedProject ? { kind: 'managed' as const, workspace: managedProject }
             : input.projectFilesSource ?? (placement.kind === 'machine'
                 // A saved folder without a chosen way to bring it may be a default nobody chose.
                 || !matchingHydrated?.projectFiles ? undefined : matchingHydrated.projectFilesSource));
@@ -228,7 +255,7 @@ export function useNewSessionProjectFilesPlacement(input: Readonly<{
             ...(source ? { projectFilesSource: source } : {}),
             ...(projectFilesOverride ? { projectFiles: projectFilesOverride } : {}),
         };
-    }, [currentEdit?.sourceOverride, inPlace, input.projectFilesSource, managedProject, matchingHydrated, placement, projectFilesOverride]);
+    }, [currentEdit?.sourceOverride, inPlace, input.projectFilesSource, managedProject, matchingHydrated, pickedFolder, placement, projectFilesOverride]);
     const cloudPlacement = React.useMemo<SessionPlacementSelectionV1 | undefined>(() =>
         input.agentEnvironmentSelected && placement ? { ...placement, projectFiles: { kind: 'none' } } : undefined,
     [input.agentEnvironmentSelected, placement]);
@@ -238,9 +265,19 @@ export function useNewSessionProjectFilesPlacement(input: Readonly<{
         ...(projectFilesOverride === undefined ? { origin: 'default' as const }
             : { origin: 'override' as const, choice: projectFilesOverride }),
     }), [inPlace?.kind, placement?.kind, projectFilesOverride, sessionPlacement?.projectFilesSource]);
+    const effectivePlacement = cloudPlacement ?? inPlace ?? sessionPlacement;
+    const source = effectivePlacement?.kind === 'in_place' ? undefined : effectivePlacement?.projectFilesSource;
+    // Keep the launch source: isolation policy can still place the session in a separate sandbox.
+    const homeDir = input.selectedMachineHomeDir ?? undefined;
+    const sourcePath = source && ('target' in source ? source.directory : source.workspace.rootPath);
+    const broughtFolder = source && sourcePath && input.selectedPath && effectivePlacement?.kind === 'machine'
+        && isOnSelectedMachine(source, effectivePlacement.target, input.selectedManagedMachine)
+        && normalizeWorkspaceRootPath(sourcePath, homeDir) === normalizeWorkspaceRootPath(input.selectedPath, homeDir)
+        ? undefined : source;
     return {
-        sessionPlacement: cloudPlacement ?? inPlace ?? sessionPlacement,
+        sessionPlacement: effectivePlacement,
         localSessionPlacement: inPlace ?? sessionPlacement,
+        broughtFolder,
         projectFilesOverride, projectFilesOutcome, onProjectFilesChange,
         managedProjectPlacement, selectCloudRepository, selectCloudFolder, selectCloudBranch, selectCloudNoFolder,
     };

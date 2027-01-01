@@ -366,11 +366,16 @@ function CloudCodeSelectionBody(props: PickerRenderProps & Readonly<{ activeScop
         && props.projects.find(choice => choice.source.repository.nameWithOwner === props.selected?.source.repository.nameWithOwner);
     const github = props.selected && !selectedProject && props.githubAccounts?.flatMap((account, index) => account.repositories.map(choice => ({ choice, index })))
         .find(item => item.choice.source.repository.nameWithOwner === props.selected?.source.repository.nameWithOwner);
-    const selectedFolderSource = props.selectedFolder && 'target' in props.selectedFolder ? props.selectedFolder : null;
-    const selectedFolder = selectedFolderSource
-        ? props.folders?.find(choice => 'target' in choice.source && choice.source.target.serverId === selectedFolderSource.target.serverId
-            && choice.source.target.machineId === selectedFolderSource.target.machineId && choice.source.directory === selectedFolderSource.directory)
-        : undefined;
+    const selectedFolderSource = props.selectedFolder;
+    const selectedFolder = selectedFolderSource && props.folders?.find(({ source }) => {
+        if ('target' in source && 'target' in selectedFolderSource) {
+            return source.target.serverId === selectedFolderSource.target.serverId
+                && source.target.machineId === selectedFolderSource.target.machineId && source.directory === selectedFolderSource.directory;
+        }
+        return 'workspace' in source && 'workspace' in selectedFolderSource
+            && source.workspace.serverId === selectedFolderSource.workspace.serverId
+            && source.workspace.workspaceId === selectedFolderSource.workspace.workspaceId;
+    });
     const selectedOptionId = selectedProject ? `project:${selectedProject.id}` : github ? `github:${github.index}:${github.choice.id}`
         : selectedFolder ? `folder:${selectedFolder.id}` : props.projectFolderOption?.selected ? 'container-project-folder'
             : props.noFolderSelected ? 'no-folder' : undefined;

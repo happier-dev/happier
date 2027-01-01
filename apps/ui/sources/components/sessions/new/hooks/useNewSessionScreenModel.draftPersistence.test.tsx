@@ -8,6 +8,7 @@ import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import type { ManagedMachineRefV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createProfileCatalogHttpResponse, installNewSessionScreenModelCommonModuleMocks } from './newSessionScreenModelTestHelpers';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
@@ -423,14 +424,15 @@ const targetServerState = vi.hoisted(() => ({
 const targetServerRequestState = vi.hoisted(() => ({
     requests: [] as unknown[],
 }));
+type FixtureMachineInput = { id: string; metadata: Record<string, unknown>; managedMachineRef?: ManagedMachineRefV1 };
 const activeMachinesState = vi.hoisted(() => ({
     value: [
         { id: 'machine-1', metadata: { displayName: 'Machine One', host: 'one', homeDir: '/home/one' } },
         { id: 'machine-2', metadata: { displayName: 'Machine Two', host: 'two', homeDir: '/home/two' } },
-    ] as Array<{ id: string; metadata: Record<string, unknown> }>,
+    ] as Array<FixtureMachineInput>,
 }));
 const machineListByServerIdState = vi.hoisted(() => ({
-    value: {} as Record<string, Array<{ id: string; metadata: Record<string, unknown> }> | null>,
+    value: {} as Record<string, Array<FixtureMachineInput> | null>,
 }));
 const interactionQueueState = vi.hoisted(() => ({
     callbacks: [] as Array<() => void>,
@@ -473,10 +475,10 @@ function setMockSettingValue(key: string, valueOrUpdater: unknown): void {
 // against the same array reuses them instead of churning derived identity.
 const machineFixturesByInputArray = new WeakMap<object, Array<ReturnType<typeof createMachineFixture>>>();
 
-function materializeStorageMachines(inputs: ReadonlyArray<{ id: string; metadata: Record<string, unknown> }>): Array<ReturnType<typeof createMachineFixture>> {
+function materializeStorageMachines(inputs: ReadonlyArray<FixtureMachineInput>): Array<ReturnType<typeof createMachineFixture>> {
     const cached = machineFixturesByInputArray.get(inputs);
     if (cached) return cached;
-    const fixtures = inputs.map((input) => createMachineFixture({ id: input.id, metadata: input.metadata as any, activeAt: Date.now() }));
+    const fixtures = inputs.map((input) => createMachineFixture({ ...input, metadata: input.metadata as any, activeAt: Date.now() }));
     machineFixturesByInputArray.set(inputs, fixtures);
     return fixtures;
 }
@@ -4299,6 +4301,133 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
             const model = hook.getCurrent();
             if (model.variant !== 'simple') throw new Error('Expected the simple composer');
             expect(model.simpleProps.profilePopover?.selectionIcon).toBe(icon);
+        } finally { await hook.unmount(); }
+    });
+
+    it.each([
+        { machine: 'existing Dev Container', devcontainer: true, sourceKind: 'plain', expected: { kind: 'project_folder', path: '~/walk28-project' } },
+        { machine: 'existing Dev Container', devcontainer: true, sourceKind: 'managed', expected: { kind: 'project_folder', path: '~/walk28-project' } },
+        { machine: 'ordinary managed computer', devcontainer: false, sourceKind: 'plain', expected: { kind: 'folder', path: '~/walk28-project' } },
+    ])('shows local Project files on an $machine and restores a picked $sourceKind folder', async ({ devcontainer, sourceKind, expected }) => {
+        const serverId = targetServerState.targetServerId;
+        if (!serverId) throw new Error('Expected the selected Home');
+        const machineId = 'machine-1';
+        const directory = '/home/node/walk28-project';
+        const managedId = 'selected-managed-computer';
+        const { buildProjectNewSessionSeed } = await import('@/components/projects/detail/projectRouteState');
+        const { applyNewSessionDraftSeedV1 } = await import('../newSessionDraftSeed');
+        const { CloudCodeSelectionContent } = await import('../components/CloudCodeSelectionContent');
+        const { SelectionList } = await import('@/components/ui/selectionList');
+        const { placement } = buildProjectNewSessionSeed({ serverId, machineId, rootPath: directory });
+        const draft = applyNewSessionDraftSeedV1({
+            seed: { placement },
+            existingDraft: null,
+            updatedAt: 123,
+        });
+        loadNewSessionDraftMock.mockImplementation(() => structuredClone(draft));
+        onTestFinished(() => { loadNewSessionDraftMock.mockImplementation(() => JSON.parse(JSON.stringify(persistedDraft))); });
+        const [selectedMachine, otherMachine] = activeMachinesState.value;
+        activeMachinesState.value = [{
+            ...selectedMachine,
+            managedMachineRef: { homeId: serverId, managedId },
+            metadata: {
+                ...selectedMachine.metadata,
+                homeDir: '/home/node',
+                ...(devcontainer ? { devcontainerChild: {
+                    relation: { managedMachineId: managedId, managedMachineKind: 'devcontainer', parentMachineId: otherMachine.id },
+                    observation: { nativeResourceId: 'native-container', user: 'node', workspaceFolder: directory,
+                        storage: { kind: 'child', childPath: directory } },
+                } } : {}),
+            },
+        }, otherMachine];
+        settingsState.useEnhancedSessionWizard = false;
+
+        const draftId = 'project-folder-chip';
+        let hook = await renderNewSessionScreenModel(() => {}, { draftId });
+        try {
+            const composer = () => {
+                const model = hook.getCurrent();
+                if (model.variant !== 'simple') throw new Error('Expected the simple composer');
+                return model.simpleProps;
+            };
+            const picker = () => {
+                const renderContent = composer().pathPopover?.renderContent;
+                const content = typeof renderContent === 'function' && renderContent({ maxHeight: 420, requestClose: () => {} });
+                if (!React.isValidElement<React.ComponentProps<typeof CloudCodeSelectionContent>>(content)
+                    || content.type !== CloudCodeSelectionContent) throw new Error('Expected the real code picker');
+                return content.props;
+            };
+            const target = { serverId, machineId };
+            expect(useCreateNewSessionArgsRef.current?.authoringDraft).toMatchObject({
+                directory, sessionPlacement: { kind: 'machine', target, projectFilesSource: { target, directory } },
+            });
+            expect(picker().projectFolderOption?.selected).toBe(devcontainer ? true : undefined);
+            expect(composer().folderChipState).toEqual(expected);
+            expect(picker().selectedFolder).toBeNull();
+
+            const selectFolder = picker().onSelectFolder;
+            if (!selectFolder) throw new Error('Expected to be able to bring a folder');
+            const otherSource = { target: { serverId, machineId: otherMachine.id }, directory };
+            const workspaceRef = { id: 'other-workspace', ...otherSource.target, rootPath: directory };
+            await act(async () => selectFolder({ id: workspaceRef.id, label: 'Other computer', source: otherSource, workspaceRef }));
+            expect(picker().selectedFolder).toEqual(otherSource);
+            expect(composer().folderChipState).toEqual({ kind: 'folder', path: directory });
+
+            const managedSource = { kind: 'managed' as const, workspace: {
+                v: 2 as const, kind: 'managed' as const, serverId, workspaceId: 'project-workspace', managedId,
+                controller: { machineId: otherMachine.id, installationId: 'controller-installation' }, rootPath: '~/walk28-project',
+            } };
+            await act(async () => selectFolder({
+                id: managedId, label: 'Managed workspace', source: managedSource, workspaceRef: { ...workspaceRef, machineId },
+            }));
+            expect(picker().selectedFolder).toBeNull();
+            expect(composer().folderChipState).toEqual(expected);
+
+            const otherDirectory = '/home/node/another-folder';
+            const pickedSource = sourceKind === 'managed'
+                ? { ...managedSource, workspace: { ...managedSource.workspace, workspaceId: 'picked-workspace', rootPath: otherDirectory } }
+                : { target, directory: otherDirectory };
+            const pickedFolder = { id: 'picked-workspace', label: 'Another folder', source: pickedSource,
+                workspaceRef: { ...target, id: 'picked-workspace', rootPath: otherDirectory } };
+            const pickerScreen = async () => renderScreen(
+                <CloudCodeSelectionContent {...picker()} scope={null} folders={[pickedFolder]} />,
+            );
+            const rowId = 'cloud-code-picker:cloud-code:option:folder:picked-workspace';
+            const selectionList = (screen: Awaited<ReturnType<typeof pickerScreen>>) => screen.findByType(SelectionList);
+            const firstPicker = await pickerScreen();
+            try {
+                await firstPicker.pressByTestIdAsync(rowId);
+            } finally { await firstPicker.unmount(); }
+            const assertPicked = async () => {
+                expect(composer().folderChipState).toEqual({ kind: 'folder', path: otherDirectory });
+                const screen = await pickerScreen();
+                try {
+                    expect(selectionList(screen).props.selectedOptionId).toBe('folder:picked-workspace');
+                } finally { await screen.unmount(); }
+            };
+            await assertPicked();
+
+            await act(async () => { persistDraftNowRef.current?.(); });
+            const saved = saveNewSessionDraftMock.mock.lastCall?.[0];
+            expect(saved?.sessionPlacement).toMatchObject({
+                kind: 'machine', target, projectFiles: { kind: 'copy_once' }, projectFilesSource: pickedSource,
+            });
+            await hook.unmount();
+            loadNewSessionDraftMock.mockImplementation(() => structuredClone(saved));
+            hook = await renderNewSessionScreenModel(() => {}, { draftId });
+            await assertPicked();
+
+            if (devcontainer) {
+                const screen = await pickerScreen();
+                try {
+                    await screen.pressByTestIdAsync('cloud-code-picker:cloud-code:option:container-project-folder');
+                } finally { await screen.unmount(); }
+                expect(composer().folderChipState).toEqual(expected);
+                const reopenedPicker = await pickerScreen();
+                try {
+                    expect(selectionList(reopenedPicker).props.selectedOptionId).toBe('container-project-folder');
+                } finally { await reopenedPicker.unmount(); }
+            }
         } finally { await hook.unmount(); }
     });
 

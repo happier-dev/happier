@@ -3019,6 +3019,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         selectedPath,
         executionTarget,
         managedMachineSelection,
+        selectedManagedMachine: selectedMachine?.managedMachineRef,
+        selectedMachineHomeDir,
         hydratedPlacement: hydratedSessionPlacement,
         projectFilesSource: homeFolderNotChosen || inheritsPresetDirectory ? undefined : projectFilesSource,
         controllerAgent: controllerAgentSupport,
@@ -4112,8 +4114,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 ? { source: projectFilesPlacement.projectFilesOverride.source, branch: projectFilesPlacement.projectFilesOverride.branch,
                     ...(projectFilesPlacement.projectFilesOverride.gitAccount ? { gitAccount: projectFilesPlacement.projectFilesOverride.gitAccount } : {}),
                     ...(projectFilesPlacement.projectFilesOverride.gitHubApp ? { gitHubApp: projectFilesPlacement.projectFilesOverride.gitHubApp } : {}) } : null,
-            selectedFolder: projectFilesPlacement.sessionPlacement?.kind !== 'in_place'
-                ? projectFilesPlacement.sessionPlacement?.projectFilesSource ?? null : null,
+            selectedFolder: projectFilesPlacement.broughtFolder ?? null,
             noFolderSelected: containerProjectFolder
                 ? launchDirectoryKind === 'managed' : projectFilesPlacement.projectFilesOverride?.kind === 'none',
             projectFolderOption: containerProjectFolder ? {
