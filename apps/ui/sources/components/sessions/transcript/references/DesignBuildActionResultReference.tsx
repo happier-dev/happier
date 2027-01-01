@@ -3,6 +3,9 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import { ARTIFACT_VIEW_ONLY_V1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
+import { isMachineRequestReachabilityFailureV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
+import { MACHINE_RPC_UNREACHABLE_ERROR_CODE } from '@happier-dev/protocol/rpc/errors';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE } from '@happier-dev/protocol/plugins/actions/invocation';
 import type { ToolCall } from '@happier-dev/session-core/messages';
 import { HappierPictureComparison, HappierPressable, type HappierPictureComparisonColors, type HappierPictureComparisonSide } from '@happier-dev/plugin-ui/presentation';
@@ -11,7 +14,7 @@ import { DesignBuildSaveResultV1Schema, loadDesignBuildPairModel, type DesignBui
 import { z } from 'zod';
 
 import { ArtifactPicturePreview } from '@/components/artifacts/ArtifactCardPreview';
-import { createPluginSurfaceActionFailureError } from '@/components/plugins/surfaces/actionFailure';
+import { createPluginSurfaceActionFailureError, type PluginSurfaceActionDispatchOutcome } from '@/components/plugins/surfaces/actionFailure';
 import { readDesignBuildSaveAdmission } from '@/components/plugins/surfaces/pluginSurfaceDesignBuildsService';
 import { runDesignPreviewAction } from '@/components/sharing/documents/runDesignPreviewAction';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -67,11 +70,25 @@ function WaitingBuild({ reference, contentDemand, serverId }: Readonly<{
         binding={binding} input={input} contentDemand={contentDemand} />;
 }
 
+function buildSaveFailureKey({ code, details }: Extract<PluginSurfaceActionDispatchOutcome, { ok: false }>) {
+    if (code === 'file_not_found') return 'artifacts.browser.designBuild.builtPictureGone';
+    if (code === 'artifact_design_build_reference_elsewhere') return 'artifacts.browser.designBuild.designElsewhere';
+    if (code === 'artifact_design_build_reference_unavailable') {
+        const reason = isJsonObject(details) ? details.reason : undefined;
+        if (isMachineRequestReachabilityFailureV1({ code: reason }) || reason === MACHINE_RPC_UNREACHABLE_ERROR_CODE) {
+            return 'artifacts.browser.designBuild.designComputerOffline';
+        }
+        if (reason === 'source_unavailable' || reason === 'access_denied') return 'artifacts.browser.designBuild.designRepositoryUnavailable';
+        return 'artifacts.browser.designBuild.designNotDrawn';
+    }
+    return 'artifacts.browser.designBuild.saveFailed';
+}
+
 function AdmittedWaitingBuild({ binding, input, contentDemand }: Readonly<{
     binding: ServerCredentialAccountScopeBinding; input: WaitingDesignBuildSave['input']; contentDemand: boolean;
 }>) {
     const [access, setAccess] = React.useState<{ number?: number } | { code: string }>();
-    const [failure, setFailure] = React.useState<string>();
+    const [failure, setFailure] = React.useState<ReturnType<typeof buildSaveFailureKey>>();
     const press = React.useRef<AbortController | null>(null);
     const [saving, setSaving] = React.useState(false);
     const design = input.designArtifactRef;
@@ -106,14 +123,14 @@ function AdmittedWaitingBuild({ binding, input, contentDemand }: Readonly<{
                 return;
             }
             if (!outcome.ok) {
-                if (outcome.code !== PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE) setFailure(outcome.code);
+                if (outcome.code !== PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE) setFailure(buildSaveFailureKey(outcome));
                 return;
             }
             const result = DesignBuildSaveResultV1Schema.safeParse(outcome.result);
             if (result.success && result.data.number !== undefined) setAccess({ number: result.data.number });
-            else setFailure('artifact_content_unavailable');
+            else setFailure('artifacts.browser.designBuild.saveFailed');
         } catch {
-            if (current()) setFailure('artifact_content_unavailable');
+            if (current()) setFailure('artifacts.browser.designBuild.saveFailed');
         } finally {
             press.current = null;
             if (current()) setSaving(false);
@@ -130,18 +147,13 @@ function AdmittedWaitingBuild({ binding, input, contentDemand }: Readonly<{
 
 /** Built, but the agent's computer may not save it. The card keeps the saved card's place, and its owner saves with one press. */
 function WaitingPair({ design, ready, saving, failure, onSave }: Readonly<{
-    design: Design; ready: boolean; saving: boolean; failure?: string; onSave: () => void;
+    design: Design; ready: boolean; saving: boolean; failure?: ReturnType<typeof buildSaveFailureKey>; onSave: () => void;
 }>) {
     const { open, refusal } = useDesignStudioOpener(design, 'transcript.design-build.open');
     // The agent named this design, so the person reads where it goes.
     const title = useArtifact(design.artifactId)?.title;
     const pair = <EmptyPair design={design} icon="image" label={t('artifacts.browser.designBuild.builtWaiting')}
         says={ready ? t('artifacts.browser.designBuild.notSavedYet') : t('common.loading')} />;
-    const problem = failure === undefined ? undefined
-        : failure === 'file_not_found' ? t('artifacts.browser.designBuild.builtPictureGone')
-            : failure === 'artifact_design_build_reference_unavailable' ? t('artifacts.browser.designBuild.designNotDrawn')
-                : failure === 'artifact_design_build_reference_elsewhere' ? t('artifacts.browser.designBuild.designElsewhere')
-                : t('artifacts.browser.designBuild.saveFailed');
     return <View style={styles.row}>
         <View style={styles.card}>
             {open ? <HappierPressable accessibilityRole="button" accessibilityLabel={t('artifacts.browser.designBuild.openDesign')}
@@ -149,7 +161,7 @@ function WaitingPair({ design, ready, saving, failure, onSave }: Readonly<{
             {ready ? <View style={styles.save}>
                 <View style={styles.saveSays}>
                     {title ? <Text variant="body" emphasis="semiBold" numberOfLines={1}>{title}</Text> : null}
-                    <Text variant="meta" style={styles.refusal} accessibilityLiveRegion="polite">{problem ?? t('artifacts.browser.designBuild.agentCannotSave')}</Text>
+                    <Text variant="meta" style={styles.refusal} accessibilityLiveRegion="polite">{t(failure ?? 'artifacts.browser.designBuild.agentCannotSave')}</Text>
                 </View>
                 <RoundButton size="small" title={t('common.save')} loading={saving} disabled={saving} onPress={onSave} testID="transcript-design-build-save" />
             </View> : null}

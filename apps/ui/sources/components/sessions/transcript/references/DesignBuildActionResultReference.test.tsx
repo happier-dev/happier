@@ -291,6 +291,8 @@ it.each([
     const card = await serveRefusedBuild(artifactId, 'owner', true, repoMachineId);
     onTestFinished(card.restore);
     const screen = await card.render();
+    const { Modal } = await import('@/modal');
+    const confirm = vi.spyOn(Modal, 'confirm');
     await vi.waitFor(() => expect(screen.findByTestId(SAVE_BUTTON)).toBeTruthy());
     await act(async () => screen.pressByTestId(SAVE_BUTTON));
     if (!drawn) {
@@ -302,6 +304,7 @@ it.each([
         return;
     }
     expect(await dispatch.mock.results[0]?.value).toMatchObject({ ok: true, result: { number: 1 } });
+    expect(confirm).not.toHaveBeenCalled();
     expect(screenshot).toHaveBeenCalledTimes(1);
     expect(screenshot).toHaveBeenCalledWith(expect.objectContaining({ ref: expect.objectContaining({ machineId: repoMachineId }), frameRevision: 7 }));
     expect(screenshot.mock.calls[0]?.[0]).not.toHaveProperty('destination');

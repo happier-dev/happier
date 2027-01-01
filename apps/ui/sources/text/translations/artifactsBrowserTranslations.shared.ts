@@ -459,6 +459,11 @@ export type ArtifactsBrowserTranslations = Readonly<{
         openDesign: string;
         builtPictureGone: string;
         designNotDrawn: string;
+        drawFromRepositoryTitle: string;
+        drawFromRepository: (args: { repository: string; computer: string }) => string;
+        drawFromFile: string;
+        designComputerOffline: string;
+        designRepositoryUnavailable: string;
         designElsewhere: string;
         saveFailed: string;
         historyGoesToo: (params: Readonly<{ file: string }>) => string;
@@ -935,6 +940,11 @@ export const artifactsBrowserTranslationsEnglish = { en: {
             openDesign: 'Open the design',
             builtPictureGone: 'The built picture is no longer on its computer. Ask the agent to build it again.',
             designNotDrawn: 'The design couldn’t be drawn. Open the design, then save again.',
+            drawFromRepositoryTitle: 'Draw the design from its repository?',
+            drawFromRepository: ({ repository, computer }) => `The picture comes from ${repository} on ${computer}. Everyone who can open this design will see it.`,
+            drawFromFile: 'File',
+            designComputerOffline: 'The computer with the design is offline. Save again when it’s back.',
+            designRepositoryUnavailable: 'The design’s repository can’t be opened on its computer.',
             designElsewhere: 'The design is kept on another computer, so it can’t be drawn beside this build.',
             saveFailed: 'It couldn’t be saved. Check that the Session’s computer is online, then save again.',
             compare: ({ n }) => `Compare the design and Built ${n}`,

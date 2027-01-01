@@ -5,6 +5,7 @@ import { ArtifactDesignBuildDecisionWriteV1Schema, ArtifactDesignBuildListV1Answ
 import { ArtifactDesignBuildAdmissionResultV1AnswerSchema, ArtifactDesignBuildAudienceWidenedV1Schema,
     ArtifactDesignBuildUploadV1Schema, type ReviewedArtifactDesignBuildAudienceV1Schema } from '@happier-dev/protocol/artifacts/artifactDesignBuildUploadV1';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE } from '@happier-dev/protocol/plugins/actions/invocation';
+import { resolveWorkspacePathBasenameV1, resolveWorkspaceSubpathV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { buildSessionMediaCategoryDirectory, buildSessionMediaSessionDirectory } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
 import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, iterateBinaryUploadFrameV1, type BinaryUploadSegmentV1 } from '@happier-dev/transfers';
 import { DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
@@ -21,6 +22,10 @@ import { settlePluginAccountExecution } from '@/sync/domains/plugins/availabilit
 import { captureLazyActionAccountContext, withActionAccountRequestSignal, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { createUiProjectAccountRowsClient } from '@/sync/api/projects/projectAccountRowsClient';
+import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { resolveWorkspaceRefById } from '@/sync/domains/workspaces/workspaceRefs';
+import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { readSessionTargetOwnerMetadataFromState } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
@@ -35,6 +40,11 @@ type DesignBuilds = NonNullable<PluginAccountActionContext['services']['designBu
 type DesignAddress = Parameters<DesignBuilds['read']>[0];
 
 const unavailable = () => new PluginError({ code: 'artifact_content_unavailable' });
+
+function referenceUnavailable(error: unknown) {
+    const code = 'artifact_design_build_reference_unavailable';
+    return new PluginError({ code, details: { reason: isPluginError(error) ? error.code : code }, effectAttempted: false });
+}
 
 async function readBuildResponse(response: Response): Promise<unknown> {
     const data: unknown = await response.json().catch(() => undefined);
@@ -198,44 +208,87 @@ export function createPluginSurfaceDesignBuildsService(
         const admission = await readAdmission(account, design.artifactId, { requestId, sessionId }, signal);
         if ('savedBuildNumber' in admission && admission.savedBuildNumber !== undefined) return { number: admission.savedBuildNumber };
         const parent = await readUploadParent(account, design.artifactId);
+        const render = renderReferences.length ? await import('@happier-dev/plugins-design/render-actions') : undefined;
+        const screenshots = renderReferences.map(reference => {
+            try {
+                const input = reference.screenshotInput();
+                const target = render?.DesignRepoRenderTargetSchema.safeParse(input);
+                return { reference, input, repo: target?.success ? target.data.ref : undefined };
+            } catch (error) {
+                throw referenceUnavailable(error);
+            }
+        });
+        const repo = screenshots[0]?.repo;
+        const state = getStorage().getState();
+        const sessionMachine = repo && readSessionTargetOwnerMetadataFromState(state, { ...scope, sessionId })?.machineId;
+        let repositoryMessage: string | undefined;
+        const repositoryFiles = new Set<string>();
+        if (repo && repo.machineId !== sessionMachine) {
+            const elsewhere = () => new PluginError({ code: 'artifact_design_build_reference_elsewhere', effectAttempted: false });
+            if (!sessionMachine) throw elsewhere();
+            // Home provides the checkout path for review. Screenshot owns checkout admission and revision matching.
+            const findCheckout = (workspaceRefs: Parameters<typeof resolveWorkspaceRefById>[0]) => {
+                const workspace = resolveWorkspaceRefById(workspaceRefs, repo.workspaceId, scope.serverId);
+                return workspace.kind === 'resolved' && workspace.ref.machineId === repo.machineId ? workspace.ref : undefined;
+            };
+            const rows = await createUiProjectAccountRowsClient(account).read(signal, snapshot => !!findCheckout(snapshot.workspaceRefs));
+            signal.throwIfAborted();
+            if (!areServerAccountScopesEqual(rows.scope, scope)) throw unavailable();
+            const checkout = findCheckout(rows.workspaceRefs);
+            if (!checkout) throw elsewhere();
+            // The Build selection shares one checkout across all its views.
+            for (const { repo: source } of screenshots) {
+                if (!source) continue;
+                const file = resolveWorkspaceSubpathV1(checkout.rootPath, source.path);
+                if (!file.ok) throw referenceUnavailable(new PluginError({ code: 'source_unavailable' }));
+                repositoryFiles.add(file.path);
+            }
+            const repository = resolveWorkspacePathBasenameV1(checkout.rootPath) ?? checkout.rootPath;
+            const computer = getMachineDisplayName(resolveServerScopedMachine(getStorage().getState(), scope.serverId, repo.machineId)
+                ?? { absence: 'unlisted' });
+            repositoryMessage = t('artifacts.browser.designBuild.drawFromRepository', { repository, computer });
+        }
+        let review: ReturnType<typeof presentDesignBuildReview> | undefined;
         let audienceApproval: AudienceApproval | undefined;
         if ('error' in admission) {
             const title = parent?.artifact.header?.title;
-            const review = presentDesignBuildReview({
+            review = presentDesignBuildReview({
                 designTitle: typeof title === 'string' ? title : null, buildNumber: admission.buildNumber,
                 pictureCount: images.length + renderReferences.length, sizeNames: [...sizeNames],
                 readers: admission.readers.map(({ display }) => display), readerCount: admission.readers.length,
             });
-            const facts = review.fields.rows.flatMap(row => row.kind === 'value' && typeof row.value === 'string' && row.title
-                ? [{ label: row.title, value: row.value }] : []);
-            const message = review.fields.rows.flatMap(row => row.kind === 'value' && typeof row.value === 'string' && !row.title ? [row.value] : []).join('\n');
-            const approved = await Modal.confirm(review.title, message, {
-                facts, signal, confirmText: t('approvals.approve'), cancelText: t('common.cancel'),
-            });
-            if (!approved) throw new PluginError({ code: PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, effectAttempted: false });
             audienceApproval = {
                 requesterAccountId: scope.accountId, designArtifactId: design.artifactId, sessionId,
                 principals: admission.readers.map(({ principal }) => principal),
             };
         }
+        if (review || repositoryMessage) {
+            const facts = review?.fields.rows.flatMap(row => row.kind === 'value' && typeof row.value === 'string' && row.title
+                ? [{ label: row.title, value: row.value }] : []) ?? [];
+            for (const file of repositoryFiles) facts.push({ label: t('artifacts.browser.designBuild.drawFromFile'), value: file });
+            const message = review?.fields.rows.flatMap(row => row.kind === 'value' && typeof row.value === 'string' && !row.title ? [row.value] : []) ?? [];
+            if (repositoryMessage) message.push(repositoryMessage);
+            const approved = await Modal.confirm(review?.title ?? t('artifacts.browser.designBuild.drawFromRepositoryTitle'), message.join('\n'), {
+                facts, signal, confirmText: repositoryMessage ? t('common.save') : t('approvals.approve'), cancelText: t('common.cancel'),
+            });
+            if (!approved) throw new PluginError({ code: PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, effectAttempted: false });
+        }
         signal.throwIfAborted();
         const originals: BuildUpload['images'][number][] = await Promise.all(images.map(image => readBuildImage(image, sessionId, scope, signal)));
-        for (const reference of renderReferences) {
+        for (const { reference, input } of screenshots) {
             try {
-                const input = reference.screenshotInput();
-                const { captureMountedDesignScreenshot } = await import('@happier-dev/plugins-design/render-actions');
-                const local = await captureMountedDesignScreenshot(input, {
+                const local = await render?.captureMountedDesignScreenshot(input, {
                     requesterAccountId: scope.accountId, signal, reverse: request => renderLocallyMountedDesign(request, signal),
                 });
                 const outcome = local === undefined
-                    ? await runDesignPreviewAction(scope, 'screenshot', input, () => !signal.aborted && account.accountLifetime.isCurrent(), signal)
+                    ? await runDesignPreviewAction(scope, 'screenshot', input, () => !signal.aborted && account.accountLifetime.isCurrent(), signal,
+                        repo && repositoryMessage ? { machineId: repo.machineId } : undefined)
                     : { ok: true as const, result: local };
-                if (!outcome.ok) throw new PluginError({ code: outcome.code });
+                if (!outcome.ok) throw new PluginError({ code: outcome.code === 'unavailable' ? outcome.reason : outcome.code });
                 originals.splice(reference.index, 0, reference.openScreenshot(outcome.result));
             } catch (error) {
                 signal.throwIfAborted();
-                const code = 'artifact_design_build_reference_unavailable';
-                throw new PluginError({ code, details: { reason: isPluginError(error) ? error.code : code }, effectAttempted: false });
+                throw referenceUnavailable(error);
             }
         }
         return uploadBuild(account, { design, requestId, sessionId, images: originals, manifest, audienceApproval }, parent);
@@ -246,7 +299,7 @@ export function createPluginSurfaceDesignBuildsService(
             renderMissingReferences: (repoMachineId?: string) =>
                 repoMachineId === undefined || readSessionTargetOwnerMetadataFromState(
                     getStorage().getState(), { ...scope, sessionId: admittedSaveSessionId },
-                )?.machineId === repoMachineId,
+                )?.machineId !== undefined,
         } : {}),
         ...(presentDesignPicturePress ? { savePicked: (input: BuildUpload) => withAccount(input.design, async account =>
             uploadBuild(account, input, await readUploadParent(account, input.design.artifactId))) } : {}),

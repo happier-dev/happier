@@ -165,7 +165,7 @@ async function saveDesignBuild(input: z.infer<typeof DesignBuildSaveInputV1Schem
             }
             return { ...(number === undefined ? {} : { number }), failedLook };
         }
-        // A Built is a pair, and this App can't draw a design that another computer keeps.
+        // A Built needs a pair. Only the admitted App Save can recover a missing reference.
         fail(canRender && views.some(view => !!view.built)
             ? 'artifact_design_build_reference_elsewhere' : 'artifact_design_build_input_invalid');
     }

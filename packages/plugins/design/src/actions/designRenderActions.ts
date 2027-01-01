@@ -25,6 +25,8 @@ type RenderResult = Extract<MountedRenderResponseV1, { status: 'rendered' }>;
 type RenderObservation = RenderResult['observation'] | Readonly<{ kind: 'pdf'; pdfBase64: string }>;
 type FiniteRenderObservation = Exclude<RenderObservation, { imageRef: BrowserScreenshotMediaReferenceV1 }>;
 type DesignRenderTarget = RenderTarget | RepoRenderTarget;
+export { DesignRepoRenderTargetSchema } from './designRepoContracts.js';
+
 type Viewport = Readonly<{ width: number; height: number }>;
 type FiniteDesignFrame = Readonly<{ viewport: Viewport }> & (
     | Readonly<{ operation: { kind: 'screenshot' }; rasterExpression: string }>
