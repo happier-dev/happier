@@ -842,6 +842,7 @@ async function waitForCurrentPromptDelivery(params: CurrentPromptDeliveryObserva
       return null;
     }
   };
+  let unreadableReply: InvalidSessionMessageReplyError | undefined;
   const readTerminalReply = async () => {
     if (!params.readReply) return undefined;
     try {
@@ -855,7 +856,9 @@ async function waitForCurrentPromptDelivery(params: CurrentPromptDeliveryObserva
     } catch (error) {
       // Unavailable custody is not completion; the original input remains observable.
       params.signal?.throwIfAborted();
-      if (isTerminalReplyReadError(error)) throw error;
+      // Pending can still name the refusal that the unreadable reply can't.
+      if (error instanceof InvalidSessionMessageReplyError) unreadableReply = error;
+      else if (isTerminalReplyReadError(error)) throw error;
     }
     return undefined;
   };
@@ -924,6 +927,7 @@ async function waitForCurrentPromptDelivery(params: CurrentPromptDeliveryObserva
       if (materialized && (!deliveryStatus || deliveryStatus.status === 'discarded')) {
         return { kind: 'materialized', message: materialized };
       }
+      if (unreadableReply) throw unreadableReply;
       if (!(await events.waitForChange(revision, params))) break;
     }
     return { kind: 'missing' };
