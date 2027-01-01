@@ -34,13 +34,7 @@ const SOURCE = { kind: 'native_exit_plan', id: 'plan-request' } as const;
 
 /** A job saved from an Agent's plan, and the same request as the Session now has it: with a changed plan. */
 async function openChange(revised: boolean = false, firstReadFails: boolean = false, chooseFromCard: boolean = false) {
-    const home = await mountPlanSaveHome({ versioned: true });
-    const card = await home.mount({ ...home.offer, title: undefined, source: SOURCE });
-    await act(async () => { await card.getCurrent().save(); });
-    const saved = card.getCurrent().saved!;
-    await card.unmount();
     const requestId = revised ? 'revised-plan-request' : SOURCE.id;
-    const serverId = home.offer.serverId!;
     const request = { tool: 'ExitPlanMode', createdAt: 2,
         ...(revised ? { revisesPlanRequestId: SOURCE.id } : {}), arguments: {
             plan: '# Kontor Pay brings its own payment page\n\nSo we show theirs instead of building one.',
@@ -51,15 +45,24 @@ async function openChange(revised: boolean = false, firstReadFails: boolean = fa
         },
     };
     const agentState = { controlledByUser: false, requests: { [requestId]: request } };
-    storage.getState().applySessions([createSessionFixture({ id: 'lead', serverId, agentState })]);
+    const session = createSessionFixture({ id: 'lead', active: chooseFromCard, agentState });
+    const home = await mountPlanSaveHome({ versioned: true,
+        readSession: async () => Response.json(createPlainSessionByIdResponseFixture(session)),
+    });
+    const card = await home.mount({ ...home.offer, title: undefined, source: SOURCE });
+    await act(async () => { await card.getCurrent().save(); });
+    const saved = card.getCurrent().saved!;
+    await card.unmount();
+    const serverId = home.offer.serverId!;
+    const scopedSession = { ...session, serverId };
+    storage.getState().applySessions([scopedSession]);
     if (chooseFromCard) {
         const { ExitPlanToolView } = await import('@/components/tools/renderers/workflow/ExitPlanToolView');
         const { ModalProvider } = await import('@/modal/ModalProvider');
         const { deriveTranscriptInteractionFromSession } = await import('@/utils/sessions/deriveTranscriptInteraction');
-        const session = createSessionFixture({ id: 'lead', serverId, active: true, agentState });
         const navigate = vi.fn<(href: string) => void>();
         const source = createTestSessionTranscriptSource({
-            serverId, sessionId: 'lead', agentState, navigate, interaction: deriveTranscriptInteractionFromSession(session),
+            serverId, sessionId: 'lead', agentState, navigate, interaction: deriveTranscriptInteractionFromSession(scopedSession),
             actions: { respondToPermission: async () => {}, answerUserAction: async () => {}, abort: async () => {}, submitMessage: async () => {} },
         });
         const tool = makeToolCall({ name: 'ExitPlanMode', input: request.arguments, state: 'running', completedAt: null,
