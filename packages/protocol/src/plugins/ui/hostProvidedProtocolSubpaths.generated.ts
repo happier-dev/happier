@@ -1022,6 +1022,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/broker/brokerJobV1',
     '@happier-dev/protocol/broker/brokerMachineCredentialV1',
     '@happier-dev/protocol/broker/brokerMachineRepairV1',
+    '@happier-dev/protocol/broker/brokerOAuthCallbacksV1',
     '@happier-dev/protocol/broker/brokerOAuthV1',
     '@happier-dev/protocol/broker/brokerOperandV1',
     '@happier-dev/protocol/broker/brokerPermissionReferenceV1',

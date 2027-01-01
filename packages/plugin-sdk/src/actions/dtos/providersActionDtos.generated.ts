@@ -511,7 +511,7 @@ export type ProvidersActionResultById = {
     readonly "providers.connections.secrets.bind": ActionDtoShape_754ae24d1d88cb8a;
     readonly "providers.models.list": ActionDtoShape_5891c112e2fe0dc3 | ActionDtoShape_4055c07a91083bd9;
     readonly "providers.models.projection": ActionDtoShape_d434ec783a86a1af | ActionDtoShape_cb98c3d96688e448;
-    readonly "providers.models.refresh": ActionDtoShape_d434ec783a86a1af | ActionDtoShape_5891c112e2fe0dc3 | ActionDtoShape_cb98c3d96688e448 | ActionDtoShape_4055c07a91083bd9;
+    readonly "providers.models.refresh": ActionDtoShape_d434ec783a86a1af | ActionDtoShape_cb98c3d96688e448 | ActionDtoShape_4055c07a91083bd9;
     readonly "providers.models.manual.add": ActionDtoShape_6d61de863c0df427;
     readonly "providers.models.manual.remove": ActionDtoShape_6d61de863c0df427;
     readonly "providers.models.visibility.set": ActionDtoShape_6d61de863c0df427;
