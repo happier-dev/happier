@@ -229,6 +229,14 @@ describe('native PR updates in the incumbent Channels poll', () => {
     expect(await f.poll()).toEqual([]);
   });
 
+  it('reports a lone line comment once, without the empty review GitHub wraps around it', async () => {
+    const f = fixture(); await f.poll();
+    f.state.inline = [{ id: 2, body: 'Please rename this', created_at: later, updated_at: later, pull_request_url: 'https://api.github.com/repos/acme/widgets/pulls/1', pull_request_review_id: 4, path: 'src/file.ts', line: 2, diff_hunk: '@@ -1 +1 @@\n+change', user }];
+    f.state.reviews = [{ id: 4, body: '', state: 'COMMENTED', submitted_at: later, user }];
+    const events = [...await f.poll(), ...await f.poll()].map(row => row.pullRequestUpdate?.event);
+    expect(events).toEqual([expect.objectContaining({ kind: 'inlineComment', id: '2', reviewId: '4' })]);
+  });
+
   it('measures push actor from repository Events and emits conflict/terminal transitions only once', async () => {
     const f = fixture(); await f.poll();
     f.state.sha = 'b'.repeat(40); f.state.mergeable = false;
