@@ -248,6 +248,8 @@ type AdmittedSessionRunOptions = Readonly<{
   nativeSandboxAvailable?: boolean;
   /** The Agent declares a native home, so the daemon can prepare a separate one for another person's Run. */
   agentNativeHome?: true;
+  additionalAgent?: true;
+  connectedProfile?: Pick<import('@happier-dev/protocol').AccountProfileResponse, 'connectedAccountsV4' | 'connectedAccountGroupsV4'>;
   sessionHooks?: boolean;
   toolExecution?: import('@happier-dev/plugin-sdk/agents/runtime').AgentRuntime['toolExecution'];
   /** What the daemon opens the Connected Accounts of this request with, or why it can't. */
@@ -315,29 +317,8 @@ const agentNativeHomeLaunch = { stateSharingDescriptor: { providerSupportStatus:
   state: { supported: true, modes: ['isolated'], entries: [], symlinkUnavailableDegradePolicy: 'block_continuity' },
   authIsolation: { mode: 'materialized_home', secretEntries: [] },
   nativeHome: { environmentKey: AGENT_HOME_KEY, defaultRelativePath: '.attribution-agent' } } } as const;
-const createTestAgentPlugin = (skills: boolean, options?: Omit<AdmittedSessionRunOptions, 'run'>) => definePlugin({
-  id: skills ? 'test.skills.own-set' : 'test.c42.attribution', version: '0.0.0', displayName: 'Attribution test Agent',
-  entrypoints: { daemon: './daemon.mjs' },
-  hostAccess: { required: [
-    ...(options?.agentNativeHome ? [{ id: 'native-home', capability: 'environment',
-      reason: 'Select the Agent native home', scope: { keys: [AGENT_HOME_KEY] } }] as const : []),
-    ...(options?.sessionHooks ? [{ id: 'session-hooks', capability: 'sessions',
-      reason: 'Receive the simulated vendor session hooks', scope: { access: ['control'] } }] as const : []),
-  ], optional: [] },
-  ...(options?.profile ? {
-    executionRunProfiles: { memory: { id: 'memory', intent: options.profileIntent ?? 'memory_hints', title: 'Admitted memory policy',
-      promptAsset: 'memory-prompt', compatibleAgents: ['agent'],
-      ...(options.profileIntent === 'review' ? { optionsSchema: { type: 'object', additionalProperties: false,
-        properties: { effort: { type: 'string', enum: ['deep', 'fast'] } } } } : {}),
-      defaults: { retention: 'ephemeral', runClass: 'bounded', io: 'streaming' } } },
-    resources: { 'memory-prompt-resource': { kind: 'prompt', path: './resources/memory.md', contentType: 'text/markdown' } },
-    promptAssets: { 'memory-prompt': { kind: 'systemPrompt', resource: 'memory-prompt-resource', target: { kind: 'agent', agent: 'agent' },
-      ...(options.profilePromptMachineId ? {
-        availability: { when: { fact: 'machine.id', operator: 'equals', value: options.profilePromptMachineId } },
-      } : {}) } },
-  } as const : {}),
-  agents: {
-    agent: {
+const createTestAgentPlugin = (skills: boolean, options?: Omit<AdmittedSessionRunOptions, 'run'>) => {
+  const agent = {
       declaration: { title: 'Attribution test Agent', runtime: { kind: 'custom' }, primary: 'sessions',
         capabilities: { sessions: { open: ['create', ...(options?.resume ? ['resume' as const] : []), ...(options?.fork ? ['fork' as const] : [])], delivery: ['newTurn', ...(options?.steer ? ['steer' as const] : [])], cancel: options?.nativeTurnCancellation !== false,
           // This external SDK leaf emits observations only; it has no workspace effects.
@@ -356,9 +337,31 @@ const createTestAgentPlugin = (skills: boolean, options?: Omit<AdmittedSessionRu
       }),
       sessionRunnerFactory: { module: './agent-runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
       ...(options?.agentNativeHome ? { connectedAccountLaunch: agentNativeHomeLaunch } : {}),
-    },
-  },
-});
+    } satisfies NonNullable<Parameters<typeof definePlugin>[0]['agents']>[string];
+  return definePlugin({
+    id: skills ? 'test.skills.own-set' : 'test.c42.attribution', version: '0.0.0', displayName: 'Attribution test Agent',
+    entrypoints: { daemon: './daemon.mjs' },
+    hostAccess: { required: [
+      ...(options?.agentNativeHome ? [{ id: 'native-home', capability: 'environment',
+        reason: 'Select the Agent native home', scope: { keys: [AGENT_HOME_KEY] } }] as const : []),
+      ...(options?.sessionHooks ? [{ id: 'session-hooks', capability: 'sessions',
+        reason: 'Receive the simulated vendor session hooks', scope: { access: ['control'] } }] as const : []),
+    ], optional: [] },
+    ...(options?.profile ? {
+      executionRunProfiles: { memory: { id: 'memory', intent: options.profileIntent ?? 'memory_hints', title: 'Admitted memory policy',
+        promptAsset: 'memory-prompt', compatibleAgents: ['agent'],
+        ...(options.profileIntent === 'review' ? { optionsSchema: { type: 'object', additionalProperties: false,
+          properties: { effort: { type: 'string', enum: ['deep', 'fast'] } } } } : {}),
+        defaults: { retention: 'ephemeral', runClass: 'bounded', io: 'streaming' } } },
+      resources: { 'memory-prompt-resource': { kind: 'prompt', path: './resources/memory.md', contentType: 'text/markdown' } },
+      promptAssets: { 'memory-prompt': { kind: 'systemPrompt', resource: 'memory-prompt-resource', target: { kind: 'agent', agent: 'agent' },
+        ...(options.profilePromptMachineId ? {
+          availability: { when: { fact: 'machine.id', operator: 'equals', value: options.profilePromptMachineId } },
+        } : {}) } },
+    } as const : {}),
+    agents: { agent, ...(options?.additionalAgent ? { helper: agent } : {}) },
+  });
+};
 const testAgentPlugin = createTestAgentPlugin(false);
 const skillsAgentPlugin = createTestAgentPlugin(true);
 const nativeHomeAgentPlugin = createTestAgentPlugin(false, { agentNativeHome: true });
@@ -674,6 +677,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   home.get('/v1/account/profile', async request => AccountProfileResponseSchema.parse({
     id: options?.replayTranscript && request.headers.authorization === `Bearer ${options.replayTranscript.guestToken}`
       ? 'guest-account' : accountId,
+    ...options?.connectedProfile,
   }));
   if (options?.replayTranscript) {
     const replay = options.replayTranscript;
@@ -1216,7 +1220,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
           }, ${options?.toolExecution ? `toolExecution: ${JSON.stringify(options.toolExecution)},` : ''} }; }`,
         'daemon.mjs': `import * as leaf from './agent-runtime.mjs'; let onDispose;
           export function activate(api) {
-            api.agents.register('agent', leaf.createRuntime, {
+            for (const id of ${JSON.stringify(options?.additionalAgent ? ['agent', 'helper'] : ['agent'])}) api.agents.register(id, leaf.createRuntime, {
               sessionRunnerFactory: { module: './agent-runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
               ${agentNativeHome ? `connectedAccountLaunch: ${JSON.stringify(agentNativeHomeLaunch)},` : ''}
             });

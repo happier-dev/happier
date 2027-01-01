@@ -274,6 +274,7 @@ export type ExecutionRunStartResult = Readonly<{
   voiceImageDestination?: string;
   voiceReady?: ExecutionRunStartResponse['voiceReady'];
   startContentOmissions?: ExecutionRunStartResponse['startContentOmissions'];
+  signIn?: ExecutionRunStartResponse['signIn'];
   quietReport?: ExecutionRunStartResponse['quietReport'];
 }>;
 
@@ -307,6 +308,7 @@ export type ExecutionRunState = Readonly<{
   /** The live Run owner keeps the opened selection across its backend occurrences. */
   broughtStartContent?: import('@/agent/executionRuns/registry/executionRunBackendTypes').ExecutionRunBackendStartContext['broughtContent'];
   startContentOmissions?: ExecutionRunPublicState['startContentOmissions'];
+  signIn?: ExecutionRunPublicState['signIn'];
   connectedServicesDefaultWarning?: ExecutionRunPublicState['connectedServicesDefaultWarning'];
   promoted?: boolean;
   /** Live original admission; public state excludes it and private retention stores only its token. */

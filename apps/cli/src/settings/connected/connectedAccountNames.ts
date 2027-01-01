@@ -11,6 +11,8 @@ import {
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 
+import type { AccountProfileResponse } from '@happier-dev/protocol';
+
 import type { createCliConnectedMetadataStore } from './connectedMetadataStore';
 
 /** The person's own account names by subject key; `null` when they could not be read. */
@@ -34,6 +36,15 @@ export async function loadConnectedAccountLabels(input: Parameters<typeof create
   } catch {
     return null;
   }
+}
+
+export function nameConnectedAccountPool(
+  group: AccountProfileResponse['connectedAccountGroupsV4'][number],
+  labelsByKey: ConnectedAccountLabels,
+): string | null {
+  return readConversationConnectedAccountLabel(labelsByKey?.[connectedEntitySubjectKeyV1({ kind: 'group', ...group.ref })])
+    ?? readConversationConnectedAccountLabel(group.displayName)
+    ?? readConversationConnectedAccountLabel(group.ref.groupId);
 }
 
 export function readConversationConnectedAccountLabel(value: string | null | undefined): string | null {

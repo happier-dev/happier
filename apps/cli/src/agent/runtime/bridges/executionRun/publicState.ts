@@ -108,6 +108,7 @@ export function projectExecutionRunPublicState(
     ...(run.launch ? { requestedSpeed: readRequestedSpeed(run.launch.sessionConfigOptionOverrides) } : {}),
     ...(resolvedSelection ? { resolvedSelection } : {}),
     ...(run.startContentOmissions ? { startContentOmissions: run.startContentOmissions } : {}),
+    ...(run.signIn ? { signIn: run.signIn.map(({ label }) => ({ label })) } : {}),
     ...(run.connectedServicesDefaultWarning ? { connectedServicesDefaultWarning: run.connectedServicesDefaultWarning } : {}),
     ...(run.promoted === undefined ? {} : { promoted: run.promoted }),
     ...(contextMode.success && contextMode.data !== undefined ? { sideQuestionContextMode: contextMode.data } : {}),

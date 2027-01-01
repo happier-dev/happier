@@ -8,6 +8,7 @@ import { RunStartContentOmissionsV1Schema } from '../../sessions/messages/sessio
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { createAnswerReadSchema, exactAnswerPart, optionalAnswerSection } from '../../json/storedReadSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { SessionStartSignInLabelsV1Schema } from '../../sessions/creation/sessionStartSignInLabelsV1.js';
 import { SessionUsageLimitRecoveryAuthSelectionV1Schema, SessionUsageLimitRecoveryV1Schema } from '../../sessions/state/valueSchemas/usageLimitRecovery.js';
 import { ExternalActionRequesterInvocationBaseV1Schema as ExternalActionRequesterInvocationV1Schema } from '../../sessions/creation/externalActionRequesterInvocationBaseV1.js';
 import { FOREIGN_PAGE_REFUSAL_CAUSE } from '../../actions/executor/foreignPageActionIds.js';
@@ -456,6 +457,7 @@ export const ExecutionRunPublicStateSchema: z.ZodMiniObject<{
     error: z.ZodMiniOptional<typeof ExecutionRunErrorSchema>;
     connectedServicesDefaultWarning: z.ZodMiniOptional<typeof ConnectedServicesDefaultUnavailableDetailsV1Schema>;
     startContentOmissions: z.ZodMiniOptional<typeof RunStartContentOmissionsV1Schema>;
+    signIn: z.ZodMiniOptional<typeof SessionStartSignInLabelsV1Schema>;
 }, z.core.$loose> = lazyZodSchema(() => z.looseObject({
   runId: z.string().check(z.minLength(1)),
   /** Owner-only result delivery on Run reads. */
@@ -525,6 +527,7 @@ export const ExecutionRunPublicStateSchema: z.ZodMiniObject<{
   // Warning details carry a bounded catalog reason, never an identity, selection, or credential.
   connectedServicesDefaultWarning: z.optional(ConnectedServicesDefaultUnavailableDetailsV1Schema),
   startContentOmissions: z.optional(RunStartContentOmissionsV1Schema),
+  signIn: z.optional(SessionStartSignInLabelsV1Schema),
 }));
 export type ExecutionRunPublicState = z.infer<typeof ExecutionRunPublicStateSchema>;
 
@@ -759,6 +762,7 @@ export const ExecutionRunStartResponseSchema: z.ZodMiniObject<{
     resolvedSelection: z.ZodMiniOptional<typeof ExecutionRunResolvedSelectionSchema>;
     wait: z.ZodMiniOptional<typeof ExecutionRunWaitResultSchema>;
     startContentOmissions: z.ZodMiniOptional<typeof RunStartContentOmissionsV1Schema>;
+    signIn: z.ZodMiniOptional<typeof SessionStartSignInLabelsV1Schema>;
     quietReport: z.ZodMiniOptional<typeof HelperQuietReportDecisionV1Schema>;
     preparedInstructionsFor: z.ZodMiniOptional<typeof ExecutionRunPreparedInstructionsForSchema>;
     voiceImageDestination: z.ZodMiniOptional<z.ZodMiniString<string>>;
@@ -778,6 +782,7 @@ export const ExecutionRunStartResponseSchema: z.ZodMiniObject<{
   resolvedSelection: z.optional(ExecutionRunResolvedSelectionSchema),
   wait: z.optional(ExecutionRunWaitResultSchema),
   startContentOmissions: z.optional(RunStartContentOmissionsV1Schema),
+  signIn: z.optional(SessionStartSignInLabelsV1Schema),
   /** The managed quiet-report choice made by the detached Run host. */
   quietReport: z.optional(HelperQuietReportDecisionV1Schema),
   preparedInstructionsFor: z.optional(ExecutionRunPreparedInstructionsForSchema),

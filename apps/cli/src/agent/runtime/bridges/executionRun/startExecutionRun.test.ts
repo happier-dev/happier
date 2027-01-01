@@ -809,8 +809,8 @@ describe('startExecutionRun', () => {
       const createRuntime = () => createProvisioningRuntime();
       const voiceAgentManager = new VoiceAgentManager({ createRuntime });
       try {
-        const started = await startExecutionRun({
-          params: { sessionId: 'parent_session_1', intent: 'delegate', backendTarget,
+        const args: StartExecutionRunArgs = {
+          params: { sessionId: 'parent_session_1', intent: 'delegate', backendTarget, actionRequestId: 'native-helper-start',
             ...(modelSource === 'explicit' ? { modelId: 'parent-model' } : {}),
             connectedServices: null, permissionMode: 'read_only',
             retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response' },
@@ -821,12 +821,19 @@ describe('startExecutionRun', () => {
           createRuntime, getNowMs: () => 1, budgetRegistry: null, runs, controllers,
           enqueueMarkerWrite: async () => {}, writeActivityMarker: async () => {}, finishRun: async () => {},
           executeBoundedRun: async () => {}, send: async () => ({ ok: true }), voiceAgentManager,
-        });
+        };
+        const started = await startExecutionRun(args);
+        const replay = await startExecutionRun(args);
+        expect(started.signIn).toEqual([{ label: 'This computer’s own sign-in' }]);
+        expect(replay).toMatchObject({ runId: started.runId, callId: started.callId,
+          sidechainId: started.sidechainId, signIn: started.signIn });
+        expect(runs.size).toBe(1);
         const state = runs.get(started.runId);
         if (!state) throw new Error('Start did not produce the retained Run');
         const record = RetainedExecutionRunRecordSchema.parse(JSON.parse(JSON.stringify({
           ownerPid: 123, state: projectRetainedExecutionRunState(state),
         })));
+        expect(record.state.signIn).toEqual(started.signIn);
         expect(record.state.launch).toMatchObject({
           modelId: 'parent-model', selectionSource: 'explicit', connectedServicesSelection: null,
         });

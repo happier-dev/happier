@@ -68,6 +68,10 @@ import { resolveSessionApprovalProfileReferenceV1 } from '@happier-dev/protocol/
 import { buildApprovalProfileArtifactHeaderV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { registerOwnPresets } from './testkit/presetHome';
+import { resolveRetainedExecutionRunStartOptions } from './resolveExecutionRunResumeBackendOptions';
+import { EXECUTION_RUN_LIST_ACTION_ID_V1, SUBAGENTS_DELEGATE_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ConnectedServiceAuthGroupPolicyV2Schema } from '@happier-dev/protocol/connect/connectedServiceSchemas';
+import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 
 const accountChanges = [
@@ -149,8 +153,9 @@ async function admitTypedTurn(requester: ReturnType<typeof createTurnRequester>,
 
 /** The tools of the Session's own Agent, in a turn the named Account asked for. */
 const openSessionAgent = async ({ session, directory, credentials, agentIdentity }: Fixture, accountId: string | null, turnId = 'turn-1',
-  permissionMode: 'default' | 'yolo' = 'yolo', turnRequester = createTurnRequester(session)) => {
-  const persona = { serverId: session.getServerBinding().serverId, sessionId: session.sessionId };
+  permissionMode: 'default' | 'yolo' = 'yolo', turnRequester = createTurnRequester(session),
+  homeId = session.getServerBinding().serverId) => {
+  const persona = { serverId: homeId, sessionId: session.sessionId };
   // The Session's own turn: the Home's receipt names who sent the message, and the native host admits it.
   const turn = createNativeAgentSessionOperations({
     async send() { return { status: 'admitted' }; }, watch: () => ({ dispose() {} }), dispose() {},
@@ -1935,6 +1940,124 @@ it.each([
         expect(observed.at(-1)).toEqual({ wokenByHelper: true, ceiling: expected });
         if (limited) await keepsSenderLimit();
       }
+    },
+  });
+}, 120_000);
+
+
+const helperService = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+const helperSignInCases = [
+  { title: 'saved account and Agent default on a follow-up round', choice: 'account', leadService: helperService, followUp: true },
+  { title: 'saved account, lead connected to the same service', choice: 'account', leadService: helperService },
+  { title: 'saved pool, lead connected to another service', choice: 'group', leadService: { pluginId: 'test.other', localId: 'login' } },
+  { title: 'one connected account without a saved default', choice: 'native', leadService: helperService },
+  { title: 'explicit computer sign-in', choice: 'explicit_native', leadService: helperService },
+  { title: 'guest without a lent default', choice: 'guest', leadService: helperService },
+] as const;
+
+it.each(helperSignInCases)('starts a helper on the new Session sign-in: $title', async (testCase) => {
+  const { choice, leadService } = testCase;
+  const followUp = 'followUp' in testCase;
+  const accountId = 'helper-work';
+  const groupId = 'helper-pool';
+  const target = choice === 'account' ? { kind: 'account', account: { service: helperService, accountId } }
+    : choice === 'group' ? { kind: 'group', service: helperService, groupId } : null;
+  const leadServiceKey = `${leadService.pluginId}/${leadService.localId}`;
+  const serviceKey = `${helperService.pluginId}/${helperService.localId}`;
+  const materialized: unknown[] = [];
+  const opened: AgentSessionOpenRequest[] = [];
+  const helper = { pluginId: 'test.c42.attribution', localId: 'helper' };
+  const expectedBinding = choice === 'account' ? { source: 'connected', selection: 'profile', profileId: accountId }
+    : choice === 'group' ? { source: 'connected', selection: 'group', groupId } : undefined;
+  await withAdmittedSessionRun({ additionalAgent: true, resume: true, tools: accountTools,
+    ...(followUp ? { parentModel: { modelId: 'session-model' } } : {}),
+    connectedProfile: {
+      connectedAccountsV4: [{ ref: { service: helperService, accountId }, status: 'connected', authenticationModeId: 'oauth',
+        revisionSemantics: 'legacy_unfenced', credentialRevision: null, configurationReady: true, configurationRevision: null,
+        scopes: [], providerIdentity: { email: 'work@example.test' } }],
+      connectedAccountGroupsV4: [{ v: 1, ref: { service: helperService, groupId }, incarnation: 'pool-1',
+        displayName: 'Work pool', policy: ConnectedServiceAuthGroupPolicyV2Schema.parse({ autoSwitch: false }), activeConnectedAccountId: accountId,
+        generation: 1, runtimeStateRevision: 0, state: {}, createdAt: 1, updatedAt: 1,
+        members: [{ v: 1, connectedAccountId: accountId, priority: 100, enabled: true, state: {}, createdAt: 1, updatedAt: 1 }] }],
+    },
+    parentMetadata: { machineId: 'admitted-machine' },
+    parentConnectedServices: { v: 2, bindingsByServiceId: {
+      [leadServiceKey]: { source: 'connected', selection: 'profile', profileId: 'lead-work' },
+    } },
+    connectedAccounts: request => { materialized.push(request.connectedServices); return { HELPER_CREDENTIAL: 'fixture' }; },
+    registerHomeRoutes(home, owner) {
+      registerHomeRoutes(home, owner);
+      home.get(`${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`, async () => ({ status: 'present', revision: 3,
+        content: { t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: target ? [
+          { purpose: { consumer: helper, purpose: 'upstream' }, target },
+        ] : [] } } } }));
+    },
+    async run(fixture) {
+      const failures = serveRunAgents(fixture, async (_tools, request) => { opened.push(request); });
+      const lead = await openSessionAgent(fixture, choice === 'guest' ? 'guest' : 'alice', 'turn-1', 'yolo', undefined, 'srv_admitted_home');
+      try {
+        const backendTarget = { kind: 'agent', identity: helper } as const;
+        const runInput = { intent: choice === 'account' ? 'agent' : 'delegate', backendTarget, instructions: 'Check the work.', permissionMode: 'yolo',
+          retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+          ...(choice === 'explicit_native' ? { connectedServices: null, modelId: 'default' } : {}) };
+        const reply = choice === 'group'
+          ? await call(lead.client, SUBAGENTS_DELEGATE_START_ACTION_ID_V1,
+            { backendTargetKeys: [buildBackendTargetKeyV2(backendTarget)], instructions: 'Check the work.', permissionMode: 'yolo' })
+          : await call(lead.client, EXECUTION_RUN_START_ACTION_ID_V1, runInput);
+        if (choice === 'guest') {
+          // Carrying a guest's default belongs to requester qualification; there is no loan in this fixture.
+          expect(reply.isError, reply.text).toBe(true);
+          expect(materialized).toEqual([]);
+          expect(opened).toEqual([]);
+          return;
+        }
+        expect(reply, JSON.stringify([reply.text, fixture.readHomeBoundary(), fixture.daemonObservations])).toMatchObject({ isError: false });
+        const answer = JSON.parse(reply.text);
+        const receipt = choice === 'group' ? answer.results[0].result : answer;
+        const { runId } = receipt;
+        const expectedLabel = expectedBinding ? expect.stringMatching(choice === 'group' ? /pool/ : /account/)
+          : 'This computer’s own sign-in';
+        expect(receipt.signIn).toEqual([expect.objectContaining({ label: expectedLabel,
+          ...(choice === 'group' ? { name: 'Work pool' } : {}) })]);
+        expect(JSON.stringify(receipt.signIn)).not.toContain('work@example.test');
+        await vi.waitFor(async () => { expect([failures, await fixture.rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId },
+          { verifiedPeerAuthority: 'present_user' })]).toMatchObject([[], {
+          run: { status: 'succeeded' },
+        }]); }, { timeout: 60_000, interval: 500 });
+        expect(opened).toHaveLength(1);
+        const binding = expectedBinding ? { [serviceKey]: expectedBinding } : {};
+        expect(materialized).toEqual(expectedBinding ? [{ v: 2, bindingsByServiceId: binding }] : []);
+        const raw = await fixture.rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId },
+          { verifiedPeerAuthority: 'present_user' });
+        expect(raw).toMatchObject({ run: { signIn: [{ label: expectedLabel }], resolvedSelection: {
+          connectedServices: choice === 'explicit_native' ? null : { v: 2, bindingsByServiceId: binding },
+        } } });
+        const retained = await readRetainedExecutionRunRecord(runId);
+        expect(retained?.state.signIn).toEqual(receipt.signIn);
+        if (followUp) {
+          if (!retained) throw new Error('Missing retained helper launch for follow-up round');
+          expect(opened[0]?.configuration?.model.value).toBeNull();
+          const { modelId, modelSelection, connectedServices } = resolveRetainedExecutionRunStartOptions(retained.state);
+          const next = await call(lead.client, EXECUTION_RUN_START_ACTION_ID_V1, {
+            ...runInput, instructions: 'Check the work again.', modelId, modelSelection, connectedServices,
+          });
+          expect(next.isError, next.text).toBe(false);
+          const nextReceipt = JSON.parse(next.text);
+          expect(nextReceipt.signIn).toEqual(receipt.signIn);
+          await vi.waitFor(async () => { expect([failures, await fixture.rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_GET,
+            { runId: nextReceipt.runId }, { verifiedPeerAuthority: 'present_user' })]).toMatchObject([[], {
+            run: { status: 'succeeded', signIn: [{ label: expectedLabel }] },
+          }]); }, { timeout: 60_000, interval: 500 });
+          expect((await readRetainedExecutionRunRecord(nextReceipt.runId))?.state.signIn).toEqual(receipt.signIn);
+          expect(opened.map(request => request.configuration?.model.value)).toEqual([null, null]);
+          expect(materialized).toEqual(Array.from({ length: 2 }, () => ({ v: 2, bindingsByServiceId: binding })));
+        }
+        if (choice === 'account' && !followUp) {
+          const list = await call(lead.client, EXECUTION_RUN_LIST_ACTION_ID_V1, {});
+          expect(list.isError, list.text).toBe(false);
+          expect(JSON.parse(list.text)).toMatchObject({ runs: [expect.objectContaining({ runId, signIn: [{ label: expectedLabel }] })] });
+        }
+      } finally { await lead.close(); }
     },
   });
 }, 120_000);

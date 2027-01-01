@@ -5,6 +5,7 @@ import { ScmWorktreeIncludeSummarySchema } from '../../scm/worktrees.js';
 import { ActionFailureCauseV1Schema, isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult, type ActionFailureCauseV1 } from '../../actions/actionExecutionResult.js';
 import { MACHINE_RPC_TIMEOUT_ERROR_CODE } from '../../rpc/errorIdentity.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { SessionStartSignInLabelsV1Schema } from './sessionStartSignInLabelsV1.js';
 import { OperationUpdateRequiredV1Schema } from '../../compat/operationUpdateRequiredV1.js';
 import { ProviderErrorV1Schema } from '../../providers/errors.js';
 import { describeProviderRefusalV1, readProviderRefusalV1 } from '../../providers/refusalTextV1.js';
@@ -135,6 +136,7 @@ export const SessionSpawnNewResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({
     type: z.literal('success'),
     disposition: z.enum(['created', 'rejoined']),
+    signIn: z.optional(SessionStartSignInLabelsV1Schema),
     sessionId: asProtocolZod(SessionIdSchema),
     executionTarget: SessionExecutionTargetV1Schema,
     organizationPlacement: SessionOrganizationPlacementV1Schema,

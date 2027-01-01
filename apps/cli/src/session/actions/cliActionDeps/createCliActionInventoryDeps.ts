@@ -58,7 +58,7 @@ import type { readActiveConnectedAccountCatalog } from '@/settings/connectedAcco
 import type { createCliConnectedAccountCatalogStore } from '@/settings/connectedAccounts/connectedAccountCatalogStore';
 import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { connectedEntitySubjectKeyV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
-import { loadConnectedAccountLabels, nameConnectedAccounts, readConversationConnectedAccountLabel } from '@/settings/connected/connectedAccountNames';
+import { loadConnectedAccountLabels, nameConnectedAccounts, nameConnectedAccountPool } from '@/settings/connected/connectedAccountNames';
 import type { resolveCatalogAgentConnectedAccountServiceIds } from '@/agent/catalog/registry';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import type { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -1223,8 +1223,7 @@ export function createCliActionInventoryDeps(params: Readonly<{
             .filter((group) => buildQualifiedPluginContributionKey(group.ref.service) === serviceId)
             .map((group) => ({
               groupId: group.ref.groupId,
-              label: readConversationConnectedAccountLabel(labelsByKey?.[connectedEntitySubjectKeyV1({ kind: 'group', ...group.ref })])
-                ?? readConversationConnectedAccountLabel(group.displayName) ?? group.ref.groupId,
+              label: nameConnectedAccountPool(group, labelsByKey) ?? 'Connected account pool',
               value: `${serviceId}:group:${group.ref.groupId}`,
               activeProfileId: group.activeConnectedAccountId,
               memberProfileIds: group.members

@@ -1711,6 +1711,15 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         const crewLeadMemoryEnabled = startsForAnotherAccount ? admittedStartValues?.crewLeadMemoryEnabled : undefined;
         const messageCollect = defaults.sessionMessageCollect;
         const created = await createSpawnedSession({
+          ...(originKind === 'session' || originKind === 'execution_run' ? {
+            describeSignIn: async recipe => {
+              const { describeStartedSignIn } = await import('@/settings/connected/describeStartedSignIn');
+              return describeStartedSignIn({ connectedServices: recipe.connectedServices, modelSelection: recipe.modelSelection?.ref,
+                isolatedRequester: startsForAnotherAccount, requester: defaultsCustody && !defaultsCustody.settingsWithheld
+                  ? { credentials: defaultsCredentials, operationContext: operation ?? undefined,
+                    serverHttpBaseUrl: machineReferenceServerUrl, signal } : undefined });
+            },
+          } : {}),
           ...(input.poolWorkerStart ? { poolWorkerStart: input.poolWorkerStart } : {}),
           ...(context?.operationAcceptance?.actionId === 'session.spawn_new'
             && context.operationAcceptance.previousSessionCreationFailure
@@ -1934,6 +1943,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           executionTarget,
           organizationPlacement: created.organizationPlacement,
           initialInput: created.initialInput,
+          ...(created.signIn ? { signIn: created.signIn } : {}),
           ...(preparedTarget.checkout?.worktreeInclude ? { worktreeInclude: preparedTarget.checkout.worktreeInclude } : {}),
           ...(agentReadiness ? { agentUpdate: agentReadiness.agentUpdate } : {}),
           ...(created.attestedContext ? { attestedContext: created.attestedContext } : {}),

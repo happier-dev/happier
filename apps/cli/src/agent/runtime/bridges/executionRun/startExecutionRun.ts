@@ -214,10 +214,10 @@ function admitExecutionRunMachinePolicy(params: StartExecutionRunArgs['params'])
 export { deriveExecutionRunIdFromActionRequestId };
 
 function projectRunStartReceipt(
-  run: Pick<ExecutionRunState, 'runId' | 'callId' | 'sidechainId' | 'startContentOmissions'>,
-): Pick<ExecutionRunStartResult, 'runId' | 'callId' | 'sidechainId' | 'startContentOmissions'> {
-  const { runId, callId, sidechainId, startContentOmissions } = run;
-  return { runId, callId, sidechainId, ...(startContentOmissions ? { startContentOmissions } : {}) };
+  run: Pick<ExecutionRunState, 'runId' | 'callId' | 'sidechainId' | 'startContentOmissions' | 'signIn'>,
+): Pick<ExecutionRunStartResult, 'runId' | 'callId' | 'sidechainId' | 'startContentOmissions' | 'signIn'> {
+  const { runId, callId, sidechainId, startContentOmissions, signIn } = run;
+  return { runId, callId, sidechainId, ...(startContentOmissions ? { startContentOmissions } : {}), ...(signIn ? { signIn } : {}) };
 }
 
 export function projectExistingExecutionRunStartResult(run: ExecutionRunState): ExecutionRunStartResult {
@@ -1082,15 +1082,6 @@ async function startAdmittedExecutionRunInWorkspace(
     teamCredentialModel: childSelection.teamCredentialModel,
     connectedServices: childSelection.connectedServices,
   });
-  const runStart = projectRunStartReceipt({ runId, callId, sidechainId, startContentOmissions: args.startContentOmissions });
-  const startResult: ExecutionRunStartResult = {
-    ...runStart,
-    ...(args.params.actionInvocation ? { actionInvocation: args.params.actionInvocation } : {}),
-    ...(args.params.workspace ? { workspace: args.params.workspace } : {}),
-    ...(args.params.quietReport ? { quietReport: args.params.quietReport } : {}),
-    ...(requestedConfiguration ? { requestedConfiguration } : {}),
-    ...(resolvedSelection ? { resolvedSelection } : {}),
-  };
 
   const depth = args.params.workDepth ?? 0;
 
@@ -1174,6 +1165,34 @@ async function startAdmittedExecutionRunInWorkspace(
   } catch (error) {
     throw markExecutionRunStartFailure(error, 'noRunCreated');
   }
+  const startsHelper = args.params.intent === 'delegate'
+    || (args.params.intent === 'agent' && args.params.sessionId !== null);
+  const signIn = startsHelper ? await (async () => {
+    const { describeStartedSignIn } = await import('@/settings/connected/describeStartedSignIn');
+    const { readAccountIdFromToken } = await import('@/cloud/decodeJwtPayload');
+    const accountId = args.params.admittedAccountId ?? requesterAccountId ?? args.runtimeAccountId;
+    const credentials = requesterOperation?.credentials ?? args.params.promptCredentials;
+    const serverHttpBaseUrl = requesterOperation?.serverHttpBaseUrl ?? credentials?.requesterSessionCredentialScope?.serverHttpBaseUrl;
+    const requester = !args.params.admittedWithoutAccount && !requesterOperation?.settingsWithheld
+      && credentials && accountId && serverHttpBaseUrl
+      && readAccountIdFromToken(credentials.token) === accountId
+      ? { credentials, serverHttpBaseUrl, operationContext: requesterOperation, signal: args.params.signal } : undefined;
+    return describeStartedSignIn({ connectedServices: childSelection.connectedServices, modelSelection: childSelection.modelSelection,
+      teamCredential: !!childSelection.teamCredentialModel,
+      namedDefaults: args.params.connectedServicesDefaultServiceIds, requester,
+      isolatedRequester: foreign || !!args.params.nativeRequester || !!args.params.admittedWithoutAccount });
+  })() : undefined;
+  const runStart = projectRunStartReceipt({ runId, callId, sidechainId, startContentOmissions: args.startContentOmissions,
+    ...(signIn ? { signIn } : {}) });
+  const startResult: ExecutionRunStartResult = {
+    ...runStart,
+    ...(args.params.actionInvocation ? { actionInvocation: args.params.actionInvocation } : {}),
+    ...(args.params.workspace ? { workspace: args.params.workspace } : {}),
+    ...(args.params.quietReport ? { quietReport: args.params.quietReport } : {}),
+    ...(requestedConfiguration ? { requestedConfiguration } : {}),
+    ...(resolvedSelection ? { resolvedSelection } : {}),
+  };
+
   if (requestBoundRunId) {
     const existing = args.runs.get(requestBoundRunId);
     if (existing) {

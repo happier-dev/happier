@@ -143,6 +143,7 @@ const RetainedRunStateSchema = z.strictObject({
   })),
   nativeRuntimeActivity: z.optional(z.literal('active')),
   startContentOmissions: ExecutionRunPublicStateSchema.shape.startContentOmissions,
+  signIn: ExecutionRunPublicStateSchema.shape.signIn,
   connectedServicesDefaultWarning: ExecutionRunPublicStateSchema.shape.connectedServicesDefaultWarning,
   error: z.optional(z.strictObject(ExecutionRunErrorSchema.shape)),
   summary: z.optional(z.string()), structuredMeta: z.optional(z.pipe(z.strictObject({ kind: z.string(), payload: z.unknown() }), z.transform((value) => ({ kind: value.kind, payload: value.payload })))),

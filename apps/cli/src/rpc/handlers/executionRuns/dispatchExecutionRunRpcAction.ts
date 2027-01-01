@@ -1427,6 +1427,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
             callId: started.callId,
             sidechainId: started.sidechainId,
             ...(started.startContentOmissions ? { startContentOmissions: started.startContentOmissions } : {}),
+            ...(started.signIn ? { signIn: started.signIn } : {}),
             ...(started.workspace ? { workspace: started.workspace } : {}),
             ...(started.requestedConfiguration
               ? { requestedConfiguration: started.requestedConfiguration }

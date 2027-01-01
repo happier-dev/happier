@@ -18,7 +18,7 @@ import { SessionAttestedContextV1Schema, type SessionAttestedContextV1 } from '@
 import { countSessionStructuredInputAttachmentsV1, hasSessionInputContentV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAuthoringV1';
 import { SessionRolesV1Schema } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { supportsMachineSessionSpawnProtocolVersionV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
-import type { BackendTargetRefV2, MachinePoolSelectionOriginV1, SessionCreationCorrespondenceV1, SessionCreationTagV1, SessionSpawnNewInitialInputDispositionV1, SessionSpawnSourceContextV1, SessionOrganizationPlacementV1, SpawnSessionNonceResolution, PluginSessionInputAttachmentV1, RawIngressStructuredInputV1, SessionForkFilesNotCopiedV1 } from '@happier-dev/protocol';
+import type { BackendTargetRefV2, ExecutionRunStartResponse, MachinePoolSelectionOriginV1, SessionCreationCorrespondenceV1, SessionCreationTagV1, SessionSpawnNewInitialInputDispositionV1, SessionSpawnSourceContextV1, SessionOrganizationPlacementV1, SpawnSessionNonceResolution, PluginSessionInputAttachmentV1, RawIngressStructuredInputV1, SessionForkFilesNotCopiedV1 } from '@happier-dev/protocol';
 import { readSessionModelSelectionProviderConnectionId, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import type { SessionSpawnNewInitialInputV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import type { SessionRetainedCopyFactV1 } from '@happier-dev/protocol/sessions/creation/sessionRetainedCopyV1';
@@ -184,6 +184,7 @@ export type CreateSpawnedSessionParams = Readonly<import('@happier-dev/protocol'
   openProjectFilesSource?: (projectFiles: import('@happier-dev/protocol/machines/machineIsolationV1').ResolvedSessionProjectFilesV1 | undefined) =>
     Promise<Pick<import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2').SessionManagedTargetPlacementV1, 'projectFilesSourceWorkspace' | 'projectFiles'>>;
   /** Retain only the admitted creator's read capability; never resume launch or input. */
+  describeSignIn?: (recipe: SessionCreationCorrespondenceV1['recipe']) => Promise<ExecutionRunStartResponse['signIn']>;
   observeSessionBirth?: NonNullable<import('@happier-dev/protocol/actions').ActionExecutorContext['operationAcceptance']>['observeSessionBirth'];
   /** Informational origin persisted only by the fresh canonical creator. */
   placementOrigin?: MachinePoolSelectionOriginV1;
@@ -763,6 +764,18 @@ async function dispatchCommittedSpawn(args: Readonly<{
  * failure. Each ingress supplies its canonical creation identity in
  * `seededCreation.tag`; this owner never invents or rewrites one.
  */
+async function describeSpawnedSessionSignIn(
+  params: CreateSpawnedSessionParams,
+  ownerMetadata: Readonly<Record<string, unknown>> | null | undefined,
+): Promise<{ signIn?: ExecutionRunStartResponse['signIn'] }> {
+  if (!params.describeSignIn) return {};
+  const recorded = SessionCreationCorrespondenceV1ReadSchema.safeParse(ownerMetadata?.sessionCreationCorrespondenceV1);
+  if (!recorded.success) return {};
+  // The Session exists by now: a name that can't be read never turns its start into a failure.
+  const signIn = await params.describeSignIn(recorded.data.recipe).catch(() => undefined);
+  return signIn ? { signIn } : {};
+}
+
 async function createSeededSpawnedSession(args: Readonly<{
   params: CreateSpawnedSessionParams & Pick<SpawnSessionOptions, 'sessionMessageCollect'>;
   seededCreation: SeededSessionCreationV1;
@@ -782,6 +795,7 @@ async function createSeededSpawnedSession(args: Readonly<{
   filesNotCopied?: SessionForkFilesNotCopiedV1;
   retainedCopy?: SessionRetainedCopyFactV1;
   attestedContext?: SessionAttestedContextV1;
+  signIn?: ExecutionRunStartResponse['signIn'];
 }>> {
   const { params, seededCreation } = args;
   const tag = seededCreation.tag.trim();
@@ -1055,6 +1069,7 @@ async function createSeededSpawnedSession(args: Readonly<{
     disposition: created.created ? 'created' : 'rejoined',
     sessionId,
     ...(attestedContext.success ? { attestedContext: attestedContext.data } : {}),
+    ...await describeSpawnedSessionSignIn(params, ownerMetadata),
     organizationPlacement,
     initialInput,
     ...(filesNotCopied ? { filesNotCopied } : {}),
@@ -1082,6 +1097,7 @@ export async function createSpawnedSession(
   filesNotCopied?: SessionForkFilesNotCopiedV1;
   retainedCopy?: SessionRetainedCopyFactV1;
   attestedContext?: SessionAttestedContextV1;
+  signIn?: ExecutionRunStartResponse['signIn'];
 }>> {
   return await withSharedMachineRpcTransport(() => createSpawnedSessionInTransportScope(params));
 }
@@ -1097,6 +1113,7 @@ async function createSpawnedSessionInTransportScope(
   filesNotCopied?: SessionForkFilesNotCopiedV1;
   retainedCopy?: SessionRetainedCopyFactV1;
   attestedContext?: SessionAttestedContextV1;
+  signIn?: ExecutionRunStartResponse['signIn'];
 }>> {
   const exactMachineId = typeof params.machineId === 'string'
     ? params.machineId.trim()
@@ -1543,6 +1560,7 @@ async function createSpawnedSessionInTransportScope(
         disposition: 'rejoined',
         sessionId: existing.id,
         ...(attestedContext.success ? { attestedContext: attestedContext.data } : {}),
+        ...await describeSpawnedSessionSignIn(params, ownerMetadata),
         organizationPlacement,
         initialInput,
         ...(filesNotCopied ? { filesNotCopied } : {}),
@@ -2090,6 +2108,7 @@ async function createSpawnedSessionInTransportScope(
     disposition: sessionCreationOutcome.disposition,
     sessionId,
     ...(attestedContext.success ? { attestedContext: attestedContext.data } : {}),
+    ...await describeSpawnedSessionSignIn(params, ownerMetadata),
     organizationPlacement: sessionCreationOutcome.organizationPlacement,
     ...(settledSpawn.retainedCopy ? { retainedCopy: settledSpawn.retainedCopy } : {}),
     initialInput,
