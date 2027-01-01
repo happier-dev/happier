@@ -6,6 +6,7 @@ import { z } from 'zod/mini';
 import { RPC_ERROR_CODES } from '../rpc/index.js';
 import { RpcError } from '../rpc/errors.js';
 import { deriveSessionCreationTagV1 } from '../sessions/creation/sessionCreationIdentityV1.js';
+import { SessionDirectoryIntentKindV1Schema } from '../sessions/creation/sessionDirectoryIntentV1.js';
 import { createActionExecutorWithEmptyAutomationPort as createActionExecutor } from './executor/actionAutomationAdmission.testkit.js';
 import type { ActionExecutorDeps } from './executor/types.js';
 import type { ResolvedRolesSnapshotV1 } from '../prompts/roles/rolesV1.js';
@@ -959,7 +960,8 @@ describe('session.spawn_new canonical execution', () => {
       ...canonicalInput, directory: { kind: 'local', path: '/private/submitted-path' },
     }, { surface, authority: surface === 'cli' ? 'present_user' : 'account_automation' });
     expect(result).toMatchObject({ ok: false, errorCode: 'invalid_parameters', details: { issues: [{
-      code: 'invalid_union', path: ['directory', 'kind'], acceptedValues: ['path', 'managed'],
+      code: 'invalid_union', path: ['directory', 'kind'],
+      acceptedValues: Object.values(SessionDirectoryIntentKindV1Schema._zod.def.entries),
     }] } });
     expect(JSON.stringify(result)).not.toContain('/private/submitted-path');
     expect(sessionSpawnNew).not.toHaveBeenCalled();
