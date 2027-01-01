@@ -604,6 +604,7 @@ function buildWorkflowStartupHarness(params: Readonly<{
   machineAdmissionTransport: Parameters<WorkflowSessionStartup>[0]['request']['machineAdmissionTransport'];
   resolveFeatures: (signal?: AbortSignal) => Promise<CliServerFeaturesSnapshot>;
   useScopedAccountSettings?: boolean;
+  homeReadConnection?: CliActionDepsParams['workflowHomeReadConnection'];
 }>, deps: Readonly<{
   createHarness: typeof createCliActionExecutorHarness;
   createActionSettingsProvider: typeof createActionSettingsProvider;
@@ -669,6 +670,7 @@ function buildWorkflowStartupHarness(params: Readonly<{
     serverHttpBaseUrl: params.serverHttpBaseUrl,
     mode: 'plain',
     ctx: null,
+    workflowHomeReadConnection: params.homeReadConnection,
     ...(scopedSecretOperationContext ? { savedSecretOperationContext: scopedSecretOperationContext } : {}),
     resolveServerFeaturesSnapshot: async () => {
       const current = invocationStorage.getStore();
@@ -996,6 +998,7 @@ export async function runObservedWorkflowSessionStartup(
               machineAdmissionTransport: input.request.machineAdmissionTransport,
               resolveFeatures: resolveScopedFeatures,
               useScopedAccountSettings,
+              homeReadConnection: input.homeReadConnection,
             }, { createHarness: createCliActionExecutorHarness, createActionSettingsProvider, createSnapshotActionSettingsProvider });
             if (!cachedHarness && activeScopeState && !activeScopeState.disposed && !activeScopeState.signal?.aborted) {
               activeScopeState.harnesses.push({

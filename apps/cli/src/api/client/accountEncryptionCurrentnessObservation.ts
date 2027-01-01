@@ -1087,7 +1087,14 @@ function createObservation(scope: Scope): SharedObservation {
             }
         }
         if (authenticationRefusal) throw authenticationRefusal;
-        if (!connected) throw Object.assign(new AccountEncryptionCurrentnessUnavailableError(), { retryable: true });
+        if (!connected) {
+            const state = supervisor?.getState();
+            // A reader that can wait for the Home needs the lost connection; a deliberate or refused one is no interruption.
+            const lost = (state?.phase === 'offline' || state?.phase === 'connecting')
+                && state.reason !== 'manual_disconnect' && state.failure?.retryable !== false;
+            throw Object.assign(new AccountEncryptionCurrentnessUnavailableError(undefined, undefined, lost
+                ? { cause: Object.assign(new Error('The Home connection is down'), { code: 'ERR_NETWORK' }) } : undefined), { retryable: true });
+        }
         return readerSignal;
     };
     const readFallback = (signal: AbortSignal) => {

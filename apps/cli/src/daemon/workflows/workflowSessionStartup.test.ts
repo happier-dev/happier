@@ -50,7 +50,7 @@ import { createWorkflowInvocationRecoveryObserver } from './invocationRecoveryOb
 import { createProductionFreshWorkflowSessionConversation, createProductionWorkflowSessionStepExecutor } from './sessionStepExecutor';
 import { readWorkflowStepSessionCreationKey } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { WORKFLOW_STEP_STOPPED_WITH_DAEMON } from './stepExecution';
-import { createAdmittedFreshWorkflowSessionConversation, runAdmittedObservedWorkflowSessionStartup } from './workflowSessionStartup.testkit';
+import { createAdmittedFreshWorkflowSessionConversation, createAdmittedWorkflowSessionHost, runAdmittedObservedWorkflowSessionStartup } from './workflowSessionStartup.testkit';
 import { createWorkflowRunMachineTransport } from './workflowMachineTransport';
 import { WORKFLOW_CANCEL_REQUESTED_ABORT_REASON } from './coordinator';
 import { createWorkflowRemoteSessionStartup } from './workflowRemoteSessionStartup';
@@ -609,6 +609,69 @@ describe('workflowSessionStartup observation and pre-spawn concurrency contracts
     }
   });
 
+  it.each(['returns', 'refuses the sign-in', 'stop', 'was never connected'] as const)(
+    'starts a step once when the Home goes away while its account defaults are read and then %s', async outcome => {
+    const credentials = { token: makeToken('defaults-while-home-is-away'), encryption: null,
+      credentialProvenance: 'stored_session' as const };
+    vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
+    const machineId = 'machine-1';
+    const serverId = 'server-1';
+    const births: unknown[] = [];
+    installFreshStartupSuccessBoundaries(credentials, async request => {
+      births.push(request.sessionCreationTag);
+      return request;
+    });
+    type State = ReturnType<import('@/api/client/retryHomeOperation').HomeReadConnection['read']>;
+    let state: State = { phase: 'online', lastConnectedAt: 1 };
+    const listeners = new Set<(next: State) => void>();
+    const publish = (next: State) => { state = next; listeners.forEach(listener => listener(state)); };
+    const homeReadConnection = {
+      read: () => state,
+      subscribe(listener: (next: State) => void) {
+        listeners.add(listener);
+        listener(state);
+        return () => { listeners.delete(listener); };
+      },
+    };
+    const stop = new AbortController();
+    let reads = 0;
+    const regularGet = vi.mocked(axios.get).getMockImplementation()!;
+    vi.mocked(axios.get).mockImplementation(async (input, config) => {
+      if (new URL(String(input)).pathname === '/v1/account/entity-rows/connected-accounts/purposes' && ++reads === 1) {
+        state = outcome === 'was never connected' ? { phase: 'idle' } : { phase: 'offline', lastConnectedAt: 1 };
+        setImmediate(() => {
+          if (outcome === 'was never connected') return;
+          if (outcome === 'stop') stop.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+          else publish(outcome === 'returns' ? { phase: 'online', lastConnectedAt: 2 }
+            : { phase: 'auth_failed', lastConnectedAt: 1, failure: { code: 'unauthorized', retryable: false } });
+        });
+        throw Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' });
+      }
+      return await regularGet(input, config);
+    });
+    const deps = { credentials, serverId, machineId,
+      machineAdmissionTransport: vi.fn(), workDepth: 0, originRunId: 'away-workflow' };
+    const { sessionStartup } = createAdmittedWorkflowSessionHost(deps);
+    const create = createAdmittedFreshWorkflowSessionConversation({ ...deps,
+      sessionStartup: request => sessionStartup({ ...request, homeReadConnection }) });
+    const result = await create({ creationKey: 'workflow:away-workflow:step',
+      selection: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+      workspace: { machineId, directory: process.cwd(), checkoutRootPath: process.cwd() }, signal: stop.signal,
+    }).catch((error: unknown) => error);
+    if (outcome === 'returns') {
+      expect(result).toMatchObject({ sessionId: 'session-created-1' });
+      expect(reads).toBe(2);
+      expect(births).toHaveLength(1);
+    } else {
+      expect(result).not.toMatchObject({ sessionId: expect.anything() });
+      expect(reads).toBe(1);
+      expect(births).toEqual([]);
+      if (outcome !== 'stop') {
+        expect(result).toMatchObject({ code: 'connected_services_default_unavailable' });
+      }
+    }
+    expect(listeners.size).toBe(0);
+  });
 
   it.each(['stop', 'disconnect'] as const)('settles an admitted startup when the Workflow claim ends by %s', async reason => {
     const accountId = 'starting-reviewer-account';

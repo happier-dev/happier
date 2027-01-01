@@ -23,6 +23,7 @@ type AccountRead = Readonly<{
   credentials: StoredCredentials;
   operationContext?: SavedSecretOperationContextV1;
   purposeCatalog?: ConnectedAccountCatalogSnapshotV1;
+  homeReadConnection?: import('@/api/client/retryHomeOperation').HomeReadConnection;
   context: ActionExecutorContext;
   executionMachineId?: string;
 }> & Pick<Parameters<typeof createAccountServerActionDeps>[0],
@@ -102,7 +103,9 @@ export async function readSessionStartConnectedServiceFacts(input: Input): Promi
       return readAgentPurposeDefaults({ ...agent, purposeCatalog: admittedCatalog });
     }
     try {
-      return await withSessionSpawnConnectedServicesDefaultContext({ credentials, operationContext, signal },
+      return await withSessionSpawnConnectedServicesDefaultContext({ credentials, operationContext, signal,
+        // The person of an Agent's start can be on another Home than this connection.
+        homeReadConnection: requester && requester.serverHttpBaseUrl !== input.serverHttpBaseUrl ? undefined : input.homeReadConnection },
         ({ purposeCatalog }) => readAgentPurposeDefaults({ ...agent, purposeCatalog }));
     } catch (error) {
       signal?.throwIfAborted();

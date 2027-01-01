@@ -916,6 +916,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       const defaultsContext = defaultsCustody && !defaultsCustody.settingsWithheld ? retainedSettings ?? readSessionCreationAccountSettingsContext(context?.sessionCreationDefaults)
         ?? await runWithServerHttpBaseUrl(machineReferenceServerUrl,
         () => bootstrapAccountSettingsContext({ credentials: defaultsCredentials, mode: 'blocking', publication: 'invocation',
+          homeConnection: params.workflowHomeReadConnection,
           deps: { applySideEffects: () => undefined }, ...(signal ? { signal } : {}) })) : null;
       const operation = defaultsContext ? defaultsOperation ?? createInvocationSavedSecretOperationContextV1({
         credentials: defaultsCredentials, snapshot: defaultsContext, serverHttpBaseUrl: machineReferenceServerUrl,
@@ -1104,6 +1105,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           ...(operation ? { readPurposeCatalog: async () => {
             const catalog = await requireSessionSpawnConnectedServicesPurposeCatalog({
               credentials: defaultsCredentials, operationContext: operation, signal,
+              homeReadConnection: operation.serverHttpBaseUrl === machineReferenceServerUrl ? params.workflowHomeReadConnection : undefined,
             });
             // First activation may publish settings while retiring a legacy purpose source.
             if (!pool) defaultsSettings = operation.readSnapshot()?.settings ?? poolSettings;

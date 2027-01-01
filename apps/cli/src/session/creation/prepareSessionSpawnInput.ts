@@ -350,6 +350,8 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
     });
     const accountRead = { overrides: input, agentId: resolvedAgent?.agentId ?? '',
       credentials: custody.credentials, operationContext: custody.operation, purposeCatalog: memberSnapshot?.connectedPurposeCatalog,
+      // Only this computer's own Home connection tells when its reads can be asked again.
+      homeReadConnection: requesterServerHttpBaseUrl === home.serverHttpBaseUrl ? params.workflowHomeReadConnection : undefined,
       context: tokenOwner && memberSnapshot ? tokenOwner : context, executionMachineId: executionTarget.machineId, serverId: home.serverId, serverHttpBaseUrl: requesterServerHttpBaseUrl,
       serverIdentityId: params.serverIdentityId, externalActionMachineInstallationId: params.externalActionMachineInstallationId,
       externalActionMachineRequestPrivateKey: params.externalActionMachineRequestPrivateKey };

@@ -390,7 +390,9 @@ it('starts nothing for a revoked token that names nothing', async () => {
 async function leadStarts(documents: SessionStartDocumentsV1, options: Readonly<{
   saved?: readonly object[]; holdsSettings?: boolean; settings?: object; leadDefaults?: ManagedSessionDefaultsContext;
   /** The lead's own Account asks, instead of another person. */
-  sameAccount?: boolean; homeAccount?: ManagedConnectedServiceDefaultV1}> = {}) {
+  sameAccount?: boolean; homeAccount?: ManagedConnectedServiceDefaultV1;
+  /** The first read of the saved accounts loses its connection; this is the Home the lead's computer is connected to. */
+  interruptedWithComputerAt?: string}> = {}) {
   const channel = await createRequesterCurrentnessSocketHarness();
   try {
     let result: unknown;
@@ -399,14 +401,24 @@ async function leadStarts(documents: SessionStartDocumentsV1, options: Readonly<
     await withOwnersHome({ ...(options.saved ? { saved: options.saved } : {}) }, async () => {
       vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { homeDefaults: options.homeAccount
         ? { connectedServicesByAgentTargetKey: { [musePlain]: [options.homeAccount] } } : null } });
+      const answer = vi.mocked(axios.get).getMockImplementation()!;
+      let interrupted = options.interruptedWithComputerAt === undefined;
+      vi.mocked(axios.get).mockImplementation(async (url, config) => {
+        if (interrupted || !String(url).endsWith('/connected-accounts/purposes')) return await answer(url, config);
+        interrupted = true;
+        throw Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' });
+      });
+      const connection = { phase: 'online', lastConnectedAt: 1 } as const;
       const signIn = options.sameAccount ? { ...custodian,
         token: `x.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.x` } : custodian;
       const prepare = createPrepareSessionSpawnInput({ credentials: signIn, token: signIn.token,
         mode: 'plain', sessionId: 'lead', ctx: null, ...home, serverIdentityId: home.serverId,
         readCurrentSessionManagedDefaults: async () => options.leadDefaults,
         externalActionMachineInstallationId: 'installed', externalActionMachineRequestPrivateKey: nacl.sign.keyPair().secretKey,
-      }, home, { spawnConnectedServicesList: async () => { throw new Error('No separate account choice was made'); } });
-      const context = { ...await agentStart('carried', options.holdsSettings === false ? undefined : options.settings ?? {}), defaultSessionId: 'lead' };
+        workflowHomeReadConnection: { read: () => connection, subscribe: listener => { listener(connection); return () => {}; } },
+      }, { ...home, serverHttpBaseUrl: options.interruptedWithComputerAt ?? home.serverHttpBaseUrl }, { spawnConnectedServicesList: async () => { throw new Error('No separate account choice was made'); } });
+      const context = { ...await agentStart('carried', options.holdsSettings === false ? undefined : options.settings ?? {}), defaultSessionId: 'lead',
+        signal: new AbortController().signal };
       const prepared = await runWithServerHttpBaseUrl(home.serverHttpBaseUrl, () => prepare({ ...(documents.row ? { crewRowId: 'member' } : {}),
         executionTarget: { serverId: home.serverId, machineId: machine.machineId }, directory: { kind: 'path', path: '/repo' } }, context, documents));
       result = prepared.input.connectedServices;
@@ -476,6 +488,14 @@ it.each([
   expect(connectedServices).toMatchObject({ bindingsByServiceId: { [museService]: { source: 'connected', profileId: 'default' } } });
   // Neither the crew's author nor the owner of the computer is asked.
   expect(new Set(bearers)).toEqual(new Set(['Bearer requester-token']));
+});
+
+it('asks again for the saved account after an interruption only when it is on the Home this computer is connected to', async () => {
+  const start = (computerAt: string) => leadStarts({ row: { preferredAgentTargetKey: musePlain } }, { interruptedWithComputerAt: computerAt });
+  await expect(start('https://this-computer.test')).rejects.toMatchObject({ errorCode: 'connected_services_default_unavailable', effectAttempted: false });
+  const { connectedServices, bearers } = await start(home.serverHttpBaseUrl);
+  expect(connectedServices).toMatchObject({ bindingsByServiceId: { [museService]: { source: 'connected', profileId: 'default' } } });
+  expect(bearers).toHaveLength(3);
 });
 
 it('leaves such a start to the sign-in of the computer when the person saved no default account', async () => {

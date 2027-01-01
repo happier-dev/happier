@@ -13,6 +13,7 @@ import type { SessionModelSelection } from '@happier-dev/protocol/providers/sele
 import type { SessionTeamCredentialBindingIntentListV1, SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams';
 
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
+import { exchangeAfterHomeReconnect, isHomeReconnectInterruption, type HomeReadConnection } from '@/api/client/retryHomeOperation';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { runWithAccountEncryptionCurrentnessAttempt } from '@/api/client/accountEncryptionCurrentnessObservation';
@@ -203,15 +204,28 @@ export async function requireSessionSpawnConnectedServicesPurposeCatalog(params:
   credentials: StoredCredentials;
   operationContext: SavedSecretOperationContextV1;
   signal?: AbortSignal;
+  /** The Home connection this read waits on. Nothing is started yet, so it can be asked again. */
+  homeReadConnection?: HomeReadConnection;
 }>) {
-  const { catalog, failure } = await refreshConnectedAccountCatalogForAdmission({ ...params, key: 'purposes' });
-  return requireReadyPurposeCatalog(catalog, failure);
+  const { homeReadConnection, ...read } = params;
+  const observed: { last?: Awaited<ReturnType<typeof refreshConnectedAccountCatalogForAdmission>> } = {};
+  try {
+    await exchangeAfterHomeReconnect(homeReadConnection, params.signal, async () => {
+      observed.last = await refreshConnectedAccountCatalogForAdmission({ ...read, key: 'purposes' });
+      if (homeReadConnection && isHomeReconnectInterruption(observed.last.failure)) throw observed.last.failure;
+    });
+  } catch (error) {
+    // A Home that cannot be waited for keeps its last answer as the refusal; a stop stays a stop.
+    if (!observed.last || params.signal?.aborted) throw error;
+  }
+  return requireReadyPurposeCatalog(observed.last!.catalog, observed.last!.failure);
 }
 
 type SessionSpawnConnectedServicesDefaultAccount = Readonly<{
   credentials: StoredCredentials;
   signal?: AbortSignal;
   operationContext?: SavedSecretOperationContextV1;
+  homeReadConnection?: HomeReadConnection;
   /** The sender's own check, for a Home that isn't the active one on this computer. */
   isCurrent?: () => Promise<boolean>;
 }>;
@@ -240,6 +254,7 @@ export async function withSessionSpawnConnectedServicesDefaultContext<T>(
         ...(params.signal ? { signal: params.signal } : {}),
         mode: 'blocking',
         publication: 'invocation',
+        homeConnection: params.homeReadConnection,
         deps: { applySideEffects: () => undefined },
       });
       const operationContext = params.operationContext ?? createInvocationSavedSecretOperationContextV1({
@@ -253,7 +268,7 @@ export async function withSessionSpawnConnectedServicesDefaultContext<T>(
         throw new ConnectedServicesDefaultUnavailableError('connected_account_purpose_catalog_unavailable', 'purpose_binding', 'scope-retired');
       }
       const purposeCatalog = await requireSessionSpawnConnectedServicesPurposeCatalog({
-        credentials: params.credentials, operationContext, signal: params.signal,
+        credentials: params.credentials, operationContext, signal: params.signal, homeReadConnection: params.homeReadConnection,
       });
       const admittedSnapshot = operationContext.readSnapshot();
       if (!admittedSnapshot || !await operationContext.isCurrent(params.signal)) {
@@ -261,6 +276,7 @@ export async function withSessionSpawnConnectedServicesDefaultContext<T>(
       }
       context = { settings: admittedSnapshot.settings, purposeCatalog, operationContext };
     } catch (error) {
+      if (params.homeReadConnection) params.signal?.throwIfAborted();
       // An unconfirmed encryption change keeps its own sentence: it names the command that resolves it.
       const unavailable = error instanceof ConnectedServicesDefaultUnavailableError || isAccountModeDowngradeUnverifiedError(error)
         ? error

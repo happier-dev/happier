@@ -15,6 +15,8 @@ vi.mock('@/api/session/sockets', async importOriginal => ({
 
 import { AccountEncryptionCurrentnessUnavailableError } from './accountEncryptionCurrentness';
 import { createAuthenticationHttpStatusError } from './httpStatusError';
+import { InvalidHomeProxyConfigurationError } from '@/utils/proxy/resolveProxyForUrl';
+import { isHomeReconnectInterruption } from './retryHomeOperation';
 import { acquireRequesterAccountEncryptionCurrentness, type RunFollowAvailability } from './accountEncryptionCurrentnessObservation';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
@@ -27,7 +29,7 @@ import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secret
 afterEach(() => { vi.restoreAllMocks(); });
 
 describe('requester Account currentness while disconnected', () => {
-  it.each(['abort', 'auth_failed', 'ordinary read'] as const)('settles on %s', async scenario => {
+  it.each(['abort', 'auth_failed', 'wrong proxy setting', 'ordinary read'] as const)('settles on %s', async scenario => {
     let socket: ApiSessionSocketStub | undefined;
     let opened = false;
     sockets.connect.mockImplementation(() => {
@@ -58,7 +60,7 @@ describe('requester Account currentness while disconnected', () => {
       if (scenario === 'abort') {
         expect(outcomes).toEqual([]);
         abort.abort(new Error('Caller ended the operation'));
-      } else if (scenario === 'auth_failed') {
+      } else if (scenario === 'auth_failed' || scenario === 'wrong proxy setting') {
         expect(outcomes).toEqual([]);
         // The supervisor retries the transport. Wait for the held connection attempt
         // before reporting the credential refusal on that socket.
@@ -66,7 +68,8 @@ describe('requester Account currentness while disconnected', () => {
           expect(socket).not.toBe(disconnected);
           expect(socket!.connect).toHaveBeenCalled();
         });
-        socket!.trigger('connect_error', createAuthenticationHttpStatusError(401, 'Rejected credential'));
+        socket!.trigger('connect_error', scenario === 'auth_failed' ? createAuthenticationHttpStatusError(401, 'Rejected credential')
+          : new InvalidHomeProxyConfigurationError());
       }
       await new Promise<void>(resolve => setImmediate(resolve));
       expect(outcomes).toHaveLength(1);
@@ -77,6 +80,8 @@ describe('requester Account currentness while disconnected', () => {
         expect(outcomes[0]).toBeInstanceOf(AccountEncryptionCurrentnessUnavailableError);
         expect(outcomes[0]).toMatchObject({ retryable: true });
       }
+      // Only a lost connection is worth waiting for; a stop or a refused sign-in is the answer.
+      expect(isHomeReconnectInterruption(outcomes[0])).toBe(scenario === 'ordinary read');
       expect(get).not.toHaveBeenCalled();
     } finally {
       await observation.dispose();
