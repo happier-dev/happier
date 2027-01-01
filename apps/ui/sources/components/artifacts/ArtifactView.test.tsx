@@ -1658,6 +1658,67 @@ describe('Artifact composed view reads', () => {
         }
     });
 
+    it.each([undefined, '2'])('shows live public-link changes on an open Doc (bodyVersion=%s)', async bodyVersion => {
+        const { t } = await import('@/text');
+        const body = 'The garden keeps one cedar tree.';
+        const { served, head, artifacts } = await setup('document', undefined, false, request =>
+            request.path === '/v1/artifacts/document/revisions/2' ? Response.json({
+                bodyVersion: 2, createdAt: 2, sizeBytes: body.length, body: encodePlainArtifactStoredContent({ body }),
+            }) : undefined, true, true);
+        Object.assign(head, { bodyVersion: 2, seq: 2, publicAudience: 'retained' });
+        artifacts.replaceStoredRow(head);
+        expect(getStorage().getState().artifacts.document).toBeUndefined();
+        reviewDestinationNavigation.params = { id: 'document', serverId: served.homes.owner!.id,
+            ...(bodyVersion === undefined ? {} : { bodyVersion }) };
+        const screen = await renderScreen(<ArtifactDetailScreen />);
+        const confirmation = vi.mocked(Modal.confirm);
+        confirmation.mockClear();
+        confirmation.mockResolvedValue(false);
+        const removalWarning = t('approvals.deletePublicLinkConsequence');
+        const shared = t('artifacts.browser.facts.shared');
+        const privateAudience = bodyVersion === undefined
+            ? t('artifacts.browser.facts.onlyYou') : t('memoryContext.memory.accessPrivate');
+        const bodyReads = () => served.requests.filter(request => request.path === '/v1/artifacts/document'
+            || request.path === '/v1/artifacts/document/revisions/2').length;
+        const changeLink = async (publicAudience: 'retained' | 'none') => {
+            artifacts.replaceStoredRow({ ...head, publicAudience });
+            await act(async () => { await sync.refreshArtifactsByIds(['document']); });
+            expect(getStorage().getState().artifacts.document).toMatchObject({ bodyVersion: 2, publicAudience });
+        };
+        const askToDelete = async () => {
+            const action = screen.findByType(PageHeaderMenu).props.actions.find((item: PageHeaderMenuAction) => item.id === 'delete');
+            if (!action) throw new Error('Artifact detail did not offer Delete');
+            await act(async () => { await action.onSelect(); });
+            expect(confirmation).toHaveBeenCalled();
+            return confirmation.mock.calls.at(-1)?.[1];
+        };
+        try {
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(shared));
+            expect(screen.getTextContent()).toContain(body);
+            expect(await askToDelete()).toContain(removalWarning);
+            const readsBefore = bodyReads();
+
+            await changeLink('none');
+            expect.soft(await askToDelete()).not.toContain(removalWarning);
+            await vi.waitFor(() => {
+                expect(screen.getTextContent()).toContain(privateAudience);
+                expect(screen.getTextContent()).not.toContain(shared);
+            });
+
+            await changeLink('retained');
+            await vi.waitFor(() => {
+                expect(screen.getTextContent()).toContain(shared);
+                expect(screen.getTextContent()).not.toContain(privateAudience);
+            });
+            expect(await askToDelete()).toContain(removalWarning);
+            expect(screen.getTextContent()).toContain(body);
+            expect(screen.findByType(PageHeader).props.title).toBe('Saved');
+            expect(bodyReads()).toBe(readsBefore);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('re-reads the header audience when the Account wake says the Doc changed, without a reload', async () => {
         let roster: unknown = null;
         const { served } = await setup('document', undefined, false,

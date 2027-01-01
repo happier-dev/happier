@@ -277,21 +277,22 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
     const [bodyActions, publishBodyActions] = useArtifactBodyActionsHost();
     // Deleting the row retires its toolbar, not this destination's pending operation.
     const addressedScope = props.lifetime?.scope;
-    // History, and what may be done, belong to the document as it stands now; the page shows the version that was opened.
-    const inventory = props.artifact;
-    const operationsArtifact = !addressedScope && props.bodyVersion === undefined && artifact && inventory
-        && inventory.id === artifact.id && inventory.sourceServerId === artifact.sourceServerId
+    // History uses the newest revision. Sharing changes arrive on the Home's row independently of a body revision.
+    const currentArtifact = earlier?.latest ?? artifact;
+    const inventory = props.pressed ?? props.artifact;
+    const liveArtifact = React.useMemo(() => !addressedScope && currentArtifact && inventory
+        && inventory.id === currentArtifact.id && inventory.sourceServerId === currentArtifact.sourceServerId
         ? {
-            ...artifact,
-            publicAudience: inventory.publicAudience ?? artifact.publicAudience,
+            ...currentArtifact,
+            publicAudience: inventory.publicAudience ?? currentArtifact.publicAudience,
             hasOpenDesignPreviewLink: inventory.hasOpenDesignPreviewLink,
             hasOpenLinkedPublication: inventory.hasOpenLinkedPublication,
         }
-        : earlier?.latest ?? artifact;
-    const operations = useArtifactOperations(operationsArtifact, props.onDeleted, addressedScope);
+        : currentArtifact, [addressedScope, currentArtifact, inventory]);
+    const operations = useArtifactOperations(liveArtifact, props.onDeleted, addressedScope);
     // Membership is an independent authenticated read: the known Artifact identity starts it
     // beside the body read, while prose-dependent thread placement waits for opened content.
-    const collaboration = useDocCollaboration(earlier ? null : artifact, operations.canEdit, addressedScope, body.state === 'loading');
+    const collaboration = useDocCollaboration(earlier ? null : liveArtifact, operations.canEdit, addressedScope, body.state === 'loading');
     const activeScope = useActiveServerAccountScope();
     const scope = addressedScope ?? (artifact?.sourceServerId && activeScope
         ? selectActiveServerAccountScopeForServer(activeScope, artifact.sourceServerId) : activeScope);
@@ -481,7 +482,7 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
         {content}
         <ResultAccepted acceptance={acceptance} bodyVersion={openedVersion} actionsFollow={!pinned} />
         {!pinned ? resultActions : acceptance || earlier ? null : <View style={styles.factsUnderWork} />}
-        {earlier ? null : <ArtifactResultFacts {...facts} openThreadList={openThreadList} />}
+        {earlier ? null : <ArtifactResultFacts {...facts} artifact={liveArtifact ?? artifact} openThreadList={openThreadList} />}
         {openedVersion === undefined ? null : <ResultChecks checks={artifact.provenance?.checks} bodyVersion={openedVersion}
             serverId={fileSourceServerId} />}
         <ArtifactMadeBy {...facts} />
