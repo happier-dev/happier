@@ -3432,6 +3432,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     }
                     const birthMetadata = buildScopedSessionBirthMetadata(root.machineId, {
                         ...spawnInput, ...crewBirthMemory, directory: spawnInput.directory, initialSessionRolesV1: params.invocation?.admittedSessionRolesV1,
+                        configuredAgent: restrictedStartValues?.agent,
                         sessionMessageCollect: scopedSessionMessageCollect,
                         initialWorkCapacityLimit: params.copiesSession?.workCapacityLimit,
                         ...(requesterSettings ? { accountSettings: requesterSettings } : {}),

@@ -1,6 +1,8 @@
 import { type RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import { z } from 'zod/mini';
+import type { AcpCatalogDefinitionV1 } from '@happier-dev/protocol/acp/catalog/catalogSchemasV1';
+import { buildAcpConfiguredBackendV1 } from '@happier-dev/protocol/sessions/metadata/acpConfiguredBackendV1';
 import { buildVoiceConversationBirthMetadataV1 } from '@happier-dev/protocol/voice/voiceConversationBirthV1';
 import { ApprovalProfileIdV1Schema } from '@happier-dev/protocol/actions/approvalProfiles';
 import { AgentNativeResumeIdentityV1Schema } from '@happier-dev/protocol/agents/nativeResumeIdentityV1';
@@ -553,15 +555,23 @@ export function applyInitialSessionCreationFactsToMetadata<TMetadata extends Ses
  * The private facts of a Session its person starts on another person's Machine. That Machine can't open or extend
  * them, so they must already name where the Session runs, or the person's own devices can't reach it, the permission
  * mode, or those devices send 'default' with every message, the model with its source, or they take it for one of the
- * Agent's own, and the Agent's mode and options, the Role and the Crew it was started as, or they show none.
+ * Agent's own. They also carry the configured Agent's identity and name, its mode and options, and the Role and
+ * Crew it started with.
  */
 export function buildScopedSessionBirthMetadata(
     machineId: string,
     start: Parameters<typeof applyInitialSessionCreationFactsToMetadata>[1]
         & BirthChoices
-        & Readonly<{ roleId?: string; initialSessionRolesV1?: SessionRolesV1; agentModeId?: string; configuration?: AgentSessionConfigurationSnapshotV1; directory: SessionDirectoryIntentV1 }>,
+        & Readonly<{
+            roleId?: string;
+            initialSessionRolesV1?: SessionRolesV1;
+            agentModeId?: string;
+            configuration?: AgentSessionConfigurationSnapshotV1;
+            directory: SessionDirectoryIntentV1;
+            configuredAgent?: Pick<AcpCatalogDefinitionV1, 'id' | 'title' | 'updatedAt'>;
+        }>,
 ) {
-    const { directory, roleId, configuration } = start;
+    const { directory, roleId, configuration, configuredAgent } = start;
     const sessionRolesV1 = start.initialSessionRolesV1 ?? (roleId ? snapshotSessionRolesAtSpawnV1({ roleId, roles: {} }) : undefined);
     const modeId = start.agentModeId ?? configuration?.mode.value;
     // The other Machine keeps this person's work in their own private folder, also inside a Dev Container.
@@ -571,7 +581,15 @@ export function buildScopedSessionBirthMetadata(
     const birth = applyInitialSessionCreationFactsToMetadata(modeId ? applyAcpSessionModeIntentSessionMetadata(chosen, {
         v: 1, modeId, updatedAt: configuration?.mode.updatedAtMs || Date.now(),
     }) : chosen, start);
-    return { ...birth, work: { ...birth.work, ...(sessionRolesV1 ? { sessionRolesV1 } : {}) } };
+    return {
+        ...birth,
+        ...(configuredAgent ? { acpConfiguredBackendV1: buildAcpConfiguredBackendV1({
+            backendId: configuredAgent.id,
+            title: configuredAgent.title,
+            updatedAt: configuredAgent.updatedAt,
+        }) } : {}),
+        work: { ...birth.work, ...(sessionRolesV1 ? { sessionRolesV1 } : {}) },
+    };
 }
 
 export function applySessionConfigOptionOverridesToMetadata<TMetadata extends SessionMetadata>(

@@ -2441,9 +2441,13 @@ describe('captured Account Action response decoding', () => {
     });
 
     // The own connected account case must observe the cold bundled declaration before the helper case loads it.
-    it.each(['approval, Restricted access', 'approval, Full access', 'caller', 'caller with an opened Project', 'composer', 'composer, Full access', 'caller, Full access without a custodian signature', 'unfinished Account upgrade', 'Account retirement', 'caller cancellation', 'a Discussion', 'a Discussion with a Team account', 'a Discussion with the key of another one', 'a Discussion from before its id was sealed', 'Team pick', 'Team pick whose source needs a new sign-in', 'refused Team pick', 'lost Team pick reply', 'Team model', 'Team model, unfinished Account upgrade', 'Team model whose key can\'t be opened', 'brokered Team model', 'own connected account', 'own connected account, Restricted access', 'Broker sign-in on a rented computer', 'own-computer-only Broker sign-in on a rented computer', 'changed Role, Restricted access', 'borrowed Pool Session', 'borrowed default Pool Session', 'borrowed Pool Session, own Restricted computer', 'borrowed default Pool Session, own Restricted computer', 'Direct-only Pool Session', 'personal Pool Session', 'unchanged Role, Restricted access', 'own connected account that needs a new sign-in', 'refused sign-in for the Machine', 'moved Session', 'Full managed move', 'Full managed move with a lost reply', 'another Session than the moved one', 'foreground Cloud Computer Setup', 'foreground Cloud Computer Setup with a changed secret', 'sign-out before lost Start reply', 'lost Start reply for a different window’s birth', 'confirmed-miss resend for a different window’s birth', 'first start with a helper account', 'first start without a helper account', 'first start forbidding an alternate helper', 'first start with Ask First for helpers', 'start with no directory', 'requester leveled Agent setting fixed by Team', 'requester leveled Agent setting chosen in Preset', 'requester leveled Agent setting with cold Me', 'requester leveled Agent setting in a single-Agent multi-provider Pool with a Team lock', 'requester leveled Agent setting in a single-Agent multi-provider Pool with a Preset', 'requester leveled Agent setting in a mixed-Agent multi-provider Pool'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {
+    it.each(['approval, Restricted access', 'approval, Full access', 'caller', 'named guest Agent', 'caller with an opened Project', 'composer', 'composer, Full access', 'caller, Full access without a custodian signature', 'unfinished Account upgrade', 'Account retirement', 'caller cancellation', 'a Discussion', 'a Discussion with a Team account', 'a Discussion with the key of another one', 'a Discussion from before its id was sealed', 'Team pick', 'Team pick whose source needs a new sign-in', 'refused Team pick', 'lost Team pick reply', 'Team model', 'Team model, unfinished Account upgrade', 'Team model whose key can\'t be opened', 'brokered Team model', 'own connected account', 'own connected account, Restricted access', 'Broker sign-in on a rented computer', 'own-computer-only Broker sign-in on a rented computer', 'changed Role, Restricted access', 'borrowed Pool Session', 'borrowed default Pool Session', 'borrowed Pool Session, own Restricted computer', 'borrowed default Pool Session, own Restricted computer', 'Direct-only Pool Session', 'personal Pool Session', 'unchanged Role, Restricted access', 'own connected account that needs a new sign-in', 'refused sign-in for the Machine', 'moved Session', 'Full managed move', 'Full managed move with a lost reply', 'another Session than the moved one', 'foreground Cloud Computer Setup', 'foreground Cloud Computer Setup with a changed secret', 'sign-out before lost Start reply', 'lost Start reply for a different window’s birth', 'confirmed-miss resend for a different window’s birth', 'first start with a helper account', 'first start without a helper account', 'first start forbidding an alternate helper', 'first start with Ask First for helpers', 'start with no directory', 'requester leveled Agent setting fixed by Team', 'requester leveled Agent setting chosen in Preset', 'requester leveled Agent setting with cold Me', 'requester leveled Agent setting in a single-Agent multi-provider Pool with a Team lock', 'requester leveled Agent setting in a single-Agent multi-provider Pool with a Preset', 'requester leveled Agent setting in a mixed-Agent multi-provider Pool'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {
         const reviewer = caller.startsWith('a Discussion') ? { discussionId: 'their-discussion', participantSlotId: 'reviewer-slot' } : undefined;
         const refusedReviewer = caller === 'a Discussion with the key of another one' || caller === 'a Discussion from before its id was sealed';
+        const guestAgent = caller === 'named guest Agent' ? {
+            id: 'mine', name: 'mine', title: 'Guest ACP Agent', launch: { kind: 'command', command: '/guest/mine' },
+            env: {}, createdAt: 1, updatedAt: 2,
+        } as const : undefined;
         const helperLoan = caller === 'first start with a helper account';
         const helperForbidden = caller === 'first start forbidding an alternate helper';
         const helperAskFirst = caller === 'first start with Ask First for helpers';
@@ -2512,6 +2516,15 @@ describe('captured Account Action response decoding', () => {
         const { computeSessionKeyDigestV1, openSessionOwnerMetadataEnvelopeV1 } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1');
         const requesterSecret = new Uint8Array(32).fill(71);
         const captured = await captureEncryptedActionHome(requesterSecret, unfinishedUpgrade ? null : 1);
+        if (guestAgent) {
+            homes.answer(serverId, `GET ${ACP_CATALOG_ROWS_ROUTE_V1}`, { body: { status: 'present', revision: 1,
+                content: sealAcpCatalogContentV1({
+                    mode: 'e2ee', record: { v: 1, definitions: [guestAgent] },
+                    material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(requesterSecret) },
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+                }),
+            } });
+        }
         const custodianSecret = foreground || ownPoolComputer ? requesterSecret : new Uint8Array(32).fill(72);
         const custodianEd = nacl.sign.keyPair.fromSeed(custodianSecret);
         const installedEd = installationKeyPairFixture(new Uint8Array(32).fill(73));
@@ -2659,6 +2672,7 @@ describe('captured Account Action response decoding', () => {
         let receivedHelperRefs: unknown;
         let noticeAtGrant: ReturnType<typeof readPresentationNotice> = null;
         let modelDispositions: ReturnType<typeof resolveSessionModelSelectionDisposition>[] = [];
+        let recordedGuestAgent: unknown;
         let recordedInstallation: unknown;
         // What the started Session's own key opens; the installation's key alone is not enough.
         const sessionCipher = () => {
@@ -2761,6 +2775,12 @@ describe('captured Account Action response decoding', () => {
                     agentId: 'codex', agentTargetKey: modelRef.agentTargetKey,
                     sessionActive: true, currentRunnerProcessIdentity,
                 }));
+            }
+            if (guestAgent) {
+                recordedGuestAgent = owner.ok ? owner.ownerMetadata.runtime?.acpConfiguredBackendV1 : undefined;
+                expect(openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', envelope: opened.restrictedSessionBirth.ownerMetadata,
+                    material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(custodianSecret) } })).toMatchObject({ ok: false });
+                expect(JSON.stringify(body)).not.toContain(guestAgent.title);
             }
             recordedInstallation = owner.ok ? owner.ownerMetadata.scopedInstallation : undefined;
             if (leveledAgentSetting && owner.ok) recordedAgentAccountSettings = readAgentAccountStartSettingsV1(owner.ownerMetadata.work, {
@@ -3272,7 +3292,9 @@ describe('captured Account Action response decoding', () => {
                 input: { ...projectSessionSpawnNewActionAuthoringInputV2({
                     creationKey: root.requestId, executionTarget: { serverId, machineId }, directory: { kind: 'path', path: '/tmp' }, permissionMode: 'default',
                     ...(providerPool ? { multiProviderPoolId: providerPool.id }
-                        : { agentTarget: { kind: 'agent', identity: helperStart ? agents.opencode : agents.codex } }),
+                        : guestAgent
+                            ? { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: guestAgent.id } }
+                            : { agentTarget: { kind: 'agent', identity: helperStart ? agents.opencode : agents.codex } }),
                     ...(foreground ? { initialInput: { text: 'Read the project notes.' }, managedCreation, promptStack: [{ id: 'session.instructions',
                         ref: { kind: 'doc', serverId, artifactId: typedInstructionsId }, enabled: true, required: true, placement: 'system_append' }] }
                         : caller === 'composer, Full access' ? { initialInput: { text: 'Run the reviewed release check.' } } : {}),
@@ -3414,6 +3436,10 @@ describe('captured Account Action response decoding', () => {
                 expect(outcome, JSON.stringify({ outcome, requests: homes.requests.map(request => request.path) })).toMatchObject(retiresAccount
                     ? { ok: false, errorCode: 'action_account_scope_changed' }
                     : { ok: true, result: { type: 'pending', outcome: 'accepted', sessionId } });
+            }
+            if (guestAgent) {
+                expect(homes.requestsFor(ACP_CATALOG_ROWS_ROUTE_V1)).toHaveLength(1);
+                expect(recordedGuestAgent).toEqual({ v: 1, backendId: guestAgent.id, title: guestAgent.title, updatedAt: guestAgent.updatedAt });
             }
             if (brokerRental) {
                 const { createSessionMessageDelivery } = await import('@/sync/ops/actions/sessionMessageDelivery');

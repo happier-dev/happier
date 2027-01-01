@@ -14,7 +14,6 @@ import { deriveWorkflowStepSessionSeedV1 } from '@happier-dev/protocol/crypto/ke
 import { areSessionMcpSelectionsEquivalent } from '@happier-dev/protocol/mcp/servers/sessionSelectionV1';
 import { selectPromptStackSystemAppendEntriesV1 } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
 import { readLaunchValuesPresetIdV1 } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
-import { buildAcpConfiguredBackendV1 } from '@happier-dev/protocol/sessions/metadata/acpConfiguredBackendV1';
 import { SESSION_ON_OTHERS_MACHINE_NOTICE_CODE_V1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 import { listStartToolKeysV1 } from '@happier-dev/protocol/sessions/creation/restrictedStartToolServersV1';
 import { readRestrictedRunStartProjectV1, selectStartSkills } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
@@ -386,15 +385,11 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
     const owner = createSessionOwnerMetadataV1({ metadata: {
       ...buildScopedSessionBirthMetadata(machineId, {
         ...sessionInput, directory, accountSettings: heldWorkflowRun.birth.launchFacts,
+        configuredAgent: ownAgent?.definition,
         sessionMessageCollect: collect,
         startSettingsApplied: input.admission.startSettingsApplied,
       }),
       ...(selection.retainedConnectedServices ? { connectedServices: selection.retainedConnectedServices } : {}),
-      ...(ownAgent ? { acpConfiguredBackendV1: buildAcpConfiguredBackendV1({
-        backendId: ownAgent.definition.id,
-        title: ownAgent.definition.title,
-        updatedAt: ownAgent.definition.updatedAt,
-      }) } : {}),
     } });
     if (!owner.ok) throw new WorkflowSessionCompositionError('target_unavailable');
     const brought = readWorkflowStepStartContentV1(signIns, typeof acceptedStep === 'object' ? acceptedStep : undefined);

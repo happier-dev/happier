@@ -4843,6 +4843,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     { selection: 'native continuation despite an authored capacity', triggerSelection: [beforeAction], teamPick: undefined, nativeResume: true },
     { selection: 'choices of an Agent in its own input', triggerSelection: [beforeAction], teamPick: undefined, agentChoices: true },
     { selection: 'empty Before-Action selection', triggerSelection: [], teamPick: undefined },
+    { selection: 'named guest Agent', triggerSelection: [], teamPick: undefined, guestAgent: true },
     { selection: 'a one-off quiet-report choice', triggerSelection: [], teamPick: undefined, withStartSettings: true },
     { selection: 'Bot with explicit memory On', triggerSelection: [beforeAction], teamPick: undefined, memoryEnabled: true },
     { selection: 'ordinary Session with Memory enabled in Settings', triggerSelection: [beforeAction], teamPick: undefined, ordinaryMemory: true },
@@ -4857,6 +4858,10 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
   ] as const)('publishes the accepted Restricted E2EE Session with $selection', async ({ selection, triggerSelection, teamPick, ...row }) => {
     const unfinishedUpgrade = selection === 'unfinished Account upgrade';
     const refusedSignIn = 'refusedSignIn' in row ? row.refusedSignIn : undefined;
+    const guestAgent = 'guestAgent' in row ? {
+      id: 'mine', name: 'mine', title: 'Guest ACP Agent', launch: { kind: 'command', command: '/guest/mine' },
+      env: {}, createdAt: 1, updatedAt: 2,
+    } as const : undefined;
     const startRole = 'roleId' in row ? { roleId: row.roleId } : {};
     const requesterMachineNotices = 'tellsOnce' in row ? new Map<string, { value: string; version: number }>() : undefined;
     const stderr = requesterMachineNotices ? vi.spyOn(process.stderr, 'write').mockReturnValue(true) : undefined;
@@ -4900,6 +4905,14 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     onTestFinished(async () => { await ownRoles?.artifacts.close(); });
     const target = await home('e2ee', events, { originalOwnAction: actionId, restrictedSessionBirth: true, publishedMachineContent: true, requesterSettingsCiphertext,
       ...(ownRoles ? { artifacts: ownRoles.artifacts } : {}),
+      ...(guestAgent ? { restrictedProfile: {
+        observeGrants: async () => {},
+        read: url => url.pathname === ACP_CATALOG_ROWS_ROUTE_V1 ? { status: 'present', revision: 1,
+          content: sealAcpCatalogContentV1({ mode: 'e2ee', record: { v: 1, definitions: [guestAgent] },
+            material: { type: 'contentRoot', contentRoot }, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+          }),
+        } : undefined,
+      } } : {}),
       ...('ownPool' in row ? { restrictedProfile: { installationXWingPublicKey: receiver.installation.installationXWingPublicKey,
         observeGrants: async body => {
           const request = SessionSecretGrantRequestV1Schema.parse(body);
@@ -4954,8 +4967,11 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const input = { creationKey: 'foreign-placed-session', executionTarget: placement,
       sessionPlacement: { kind: 'machine', target: placement }, directory: triggerSelection.length === 0
         ? { kind: 'managed' } : { kind: 'path', path: '/tmp' },
-      permissionMode: 'default', agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-      ...('ordinaryMemory' in row ? {} : { identity: { bot: { kind: 'bot' } } }),
+      permissionMode: 'default',
+      agentTarget: guestAgent
+        ? { kind: 'agent', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: guestAgent.id }
+        : { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+      ...('ordinaryMemory' in row || guestAgent ? {} : { identity: { bot: { kind: 'bot' } } }),
       ...('withStartSettings' in row || 'nativeResume' in row ? { startSettings: {
         ...('withStartSettings' in row ? { coordinationHelperQuietReport: { afterMinutes: null } } : {}),
         ...('nativeResume' in row ? { coordinationWorkAtOnce: { limit: 5 } } : {}),
@@ -5007,6 +5023,13 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     }
     expect(result, JSON.stringify({ result, requestPaths })).toMatchObject({ ok: true, result: { type: 'success', sessionId: 'created-session' } });
     expect(sealedStart?.ownerMetadata).toMatchObject({ work: { memoryEnabled: 'memoryEnabled' in row || 'ordinaryMemory' in row } });
+    if (guestAgent) {
+      expect(requestPaths.filter(path => path === ACP_CATALOG_ROWS_ROUTE_V1)).toHaveLength(1);
+      expect(JSON.stringify(target.readReceived())).not.toContain(guestAgent.title);
+      expect(sealedStart?.ownerMetadata.runtime?.acpConfiguredBackendV1).toEqual({
+        v: 1, backendId: guestAgent.id, title: guestAgent.title, updatedAt: guestAgent.updatedAt,
+      });
+    }
     if ('withStartSettings' in row) expect(sealedStart?.ownerMetadata).toMatchObject({ work: {
       sessionStartSettingsV1: { coordinationHelperQuietReport: { value: { afterMinutes: null }, source: 'request' } },
     } });

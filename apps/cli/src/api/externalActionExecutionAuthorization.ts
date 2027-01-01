@@ -3617,6 +3617,7 @@ async function prepareOriginalAccountAction(
             restrictedStart?.secretReferenceOverlay, listRestrictedStartProviderSessionGrantsV1(restrictedStart?.startValues?.provider)),
           metadata: { ...buildScopedSessionBirthMetadata(root.machineId, { ...sessionInput.data, ...crewBirthMemory,
             ...(restrictedStart?.modelSelection ? { modelSelection: restrictedStart.modelSelection } : {}), directory: sessionSpawnAdmission.directory,
+            configuredAgent: restrictedStart?.startValues?.agent,
             initialSessionRolesV1: input.invocation?.admittedSessionRolesV1,
             initialWorkCapacityLimit: input.copiesSession?.workCapacityLimit,
             ...(sessionMessageCollect === undefined ? {} : { sessionMessageCollect }),
