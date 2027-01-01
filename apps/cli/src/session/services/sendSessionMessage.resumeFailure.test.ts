@@ -1537,6 +1537,7 @@ it.each([
           observeRun: async () => { throw new Error('Message does not observe a Run'); } },
       });
       const result = await coordinator.run({ ...accepted.snapshot, runId: 'custody-refused' });
+      if (!('code' in errorDetail)) throw new Error('This refusal carries a code');
       expect(result, JSON.stringify(store.list())).toMatchObject({ state: 'interrupted', reason: errorDetail.code });
       expect(store.list().find(record => record.blockId === 'message')).toMatchObject({
         lifecycle: 'failed', reason: errorDetail.code, result: { ...expectedFailure, localId: admittedLocalId,

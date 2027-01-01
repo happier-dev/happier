@@ -476,7 +476,7 @@ export const saveUiConnectedAccountCredential: typeof import('./actionClientInte
 /** Presses the account choice on the open Session using the composer's loan and settlement operations. */
 export const pickUiGuestSessionConnectedAccount: typeof import('./actionClientIntegrationTestkit.d.mts').pickUiGuestSessionConnectedAccount =
     async (input, execute) => {
-        const [{ SESSION_OWNER_METADATA_PROJECTION }, { preparePickedSessionConnectedAccount },
+        const [ownerMetadataView, { preparePickedSessionConnectedAccount },
             { settleGuestSessionConnectedServiceAuthSwitch }, { SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1 },
             { ConnectedServiceBindingsV2IngressSchema }, { parseQualifiedPluginContributionKey }] = await Promise.all([
             import('@/sync/domains/session/readSessionOwnerMetadataView'),
@@ -503,7 +503,7 @@ export const pickUiGuestSessionConnectedAccount: typeof import('./actionClientIn
             throw new Error('The guest must pick a connected account');
         }
         const refusal = await preparePickedSessionConnectedAccount({
-            scope: scope.scope, sessionId, encryptionMode: session.encryptionMode, start: session[SESSION_OWNER_METADATA_PROJECTION],
+            scope: scope.scope, sessionId, encryptionMode: session.encryptionMode, start: session[ownerMetadataView.SESSION_OWNER_METADATA_PROJECTION],
             pick: { machineId, ref: { service, accountId: selection.profileId } },
         });
         if (refusal) throw new Error(`The App could not lend the chosen account (${refusal.errorCode})`);

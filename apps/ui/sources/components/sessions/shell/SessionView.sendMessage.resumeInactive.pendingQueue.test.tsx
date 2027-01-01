@@ -2730,7 +2730,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             return decision === 'allowed' ? Response.json({ success: true, archivedAt: null })
                 : Response.json({ error: 'Forbidden' }, { status: 403 });
         };
-        enqueueResponse = write => {
+        enqueueResponse = async write => {
             effects.push('send');
             return acceptedEnqueue(write);
         };
