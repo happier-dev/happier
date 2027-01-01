@@ -12,6 +12,9 @@ import { ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/action
 import { createAccountRecoveryRotationPossessionSigningInputV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { buildMachineContentRootUpgradePathV1, readMachineContentRootUpgradeStateV1 } from '@happier-dev/protocol/machines/identity/contentRootUpgradeV1';
+import { prepareMissingMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/contentRootUpgradeCryptoV1';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
@@ -47,6 +50,7 @@ import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/
 import { registerAndPersistRestrictedBootstrapEnrollment, verifyHostedPlainBootstrapEnrollment, verifyRestrictedBootstrapEnrollment } from '@/auth/restrictedBootstrapEnrollment';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { configuration } from '@/configuration';
+import { upgradeOwnMachineContentRoot } from '@/daemon/identity/upgradeMachineContentRoot';
 import * as installationXWing from '@/daemon/identity/readInstallationXWingPublicKey';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineRegistration, updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
@@ -158,7 +162,7 @@ async function setup(mode: 'e2ee' | 'plain' = 'e2ee') {
     controllerInstallationId: controller.facts.installationId, admittedActionRequestId: requestId, admittedInput: {}, presetId: 'preset-1', presetRevision: 1,
     launch: { contentEncryptionMode: 'plain', content: { t: 'plain', v: { v: 1, name: 'Test' } }, recipients: [] },
     intentRevision: 1, allocation: 'bound', creationState: 'active', retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } });
-  return { accountId, binding, contentRoot, controller, guest, pairing, pairedAs, encryptAccount };
+  return { accountId, binding, contentRoot, controller, guest, pairing, pairedAs, encryptAccount, recoverySecret };
 }
 type Setup = Awaited<ReturnType<typeof setup>>;
 
@@ -333,7 +337,7 @@ describe('creating a Restricted computer on an encrypted Account', () => {
     await expectPluginSwitches(app, accountId, registration.token);
 
     const personToken = await auth.createToken(accountId, undefined,
-      { kind: 'account', authority: 'present_user', signIn: { origin: 'password', deviceLabel: 'Person' } });
+      { kind: 'account', authority: 'present_user', signIn: 'new', signInMethod: 'email_password' });
     const { machine } = (await app.inject({ method: 'GET', url: `/v1/machines/${machineId}`, headers: { authorization: `Bearer ${personToken}`,
       ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), [MACHINE_ACCESS_CLASS_READ_HEADER_V1]: '1' } })).json();
     expect(machine).toMatchObject({ id: machineId, accessClass: 'restricted' });
@@ -530,9 +534,13 @@ describe('a computer somebody else makes for a member with an encrypted Account'
   it.each([
     { road: 'one command that stays open, then grants Full access', buffered: false, revoke: false },
     { road: 'one command to ask and one to wait, then grants Full access', buffered: true, revoke: false },
+    { road: 'a converted controller keeps the new pairing and approves a Restricted computer',
+      buffered: false, revoke: false, convertedController: true },
     { road: 'one command that stays open, then removes the Restricted sign-in', buffered: false, revoke: true },
-  ])('keeps the enrolled computer scoped to the member’s Restricted sign-in ($road)', async ({ buffered, revoke }) => {
-    const world = await setup();
+  ])('keeps the enrolled computer scoped to the member’s Restricted sign-in ($road)', async scenario => {
+    const { buffered, revoke } = scenario;
+    const convertedController = 'convertedController' in scenario && scenario.convertedController;
+    const world = await setup(convertedController ? 'plain' : 'e2ee');
     const { accountId, binding, contentRoot, controller: own, guest } = world;
     const managingPerson = await db.account.create({ data: { publicKey: 'managing-person', encryptionMode: 'plain' } });
     const teamController = { machineId: 'team-controller', installationId: 'team-installation' };
@@ -559,6 +567,63 @@ describe('a computer somebody else makes for a member with an encrypted Account'
     const ownToken = await auth.createToken(accountId, undefined, { kind: 'terminal', authority: 'account_automation', signIn: 'new' });
     await db.machine.update({ where: { id: 'controller-1' }, data: { signInId: (await auth.verifyToken(ownToken))!.signIn!.id } });
     const rotated = { type: 'rotatedContent' as const, contentRoot, recoveryLocator: Buffer.from(binding.ed25519Pk, 'base64url') };
+    if (convertedController) {
+      // The switch itself is exercised with a separate real App/daemon journey.
+      await world.encryptAccount();
+      const controllerMachineId = 'controller-1';
+      const selfBinding = sealMachineInstallationKeySelfBindingV1({ contentRoot, randomBytes, target: {
+        homeId, accountId, machineId: controllerMachineId, installationId: own.facts.installationId,
+        installationMlDsa65PublicKey: Buffer.from(own.facts.installationMlDsa65Pk, 'base64url'),
+        installationXWingPublicKey: Buffer.from(own.facts.installationXWingPk, 'base64url'),
+      } });
+      await db.machine.update({ where: { id: controllerMachineId }, data: {
+        installationPublicKey: Buffer.from(own.identity.publicKey, 'base64url'),
+        installationKeySelfBindingV1: Buffer.from(selfBinding, 'base64'),
+      } });
+      runOn(own);
+      expect(Object.hasOwn((await readMachineRegistration()).installationBindingByMachineId ?? {}, controllerMachineId)).toBe(false);
+      const daemon = {
+        credentials: { token: ownToken, encryption: rotated, credentialProvenance: 'stored_session' as const },
+        serverId: configuration.activeServerId, serverHttpBaseUrl: descriptor.canonicalServerUrl,
+        homeId, installation: { machineId: controllerMachineId, identity: own.identity }, signal: new AbortController().signal,
+      };
+      expect(await upgradeOwnMachineContentRoot({ ...daemon, recovery: { secret: world.recoverySecret } })).toBe(true);
+      const path = buildMachineContentRootUpgradePathV1(controllerMachineId);
+      const holder = await auth.createToken(accountId, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+      const headers = { authorization: `Bearer ${holder}`, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() };
+      const offer = await app.inject({ method: 'GET', url: path, headers });
+      expect(offer.statusCode).toBe(200);
+      const state = readMachineContentRootUpgradeStateV1(offer.json());
+      if (!state) throw new Error('Home did not describe the installation awaiting approval');
+      const operation = await prepareMissingMachineInstallationBindingV1({
+        state, homeId, accountId, machineId: controllerMachineId, recoverySecret: world.recoverySecret, randomBytes,
+      });
+      if (!operation) throw new Error('The recovery holder could not sign the installation');
+      expect((await app.inject({ method: 'POST', url: path, payload: JSON.stringify(operation),
+        headers: { ...headers, 'content-type': 'application/json' } })).statusCode).toBe(204);
+      expect(await upgradeOwnMachineContentRoot(daemon)).toBe(true);
+      const afterDelivery = await readMachineRegistration();
+      expect(afterDelivery.installationBindingByMachineId?.[controllerMachineId]).toMatchObject({ v: 1 });
+      expect(Object.hasOwn(afterDelivery.accountMlDsa65PkByMachineId ?? {}, controllerMachineId)).toBe(false);
+      // Re-register the same sign-in using its persisted identity, as on daemon restart.
+      const current = await app.inject({ method: 'GET', url: `/v1/machines/${controllerMachineId}`, headers });
+      expect(current.statusCode).toBe(200);
+      const machine = current.json().machine;
+      const { metadata, dataEncryptionKey } = machine;
+      const { payload: _signed, ...registration } = await resolveMachineRegistrationIdentity({
+        row: machine, machineId: controllerMachineId, token: ownToken,
+      });
+      const savedBinding = afterDelivery.installationBindingByMachineId?.[controllerMachineId];
+      const isTheSavedBinding = (binding: unknown) => Boolean(binding && savedBinding
+        && createCanonicalJsonSigningInput(binding) === createCanonicalJsonSigningInput(savedBinding));
+      expect(isTheSavedBinding(registration.installationBinding)).toBe(true);
+      const registered = await app.inject({ method: 'POST', url: '/v1/machines',
+        payload: { id: controllerMachineId, metadata, dataEncryptionKey, ...registration },
+        headers: { ...headers, authorization: `Bearer ${ownToken}` } });
+      expect(registered.statusCode).toBe(200);
+      const persisted = await db.machine.findUniqueOrThrow({ where: { id: controllerMachineId }, select: { installationBinding: true } });
+      expect(isTheSavedBinding(persisted.installationBinding)).toBe(true);
+    }
     const ownRegistration = await readMachineRegistration();
     const managedMachine = { homeId, managedId };
     let guestRegistration: Awaited<ReturnType<typeof readMachineRegistration>> = {};

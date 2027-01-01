@@ -3,10 +3,14 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { resolveCliHomeStoragePaths } from '../../../../apps/cli/src/configuration/homeStoragePaths';
+import { readStoredMachineRegistration, resolveMachineRegistrationPath } from '@happier-dev/cli-common/firstPartyRuntime/cliMachineRegistration';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { DatabaseSync } from 'node:sqlite';
 import type { WebSocket } from 'ws';
-import { afterAll, afterEach, beforeAll, expect, it, onTestFinished } from 'vitest';
-import { connectUiPersonActionClient, readUiTargetedPluginProjection, installBundledPluginUiDeclarationsForTests, installPersonFirstUseAnswerBoundary, installPersonTransientConfirmationBoundary, observeUiAccountsKeptElsewhere } from '@happier-tests/ui-action-client';
+import tweetnacl from 'tweetnacl';
+import { afterAll, afterEach, beforeAll, expect, it, onTestFinished, vi } from 'vitest';
+import { connectUiActionClient, connectUiPersonActionClient, readUiTargetedPluginProjection, installBundledPluginUiDeclarationsForTests, installPersonFirstUseAnswerBoundary, installPersonTransientConfirmationBoundary, observeUiAccountsKeptElsewhere } from '@happier-tests/ui-action-client';
 import { CONVERSATION_CORE_PLUGIN_ID_V1, CONVERSATION_MANAGEMENT_ACTION_IDS_V1,
   ConversationBindingCreateResultV1Schema, ConversationBindingResolveResultV1Schema,
   ConversationConnectionCreateResultV1Schema, ConversationConnectionListResultV1Schema } from '@happier-dev/channels-protocol/v1';
@@ -70,6 +74,8 @@ import { fetchSessionV2 } from '../../src/testkit/sessions';
 import { addFriend, setUsername } from '../../src/testkit/socialFriends';
 import { waitFor } from '../../src/testkit/timing';
 import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
+import { startCliAuthLoginForTerminalConnect } from '../../src/testkit/uiE2e/cliTerminalConnect';
+import { loadTerminalEnrollmentApprover } from '../../src/testkit/daemon/projectDaemonEnrollment';
 import { GITHUB_SCM_HOSTING_PROVIDER_ID } from '../../../plugins/scm-github/src/adapter';
 import { execGit, initGitRepo } from '../../src/testkit/uiE2e/gitRepoFixtures';
 
@@ -89,6 +95,7 @@ const document = (text: string) => ({ text, references: [], attachments: [] });
 let fixture: ProjectDaemonFixture;
 let testDir: string;
 let encryptedOutsider: Person;
+let guestWorkflowTeamId: string;
 let people: Record<Mode, Readonly<{ owner: Person; guest: Person; stranger: Person }>>;
 const restore: (() => void)[] = [];
 
@@ -156,6 +163,7 @@ beforeAll(async () => {
     packageName: '@happier-dev/plugins-claude', packageVersion: manifest.version, manifest, artifactGraphs: [] })]));
   testDir = createRunDirs({ runLabel: 'core' }).testDir(`guest-workflow-${randomUUID()}`);
   fixture = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite', personActionSurface: 'coreAction',
+    serverStartupTimeoutMs: 180_000,
     serverEnv: { ...FEATURES, HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
   const encrypted = { owner: await fixture.createAccount('encrypted-owner'), guest: await fixture.createAccount('encrypted-guest'),
     stranger: await fixture.createAccount('encrypted-stranger') };
@@ -171,6 +179,7 @@ beforeAll(async () => {
     stranger: await fixture.createAccount('plain-stranger', { encryptionMode: 'plain' }) };
   const team = TeamSummaryV1Schema.parse(await accept(encrypted.owner, 'teams.create', { v: 1, name: 'Guest Workflow',
     initialOwnerAccountId: accountIdOf(encrypted.owner), requestKey: randomUUID() }));
+  guestWorkflowTeamId = team.id;
   for (const person of [encrypted.guest, encrypted.stranger, ...Object.values(plain)]) {
     await accept(encrypted.owner, 'teams.members.add', { v: 1, teamId: team.id, accountId: accountIdOf(person),
       role: 'member', historyAccess: 'all_existing' });
@@ -388,6 +397,270 @@ it("starts a plain guest's saved Workflow with their Preset on a Restricted comp
     expect((await startStep())?.present).not.toBe(true);
     expect(await startStep(preset.id)).toMatchObject({ sha256: createHash('sha256').update(presetValue).digest('hex') });
   });
+});
+
+it.each(['online', 'offline'] as const)("starts an encrypted guest's Workflow after the Restricted computer's owner turns encryption on (%s)", async availability => {
+  const { owner: teamOwner, guest } = people.encrypted;
+  const owner = await fixture.createAccount('owner-turns-encryption-on', { encryptionMode: 'plain' });
+  await accept(teamOwner, 'teams.members.add', { v: 1, teamId: guestWorkflowTeamId, accountId: accountIdOf(owner),
+    role: 'member', historyAccess: 'all_existing' });
+  const agent = await createIsolatedFakeClaudeControlShim({
+    testDir: join(testDir, `enable-encryption-${availability}`), scenario: 'echo-user-text', captureEnvironmentKeys: [],
+    logFullStdin: true, keepLaunchConfigDir: true,
+  });
+  const machine = await fixture.enrollDaemon(owner, { env: { ...FEATURES, HAPPIER_CLAUDE_PATH: agent.executablePath } });
+  const grant = { ...machine.target, level: 'view', accessClass: 'restricted',
+    principal: { kind: 'account', accountId: accountIdOf(guest) } } as const;
+  expect(await accept(owner, 'machines.access.grant.set', grant)).toMatchObject({ kind: 'saved' });
+
+  const account = await connectAccount(guest);
+  const prompt = `after-encryption-${randomUUID()}`;
+  const saved = WorkflowDefinitionCreateResultV1Schema.parse(await accept(guest, 'workflow.definition.create', {
+    definitionId: randomUUID(), metadata: { title: prompt }, definition: {
+      version: 1, inputs: [], defaults: { agentTarget, permissionMode: 'read-only' }, blocks: [{
+        kind: 'step', id: 'answer', document: document(prompt), input: [],
+        execution: { conversation: { kind: 'fresh' }, connectedServices: account.choice }, result: { kind: 'text' },
+      }],
+    },
+  }));
+  const { machineId } = machine.target;
+  const placement = { executionRunTargetMachineId: machineId,
+    externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: machine.workspaceDir } } } as const;
+  const start = (execute: Execute = (id, args, context) => guest.executeAsPerson(id, args, context)) =>
+    execute('workflow.run.start', {
+      runId: randomUUID(), executionTarget: { kind: 'session' },
+      source: { kind: 'saved', definitionId: saved.definitionId, revision: saved.revision },
+    }, placement);
+  const registrationPath = resolveMachineRegistrationPath(resolveCliHomeStoragePaths(machine.homeDir).serversDir, machine.cliServerId);
+  const readLocalBinding = async () => (await readStoredMachineRegistration(registrationPath))?.installationBindingByMachineId?.[machineId];
+  const readHomeBinding = (): string | undefined => {
+    const db = new DatabaseSync(join(fixture.server.dataDir, 'happier-server-light.sqlite'), { readOnly: true });
+    try {
+      const row = db.prepare('SELECT json(installationBinding) AS installationBinding FROM Machine WHERE id = ? AND accountId = ?')
+        .get(machineId, accountIdOf(owner));
+      return typeof row?.installationBinding === 'string' ? row.installationBinding : undefined;
+    } finally { db.close(); }
+  };
+  expect(Boolean(readHomeBinding())).toBe(false);
+  expect(Boolean(await readLocalBinding())).toBe(false);
+  expect(await start()).toMatchObject({ ok: false });
+
+  const [{ createElement }, { act }, { AuthProvider, getCurrentAuth }, { Modal, ModalProvider },
+    { renderSettingsView }, { AccountEncryptionSettingsSection }, { updateEffectiveHomeViewState },
+    { authGetTokenAtEndpoint }, { storage }] = await Promise.all([
+    import('react'), import('react-test-renderer'),
+    import('../../../../apps/ui/sources/auth/context/AuthContext'),
+    import('../../../../apps/ui/sources/modal'),
+    import('../../../../apps/ui/sources/dev/testkit/harness/settingsViewHarness'),
+    import('../../../../apps/ui/sources/components/settings/account/AccountEncryptionSettingsSection'),
+    import('../../../../apps/ui/sources/sync/domains/server/selection/homeViewSelectionState'),
+    import('../../../../apps/ui/sources/auth/flows/getToken'),
+    import('../../../../apps/ui/sources/sync/domains/state/storage'),
+  ]);
+  const signIn = await authGetTokenAtEndpoint({
+    endpointUrl: fixture.server.baseUrl, serverId: fixture.serverId, serverIdentityId: fixture.serverId,
+    expectedAccountId: accountIdOf(owner), requireExistingAccount: true, secret: owner.auth.accountSigningSeed,
+  });
+  const credentials = { ...signIn,
+    secret: Buffer.from(owner.auth.accountSigningSeed).toString('base64url'), custody: 'historical' } as const;
+  const convertAccount = async () => {
+    const app = await connectUiActionClient({ ...fixture.personActionConnection, credentials, withAccountLifecycle: false });
+    try {
+      await updateEffectiveHomeViewState(current => ({
+        ...current, activeTargetKind: 'server', activeTargetId: app.serverId,
+       }), { scope: 'tab' });
+      storage.getState().applySettingsLocal({ experiments: true, featureToggles: { 'encryption.accountOptOut': true },
+        clientEncryptionRequirementV1: 'follow_account', clientEncryptionRequirementLocalV1: 'follow_account' });
+      const restoreFirstUseAnswer = installPersonFirstUseAnswerBoundary();
+      const alert = vi.mocked(Modal.alertAsync);
+      const alerts: string[] = [];
+      alert.mockImplementation(async title => { alerts.push(title); });
+      const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
+      const recoveryEntry = vi.mocked(Modal.show);
+      const show = recoveryEntry.getMockImplementation();
+      if (!show) throw new Error('The native confirmation boundary is missing');
+      recoveryEntry.mockImplementation(config => {
+        const props = config.props;
+        if (props && typeof props === 'object' && 'onEntered' in props && typeof props.onEntered === 'function') {
+          const onEntered = props.onEntered;
+          // The owner types the recovery key when prompted. The App creates the proofs and writes.
+          queueMicrotask(() => onEntered({ secret: owner.auth.accountSigningSeed.slice() }));
+          return 'recovery-entered';
+        }
+        return show(config);
+      });
+      try {
+        const screen = await renderSettingsView(createElement(AuthProvider, { initialCredentials: credentials },
+          createElement(ModalProvider, null, createElement(AccountEncryptionSettingsSection))));
+        try {
+          const switchReady = () => screen.findAllByTestId('settings-account-encryption-mode-switch')
+            .find(node => typeof node.props.onValueChange === 'function' && node.props.disabled === false);
+          const toggle = await vi.waitFor(() => {
+            const control = switchReady();
+            expect(control?.props.value).toBe(false);
+            return control!.props.onValueChange;
+          });
+          // Make sure this App can read Account settings through its Action executor before pressing the switch.
+          const { createFrontDoorActionExecute } = await import('../../../../apps/ui/sources/sync/ops/actions/frontDoorRuntimeActionExecutor');
+          const settings = await createFrontDoorActionExecute()('settings.list', { pageId: 'account' },
+            { surface: 'ui', serverId: app.serverId, expectedAccountId: accountIdOf(owner) });
+          expect(settings).toMatchObject({ ok: true });
+          await act(async () => { await toggle(true); });
+          const converted = getCurrentAuth()?.credentials;
+          if (!converted) throw new Error('The owner lost their sign-in after the encryption switch');
+          const response = await fetchJson<unknown>(new URL(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, fixture.server.baseUrl).href, {
+            headers: { Authorization: `Bearer ${converted.token}` },
+          });
+          expect(response.status).toBe(200);
+          const currentness = AccountEncryptionCurrentnessResponseSchema.parse(response.data);
+          expect(currentness.mode,
+            `The Account did not switch after the App review, with ${confirm.mock.calls.length} native confirmations and alerts: ${alerts.join(', ')}`).toBe('e2ee');
+          return { converted, currentness };
+        } finally { await screen.unmount(); }
+      } finally {
+        recoveryEntry.mockImplementation(show);
+        confirm.mockRestore();
+        restoreFirstUseAnswer();
+        restore.push(installPersonFirstUseAnswerBoundary());
+      }
+    } finally { await app.close(); }
+  };
+
+  const rePairWithContentAccess = async ({ converted, currentness }: Awaited<ReturnType<typeof convertAccount>>) => {
+    // A Full device that can read content can connect a computer without signing its keys.
+    // Use the real provisioning material and terminal claim, with the recovery App closed.
+    const { resolveTerminalProvisioningMaterial } = await import('../../../../apps/ui/sources/auth/terminal/resolveProvisioningMaterial');
+    const material = await resolveTerminalProvisioningMaterial(converted, currentness);
+    if (material.type === 'tokenOnly') throw new Error('The converted Account cannot provision content access');
+    const base64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64');
+    try {
+      const pairingCredentials = material.type === 'rotatedContent'
+        ? { token: converted.token, rotatedContent: { contentRoot: base64(material.contentRoot), recoveryLocator: base64(material.recoveryLocator) } }
+        : { token: converted.token, encryption: {
+          publicKey: base64(tweetnacl.box.keyPair.fromSecretKey(material.key).publicKey),
+          machineKey: base64(material.key), contentRoot: base64(material.contentRoot),
+        } };
+      const approve = await loadTerminalEnrollmentApprover();
+      const login = await startCliAuthLoginForTerminalConnect({
+        testDir: join(testDir, `after-conversion-pairing-${availability}`),
+        cliHomeDir: machine.homeDir, serverUrl: fixture.actionServerApiUrl, webappUrl: fixture.server.baseUrl,
+        keepMachineId: true, waitForConnectUrlReady: false, env: machine.cliEnv,
+      });
+      try {
+        await approve({ connectUrl: login.connectUrl, canonicalServerUrl: fixture.actionServerApiUrl,
+          homeServerIdentityId: fixture.serverId, credentials: pairingCredentials, waitForSuccess: login.waitForSuccess });
+      } finally { await login.stop(); }
+    } finally {
+      material.contentRoot.fill(0);
+      if (material.type === 'dataKey') material.key.fill(0);
+      else material.recoveryLocator.fill(0);
+    }
+    expect(Boolean(readHomeBinding())).toBe(false);
+    expect(Boolean(await readLocalBinding())).toBe(false);
+  };
+
+  let convertedAccount = availability === 'online' ? await convertAccount() : undefined;
+  await machine.restart(async () => {
+    convertedAccount ??= await convertAccount();
+    await rePairWithContentAccess(convertedAccount);
+  });
+  if (!convertedAccount) throw new Error('The owner did not convert the Account');
+  expect(Boolean(readHomeBinding())).toBe(false);
+  expect(Boolean(await readLocalBinding())).toBe(false);
+
+  const copiesMatch = async () => {
+    const local = await readLocalBinding();
+    const home = readHomeBinding();
+    return local?.v === 1 && home !== undefined
+      && createCanonicalJsonSigningInput(local) === createCanonicalJsonSigningInput(JSON.parse(home));
+  };
+  const recoveryApp = await connectUiActionClient({ ...fixture.personActionConnection, credentials: convertedAccount.converted });
+  let deliveryFailure: unknown;
+  try {
+    try {
+      await waitFor(copiesMatch, { timeoutMs: 60_000, context: 'the owner signs and the computer keeps the same installation binding' });
+    } catch (error) {
+      // Continue through the real request so the regression reports the guest's refusal.
+      deliveryFailure = error;
+    }
+  } finally { await recoveryApp.close(); }
+
+  await machine.restart();
+  if (!deliveryFailure) expect(await copiesMatch()).toBe(true);
+  const reopenedOwner = await connectUiActionClient({ ...fixture.personActionConnection, credentials: convertedAccount.converted });
+  try {
+    const approved = await reopenedOwner.executeConfirmed('machines.access.grant.set', grant,
+      { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+        serverId: reopenedOwner.serverId, serverIdentityId: fixture.serverId, actionRequestId: randomUUID() });
+    expect(approved).toMatchObject({ ok: true, result: { kind: 'saved' } });
+  } finally { await reopenedOwner.close(); }
+
+  const finish = async (execute: Execute, surface: 'App' | 'CLI') => {
+    const launched = await start(execute);
+    if (!launched.ok) throw new Error(`${surface} guest launch after reconnect and approval refused: ${launched.errorCode}`);
+    const { run } = WorkflowRunStartResultV1Schema.parse(launched.result);
+    const finished = await execute('workflow.run.wait', {
+      runId: run.id, timeoutSeconds: 180, conditions: ['terminal', 'attention'],
+    }, placement);
+    expect(finished).toMatchObject({ ok: true, result: { observation: 'terminal', run: { state: 'succeeded' } } });
+    const history = await execute('workflow.run.invocations.list', { runId: run.id, includeContent: true }, placement);
+    if (!history.ok) throw new Error(`${surface} could not read the Workflow answer: ${history.errorCode}`);
+    const { invocationDetails } = WorkflowInvocationListResultV1Schema.parse(history.result);
+    const step = invocationDetails?.find(row => row.progress.invocationPath.blockId === 'answer');
+    expect(step?.progress.result).toMatch(/^FAKE_CLAUDE_ECHO_[\da-f]{16}$/u);
+    await waitForFakeClaudeUserText(agent.logPath, text => text.includes(prompt)
+      && fakeClaudeEchoResponseText(text) === step?.progress.result);
+    const execution = step?.progress.execution;
+    if (execution?.kind !== 'session') throw new Error(`${surface} Workflow did not start a Session`);
+    return execution.sessionId;
+  };
+
+  const sessionId = await guest.withPersonActionClient(execute => finish(execute, 'App'));
+  if (deliveryFailure) throw deliveryFailure;
+  if (availability === 'online') {
+    const cli = await guest.actionsFromAccountCli();
+    await guest.withPersonActionClient(async (execute, compose, openSession) => {
+      await finish(async (id, args, context = {}) => {
+        if (id !== 'workflow.run.start') return cli.execute(id, args, context);
+        const actionContext = { ...context, actionRequestId: randomUUID(), runtimeAccountId: accountIdOf(guest),
+          surface: 'cli' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const },
+          serverId: fixture.serverId, serverIdentityId: fixture.serverId };
+        const preview = await cli.execute(id, args, actionContext);
+        expect(preview).toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
+        if (preview.ok) throw new Error('Workflow bypassed the guest launch preview');
+        const details = preview.details;
+        if (!details || typeof details !== 'object' || !('reviewDigest' in details) || typeof details.reviewDigest !== 'string') {
+          throw new Error('CLI did not present a Workflow launch confirmation');
+        }
+        const { bindPresentUserActionConfirmationV1 } = await import('@happier-dev/protocol/actions/executor/approvalReview');
+        const confirmed = bindPresentUserActionConfirmationV1(id, args, actionContext, details.reviewDigest);
+        return cli.executeReviewed(id, args, confirmed, execute);
+      }, 'CLI');
+
+      const page = await openSession(sessionId);
+      try {
+        const message = `after-reopen-${randomUUID()}`;
+        expect(await compose(sessionId, message)).toMatchObject({ type: 'success' });
+        const submitted = await waitForFakeClaudeUserText(agent.logPath, text => text.includes(message));
+        const answer = fakeClaudeEchoResponseText(submitted);
+        await waitFor(() => page.text().includes(answer), { context: 'the reopened Session receives its reply' });
+      } finally { await page.close(); }
+    });
+
+    const ownerCli = await owner.actionsFromEnrolledCli(machine);
+    const instruction = `owner-run-${randomUUID()}`;
+    const started = await ownerCli.execute('execution.run.start', {
+      sessionId: null, cwd: machine.workspaceDir, intent: 'agent', backendTarget: agentTarget,
+      instructions: instruction, permissionMode: 'read_only', retentionPolicy: 'resumable',
+      runClass: 'bounded', ioMode: 'request_response',
+    }, placement);
+    if (!started.ok) throw new Error(`The owner could not start a Run: ${started.errorCode}`);
+    const { runId } = DetachedRunStartResponseSchema.parse(started.result);
+    const submitted = await waitForFakeClaudeUserText(agent.logPath, text => text.includes(instruction));
+    expect(submitted).toContain(instruction);
+    expect(await ownerCli.execute('execution.run.wait', { sessionId: null, runId, timeoutSeconds: 120 }, placement))
+      .toMatchObject({ ok: true, result: { ok: true, status: 'succeeded', result: { run: { runId } } } });
+  }
 });
 
 it.each(['restricted', 'full'] as const)('finishes a pressed encrypted guest Workflow with %s access', async accessClass => {

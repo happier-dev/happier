@@ -910,9 +910,15 @@ describe("AccountChange coalescing database contract", () => {
                 expect(after.hint, name).toEqual({ contentRootUpgradePhase: phase, ...(name.startsWith('online') ? presence : {}) });
                 expect(shown.mock.calls.at(-1)?.[0].accountChangeRows, name).toMatchObject([{ cursor: after.cursor, hint: after.hint }]);
             }
-            // The next step replaces the one before it.
+            // Each handover advances independently, even when presence coalesces the change.
+            await inTx(async tx => { await markAccountChanged(tx, { ...change, hint: { installationBindingStep: 'pending' } }); });
             await inTx(async tx => { await markAccountChanged(tx, { ...change, hint: { contentRootUpgradePhase: 'ready' } }); });
-            expect((await db.accountChange.findUniqueOrThrow({ where })).hint).toEqual({ contentRootUpgradePhase: 'ready' });
+            expect((await db.accountChange.findUniqueOrThrow({ where })).hint)
+                .toEqual({ contentRootUpgradePhase: 'ready', installationBindingStep: 'pending' });
+            await inTx(async tx => { await markAccountChanged(tx, { ...change, hint: { installationBindingStep: 'signed' } }); });
+            await inTx(async tx => { await markAccountsChanged(tx, { ...audience, hint: presence }); });
+            expect((await db.accountChange.findUniqueOrThrow({ where })).hint)
+                .toEqual({ contentRootUpgradePhase: 'ready', installationBindingStep: 'signed', ...presence });
         } finally { shown.mockRestore(); await db.machine.deleteMany({ where: { id: machine.id } }); }
     });
 

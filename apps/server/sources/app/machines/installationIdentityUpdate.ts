@@ -11,7 +11,13 @@ import { invalidatePresetsInTx } from "./managed/machinePresetService";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { readMachineAudienceAccountIdsForMachinesInTx } from "./machineRecipientWork";
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
-import { MachineInstallationBindingV1Schema, type MachineInstallationStoredBinding } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { encodeCanonicalBase64Url } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
+import {
+    MachineInstallationBindingV1Schema, verifyMachineInstallationBindingV1,
+    type MachineInstallationBindingV1, type MachineInstallationStoredBinding,
+} from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import type { MachineContentRootUpgradeStateV1 } from '@happier-dev/protocol/machines/identity/contentRootUpgradeV1';
 import type { MachineAccessClassV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 
 /** Normalize persistence only; callers must verify the complete signed proof first. */
@@ -143,6 +149,38 @@ export function resolveInstallationIdentityUpdate(
                 : {}),
         },
     };
+}
+
+/** Called only for an encrypted Account's own Full installation. */
+export function readMissingMachineInstallationBindingCandidate(
+    row: ExistingMachineInstallationIdentity,
+): MachineContentRootUpgradeStateV1['installationBindingCandidate'] {
+    if (row.installationBinding != null || !row.installationId || !row.installationMlDsa65PublicKey
+        || !row.installationXWingPublicKey || !row.installationKeySelfBindingV1
+        || isPlainMachineDataKeyMarker(row.dataEncryptionKey)) return undefined;
+    return {
+        installationId: row.installationId,
+        installationMlDsa65Pk: encodeCanonicalBase64Url(row.installationMlDsa65PublicKey),
+        installationXWingPk: encodeCanonicalBase64Url(row.installationXWingPublicKey),
+        installationKeySelfBindingV1: encodeBase64(row.installationKeySelfBindingV1),
+    };
+}
+
+/** The Account fence is held, and the holder and Machine have been admitted by content-root delivery. */
+export async function recordMissingMachineInstallationBindingInTx(
+    tx: Tx,
+    row: ExistingMachineInstallationIdentity & Readonly<{ id: string; accountId: string }>,
+    account: Readonly<{ homeId: string; mlDsa65Pk: string }>,
+    binding: MachineInstallationBindingV1,
+): Promise<'stored' | 'already-present' | 'refused'> {
+    if (row.installationBinding != null) return 'already-present';
+    const candidate = readMissingMachineInstallationBindingCandidate(row);
+    if (!candidate) return 'refused';
+    const { installationKeySelfBindingV1: _seal, ...facts } = candidate;
+    const expected = { v: 1 as const, homeId: account.homeId, accountId: row.accountId, machineId: row.id, ...facts };
+    if (!await verifyMachineInstallationBindingV1({ accountMlDsa65Pk: account.mlDsa65Pk, binding, expected })) return 'refused';
+    await updateMachineInstallationIdentityInTx(tx, row, { installationBinding: binding });
+    return 'stored';
 }
 
 function installationReplacementFilter(accountId: string, machineId: string, installationId: string) {

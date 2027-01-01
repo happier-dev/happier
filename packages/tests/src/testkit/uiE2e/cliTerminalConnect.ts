@@ -245,6 +245,7 @@ export async function startCliAuthLoginForTerminalConnect(params: Readonly<{
   connectUrlTimeoutMs?: number;
   waitForConnectUrlReady?: boolean;
   forceLogin?: false;
+  keepMachineId?: true;
   useDefaultAuthMethod?: boolean;
   homeConnectionDescriptor?: HomeConnectionDescriptorV1;
   env: NodeJS.ProcessEnv;
@@ -294,6 +295,7 @@ export async function startCliAuthLoginForTerminalConnect(params: Readonly<{
       ...cliLaunchSpec.args,
       'auth', 'login',
       ...(params.forceLogin === false ? [] : ['--force']),
+      ...(params.keepMachineId ? ['--keep-machine-id'] : []),
       '--no-open',
       ...(params.useDefaultAuthMethod ? [] : ['--method', 'web']),
     ],

@@ -1,5 +1,4 @@
 import { isInitialAccountPqBindingProof } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
-import { z } from "zod/mini";
 import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES, verifyAccountMlDsa65 } from "@happier-dev/protocol/crypto/accountMlDsa65";
 import { ED25519_SIGNATURE_BYTES, verifyEd25519Signature } from "@happier-dev/protocol/crypto/ed25519";
 import { verifyMachineContentRootDeliveryV1 } from "@happier-dev/protocol/machines/identity/contentRootUpgradeCryptoV1";
@@ -13,11 +12,12 @@ import {
     verifyMachineContentRootRequestV1,
     type MachineContentRootUpgradeOperationV1,
     type MachineContentRootUpgradeSlotV1,
-    MachineContentRootUpgradeStateV1Schema,
+    type MachineContentRootUpgradeStateV1,
 } from "@happier-dev/protocol/machines/identity/contentRootUpgradeV1";
 import { isPlainMachineDataKeyMarker } from "@happier-dev/protocol/machines/machineStoredContent";
 import { decodeCanonicalBase64UrlFixedLength, encodeCanonicalBase64Url } from "@happier-dev/protocol/machines/peer/mediation/strictBase64Url";
 import type { FastifyRequest } from "fastify";
+import { MachineInstallationBindingV1Schema } from "@happier-dev/protocol/machines/identity/installationKeySchemas";
 
 import { auth } from "@/app/auth/auth";
 import { isMachineCliSignIn } from "@/app/auth/accountSignIns";
@@ -32,6 +32,7 @@ import {
 import { publishRetainedWorkflowRunReadinessWakesInTx } from "@/app/workflows/workflowRunMachineRouting";
 import type { Tx } from "@/storage/inTx";
 import { isMachineContentRootUpgradeReady } from "./machineContentRootReadiness";
+import { readMissingMachineInstallationBindingCandidate, recordMissingMachineInstallationBindingInTx } from "./installationIdentityUpdate";
 import {
     isMachinePredecessorInstallationEnrolled, ownPersistentMachineContentReaderWhere,
     readCurrentMachinePredecessorInstallationInTx, readMachinePredecessorInstallationInTx,
@@ -40,8 +41,9 @@ import {
 type Request = Pick<FastifyRequest, "userId" | "authTokenKind" | "authAuthority" | "authLegacySignIn" | "authMachineId"
     | "authTokenEpoch" | "authSignInId" | "authTerminalPairingClaimConsumed" | "method" | "headers">;
 type Result =
-    | Readonly<{ status: 200; state: z.infer<typeof MachineContentRootUpgradeStateV1Schema> }>
+    | Readonly<{ status: 200; state: MachineContentRootUpgradeStateV1 }>
     | Readonly<{ status: 200; phase: MachineContentRootUpgradeSlotV1["phase"] }>
+    | Readonly<{ status: 204 }>
     | Readonly<{ status: 403 | 409 }>;
 
 function isInstallationSignatureValid(message: Uint8Array, encodedSignature: string, key: Uint8Array): boolean {
@@ -66,7 +68,8 @@ export async function machineContentRootUpgradeInTx(
     const direct = operation?.op === "acknowledge" && "ack" in operation ? operation : null;
     const ownSignIn = !legacy && (holder || machineSignIn);
     if (legacy ? !["account", "terminal"].includes(request.authTokenKind ?? "") : !ownSignIn) return forbidden;
-    if ((direct && legacy) || (operation?.op === "deliver" && !holder) || (operation?.op === "request" && !legacy)) return forbidden;
+    if ((direct && legacy) || ((operation?.op === "deliver" || operation?.op === "bindInstallation") && !holder)
+        || (operation?.op === "request" && !legacy)) return forbidden;
 
     if (operation) {
         try {
@@ -84,7 +87,8 @@ export async function machineContentRootUpgradeInTx(
     const machine = await tx.machine.findFirst({
         where: { id: machineId, accountId, ...ownPersistentMachineContentReaderWhere },
         select: { id: true, installationId: true, installationPublicKey: true, signInId: true,
-            dataEncryptionKey: true, contentRootUpgradeV1: true, installationXWingPublicKey: true },
+            dataEncryptionKey: true, contentRootUpgradeV1: true, installationXWingPublicKey: true,
+            installationMlDsa65PublicKey: true, installationBinding: true, installationKeySelfBindingV1: true },
     });
     if (!machine?.installationId || machine.installationPublicKey?.byteLength !== 32
         || isPlainMachineDataKeyMarker(machine.dataEncryptionKey)) return forbidden;
@@ -118,6 +122,14 @@ export async function machineContentRootUpgradeInTx(
     const enrollment = await readAccountPqRecipientEnrollmentInTx(tx, accountId);
     if (!enrollment) return conflict;
     const binding = enrollment.binding;
+    if (operation?.op === "bindInstallation") {
+        const result = await recordMissingMachineInstallationBindingInTx(tx, { ...machine, accountId }, binding, operation.binding);
+        if (result === "refused") return forbidden;
+        if (result === "stored") {
+            await markAccountChanged(tx, { accountId, kind: "machine", entityId: machineId, hint: { installationBindingStep: "signed" } });
+        }
+        return { status: 204 };
+    }
 
     const parsedSlot = MachineContentRootUpgradeSlotV1Schema.safeParse(machine.contentRootUpgradeV1);
     if (machine.contentRootUpgradeV1 !== null && !parsedSlot.success) return conflict;
@@ -138,9 +150,13 @@ export async function machineContentRootUpgradeInTx(
         if (slot && !isCurrentRequest) return forbidden;
         if (slot?.phase === "ready" && !isMachineContentRootUpgradeReady(machine, binding)) return forbidden;
         if (legacy && account.accountScopedWriteV2At !== null && slot?.phase !== "ready") return conflict;
+        const candidate = holder && !installationRead ? readMissingMachineInstallationBindingCandidate(machine) : undefined;
+        const signed = installationRead ? MachineInstallationBindingV1Schema.safeParse(machine.installationBinding) : undefined;
         return { status: 200, state: {
             enrollment,
             slot: installationRead || slot?.phase === "pending" ? slot : null,
+            ...(candidate ? { installationBindingCandidate: candidate } : {}),
+            ...(signed?.success ? { signedInstallationBinding: signed.data } : {}),
         } };
     }
 

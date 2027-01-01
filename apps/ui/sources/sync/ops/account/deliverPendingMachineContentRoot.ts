@@ -1,6 +1,6 @@
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { buildMachineContentRootUpgradePathV1, readMachineContentRootUpgradeStateV1 } from '@happier-dev/protocol/machines/identity/contentRootUpgradeV1';
-import { preparePendingMachineContentRootDeliveryV1 } from '@happier-dev/protocol/machines/identity/contentRootUpgradeCryptoV1';
+import { prepareMissingMachineInstallationBindingV1, preparePendingMachineContentRootDeliveryV1 } from '@happier-dev/protocol/machines/identity/contentRootUpgradeCryptoV1';
 import { runSessionDataKeyPreparationDetached } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyPreparationPass';
 
 import { readTokenSignInId } from '@/auth/storage/resolveAuthCredentialsScopeKey';
@@ -48,25 +48,26 @@ export async function deliverPendingMachineContentRoots(scope: DeliveryScope): P
             const state = readMachineContentRootUpgradeStateV1(await pending.json());
             const recoverySecret = decodeBase64(credentials.secret, 'base64url');
             try {
-                const operation = await preparePendingMachineContentRootDeliveryV1({
-                    state, homeId, accountId: scope.accountId, machineId, recoverySecret, randomBytes: getRandomBytes,
-                });
-                if (!scope.isCurrent() || signal?.aborted) return;
-                if (!operation) {
-                    // Another device may have answered since this change was published.
-                    if (state.slot?.phase !== 'pending') return;
-                    throw new Error('Machine content-root delivery refused: the pending request does not match this recovery key');
-                }
-                const delivered = await request(path, {
-                    method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' },
-                    body: JSON.stringify(operation), signal,
-                }, { includeAuth: false });
-                if (!delivered.ok && delivered.status !== 403 && delivered.status !== 409) {
-                    throw new Error(`Machine content-root delivery failed (${delivered.status})`);
+                const input = { state, homeId, accountId: scope.accountId, machineId, recoverySecret, randomBytes: getRandomBytes };
+                for (const prepare of [prepareMissingMachineInstallationBindingV1, preparePendingMachineContentRootDeliveryV1]) {
+                    if (!scope.isCurrent() || signal?.aborted) return;
+                    const operation = await prepare(input);
+                    if (!scope.isCurrent() || signal?.aborted) return;
+                    if (!operation && prepare === preparePendingMachineContentRootDeliveryV1 && state.slot?.phase === 'pending') {
+                        throw new Error('Machine content-root delivery refused: the pending request does not match this recovery key');
+                    }
+                    if (!operation) continue;
+                    const delivered = await request(path, {
+                        method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' },
+                        body: JSON.stringify(operation), signal,
+                    }, { includeAuth: false });
+                    if (!delivered.ok && delivered.status !== 403 && delivered.status !== 409) {
+                        throw new Error(`Machine content-root delivery failed (${delivered.status})`);
+                    }
                 }
             } finally {
                 recoverySecret.fill(0);
             }
-        });
+        }, { startAfterInFlight: true });
     }
 }

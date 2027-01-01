@@ -1099,7 +1099,12 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
                         : current;
 
                     if (currentWantsInstallationUpdate || (reboundSignIn && registrationCredential.rePairInstallation)) {
-                        await markAccountChanged(tx, { accountId: userId, kind: 'machine', entityId: updatedMachine.id });
+                        await markAccountChanged(tx, {
+                            accountId: userId, kind: 'machine', entityId: updatedMachine.id,
+                            ...(currentInstallationIdentityUpdate.data.installationKeySelfBindingV1
+                                && updatedMachine.installationBinding === null && updatedMachine.accessClass === 'full'
+                                ? { hint: { installationBindingStep: 'pending' } } : {}),
+                        });
                     }
 
                     if (verifiedInstallationIdentity?.replacesMachineId) {
@@ -1286,7 +1291,12 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
                                         : undefined;
                                     if (Object.keys(identityUpdate.data).length > 0) {
                                         winningMachine = await updateMachineInstallationIdentityInTx(tx, current, identityUpdate.data);
-                                        await markAccountChanged(tx, { accountId: userId, kind: 'machine', entityId: current.id });
+                                        await markAccountChanged(tx, {
+                                            accountId: userId, kind: 'machine', entityId: current.id,
+                                            ...(identityUpdate.data.installationKeySelfBindingV1
+                                                && winningMachine.installationBinding === null && winningMachine.accessClass === 'full'
+                                                ? { hint: { installationBindingStep: 'pending' } } : {}),
+                                        });
                                     }
                                     if (managedEnrollment) await linkMachineEnrollmentInTx(tx, managedEnrollment, userId, existingSameAccount.id, declarationBodies, registrationCredential.signInId);
                                     await bindMachineRegistrationCredentialInTx(tx, winningMachine, registrationCredential);

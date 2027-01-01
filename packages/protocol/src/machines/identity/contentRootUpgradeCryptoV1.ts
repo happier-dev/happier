@@ -1,5 +1,7 @@
 import tweetnacl from 'tweetnacl';
 
+import { readOwnMachineExecutorKeyPinV1, signMachineInstallationBindingV1 } from './machineInstallationBindingV1.js';
+
 import {
     ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES,
     ACCOUNT_ML_DSA_65_SIGNATURE_BYTES,
@@ -150,6 +152,31 @@ export async function preparePendingMachineContentRootDeliveryV1(input: Readonly
         return sealed ? { op: 'deliver', sealed: { ...sealed, capsule: encodeCanonicalBase64Url(sealed.capsule) } } : null;
     } finally {
         locator.secretKey.fill(0);
+    }
+}
+
+/** The recovery holder speaks for the Full installation that sealed these exact keys with its current root. */
+export async function prepareMissingMachineInstallationBindingV1(input: Parameters<typeof preparePendingMachineContentRootDeliveryV1>[0]):
+    Promise<Extract<MachineContentRootUpgradeOperationV1, { op: 'bindInstallation' }> | null> {
+    const { state, homeId, accountId, machineId, recoverySecret, randomBytes } = input;
+    const candidate = state.installationBindingCandidate;
+    const account = state.enrollment.binding;
+    if (!candidate || recoverySecret.length !== contentRootBytes || account.homeId !== homeId || account.accountId !== accountId) return null;
+    const { installationKeySelfBindingV1, ...facts } = candidate;
+    const contentRoot = deriveAccountContentRootV2(recoverySecret);
+    try {
+        if (!readOwnMachineExecutorKeyPinV1({ homeId, accountId, contentRoot, machine: {
+            id: machineId, installationId: facts.installationId, installationKeySelfBindingV1,
+            installationMlDsa65PublicKey: facts.installationMlDsa65Pk, installationXWingPublicKey: facts.installationXWingPk,
+        } })) return null;
+        if (await deriveRecipientPublicKey(contentRoot) !== account.xWingDraft11Pk) return null;
+        const binding = await signMachineInstallationBindingV1({
+            payload: { v: 1, homeId, accountId, machineId, ...facts },
+            recoverySecret, accountMlDsa65Pk: account.mlDsa65Pk, randomBytes,
+        });
+        return binding ? { op: 'bindInstallation', binding } : null;
+    } finally {
+        contentRoot.fill(0);
     }
 }
 

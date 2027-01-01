@@ -9433,6 +9433,13 @@ export class ApiMachineClient {
                 const enrollmentWake = changes.some(change => change.kind === 'account' && change.entityId === 'self'
                     && asRecord(change.hint)?.pqEnrollmentAvailable === true);
                 const deliveryWake = ownMachineChanges.some(change => asRecord(change.hint)?.contentRootUpgradePhase === 'delivered');
+                const signedBindingWake = ownMachineChanges.some(change => asRecord(change.hint)?.installationBindingStep === 'signed');
+                if (signedBindingWake && !deliveryWake) {
+                    const { hasPairedInstallationBinding } = await import('@/daemon/machineIdentity/pairedInstallationBinding');
+                    if (!signal.aborted && !await hasPairedInstallationBinding(this.machine.id, this.machineRuntimeServerId).catch(() => false)) {
+                        void this.wakeMachineContentRootUpgrades(signal, { startAfterInFlight: true });
+                    }
+                }
                 // A pass already running may have read Home before this delivery.
                 if (deliveryWake) void this.wakeMachineContentRootUpgrades(signal, { startAfterInFlight: true });
                 if (enrollmentWake && !peekObservedAccountEncryptionCurrentness({

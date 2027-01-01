@@ -16759,8 +16759,9 @@ class Sync {
                             if (sessionRecordChangeScope && isLegacyAuthCredentials(credentials) && credentials.custody !== 'historical') {
                                 const pendingMachineIds = changes.flatMap(change => change.kind === 'machine'
                                     && change.hint && typeof change.hint === 'object'
-                                    && 'contentRootUpgradePhase' in change.hint
-                                    && change.hint.contentRootUpgradePhase === 'pending' ? [change.entityId] : []);
+                                    && (('contentRootUpgradePhase' in change.hint && change.hint.contentRootUpgradePhase === 'pending')
+                                        || ('installationBindingStep' in change.hint && change.hint.installationBindingStep === 'pending'))
+                                    ? [change.entityId] : []);
                                 if (pendingMachineIds.length > 0) {
                                     // The feed names this request once, so its answer may outlive this catch-up pass.
                                     this.startMachineContentRootDelivery(transportTarget, {

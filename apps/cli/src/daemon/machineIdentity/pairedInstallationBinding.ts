@@ -191,6 +191,25 @@ export async function signOwnInstallationBinding(params: Readonly<{
     }
 }
 
+export async function hasPairedInstallationBinding(machineId: string, serverId: string): Promise<boolean> {
+    return Object.hasOwn((await readMachineRegistration(serverId)).installationBindingByMachineId ?? {}, machineId);
+}
+
+/** Keep the verified content-root delivery for the current registration. */
+export async function keepMissingPairedInstallationBinding(params: Readonly<{
+    binding: MachineInstallationBindingV1;
+    serverId: string;
+    signal: AbortSignal;
+}>): Promise<void> {
+    const { binding, serverId, signal } = params;
+    await updateMachineRegistration(current => {
+        signal.throwIfAborted();
+        if (current.accountId !== binding.accountId || keptMachineIdForAccount(current, binding.accountId) !== binding.machineId
+            || Object.hasOwn(current.installationBindingByMachineId ?? {}, binding.machineId)) return current;
+        return { ...current, installationBindingByMachineId: { ...current.installationBindingByMachineId, [binding.machineId]: binding } };
+    }, serverId);
+}
+
 /** Read the local trust pin for this exact paired Account and Machine. */
 export async function readPairedAccountSigningKey(params: Readonly<{
     machineId: string;

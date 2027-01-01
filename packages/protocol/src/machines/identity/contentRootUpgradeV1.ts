@@ -12,6 +12,11 @@ import { answerReader, exactAnswerPart } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { decodeCanonicalBase64UrlFixedLength, encodeCanonicalBase64Url } from '../peer/mediation/strictBase64Url.js';
+import {
+    MachineInstallationBindingV1Schema, MachineInstallationPublicFactsV1Schema,
+    MachineInstallationKeySelfBindingV1Schema,
+    type MachineInstallationBindingV1, type MachineInstallationPublicFactsV1,
+} from './machineInstallationBindingV1.js';
 
 const utf8 = new TextEncoder();
 const digestBytes = 32;
@@ -85,8 +90,22 @@ export const MachineContentRootUpgradeSealedDeliveryV1Schema = lazyZodSchema(() 
     accountKeyProof: canonicalBytes(digestBytes),
 }));
 
-export const MachineContentRootUpgradeOperationV1Schema = lazyZodSchema(() => z.union([
+export type MachineContentRootUpgradeOperationV1 =
+    | MachineContentRootUpgradeRequestOperationV1
+    | Readonly<{ op: 'bindInstallation'; binding: MachineInstallationBindingV1 }>
+    | Readonly<{ op: 'deliver'; sealed: z.infer<typeof MachineContentRootUpgradeSealedDeliveryV1Schema> }>
+    | Readonly<{ op: 'acknowledge'; delivery: MachineContentRootUpgradeDeliveryV1; installationSignature: string }>
+    | Readonly<{
+        op: 'acknowledge'; request: MachineContentRootUpgradeRequestOperationV1; ack: MachineContentRootUpgradeDirectAckV1;
+        installationSignature: string; accountSignature?: string;
+    }>;
+
+export const MachineContentRootUpgradeOperationV1Schema: z.ZodMiniType<MachineContentRootUpgradeOperationV1> = lazyZodSchema(() => z.union([
     MachineContentRootUpgradeRequestOperationV1Schema,
+    z.strictObject({
+        op: z.literal('bindInstallation'),
+        binding: MachineInstallationBindingV1Schema,
+    }),
     z.strictObject({
         op: z.literal('deliver'),
         sealed: MachineContentRootUpgradeSealedDeliveryV1Schema,
@@ -104,7 +123,6 @@ export const MachineContentRootUpgradeOperationV1Schema = lazyZodSchema(() => z.
         accountSignature: z.optional(canonicalBytes(ACCOUNT_ML_DSA_65_SIGNATURE_BYTES)),
     }),
 ]));
-export type MachineContentRootUpgradeOperationV1 = z.infer<typeof MachineContentRootUpgradeOperationV1Schema>;
 
 export const MachineContentRootUpgradeSlotV1Schema = lazyZodSchema(() => z.discriminatedUnion('phase', [
     z.strictObject({ phase: z.literal('pending'), request: exactAnswerPart(MachineContentRootUpgradeRequestOperationV1Schema) }),
@@ -122,12 +140,26 @@ export const MachineContentRootUpgradeSlotV1Schema = lazyZodSchema(() => z.discr
 ]));
 export type MachineContentRootUpgradeSlotV1 = z.infer<typeof MachineContentRootUpgradeSlotV1Schema>;
 
-export const MachineContentRootUpgradeStateV1Schema = lazyZodSchema(() => z.strictObject({
+type MachineInstallationBindingCandidateV1 = MachineInstallationPublicFactsV1 & Readonly<{
+    installationKeySelfBindingV1: string;
+}>;
+
+export type MachineContentRootUpgradeStateV1 = Readonly<{
+    enrollment: z.infer<typeof AccountPqCurrentBindingProofSchema>;
+    slot: MachineContentRootUpgradeSlotV1 | null;
+    installationBindingCandidate?: MachineInstallationBindingCandidateV1;
+    signedInstallationBinding?: MachineInstallationBindingV1;
+}>;
+
+export const MachineContentRootUpgradeStateV1Schema: z.ZodMiniType<MachineContentRootUpgradeStateV1> = lazyZodSchema(() => z.strictObject({
     enrollment: exactAnswerPart(AccountPqCurrentBindingProofSchema),
     slot: z.nullable(MachineContentRootUpgradeSlotV1Schema),
+    installationBindingCandidate: z.optional(exactAnswerPart(z.strictObject({
+        ...MachineInstallationPublicFactsV1Schema.shape,
+        installationKeySelfBindingV1: MachineInstallationKeySelfBindingV1Schema,
+    }))),
+    signedInstallationBinding: z.optional(exactAnswerPart(MachineInstallationBindingV1Schema)),
 }));
-
-export type MachineContentRootUpgradeStateV1 = z.infer<typeof MachineContentRootUpgradeStateV1Schema>;
 
 const machineContentRootUpgradeStateAnswer = answerReader(MachineContentRootUpgradeStateV1Schema);
 

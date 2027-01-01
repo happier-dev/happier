@@ -15,7 +15,13 @@ import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXW
 import { createXWingDraft11Recipient } from '../../crypto/xWingDraft11.js';
 import { encodeCanonicalBase64Url } from '../peer/mediation/strictBase64Url.js';
 import { createMachineContentRootAccountKeyProofV1, signMachineContentRootRequestV1, type MachineContentRootUpgradeRequestV1 } from './contentRootUpgradeV1.js';
-import { openMachineContentRootDeliveryV1, preparePendingMachineContentRootDeliveryV1, sealMachineContentRootDeliveryV1 } from './contentRootUpgradeCryptoV1.js';
+import {
+    openMachineContentRootDeliveryV1, prepareMissingMachineInstallationBindingV1,
+    preparePendingMachineContentRootDeliveryV1, sealMachineContentRootDeliveryV1,
+} from './contentRootUpgradeCryptoV1.js';
+import {
+    sealMachineInstallationKeySelfBindingV1, verifyMachineInstallationBindingV1,
+} from './machineInstallationBindingV1.js';
 
 async function signEnrollment(recoverySecret: Uint8Array, binding: AccountPqEnrollmentBindingV1) {
     return {
@@ -90,6 +96,53 @@ describe('Machine root BOX authenticated end to end', () => {
         })).toBeNull();
         expect(await openMachineContentRootDeliveryV1({
             ...f, sealed, installationXWingSeed: new Uint8Array(32).fill(12),
+        })).toBeNull();
+    });
+
+    it('signs the exact installation sealed as Full with the current Account root', async () => {
+        const f = await fixture(true);
+        const account = f.enrollment.binding;
+        const { installed: { machineId, installationId } } = f;
+        const installationMlDsa65PublicKey = await deriveAccountMlDsa65PublicKey(new Uint8Array(32).fill(5));
+        const installationXWingPublicKey = (await createXWingDraft11Recipient(f.installationXWingSeed)).publicKey;
+        const identity = { homeId: account.homeId, accountId: account.accountId, machineId, installationId };
+        const target = { ...identity, installationMlDsa65PublicKey, installationXWingPublicKey };
+        const facts = {
+            installationId,
+            installationMlDsa65Pk: encodeCanonicalBase64Url(installationMlDsa65PublicKey),
+            installationXWingPk: encodeCanonicalBase64Url(installationXWingPublicKey),
+        };
+        const seal = { target, contentRoot: f.root, randomBytes };
+        const candidate = { ...facts, installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1(seal) };
+        const input = {
+            ...identity, state: { enrollment: f.enrollment, slot: null, installationBindingCandidate: candidate },
+            recoverySecret: f.recoverySecret, randomBytes,
+        };
+
+        const signed = await prepareMissingMachineInstallationBindingV1(input);
+        if (!signed) throw new Error('Expected the recovery holder to sign for its Full installation');
+        const verified = await verifyMachineInstallationBindingV1({
+            binding: signed.binding, accountMlDsa65Pk: account.mlDsa65Pk,
+            expected: { ...identity, ...facts, v: 1 },
+        });
+        expect(verified?.v).toBe(1);
+
+        const otherSigningKey = await deriveAccountMlDsa65PublicKey(new Uint8Array(32).fill(6));
+        const otherRecipient = (await createXWingDraft11Recipient(new Uint8Array(32).fill(7))).publicKey;
+        for (const installationBindingCandidate of [
+            undefined,
+            { ...candidate, installationId: 'other-installation' },
+            { ...candidate, installationMlDsa65Pk: encodeCanonicalBase64Url(otherSigningKey) },
+            { ...candidate, installationXWingPk: encodeCanonicalBase64Url(otherRecipient) },
+            { ...candidate, installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({ ...seal, restricted: true }) },
+        ]) {
+            expect(await prepareMissingMachineInstallationBindingV1({
+                ...input, state: { enrollment: f.enrollment, slot: null,
+                    ...(installationBindingCandidate ? { installationBindingCandidate } : {}) },
+            })).toBeNull();
+        }
+        expect(await prepareMissingMachineInstallationBindingV1({
+            ...input, recoverySecret: new Uint8Array(32).fill(28),
         })).toBeNull();
     });
 

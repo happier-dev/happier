@@ -41,16 +41,28 @@ export function isMachineContentRootUpgradeReady(
         && request.installationEd25519Pk === encodeCanonicalBase64Url(row.installationPublicKey);
 }
 
-/** Machines still waiting for a trusted device. Their change row can be replaced before a device opens. */
+/** Machines awaiting the recovery holder's delivery, even when its App opens after their change was published. */
 export async function listPendingMachineContentRootIdsInTx(tx: Tx, accountId: string): Promise<string[]> {
-    const rows = await tx.machine.findMany({
-        where: { accountId, revokedAt: null, contentRootUpgradeV1: { not: getActivePrismaRuntime().DbNull } },
-        select: { id: true, contentRootUpgradeV1: true },
-    });
-    return rows.flatMap(row => {
+    const { ownPersistentMachineContentReaderWhere } = await import("./machinePredecessorInstallations");
+    const { DbNull } = getActivePrismaRuntime();
+    const [rootRequests, unsignedInstallations] = await Promise.all([
+        tx.machine.findMany({
+            where: { accountId, revokedAt: null, contentRootUpgradeV1: { not: DbNull } },
+            select: { id: true, contentRootUpgradeV1: true },
+        }),
+        tx.machine.findMany({
+            where: { accountId, ...ownPersistentMachineContentReaderWhere, installationBinding: { equals: DbNull },
+                installationId: { not: null }, installationPublicKey: { not: null }, installationMlDsa65PublicKey: { not: null },
+                installationXWingPublicKey: { not: null }, installationKeySelfBindingV1: { not: null } },
+            select: { id: true },
+        }),
+    ]);
+    const ids = new Set(unsignedInstallations.map(row => row.id));
+    for (const row of rootRequests) {
         const slot = MachineContentRootUpgradeSlotV1Schema.safeParse(row.contentRootUpgradeV1);
-        return slot.success && slot.data.phase === "pending" ? [row.id] : [];
-    });
+        if (slot.success && slot.data.phase === "pending") ids.add(row.id);
+    }
+    return [...ids];
 }
 
 /** A legacy reconnect can retain its existing custody, but cannot restore an L-only reader after the switch. */

@@ -37,11 +37,12 @@ export function registerMachineContentRootUpgradeRoutes(app: Fastify): void {
         schema: {
             params,
             body: MachineContentRootUpgradeOperationV1Schema,
-            response: { ...errors, 200: z.strictObject({ phase: z.enum(["pending", "delivered", "ready"]) }) },
+            response: { ...errors, 200: z.strictObject({ phase: z.enum(["pending", "delivered", "ready"]) }), 204: z.undefined() },
         },
     }, async (request, reply) => {
         const result = await inTx(tx => machineContentRootUpgradeInTx(tx, request, request.params.id, request.body));
         if (result.status === 200 && "phase" in result) return reply.send({ phase: result.phase });
+        if (result.status === 204) return reply.code(204).send();
         if (result.status === 403) return reply.code(403).send(forbidden);
         return reply.code(409).send(unavailable);
     });

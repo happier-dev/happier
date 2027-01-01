@@ -23,6 +23,7 @@ import {
     type MachineContentRootUpgradeRequestV1,
 } from '@happier-dev/protocol/machines/identity/contentRootUpgradeV1';
 import { openMachineContentRootDeliveryV1 } from '@happier-dev/protocol/machines/identity/contentRootUpgradeCryptoV1';
+import { verifyMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
 
 import { readAccountIdFromToken, readAccountSignInIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -42,6 +43,9 @@ import {
 import { signPluginInstallationPublisherHeader } from '@/plugins/installations/publisherProof';
 import { logger } from '@/utils/logger';
 import type { CurrentMachineInstallation } from './currentMachineInstallation';
+import { hasPairedInstallationBinding, keepMissingPairedInstallationBinding } from '@/daemon/machineIdentity/pairedInstallationBinding';
+import { readInstallationMlDsa65PublicKey } from './readInstallationMlDsa65PublicKey';
+import { readInstallationXWingPublicKey } from './readInstallationXWingPublicKey';
 import { readOrCreateInstallationXWingSeed } from './store';
 
 type UpgradeScope = Readonly<{
@@ -122,8 +126,10 @@ export async function upgradeOwnMachineContentRoot(scope: UpgradeScope & Readonl
     let matchingLocalRecipient = false;
     const state = await transport.read(installation);
     if (!state) return false;
-    if (state.slot?.phase === 'ready') return true;
-    const { enrollment } = state;
+    const { enrollment, signedInstallationBinding } = state;
+    const needsBinding = signedInstallationBinding !== undefined
+        && !await hasPairedInstallationBinding(installation.machineId, scope.serverId);
+    if (state.slot?.phase === 'ready' && !needsBinding) return true;
     const secret = scope.recovery?.secret ?? (credentials.encryption.type === 'legacy' ? credentials.encryption.secret : null);
     const legacySecret = credentials.encryption.type === 'dataKey' ? credentials.encryption.machineKey : null;
     const recoveryLocator = scope.recovery?.locator
@@ -134,6 +140,19 @@ export async function upgradeOwnMachineContentRoot(scope: UpgradeScope & Readonl
     const expectedAccount = { homeId: scope.homeId, accountId, ed25519Pk: pinnedLocator };
     if (!await verifyAccountPqCurrentBinding(enrollment, expectedAccount)) return false;
     if (credentials.encryption.type === 'rotatedContent' && enrollment.binding.v !== 2) return false;
+    if (needsBinding) {
+        matchingLocalRecipient = await deriveCredentialRecipientKey(credentials.encryption) === enrollment.binding.xWingDraft11Pk;
+        if (matchingLocalRecipient && await verifyMachineInstallationBindingV1({
+            binding: signedInstallationBinding, accountMlDsa65Pk: enrollment.binding.mlDsa65Pk,
+            expected: { v: 1, homeId: scope.homeId, accountId, machineId: installation.machineId,
+                installationId: installation.identity.installationId,
+                installationMlDsa65Pk: readInstallationMlDsa65PublicKey(installation.identity),
+                installationXWingPk: await readInstallationXWingPublicKey(installation.identity) },
+        })) {
+            await keepMissingPairedInstallationBinding({ binding: signedInstallationBinding, serverId: scope.serverId, signal });
+        }
+    }
+    if (state.slot?.phase === 'ready') return true;
     const installationPublicKey = decodeBase64(installation.identity.publicKey, 'base64url');
     if (!signInId) {
         if (enrollment.binding.v !== 1 || !enrollment.binding.predecessorInstallations.includes(
