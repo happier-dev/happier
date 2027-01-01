@@ -1,3 +1,4 @@
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { standardCleanup } from '@/dev/testkit';
@@ -8,10 +9,13 @@ import { storage } from '@/sync/domains/state/storage';
 
 import { submitUiSessionMessage } from './submitSessionMessage';
 
-const boundary = vi.hoisted(() => ({ send: vi.fn(), line: vi.fn() }));
+const boundary = vi.hoisted(() => ({ send: vi.fn(), line: vi.fn(), author: undefined as undefined | (() => unknown) }));
 // The calls that leave for the Home: the message, and the line in the lead's chat.
 vi.mock('./frontDoorRuntimeActionExecutor', async importOriginal => ({
-    ...await importOriginal<typeof import('./frontDoorRuntimeActionExecutor')>(), createFrontDoorActionExecute: () => boundary.send }));
+    ...await importOriginal<typeof import('./frontDoorRuntimeActionExecutor')>(), createFrontDoorActionExecute: (_actions: unknown, options?: { sessionMessageAuthoringInput?: () => unknown }) => {
+        boundary.author = options?.sessionMessageAuthoringInput;
+        return boundary.send;
+    } }));
 vi.mock('@/sync/api/session/sessionMessageInvocationApi', async importOriginal => ({
     ...await importOriginal<typeof import('@/sync/api/session/sessionMessageInvocationApi')>(), persistSessionEventMessage: boundary.line }));
 
@@ -46,4 +50,11 @@ it('says nothing for a Session without a lead, a message to one of its Runs, or 
     await write('checkout', { hostAdmissionOrigin: 'voice' } as Partial<SubmitSessionUserMessageOptions>);
     await new Promise(resolve => setTimeout(resolve, 0));
     expect(boundary.line).not.toHaveBeenCalled();
+});
+
+it('sends a message to a helper the composer knows by name', async () => {
+    await write('checkout', { recipient: { kind: 'execution_run', runId: 'run', label: 'Count the cans' } });
+    const sent = getActionSpec('session.message.send').inputSchema.safeParse(boundary.author!());
+    expect(sent.error?.issues).toBeUndefined();
+    expect(sent.data).toMatchObject({ recipient: { kind: 'execution_run', runId: 'run' } });
 });

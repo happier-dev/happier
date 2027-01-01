@@ -25,7 +25,7 @@ export function resolveRecipientLabel(
     if (!recipient) return t('session.participants.lead');
     const target = targets.find((candidate) => participantRecipientsMatch(candidate.recipient, recipient)) ?? null;
     if (target) return resolveSessionParticipantTargetLabel(target);
-    if (recipient.kind === 'execution_run') return t('session.participants.executionRun', { runId: recipient.runId });
+    if (recipient.kind === 'execution_run') return recipient.label ?? t('session.participants.executionRun', { runId: recipient.runId });
     if (recipient.kind === 'agent_team_broadcast') return t('session.participants.broadcast', { teamId: recipient.teamId });
     return recipient.memberLabel ?? recipient.memberId;
 }

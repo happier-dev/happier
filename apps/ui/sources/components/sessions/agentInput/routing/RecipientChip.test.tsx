@@ -197,6 +197,19 @@ describe('RecipientChip', () => {
             .toBe('session.participants.cardTo:README inspector');
     });
 
+    it('keeps the name of a helper that stopped while the message was being written', async () => {
+        const { RecipientChip } = await import('./RecipientChip');
+        const screen = await renderScreen(<RecipientChip
+            ctx={{ chipStyle: () => ({ padding: 4 }), iconColor: '#000', showLabel: true, textStyle: {}, popoverAnchorRef: null } as any}
+            targets={[{ key: 'execution_run:run_2', displayLabel: 'Oil the gate', recipient: { kind: 'execution_run', runId: 'run_2' } }]}
+            recipient={{ kind: 'execution_run', runId: 'run_1', label: 'Count the cans' }}
+            onRecipientChange={() => {}}
+        />);
+
+        expect(screen.findByTestId('agent-input-recipient-chip')?.props.accessibilityLabel)
+            .toBe('session.participants.cardTo:Count the cans');
+    });
+
     /**
      * FR4-W1-CHIP: the wrapper `AgentInputSelectionListPopover` is the SINGLE
      * close-after-select owner. The inline chip's wrapper-level `onSelect`

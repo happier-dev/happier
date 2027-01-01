@@ -11,6 +11,7 @@ import { completeActionResult } from '@happier-dev/protocol/actions/executor/res
 import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { buildExistingSessionMessageActionInput } from '@happier-dev/protocol/sessions/authoring/existingSessionActionInputs';
+import { normalizeParticipantRecipientRoutingIdentityV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
 import { readSessionMessageModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, hasRawComposerAttachmentSelectionV1, hasRawSessionAttachmentSelectionV1, readSessionAttachmentEnvelopeRecordsV1, readHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { getSessionComposerDraftSnapshot } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
@@ -290,7 +291,7 @@ async function sendUiSessionMessage(port: SessionSubmitPort, options: SubmitSess
                 ...(selection.status === 'valid' ? { modelSelection: selection.selection }
                     : typeof record.meta?.model === 'string' || record.meta?.model === null ? { modelOverride: record.meta.model } : {}),
                 ...(options.localId ? { localId: options.localId } : {}),
-                ...(options.recipient ? { recipient: options.recipient } : {}),
+                ...(options.recipient ? { recipient: normalizeParticipantRecipientRoutingIdentityV1(options.recipient) } : {}),
                 ...(options.requestedAction ? { requestedAction: options.requestedAction } : {}),
             });
             const structuredInput = options.metaOverrides?.happierStructuredInputV1;
