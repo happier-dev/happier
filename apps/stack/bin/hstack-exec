@@ -742,8 +742,9 @@ serve() { # checkout-id folder size places needs command...
   made_files "$installed/files" "$run" "$list/names" || exit 1
   # The rest of it comes as links.
   if cp --version >/dev/null 2>&1; then link='cp -al --update=none'; else link='cp -Rpcn'; fi
-  # The one of macOS also ends with 1, without a word, when a file is already there.
-  words=$($link "$installed/files/." "$run/" 2>&1) || [ -z "$words" ] || { printf '%s\n' "$words" >&2; exit 1; }
+  # The one of macOS ends with 1 when a file is already there: without a word, or saying that both are the same link.
+  words=$($link "$installed/files/." "$run/" 2>&1 | grep -v ' are identical (not copied)\.$') || :
+  [ -z "$words" ] || { printf '%s\n' "$words" >&2; exit 1; }
   link_modules "$installed/node_modules" "$run/node_modules" @happier-dev .prisma .bin .modules.yaml
   # 39 of its 55 MB are types, which the generator removes before it writes them anew.
   types=node_modules/.prisma/client/index.d.ts

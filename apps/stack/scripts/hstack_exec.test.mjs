@@ -1630,7 +1630,7 @@ test('a place keeps what the installation made until a run changes it or another
 });
 
 test('runs share the large database clients, and making one anew reaches no other run', { skip }, t => {
-  const { run, write } = checkout(t);
+  const { base, run, write } = checkout(t);
   write('.gitignore', 'node_modules\napps/server/generated/\n');
   write('package.json', JSON.stringify({ name: 'root', private: true, scripts: {
     postinstall: 'mkdir -p apps/server/generated; cd apps/server/generated; for one in index.js query_compiler.js; do head -c 1100000 /dev/zero >$one; done; cd ../../..; mkdir -p node_modules/.prisma/client; echo types >node_modules/.prisma/client/index.d.ts' } }));
@@ -1645,6 +1645,13 @@ test('runs share the large database clients, and making one anew reaches no othe
   assert.deepEqual(again[0], client, 'the same file');
   assert.deepEqual(again[2], [types[0], 0, 6], 'the types too');
   assert.equal(again[1][2], 1_100_000);
+  // The cp of macOS says so and ends with 1 when both names are the same file already.
+  const cp = execFileSync('sh', ['-c', 'command -v cp'], { encoding: 'utf8' }).trim();
+  writeFileSync(join(base, 'worker-bin/cp'), `#!/bin/sh
+case "$1" in --version) exit 1 ;; -Rpcn) shift; ${cp} -Rp --update=none "$@"; echo "cp: $2/./index.js and $1/./index.js are identical (not copied)." >&2; exit 1 ;; esac
+exec ${cp} "$@"
+`, { mode: 0o755 });
+  assert.deepEqual(probe()[0], client, 'also on macOS');
 });
 
 test('large files that two installations make alike take room once', { skip }, t => {
