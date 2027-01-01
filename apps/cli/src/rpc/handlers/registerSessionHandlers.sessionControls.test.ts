@@ -522,7 +522,7 @@ describe('registerSessionHandlers session controls', () => {
     expect(setGoal).not.toHaveBeenCalled();
     // The refused automations never reach the Agent. The person's Finish does: with its own Goal still
     // open, Codex would keep working on what the person has finished.
-    expect(clearGoal.mock.calls).toEqual([[{ keepsFinishedGoal: true }]]);
+    expect(clearGoal.mock.calls).toEqual([[{ keepsFinishedGoal: expect.objectContaining({ id: goal.id, title: goal.title }) }]]);
 
     // The saved Finish stands when the Agent can't be told, and the failure is reported beside it.
     metadata = { sessionWorkStateV1: { v: 1, backendId: 'codex', updatedAt: 1, items: [goal] } };
@@ -542,7 +542,7 @@ describe('registerSessionHandlers session controls', () => {
     expect(clearGoal).not.toHaveBeenCalled();
     metadata = { sessionWorkStateV1: { v: 1, backendId: 'codex', updatedAt: 1, items: [{ ...goal, conditions: [looked] }] } };
     await expect(say()).resolves.toMatchObject({ workState: { items: [{ status: 'complete' }] } });
-    expect(clearGoal.mock.calls).toEqual([[{ keepsFinishedGoal: true }]]);
+    expect(clearGoal.mock.calls).toEqual([[{ keepsFinishedGoal: expect.objectContaining({ id: goal.id, title: goal.title }) }]]);
 
     // An Agent can finish a Goal that only its Review held open, and the Agent's own Goal ends with it. A host that
     // can't read Reviews leaves it open.
@@ -591,7 +591,7 @@ describe('registerSessionHandlers session controls', () => {
 
     await expect(set({ status: 'complete' }, agent)).resolves.toMatchObject({ workState: { items: [{ status: 'complete', completedAt: 2 }] } });
     expect(finishedBy).toEqual(['agent']);
-    expect(clearGoal.mock.calls).toEqual([[{ keepsFinishedGoal: true }]]);
+    expect(clearGoal.mock.calls).toEqual([[{ keepsFinishedGoal: expect.objectContaining({ id: goal.id, title: goal.title }) }]]);
     expect(prepareNativeGoalOwner).not.toHaveBeenCalled();
 
     // Everything else the Agent's control can't do stays unsupported, also beside a finish.

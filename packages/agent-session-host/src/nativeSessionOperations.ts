@@ -112,6 +112,7 @@ export type NativeAgentSessionDirectFacets = Readonly<{
     goals?: AgentSessionGoalControl;
     goalTurnAuthority?: Readonly<{
         readSetter: () => string | undefined;
+        hasDifferentGoal?: (goal: NonNullable<NativeSessionGoalOptions['keepsFinishedGoal']>) => boolean;
         beginWrite: (setter?: NativeSessionGoalOptions['setter']) => () => void;
         beginEdit?: (goalEdit: NonNullable<NativeSessionGoalOptions['goalEdit']>) => () => void;
         beginFinishedClear?: () => () => void;
@@ -1496,6 +1497,11 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         let goal = requested;
         const waitForTurn = (): void => {
             if (goal.checkCurrentGoal) return;
+            // Finish already saved the Goal. Its native cleanup must wait without replacing a queued edit.
+            if (keepsFinishedGoal) {
+                onWaitsForTurn?.();
+                return;
+            }
             if (waitingGoals.has(goal)) return;
             // The Agent takes one Goal when the turn ends. A status or budget alone changes the Goal
             // that waits, not the older one still shown.
@@ -1515,7 +1521,8 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             waitingGoals.add(goal);
             onWaitsForTurn?.();
         };
-        if (readRunningHostTurn()) {
+        const incumbent = readRunningHostTurn();
+        if (incumbent) {
             const { callingTurn, checkCurrentGoal } = goal;
             if (checkCurrentGoal && onWaitsForTurn && callingTurn?.sessionId === expectedSessionId
                 && callingTurn.turnId === (invariant.read().activeTurnId ?? readPendingNewTurnId())) {
@@ -1533,12 +1540,14 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                 // publications. A failed turn can still leave a usable native Session.
                 const completion = readRunningHostTurn();
                 if (completion) {
-                    waitForTurn();
+                    if (completion !== incumbent) waitForTurn();
                     await new Promise<void>(resolve => {
                         completion.waiters.add({ resolve, reject: () => resolve(), cancelDeadline: null });
                     });
                 }
-                if (goal.ended === 'replaced') return { status: 'unchanged', revision: 'replaced' };
+                if (goal.ended === 'replaced') {
+                    return { status: 'rejected', diagnostic: { code: goal.ended, severity: 'error' }, retryable: false };
+                }
                 if (goal.ended === 'turn-stopped') {
                     return { status: 'rejected', diagnostic: { code: 'native_goal_turn_stopped', severity: 'error' }, retryable: false };
                 }
@@ -1883,6 +1892,10 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                             });
                         }
                         const result = await runGoalMutation({ mutation: null }, options?.onWaitsForTurn, async (_goal, context) => {
+                            const finishedGoal = options?.keepsFinishedGoal;
+                            if (finishedGoal && directFacets.goalTurnAuthority?.hasDifferentGoal?.(finishedGoal)) {
+                                return { status: 'unchanged', revision: 'replaced' };
+                            }
                             directFacets.goalTurnAuthority?.beginWrite();
                             // An Agent that can finish its Goal says so itself; another one can only forget it.
                             if (options?.keepsFinishedGoal && agentFinishesOwnGoal()) {
@@ -1895,7 +1908,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                             } finally {
                                 endFinishedClear?.();
                             }
-                        }, options?.keepsFinishedGoal);
+                        }, options?.keepsFinishedGoal !== undefined);
                         return result.status === 'applied'
                             || result.status === 'unchanged'
                             || result.status === 'pending'

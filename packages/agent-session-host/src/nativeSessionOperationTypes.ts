@@ -8,7 +8,7 @@ import type {
     HostProviderInputOutcomeEvidence,
 } from './providerInputOutcome.js';
 import type { AgentSessionRuntime, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
-import type { SessionRollbackRpcParams, SessionRollbackRpcResult } from '@happier-dev/protocol';
+import type { SessionRollbackRpcParams, SessionRollbackRpcResult, SessionWorkStateItemV1 } from '@happier-dev/protocol';
 import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionSchemaV1';
 import type { ManagedSessionHookRequestV1, ManagedSessionHookResultV1 } from '@happier-dev/protocol/sessions/external/hookManagementV1';
 import type { SessionCloudTranscriptObservationResultV1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
@@ -89,8 +89,8 @@ export type NativeSessionGoalOptions = Readonly<{
     /** Origin of a guarded Goal request from an Agent turn. */
     callingTurn?: Readonly<{ sessionId: string; turnId: string }>;
     goalEdit?: NativeSessionGoalEdit;
-    /** A person finished this Goal: the Agent ends its own, and Happier's finished Goal stays. */
-    keepsFinishedGoal?: boolean;
+    /** Finish saved this Goal. End its native counterpart while the Agent still has that Goal. */
+    keepsFinishedGoal?: Readonly<Pick<SessionWorkStateItemV1, 'id' | 'title' | 'createdAt' | 'vendorRef'>>;
 }>;
 
 export type NativeSessionOperations = RuntimeTurnOperations & Readonly<{

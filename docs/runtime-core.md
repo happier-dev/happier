@@ -5069,6 +5069,11 @@ after the turn. If that check refuses the change, the host reports the failure
 in the Session. Guarded requests from a person or from outside the target
 turn receive the confirmed result.
 
+The native dispatcher keeps the latest queued objective and reports a
+superseded request in the Session. Finish saves the current Goal first.
+Its cleanup uses the Agent's current native publication, so it leaves
+a new Goal intact even while Session metadata still shows the old Goal.
+
 In 0.3 development source, the Session metadata publication owner and the
 inactive daemon's work-state delivery compare the effective Goal before and after
 the successful work-state commit, including a clear. Both use the same effective-Goal

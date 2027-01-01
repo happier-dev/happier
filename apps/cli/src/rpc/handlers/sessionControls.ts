@@ -515,7 +515,7 @@ export function registerSessionControlHandlers(
       if (!controls?.clearGoal) return 'native_goal_control_unavailable';
       // A person ends the attachment too. A finishing Workflow detaches its own trigger.
       if (presentPerson && signal) await controls.prepareNativeGoalOwner?.(signal);
-      return readRuntimeControlErrorResult(await awaitGoalAcknowledgement(() => controls.clearGoal!({ keepsFinishedGoal: true }), signal))?.errorCode ?? null;
+      return readRuntimeControlErrorResult(await awaitGoalAcknowledgement(() => controls.clearGoal!({ keepsFinishedGoal: goal }), signal))?.errorCode ?? null;
     } catch (error) {
       return readActionErrorCodeV1(error) ?? 'runtime_control_failed';
     }

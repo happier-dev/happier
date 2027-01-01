@@ -705,7 +705,9 @@ function harness(fixtures: Fixtures = {}) {
         mergeNative('complete');
       },
       clearGoal: async options => {
-        expect(options).toMatchObject({ keepsFinishedGoal: true });
+        expect(options).toMatchObject({ keepsFinishedGoal: expect.objectContaining({
+          id: readSessionWorkStatePrimaryGoalV1(readSessionWorkStateV1FromMetadata(goalMetadata))?.id,
+        }) });
         nativeGoalCalls.push('clear');
         if (fixtures.nativeGoal?.clearFails) return { ok: false, errorCode: 'native_clear_failed', error: 'native_clear_failed' };
         if (!options?.keepsFinishedGoal) mergeNative(null);
