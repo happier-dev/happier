@@ -5694,6 +5694,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.officePage.selection": "選択した場所",
   "plugins.documentPreviews.officePage.slideNamed": "スライド {number}、{name}",
   "plugins.documentPreviews.officePage.textIsNew": "テキストが新しくなりました",
+  "plugins.documentPreviews.officePage.theLogo": "{slide}のロゴ",
   "plugins.documentPreviews.officePage.thePicture": "{slide}の画像",
   "plugins.documentPreviews.officePage.undo": "元に戻す",
   "plugins.documentPreviews.officePage.undoAll": "すべて元に戻す",

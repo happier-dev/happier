@@ -5694,6 +5694,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.officePage.selection": "Endroit sélectionné",
   "plugins.documentPreviews.officePage.slideNamed": "Diapositive {number}, {name}",
   "plugins.documentPreviews.officePage.textIsNew": "Le texte est nouveau",
+  "plugins.documentPreviews.officePage.theLogo": "{slide}, le logo",
   "plugins.documentPreviews.officePage.thePicture": "{slide}, l’image",
   "plugins.documentPreviews.officePage.undo": "Annuler",
   "plugins.documentPreviews.officePage.undoAll": "Tout annuler",

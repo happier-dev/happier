@@ -5694,6 +5694,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.officePage.selection": "所选位置",
   "plugins.documentPreviews.officePage.slideNamed": "幻灯片 {number}，{name}",
   "plugins.documentPreviews.officePage.textIsNew": "文字已更新",
+  "plugins.documentPreviews.officePage.theLogo": "{slide}，标志",
   "plugins.documentPreviews.officePage.thePicture": "{slide}，图片",
   "plugins.documentPreviews.officePage.undo": "撤销",
   "plugins.documentPreviews.officePage.undoAll": "全部撤销",
