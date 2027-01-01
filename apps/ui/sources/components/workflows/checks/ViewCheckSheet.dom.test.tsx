@@ -459,6 +459,12 @@ it('offers the least count for a View that counts what is behind its number', as
     expect(app.find('view-check.at-least.field')).not.toBeNull();
 });
 
+it('says why a further place cannot be chosen while every computer is off', async () => {
+    const app = await openApp(<ViewCheckSpecimen scene="send-to" name="Orders" />);
+    await app.until(() => app.find('send-to.off-off')?.textContent === 'Turn on one of your computers to choose these.');
+    expect(app.find('send-to.home-off')).toBeNull();
+});
+
 it('shows the notice as it arrives, and names where it goes as chosen under Send to', async () => {
     await restoreOrders([60, 62, 61, 64, 63, 47, 62]);
     const app = await openApp();

@@ -63,7 +63,7 @@ type DispositionFilterKey = 'all' | 'ran' | 'skipped' | 'failed' | 'gaps';
 
 const WIDE_DISPOSITION_ROW_MIN_WIDTH = 560;
 
-const NO_COMPUTER_REASON = 'noEnabledAssignment' satisfies Extract<AutomationEventAdmitUnresolvedStatusV1, { kind: 'blocked' }>['reason'];
+export const NO_COMPUTER_REASON = 'noEnabledAssignment' satisfies Extract<AutomationEventAdmitUnresolvedStatusV1, { kind: 'blocked' }>['reason'];
 
 /** The folder source reported that it could no longer watch its folder. */
 const WATCHER_ERROR_REASON = 'watcher_error';

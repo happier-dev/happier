@@ -46,13 +46,16 @@ export function CheckSendTo(props: CheckSendToProps) {
             label={chosen ? formatNotificationSendTo(option.label, chosen.destination) : option.label} hint={option.unavailableReason}
             {...(onChange && (option.unavailableReason === undefined || chosen) ? { onPress: () => toggle(option.value) } : {})} />;
     });
+    // Why a place can't be chosen now; the same for all of them, as their computer is off or missing.
+    const why = onChange ? extras.find(option => option.unavailableReason !== undefined && !selected.some(entry => entry.channelId === option.value))?.unavailableReason : undefined;
     const group = (title: string, chips: React.ReactNode) => <View style={styles.group}>
         <Text variant="meta" style={styles.quiet}>{title}</Text>
         <View role="group" accessibilityLabel={title} style={styles.chips}>{chips}</View>
     </View>;
     return <>
-        {homeTells ? <>{group(t('viewChecks.homeTells'), own)}{others.length > 0 ? group(t('viewChecks.alsoTo'), others) : null}</>
+        {homeTells ? <>{group(t('viewChecks.homeTells'), own)}{others.length > 0 ? group(t(onChange ? 'viewChecks.alsoTo' : 'workflows.triggers.then.sendTo'), others) : null}</>
             : group(t('workflows.triggers.then.sendTo'), <>{own}{others}</>)}
+        {why ? <Text testID={`${testID}-off`} variant="meta" style={styles.quiet}>{why}</Text> : null}
         {props.failure ? <SurfaceStateCard testID={`${testID}-failed`} kind="error" size="line" title={t('workflows.triggers.then.sendToFailed')} reason={props.failure.message}
             action={{ testID: `${testID}-retry`, label: t('common.retry'), onPress: props.failure.retry }} /> : null}
         {recipientsUnavailable ? <SurfaceStateCard testID={`${testID}-recipients-unavailable`} size="line" kind="unavailable"

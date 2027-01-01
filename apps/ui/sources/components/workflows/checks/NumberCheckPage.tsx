@@ -33,7 +33,7 @@ import { InlineStatus } from '@/components/ui/status/InlineStatus';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { useWorkflowReferenceTitles } from '@/components/workflows/presentation/workflowReferenceOptions';
-import { formatTriggerDispositionTitle } from '@/components/workflows/triggers/WorkflowTriggerRunHistory';
+import { formatTriggerDispositionTitle, NO_COMPUTER_REASON } from '@/components/workflows/triggers/WorkflowTriggerRunHistory';
 import { AutomationApiError } from '@/sync/api/automations/automationApiError';
 import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import type { NotificationSendTo } from '@/components/workflows/triggers/sessionTriggerForm';
@@ -351,7 +351,7 @@ export function NumberCheckDetail(props: Readonly<{
             </View> : menu} />
         {opened ? <ItemGroup surface="none" testID="number-check.crossing"><View style={[styles.aligned, styles.beside]}>
             <CheckMessagePreview title={openedNotice?.title ?? t('viewChecks.homeSealed')} text={openedNotice?.body ?? null}
-                label={joinHappierFacts(t('viewChecks.asOn', { date: formatDay(opened.at) }), openedLimit ? t('viewChecks.limitMark', { side: openedLimit.side, limit: formatCheckNumber(openedLimit.value) }) : null) ?? ''}
+                label={joinHappierFacts(t('viewChecks.asOn', { date: sayReadOn(opened, facts.unit) }), openedLimit ? t('viewChecks.limitMark', { side: openedLimit.side, limit: formatCheckNumber(openedLimit.value) }) : null) ?? ''}
                 curve={openedNotice?.curve && openedNotice.curve.points.length > 1 ? <CheckToldChart testID="number-check.crossing.chart" name={title} curve={openedNotice.curve} phone={phone}
                     onPress={props.onOpenView ?? props.onOpenWorkflow} /> : null} />
         </View></ItemGroup> : seeking ? looks.failed ? <ItemGroup surface="none"><View style={styles.aligned}><SurfaceStateCard testID="number-check.crossing-failed" kind="error" size="line" title={t('viewChecks.notRead')}
@@ -368,8 +368,10 @@ export function NumberCheckDetail(props: Readonly<{
             title={(responseComputer?.on === false ? null : refusedStart?.failed?.title) ?? (onlySends && startResponse ? t('viewChecks.notSent') : formatTriggerDispositionTitle(crossingRefusal))}
             announce={refusedStart?.failed ? 'alert' : undefined}
             description={startResponse && responseComputer?.on === false ? sayStartOnceOn(responseComputer.name, onlySends) : refusedStart?.failed?.description
-                // Its title says what is missing, so the line says why.
-                ?? (onlySends && startResponse && !refusedStart?.failed ? formatTriggerDispositionTitle(crossingRefusal) : undefined)}
+                // Its title says what was missing then, so the line says that the computer is back, or why a message wasn't sent.
+                ?? (!startResponse || refusedStart?.failed ? undefined : responseComputer?.on && crossingRefusal.reasonCode === NO_COMPUTER_REASON
+                    ? sayWithComputer(responseComputer.name ?? t('viewChecks.thisComputer'), machine => t('alwaysOnLookAfter.repair.backOnline', { machine }))
+                    : onlySends ? formatTriggerDispositionTitle(crossingRefusal) : undefined)}
             action={startResponse && responseComputer?.on && !refusedStart?.failed?.gone ? { testID: 'number-check.start-response', label: t(onlySends ? 'common.send' : 'common.start'),
                 loading: refusedStart?.failed === null, onPress: () => void startNow(crossingRefusal, startResponse) } : null} /> : null}
         {noLook ? <ItemGroup surface="none"><View style={styles.aligned}><SurfaceStateCard testID="number-check.no-look" kind="error" size="line" title={noLook} /></View></ItemGroup> : null}
@@ -438,7 +440,7 @@ export function NumberCheckDetail(props: Readonly<{
             <Text variant="body" emphasis="semiBold" style={styles.thenTitle}>{t('viewChecks.then')}</Text>
             <View style={phone ? styles.stack : styles.beside}>
                 {/* Opened at this very crossing, its message stands above. */}
-                {opened && opened === sent ? null : sent && typeof sent.told === 'object' ? <CheckMessagePreview label={t('viewChecks.asOn', { date: formatDay(sent.at) })}
+                {opened && opened === sent ? null : sent && typeof sent.told === 'object' ? <CheckMessagePreview label={t('viewChecks.asOn', { date: sayReadOn(sent, facts.unit) })}
                         curve={sent.told.curve ? <CheckMessageCurve testID="number-check.message.curve" name={title} curve={sent.told.curve} /> : null}
                         title={sent.told.title} text={sent.told.body ?? null} />
                     : props.sealed || facts.sealed ? <CheckMessagePreview label={t('viewChecks.asExample')} curve={null} title={t('viewChecks.homeSealed')} text={null} />
@@ -481,6 +483,12 @@ function sayPast(value: string, { at, period }: MetricCheckReading, unit: CheckU
     if (unit === 'week' && period) return t('viewChecks.pastWeek', { value, week: nowMs - period.to < 7 * DAY_MS ? null : formatCheckPeriod(period.from, true, 'since') });
     return t('viewChecks.pastOn', { value, day: unit === 'day' && period
         ? formatWithCachedDateTimeFormatter(period.from, undefined, { weekday: 'long', timeZone: 'UTC' }) : formatWithCachedDateTimeFormatter(at, undefined, { weekday: 'long', ...(unit === 'hour' ? { hour: 'numeric', minute: '2-digit' } : {}) }) });
+}
+
+/** The day it was read; an hourly one has the hour its number ended with, as its message says. */
+function sayReadOn(reading: MetricCheckReading, unit: CheckUnit): string {
+    return unit === 'hour' ? formatWithCachedDateTimeFormatter(readCrossingEnd(reading) ?? reading.at, undefined, { month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+        : formatDay(reading.at);
 }
 
 const sayStartOnceOn = (name: string | null, sends: boolean) => sayWithComputer(name ?? t('viewChecks.thisComputer'), computer => t(sends ? 'viewChecks.sendOnceOn' : 'viewChecks.startOnceOn', { computer }));

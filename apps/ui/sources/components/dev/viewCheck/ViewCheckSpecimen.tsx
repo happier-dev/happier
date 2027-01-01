@@ -259,7 +259,7 @@ const PLACES = [{ value: 'builtin:expo_push', label: 'Phone' }, { value: 'email'
 const FURTHER_CHOSEN = [{ channelId: 'email' }];
 const TELEGRAM_CHOSEN = [{ channelId: HOME_CHANNEL, destination: HOME_TELEGRAM.destination }];
 
-/** The places a message goes to: with only the Home telling, with a further place beside it, with a computer that can send further, and with a Telegram chat the Home writes to. */
+/** The places a message goes to: with only the Home telling, with a further place beside it, with every computer off, with a computer that can send further, and with a Telegram chat the Home writes to. */
 function SendToSpecimen() {
     const [selected, setSelected] = React.useState<React.ComponentProps<typeof CheckSendTo>['selected']>([]);
     const lifetime = useActiveServerAccountScopeLifetime();
@@ -267,6 +267,8 @@ function SendToSpecimen() {
     return <ItemList testID="send-to.page"><ItemGroup surface="none" title={t('viewChecks.then')}><View style={{ gap: 12, paddingHorizontal: PAGE_LIST_METRICS.headingOpticalInsetPx }}>
         <CheckSendTo testID="send-to.home" options={PLACES} selected={selected} onChange={setSelected} machineId={null} homeTells failure={null} />
         <CheckSendTo testID="send-to.further" options={PLACES} selected={FURTHER_CHOSEN} onChange={null} machineId={null} homeTells failure={null} />
+        <CheckSendTo testID="send-to.off" options={[{ value: 'needs-computer', label: t('workflows.triggers.then.sendToNeedsComputer'), unavailableReason: t('workflows.triggers.then.sendToNeedsComputerReason') }]}
+            selected={[]} onChange={setSelected} machineId={null} homeTells failure={null} />
         <CheckComputerSends computer="Studio Mac" places="Email" />
         <CheckSendTo testID="send-to.computer" options={PLACES} selected={[{ channelId: 'builtin:expo_push' }, { channelId: 'email' }]} onChange={null} machineId={null} homeTells={false} failure={null} />
         <CheckSendTo testID="send-to.telegram" options={[PLACES[1]!, { value: HOME_CHANNEL, label: 'Telegram' }]} selected={TELEGRAM_CHOSEN} onChange={null} machineId={null} homeTells failure={null} />

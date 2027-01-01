@@ -156,6 +156,9 @@ it('offers to send, not to start, where only the message to a further place wait
     const page = await openPage('page-crossing-not-started-message');
     expect(page.text('number-check.crossing-refusal')).toContain('The message to your other places wasn\u2019t sent');
     expect(page.text('number-check.start-response')).toBe('Send');
+    // Beside a button that sends now, the line can't say there is no computer.
+    expect(page.text('number-check.crossing-refusal')).toContain('Studio Mac is back online.');
+    expect(page.text('number-check.crossing-refusal')).not.toContain('No computer to run on');
     await close?.();
     const off = await openPage('page-crossing-not-started-message-off');
     expect(off.text('number-check.crossing-refusal')).toContain('You can send it when Studio Mac is on.');
@@ -429,6 +432,12 @@ it.each([['page-now-home-signer', true], ['page-now-home-no-signer', false]])(
     },
 );
 
+it('names the places a message goes to without offering a choice the page does not have', async () => {
+    const page = await openPage('page-quiet-message');
+    expect(page.text('number-check.page')).toContain('Send to');
+    expect(page.text('number-check.page')).not.toContain('if you like');
+});
+
 it('offers no look of a stopped check', async () => {
     onAComputer();
     expect((await openPage('page-stopped')).find('number-check.check-now')).toBeNull();
@@ -441,7 +450,8 @@ it('starts what had no computer once that computer is on, and says why when the 
     await close?.();
 
     const on = await openPage('page-crossing-not-started-refused');
-    expect(on.text('number-check.crossing-refusal')).not.toContain('Studio Mac');
+    // The title says what it lacked then; beside Start the line says that it is back.
+    expect(on.text('number-check.crossing-refusal')).toContain('Studio Mac is back online.');
     expect(on.text('number-check.start-response')).toContain('Start');
     await on.press('number-check.start-response');
     expect(on.text('number-check.crossing-refusal')).not.toContain('already running');
@@ -456,6 +466,29 @@ it('starts what had no computer once that computer is on, and says why when the 
     const started = await openPage('page-crossing-started');
     expect(started.find('number-check.open-response')).not.toBeNull();
     expect(started.find('number-check.start-response')).toBeNull();
+});
+
+it('names the hour an hourly crossing was counted for, also when it was read the next day', async () => {
+    const { metricCheckListRows } = await import('@/components/projects/deployments/metricCheckRows');
+    const { NumberCheckDetail } = await import('@/components/workflows/checks/NumberCheckPage');
+    const unavailable = { kind: 'unavailable' } as const;
+    const hour = 3_600_000;
+    const end = new Date(2027, 0, 1, 18).getTime();
+    const metric: MetricCheckRow = {
+        key: 'orders', automationId: 'orders-check', triggerId: 'hourly', name: 'Orders', projectId: null,
+        sourceKind: 'workflow_metric', looker: 'home', destination: { kind: 'workflow_trigger' },
+        lastValue: { kind: 'available', value: 41 }, unit: unavailable, limits: { kind: 'available', value: [{ value: 50, direction: 'below' }] },
+        lastReadingAt: end + 9 * hour, state: unavailable, canChange: true, setUpBy: null,
+        trigger: { kind: 'schedule', schedule: { kind: 'once', scheduledAt: 1 } },
+    };
+    const [row] = metricCheckListRows({ serverId: 'home', accountId: 'viewer' }, [metric], new Map([['orders', [
+        { runId: 'run', at: end + 9 * hour, value: { kind: 'available', value: 41 }, state: 'crossed', period: { from: end - hour, to: end }, told: { title: 'Orders is below 50', body: '41 at 18:00 UTC.' } },
+    ]]]));
+    const page = await renderPage(<NumberCheckDetail row={row!}
+        looks={{ loaded: true, complete: true, reached: true, reading: false, failed: false, read: async () => {} }} crossing={end} onOpenCrossing={() => {}}
+        record={null} lifetime={null} change={null} sealed={false} viewTitle={null} looker={null}
+        channelOptions={null} onOpenView={null} onOpenLook={() => {}} onOpenWorkflow={() => {}} />);
+    expect(page.text('number-check.crossing')).toMatch(/As on January 1 at 6:00\sPM/u);
 });
 
 it('opens the started Run once, and only for somebody still on that crossing', async () => {
