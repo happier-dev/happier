@@ -456,11 +456,19 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
         return failureText(error, say('plugins.design.ui.theDesignVariantCouldNot', 'The Design variant could not be opened.'), input.presentFailure, signal);
     }
 
-    async function actOn(candidate: DesignPanelCandidateSelection | undefined, action: OpenCandidates, requireReadable = false) {
+    async function refreshBuildSelection(shown: DesignPanelCandidateSelection) {
+        const current = await refreshSelected(shown.index, { requireReadable: true });
+        if (current && !sameDesignRevision(current.ref.revision, shown.ref.revision)) {
+            throw new Error(say('plugins.design.ui.thisDesignChangedSinceYou', 'This design changed since you reviewed it'));
+        }
+        return current;
+    }
+
+    async function actOn(candidate: DesignPanelCandidateSelection | undefined, action: OpenCandidates, building = false) {
         if (!candidate) return;
         setFailure(null);
         try {
-            const fresh = await refreshSelected(candidate.index, { requireReadable });
+            const fresh = await (building ? refreshBuildSelection(candidate) : refreshSelected(candidate.index));
             if (!fresh) return;
             await action(fresh, results.candidates);
         } catch (error) {
@@ -514,8 +522,8 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
         }); }
         : undefined;
     const buildRows = visitorTest && onBuildVersions && !rows.some(({ variant }) => variant.status === 'queued' || variant.status === 'building')
-        ? rows.filter(({ variant, selection }) => (!improvement || variant.id === focus)
-            && variant.status === 'ready' && selection && !selection.retainedDraft)
+        ? rows.flatMap(({ variant, selection }) => (!improvement || variant.id === focus)
+            && variant.status === 'ready' && selection && !selection.retainedDraft ? [selection] : [])
         : [];
     const pagePlaces = visitorTest ? pageVersionIds(visitorTest.comparisonVersionId).length : 0;
     const tooManyForPage = buildRows.length > pagePlaces;
@@ -525,8 +533,8 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
     const reach = visitorTest ? fitting(chosenReach) ?? 'release' : undefined;
     const onBuildThese = visitorTest && onBuildVersions && buildRows.length ? () => {
         return runControl(async () => {
-            const candidates = await Promise.all(buildRows.map(async ({ index }) => {
-                const candidate = await refreshSelected(index, { requireReadable: true });
+            const candidates = await Promise.all(buildRows.map(async shown => {
+                const candidate = await refreshBuildSelection(shown);
                 if (!candidate || candidate.retainedDraft) {
                     throw new Error(say('plugins.design.ui.theDesignVariantCouldNot', 'The Design variant could not be opened.'));
                 }

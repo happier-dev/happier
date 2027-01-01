@@ -411,6 +411,27 @@ export async function mountDesignPage(context: RenderContext) {
         return handoff;
     }
 
+    async function saveRefinedChoice(ref: Pick<DesignPanelCandidateSelection['ref'], 'serverId' | 'artifactId'>, revision: ArtifactRevisionV1,
+        { original, round }: Pick<DesignPanelCandidateSelection, 'original' | 'round'>, onRetry?: () => Promise<void>) {
+        const save = () => displayed.write(ref, revision, { ...options, round }, 'refined', original);
+        async function retryChoice() {
+            if (await save()) {
+                showStatus('');
+                await onRetry?.();
+            } else {
+                reportFailure();
+            }
+        }
+        function reportFailure() {
+            unavailable(new PluginError({ code: 'storage_unavailable' }), () => {
+                void retryChoice().catch(error => unavailable(error, undefined));
+            }, say('plugins.design.ui.theDesignPanelActionCould', 'The Design panel action could not be completed.'));
+        }
+        const saved = await save();
+        if (!saved) reportFailure();
+        return saved;
+    }
+
     async function changedPanelChoice(ref: Pick<DesignPanelCandidateSelection['ref'], 'serverId' | 'artifactId'>, shown: ArtifactRevisionV1,
         { original, round }: Pick<DesignPanelCandidateSelection, 'original' | 'round'>, choice: 'stored' | 'displayed' = 'stored') {
         if (!original) return;
@@ -443,8 +464,8 @@ export async function mountDesignPage(context: RenderContext) {
             return;
         }
         return async (show?: (opened: DesignArtifactEditorOpened) => void) => {
-            await displayed.write({ serverId, artifactId }, head.artifact.revision, { ...options, round: scope?.round }, 'refined', scope?.original);
             await install(head, show);
+            await saveRefinedChoice({ serverId, artifactId }, head.artifact.revision, scope ?? {});
         };
     }
 
@@ -874,7 +895,7 @@ export async function mountDesignPage(context: RenderContext) {
                 } : {}),
                 ...(!repoHistory && !frozen && !signedInLink ? {
                     onSavedRevision: async (saved: ArtifactRevisionV1) => {
-                        await displayed.write(ref, saved, { ...options, round: input.round }, 'refined', originalRevision);
+                        await saveRefinedChoice(ref, saved, panelScope);
                     },
                 } : {}),
                 ...(!repoHistory && (frameId || !sessionId && !frozen && !signedInLink) ? {
@@ -1077,7 +1098,7 @@ export async function mountDesignPage(context: RenderContext) {
                     editorOptions: { ...focusFrame(opened, part?.frameId ?? frameId),
                         ...(part ? { initialSelection: { frameId: part.frameId, layerId: part.layerId } } : {}) },
                     onSavedRevision: async saved => {
-                        await displayed.write(ref, saved, { ...options, round: candidate.round }, 'refined', original);
+                        await saveRefinedChoice(ref, saved, candidate, async () => onPanelActive?.());
                     },
                     onImplement: implementPanelFrame(ref, candidate),
                     async reopen(requested) {
@@ -1099,7 +1120,7 @@ export async function mountDesignPage(context: RenderContext) {
             const head = await readWork(ref.artifactId);
             const currentRevision = head.artifact.revision;
             if (currentRevision.bodyVersion !== ref.revision.bodyVersion) {
-                await displayed.write(ref, currentRevision, { ...options, round: candidate.round }, 'refined', original);
+                if (!await saveRefinedChoice(ref, currentRevision, candidate, async () => onPanelActive?.())) return;
                 showOutcome(say('plugins.design.ui.thisDesignChangedSinceYou', 'This design changed since you reviewed it'));
                 return currentRevision;
             }
@@ -1110,8 +1131,7 @@ export async function mountDesignPage(context: RenderContext) {
             }, options);
             if (isPluginActionApprovalRequestCreated(result)) throw new Error(say('plugins.design.ui.approveTheRequestToRestoreThis', 'Approve the request to restore this Design.'));
             const revision = ArtifactRevisionV1Schema.parse(isRecord(result) ? result.revision : undefined);
-            await displayed.write(ref, revision, { ...options, round: candidate.round }, 'refined', original);
-            return revision;
+            if (await saveRefinedChoice(ref, revision, candidate, async () => onPanelActive?.())) return revision;
         }
         let panelBreakpointReads: ReturnType<typeof breakpointReads> | undefined;
         const invocationResource = (runId: string) => ({ hostRead: 'workflow.run.invocations.list' as const,
@@ -1184,12 +1204,7 @@ export async function mountDesignPage(context: RenderContext) {
                 if (handoff) await followHandoff(handoff);
             },
             async onBuildVersions(runId, visitorTest, candidates) {
-                const changed = await Promise.all(candidates.map(candidate => changedPanelChoice(candidate.ref, candidate.ref.revision, candidate, 'displayed')));
                 panelSignal.throwIfAborted();
-                if (changed.some(Boolean)) {
-                    showOutcome(say('plugins.design.ui.thisDesignChangedSinceYou', 'This design changed since you reviewed it'));
-                    return false;
-                }
                 const { comparisonVersionId } = visitorTest;
                 const versions = candidates.map(({ index, round, ref: { serverId, artifactId, revision }, frameId, opened }) => {
                     const frame = opened.work.frames[frameId];
@@ -1295,8 +1310,9 @@ export async function mountDesignPage(context: RenderContext) {
                 async function adoptRevision(revision: ArtifactRevisionV1) {
                     appliedRevision = revision;
                     await controls.clearSelection();
-                    await displayed.write(input.destination.ref, revision, { ...options, round: candidate?.round }, 'refined', original);
-                    if (candidate) await controls.refresh(candidate, revision);
+                    const refresh = async () => { if (candidate) await controls.refresh(candidate, revision); };
+                    await saveRefinedChoice(input.destination.ref, revision, { original, round: candidate?.round }, refresh);
+                    await refresh();
                     controls.notice({ tone: 'done', text: say('plugins.design.ui.theMixIsNowRevision', 'The Mix is now version {bodyVersion} of {title}.', { bodyVersion: revision.bodyVersion, title }) });
                 }
                 function reviewMix() {

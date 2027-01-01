@@ -287,6 +287,12 @@ it.each([undefined, 'page'] as const)('builds a visitor panel with reach=%s afte
     ] });
     const changed = await refine('Another shown delivery design');
     await act(async () => build()!.click());
+    expect(home.messageWrites).toHaveLength(2);
+    expect(handoffs).toHaveLength(3);
+    expect(element.querySelector('.dpc-below[role="alert"]')?.textContent)
+        .toContain('This design changed since you reviewed it');
+    expect(element.textContent).toContain(`version ${changed.revision.bodyVersion}`);
+    await act(async () => build()!.click());
     expect(home.messageWrites).toHaveLength(3);
     expect(home.messageWrites[2]?.idempotencyKey).not.toBe(initial?.idempotencyKey);
     expect(await deliveredFrame(home)).toMatchObject({ versions: [{ selection: changed }, { selection: second }] });
@@ -755,12 +761,14 @@ describe('mounted Design panel result', () => {
         readDisplayedRevision.mockClear();
         await act(async () => panel.button('Build this').click());
         expect(readDisplayedRevision).toHaveBeenCalledTimes(1);
-        expect(panel.onImplement).toHaveBeenLastCalledWith(expect.objectContaining({ ref: { ...centered, revision: revised } }));
+        expect(panel.onImplement).toHaveBeenCalledOnce();
         expect(panel.tab(1).getAttribute('aria-label')).toContain('Revised pricing');
+        await act(async () => panel.button('Build this').click());
+        expect(panel.onImplement).toHaveBeenLastCalledWith(expect.objectContaining({ ref: { ...centered, revision: revised } }));
     });
 
     it.each(['older preview first', 'newer preview first'] as const)(
-        'builds the stored choice when the %s finishes', async order => {
+        'reviews the stored choice before Build when the %s finishes', async order => {
         const original = centered.revision;
         const earlier = { headerVersion: original.headerVersion + 1, bodyVersion: original.bodyVersion + 1 };
         const latest = { headerVersion: earlier.headerVersion + 1, bodyVersion: earlier.bodyVersion + 1 };
@@ -785,9 +793,13 @@ describe('mounted Design panel result', () => {
         const releases = order === 'older preview first' ? [earlierPreview, latestPreview] : [latestPreview, earlierPreview];
         for (const release of releases) await act(async () => release.resolve());
 
-        expect(panel.onImplement).toHaveBeenLastCalledWith(expect.objectContaining({ ref: { ...centered, revision: latest } }));
+        expect(panel.onImplement).not.toHaveBeenCalled();
         expect(panel.tab(1).getAttribute('aria-label')).toContain(`Pricing ${latest.bodyVersion}`);
+        await act(async () => panel.button('Build this').click());
+        expect(panel.onImplement).toHaveBeenLastCalledWith(expect.objectContaining({ ref: { ...centered, revision: latest } }));
         chosen = original;
+        await act(async () => panel.button('Build this').click());
+        expect(panel.onImplement).toHaveBeenCalledOnce();
         await act(async () => panel.button('Build this').click());
         expect(panel.onImplement).toHaveBeenLastCalledWith(expect.objectContaining({ ref: centered }));
     });
@@ -1020,7 +1032,7 @@ describe('mounted Design panel result', () => {
         if (timing === 'before') expect(review()).toContain('Tighten the original headline.');
         refined = true;
         await act(async () => panel.button('Build this').click());
-        expect(panel.onImplement).toHaveBeenLastCalledWith(expect.objectContaining({ ref: { ...centered, revision: updated } }));
+        expect(panel.onImplement).not.toHaveBeenCalled();
         await act(async () => response.resolve(discussions.list(centered.artifactId)));
         expect.soft(review()).toBeUndefined();
 
@@ -1848,12 +1860,15 @@ describe('mounted Design panel result', () => {
         expect(started.runId).not.toBe(launchInput.panelRunId);
     });
 
-    it.each(['no B request', 'B first', 'A first'])('keeps Refine latest with its candidate when %s', async (order) => {
+    it.each(['no B request', 'B first', 'A first', 'refused choice'])('keeps Refine latest with its candidate when %s', async (order) => {
         const element = document.createElement('main');
         element.innerHTML = '<p id="status"></p><button id="retry"></button><button id="more"></button><ul id="works"></ul><section id="work"></section>';
         document.body.append(element);
         const lifetime = new AbortController();
         disposers.push(() => { lifetime.abort(); element.remove(); });
+        const refineOther = order === 'B first' || order === 'A first';
+        let refuseChoice = order === 'refused choice';
+        let storedChoice: Extract<PluginUiDeviceStateRequestV1, { operation: 'write' }>['value'] = null;
         const head = Promise.withResolvers<void>();
         const headB = Promise.withResolvers<void>();
         const variantA = createPricingHeroResult();
@@ -1879,14 +1894,23 @@ describe('mounted Design panel result', () => {
         await act(async () => mountDesignPageFixture({
             surface: { mount: { kind: 'embedded', role: 'widget' }, target: { kind: 'session', sessionId: session.sessionId },
                 accountScope: { serverId: session.serverId, accountId: 'account-a' } },
-            launchInput, signal: lifetime.signal, hostApi: { executeAction, openSideChat: async () => {} },
+            launchInput, signal: lifetime.signal, hostApi: { executeAction, openSideChat: async () => {},
+                ...(order === 'refused choice' ? { async deviceState(request: PluginUiDeviceStateRequestV1) {
+                    if (request.operation === 'write') {
+                        if (refuseChoice) return { status: 'unavailable' as const, reason: 'storage_unavailable' as const };
+                        storedChoice = request.value;
+                    }
+                    return { status: 'ready' as const, value: request.operation === 'read'
+                        ? storedChoice : null };
+                } } : {}),
+            },
         }));
         const button = (label: string) => [...element.querySelectorAll('button')]
             .find(item => item.getAttribute('aria-label') === label || item.textContent?.trim() === label);
         await act(async () => button('Refine')!.click());
         expect(executeAction).toHaveBeenCalledWith('artifact.get', { artifactId: centered.artifactId }, expect.anything());
         await act(async () => findVariantTab(element, 2)!.click());
-        if (order !== 'no B request') await act(async () => button('Refine')!.click());
+        if (refineOther) await act(async () => button('Refine')!.click());
         if (order === 'B first') {
             await act(async () => headB.resolve());
             expect(button('Refine latest')).toBeDefined();
@@ -1897,14 +1921,23 @@ describe('mounted Design panel result', () => {
             expect(button('Refine latest')).toBeUndefined();
             await act(async () => headB.resolve());
         }
-        if (order === 'no B request') {
+        if (!refineOther) {
             expect(button('Refine latest')).toBeUndefined();
             await act(async () => findVariantTab(element, 1)!.click());
         }
         expect(button('Refine latest')).toBeDefined();
         await act(async () => button('Refine latest')!.click());
         expect(element.querySelector('[data-dce-placement^="f1:"]')?.shadowRoot?.textContent)
-            .toContain(order === 'no B request' ? 'Design A' : 'Design B');
+            .toContain(refineOther ? 'Design B' : 'Design A');
+        if (order === 'refused choice') {
+            expect(button('Retry')?.hidden).toBe(false);
+            expect(storedChoice).toBeNull();
+            refuseChoice = false;
+            await act(async () => button('Retry')!.click());
+            expect(storedChoice).toMatchObject({ revision: { headerVersion: 5, bodyVersion: 5 } });
+            expect(button('Retry')?.hidden).toBe(true);
+            expect(element.querySelector('[data-dce-placement^="f1:"]')?.shadowRoot?.textContent).toContain('Design A');
+        }
     });
 
     it.each([
@@ -2268,7 +2301,9 @@ describe('mounted Design panel result', () => {
             const started = executeAction.mock.calls.find(([id]) => id === DESIGN_ACTION_IDS.panelStart)?.[1];
             expect(started).toMatchObject({ previous: { runId, round: 1 }, improve: { revision: accepted, frameId } });
             expect(started).not.toHaveProperty('brief');
-            await act(async () => button('Build this')!.click());
+            const build = [...element.querySelectorAll<HTMLButtonElement>('.dce-dfoot button')]
+                .find(item => item.textContent?.trim() === 'Build this');
+            await act(async () => build!.click());
             expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.mixHandoff, expect.objectContaining({
                 displayedSelection: 'refined', destination: expect.objectContaining({ revision: accepted }),
             }), expect.anything());
@@ -3142,6 +3177,46 @@ describe('Design Panel journeys from the mounted card', () => {
     /** The person goes to the other pane. */
     const comeBack = () => act(async () => { window.dispatchEvent(new Event('focus')); });
 
+    it.each(['stored', 'empty', 'older'] as const)('builds the saved Mix after a %s displayed choice write', async choice => {
+        const { native, applied, hostApi } = await mixedDesigns();
+        const original = pinned('destination');
+        const options = { signal: new AbortController().signal };
+        if (choice === 'older') {
+            native.advance(original.ref.artifactId, work('Earlier refinement', original));
+            await designDisplayedRevision(hostApi).write(original.ref, native.revisions.get(original.ref.artifactId)!, options);
+        }
+        let refuseChoice = choice !== 'stored';
+        const card = await mountJourney(runId, { ...hostApi, async deviceState(request, options) {
+            if (refuseChoice && request.operation === 'write' && request.key.startsWith('displayedRevision:')) {
+                return { status: 'unavailable', reason: 'storage_unavailable' };
+            }
+            return hostApi.deviceState!(request, options);
+        } });
+        await card.click('Select parts');
+        await card.pick(['ArrowDown', ' ']);
+        await act(async () => findVariantTab(card.element, 2)!.click());
+        await card.pick(['ArrowDown', ' ']);
+        await card.click('Mix');
+        await card.click('Apply to Pricing');
+        const saved = native.revisions.get('destination')!;
+        expect(saved.bodyVersion).toBe(choice === 'older' ? 3 : 2);
+
+        await act(async () => findVariantTab(card.element, 2)!.click());
+        await act(async () => findVariantTab(card.element, 1)!.click());
+        expect(card.element.textContent).toContain(`You refined Pricing · version ${saved.bodyVersion}`);
+        if (choice !== 'stored') {
+            await card.click('Build this');
+            expect(native.messageWrites).toHaveLength(0);
+            refuseChoice = false;
+            await card.click('Retry');
+        }
+        expect(card.element.textContent).toContain(`You refined Pricing · version ${saved.bodyVersion}`);
+        await card.click('Build this');
+        expect(applied).toHaveLength(1);
+        expect(native.messageWrites).toHaveLength(1);
+        expect(await deliveredFrame(native)).toMatchObject({ destination: { ref: original.ref, revision: saved } });
+    });
+
     it.each(['rejected', 'unavailable', 'empty', 'drawn'] as const)('builds the selected revision after a %s device read', async choice => {
         const { native, hostApi } = await mixedDesigns();
         const original = pinned('destination');
@@ -3169,6 +3244,10 @@ describe('Design Panel journeys from the mounted card', () => {
             expect.soft(preview()).toContain('Refined pricing');
             expect(card.element.querySelector('.dpc-below[role="alert"]')?.textContent).toBeTruthy();
             readingForBuild = false;
+            await card.click('Build this');
+        }
+        if (choice === 'empty') {
+            expect(native.messageWrites).toHaveLength(0);
             await card.click('Build this');
         }
         expect(native.messageWrites).toHaveLength(1);
@@ -3218,10 +3297,8 @@ describe('Design Panel journeys from the mounted card', () => {
         await act(async () => releasePreview.resolve());
         const preview = card.element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent;
         expect(preview).toContain(choice === 'same choice' ? 'Refined pricing' : 'Newest pricing');
-        if (choice === 'newer choice') {
-            expect(native.messageWrites).toHaveLength(0);
-            await card.click('Build this');
-        }
+        expect(native.messageWrites).toHaveLength(0);
+        await card.click('Build this');
         expect(native.messageWrites).toHaveLength(1);
         expect(await deliveredFrame(native)).toMatchObject({ destination: { ref: original.ref, revision: chosen } });
     });

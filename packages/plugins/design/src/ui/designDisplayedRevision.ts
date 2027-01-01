@@ -91,12 +91,13 @@ export function designDisplayedRevision(host: Pick<PluginUiHostApi, 'deviceState
         },
         async write(ref: CanvasNodeRefV1['ref'], revision: ArtifactRevisionV1, options: DesignRevisionReadOptions,
             showing: z.infer<typeof refinementShowing> | null = 'refined', original?: ArtifactRevisionV1) {
+            if (!host.deviceState) return true;
             const { round } = options;
             const retained = round
                 ? original ?? (await readRun(ref, round.runId, options)).displayed(round.round, revision).original
                 : undefined;
             const value = { revision, ...(showing ? { showing } : {}), ...(retained ? { original: retained } : {}) };
-            const result = await host.deviceState?.(round
+            const result = await host.deviceState(round
                 ? { operation: 'update', scope: 'plugin', key: runKey(ref, round.runId), initial: {}, set: { [String(round.round)]: value } }
                 : { operation: 'write', scope: 'plugin', key: revisionKey(ref), value }, options).catch(() => undefined);
             return result?.status === 'ready';
