@@ -1393,6 +1393,17 @@ case "$*" in *MemAvailable*/proc/meminfo) echo ${gb} ;; *MemTotal*/proc/meminfo)
   assert.equal(next.stdout, 'b.test.mjs\n', next.stderr);
 });
 
+test('a run that may not write into the waiting folder stops and names it', { skip, timeout: 30_000 }, t => {
+  const { repo, run } = checkout(t);
+  assert.equal(run('--worker', '--', 'echo', 'first').stdout, 'first\n');
+  const folder = join(repo, '.git/direct-tests/answers-13');
+  chmodSync(folder, 0o555);
+  const stopped = run('--worker', '--', 'echo', 'second');
+  chmodSync(folder, 0o755);
+  assert.equal(stopped.status, 73, stopped.stderr);
+  assert.ok(stopped.stderr.includes(folder), stopped.stderr);
+});
+
 test('a run that waits says of each worker why it cannot take it', { skip, timeout: 60_000 }, async t => {
   const { base, repo, launcher: command, worker, env } = checkout(t);
   for (const [name, bytes] of [['disk', 19_400_000], ['taken', 500_000_000]]) {
@@ -1748,12 +1759,19 @@ test('a worker whose disk gets short removes the contents that no run used for h
   write('gone.txt', 'something else');
   // Where the disk of these tests is short itself, the first run has already looked.
   rmSync(join(worker, '.happier-stack/run/trimmed-files'), { force: true });
+  // What test computers compiled goes two days after it was read last.
+  const compiled = join(worker, '.happier-stack/cache/qa-node-compile-cache-1/v1');
+  mkdirSync(compiled, { recursive: true });
+  for (const [name, days] of [['old', 3], ['new', 1]]) {
+    writeFileSync(join(compiled, name), ''); utimesSync(join(compiled, name), Date.now() / 1000 - days * 86_400, 0);
+  }
   // The time of the last use can't be set, so the look for it is turned around: what was used within an hour goes.
   writeFileSync(join(base, 'worker-bin/df'), '#!/bin/sh\necho head; echo disk 0 0 50000000 0% /\n', { mode: 0o755 });
   writeFileSync(join(base, 'worker-bin/find'), '#!/bin/sh\nPATH="${PATH#*:}"\ncase "$*" in "files -type f -links 1 -cmin +60 -delete") exec find files -type f -links 1 -cmin -60 -delete ;; esac\nexec find "$@"\n', { mode: 0o755 });
   const { status, stderr } = run('--target=w', '--', 'true'); assert.equal(status, 0, stderr);
-  for (let tries = 0; tries < 50 && existsSync(kept); tries += 1) await new Promise(resolve => setTimeout(resolve, 100));
+  for (let tries = 0; tries < 50 && (existsSync(kept) || existsSync(join(compiled, 'old'))); tries += 1) await new Promise(resolve => setTimeout(resolve, 100));
   assert.ok(!existsSync(kept));
+  assert.deepEqual(readdirSync(compiled), ['new']);
 });
 
 test('a worker with little disk left keeps only the newest of what runs translated', { skip }, async t => {

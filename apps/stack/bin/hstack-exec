@@ -453,6 +453,9 @@ trim_kept() {
     # Those with more links are in the folder of a place, and deleting them would free nothing.
     touch trimmed-files; rm -f $(find runs/*/.git/kept -mmin +360 2>/dev/null)
     nice find files -type f -links 1 -cmin +60 -delete </dev/null >/dev/null 2>&1 &
+    # What test computers on this machine compiled (stack/cli_identities.mjs). Each version of the code adds its own, and
+    # nothing took it away: 1.5 million files and 16 GB after 12 days. The system notes at least one reading a day.
+    nice find ../cache/qa-node-compile-cache-* -type f -atime +1 -delete </dev/null >/dev/null 2>&1 &
   fi
   # On 28 December 2026 the runs of half an hour read 11 GB, and 22 GB lay there after an hour.
   trim_cache trimmed-cache "$most" cache
@@ -835,6 +838,8 @@ run_there() {
   id=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir) || exit 1
   # Launchers that wait share what a worker answered.
   answers=$id/direct-tests/answers-13; mkdir -p "$answers" || exit 1; id=${id%/.git}
+  # In a sandbox that keeps .git read-only a run would wait for ever: every worker looked full.
+  [ -w "$answers" ] || { say "cannot write into $answers, where runs wait for a worker; start this outside the sandbox that forbids it"; exit 73; }
   id=${id##*/}-$(printf %s "$(hostname):$id" | cksum | cut -d' ' -f1)
   functions=$(declare -p needed_disk test_files elsewhere; declare -f say discard tidy made_files end_programs after_me end_run link_modules lock writes_sources kept_files free_disk_mb trim_cache trim_kept memory_gb free_memory emergency_memory default_places free_here starts_left lacks cpu_room probe_worker name_tests run_scoped build_native serve)
   # Runs that wait for the same thing go in the order they came. Each holds a lock on its mark, so one that was killed counts no more.
