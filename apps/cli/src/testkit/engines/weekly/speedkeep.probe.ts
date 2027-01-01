@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { applySessionConfigOptionOverridesToMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { expect, test } from 'vitest';
 
+import type { EngineConversation } from '../host';
 import { until, withReal } from './kit';
 import { lastText, type ModelRequest } from './model';
 import { selected } from './selection';
@@ -43,7 +44,7 @@ test.skipIf(!selected('codex', scenario))('Codex keeps Standard through a Sessio
       return { sent: last?.params, result: reply?.result };
     };
     const observed: { phase: string; who: string; tier: string }[] = [];
-    const send = async (conversation: typeof session, phase: string) => {
+    const send = async (conversation: EngineConversation, phase: string) => {
       const offset = r.model.requests.length;
       await conversation.send(phase);
       expect(await r.outcome(conversation)).toMatchObject({ status: 'completed' });

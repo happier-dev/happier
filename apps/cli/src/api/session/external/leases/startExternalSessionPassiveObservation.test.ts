@@ -2790,7 +2790,7 @@ describe('startExternalSessionPassiveObservation', () => {
         });
         await lifecycle.resume();
         // These capabilities are read by the injected Agent boundary in production.
-        const admission = { state: 'active', observation } as Extract<
+        const admission = { state: 'active', observation } as unknown as Extract<
             ExternalSessionPassiveFollowAdmission, { state: 'active' }
         >;
         const exact = lifecycle.reconcileSession(sessionId, admission);
