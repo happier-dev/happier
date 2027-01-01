@@ -120,6 +120,7 @@ export function createReactNativeWebLayoutMock(): Promise<Record<string, unknown
  *
  * `sizeChangesOnly` delivers a box as a browser does: once when observed, then only when its size changes. A box that
  * only moved reports nothing, so a suite whose owner reads a position needs it; by default every pass replays every box.
+ * Boxes arrive in the order they were first observed, as in a browser: a child's before its parent's.
  */
 export function installWebLayoutBridge(options: Readonly<{ sizeChangesOnly?: boolean }> = {}): void {
     class RecordingResizeObserver {
@@ -134,6 +135,8 @@ export function installWebLayoutBridge(options: Readonly<{ sizeChangesOnly?: boo
                     this.delivered.set(target, size);
                     return true;
                 });
+                const observed = [...this.record.targets];
+                resized.sort((left, right) => observed.indexOf(left.target) - observed.indexOf(right.target));
                 if (resized.length > 0) callback(resized);
             } };
         }

@@ -339,6 +339,10 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
     const countsGiveWay = countsCanGiveWay && crowdedCountsContent === countsContent;
     const staysWhole = availableWidth !== null && !isCollapsed && !statusTakesRow
         && workBadges.some((badge) => readableBadgeWidth(badge) > 0 && badge.label.length <= WHOLE_BADGE_LABEL_LENGTH);
+    // "Runs on …" must stay fully visible, so it never gives the sentence room, and sizes reported before the strip's own
+    // new width are not reported again: beside it the sentence is measured anew per content and width. Every other badge
+    // shortens its own label; beside those a few letters and the action are enough, as the row stays one line (owner 2026-11-11).
+    const badgeStaysVisible = allBadges.some((badge) => badge.labelNumberOfLines === 0);
     // A word of up to eight letters ("Ready") is narrower than that by itself.
     const giveCrampedStatusItsRow = ({ width, height }: Readonly<{ width: number; height: number }>) => {
         if ((width < READABLE_STATUS_WIDTH && (props.connectionStatus?.text.length ?? 0) > 8)
@@ -521,6 +525,7 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
                     )}
                     {wrapConnectionDetail(
                         <Text
+                            key={badgeStaysVisible ? rowContent : 'status'}
                             testID="agent-input-connection-status-text"
                             onLayout={onStatusTextLayout}
                             style={[

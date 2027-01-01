@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { ScrollView, useWindowDimensions, View } from 'react-native';
 import { useSharedValue } from 'react-native-reanimated';
-import { ScopedTheme, StyleSheet } from 'react-native-unistyles';
+import { ScopedTheme, StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { Message } from '@happier-dev/session-core/messages';
 
 import { NewBotDraftHeader } from '@/components/sessions/bots/NewBotDraftHeader';
@@ -22,6 +22,7 @@ import {
 import { NewSessionDockMoveFrame } from '@/components/sessions/new/components/NewSessionDockMoveFrame';
 import { resolveNewSessionDockMoveGeometry, type NewSessionDockMove } from '@/components/sessions/new/components/newSessionDockMove';
 import { isMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
+import { presentAgentSessionStartBlockLine } from '@/components/machines/agents/agentSessionStartBlockLine';
 import { buildRequesterDisclosureStatusBadge } from '@/components/machines/managed/managedComposerBadges';
 import { useNewSessionBackgroundLaunchStatus } from '@/components/sessions/new/components/useNewSessionBackgroundLaunchStatus';
 import { newSessionBackgroundLaunches } from '@/components/sessions/new/modules/newSessionBackgroundLaunches';
@@ -49,7 +50,8 @@ import { BOT_DRAFT_STARTS, BOT_DRAFT_STATES } from './botDraftStates';
  * `AgentInput` with an attachment chip. The dock moves, and folds to its pill as the retained real one does. No Account
  * reads or writes; every other action is inert.
  * `?kind=bot|session&page=home|transcript&theme=light|dark`; `&failure=short|refused|output|long` leaves a failed
- * background start above an empty composer on a shared computer. A Bot made from a template takes `&state=` (`BOT_DRAFT_STATES`).
+ * background start above an empty composer on a shared computer; `&setup=reopened|arrives` shows an Agent that isn't set up there,
+ * from the first frame or once the composer stands. A Bot made from a template takes `&state=` (`BOT_DRAFT_STATES`).
  */
 export function DockedComposerSpecimen(
   props: Readonly<{
@@ -58,6 +60,7 @@ export function DockedComposerSpecimen(
     theme: 'light' | 'dark';
     state?: string;
     failure?: string;
+    setup?: string;
   }>,
 ) {
   return (
@@ -66,7 +69,8 @@ export function DockedComposerSpecimen(
         <ScrollView contentContainerStyle={styles.page}>
           {props.page === 'home' ? <HomePage /> : <TranscriptPage />}
         </ScrollView>
-        <Dock kind={props.kind} state={props.state} failure={readLaunchFailure(props.failure)} />
+        <Dock kind={props.kind} state={props.state} failure={readLaunchFailure(props.failure)}
+          setup={props.setup === 'reopened' || props.setup === 'arrives' ? props.setup : undefined} />
       </View>
     </ScopedTheme>
   );
@@ -105,16 +109,29 @@ function readLaunchFailure(value: string | undefined): LaunchFailure | undefined
 }
 const NO_ACTIONS = { openSession: noop, openDraft: noop };
 
-function Dock(props: Readonly<{ kind: 'bot' | 'session'; state?: string; failure?: LaunchFailure }>) {
-  const { failure } = props;
+function Dock(props: Readonly<{ kind: 'bot' | 'session'; state?: string; failure?: LaunchFailure; setup?: 'reopened' | 'arrives' }>) {
+  const { failure, setup } = props;
   React.useEffect(() => {
     if (!failure) return;
     newSessionBackgroundLaunches.failed(LAUNCH_FAILURES[failure](), 'specimen-draft', null, undefined, t('session.startFailure.title'));
     return () => newSessionBackgroundLaunches.dismiss();
   }, [failure]);
   const launchStatus = useNewSessionBackgroundLaunchStatus(NO_ACTIONS);
-  const sharedComputer = React.useMemo(() => failure
-    ? [buildRequesterDisclosureStatusBadge({ owner: 'J6 Owner', machine: 't-1815bd97', signIn: 'full' })] : undefined, [failure]);
+  const { theme } = useUnistyles();
+  const [setupShown, setSetupShown] = React.useState(setup === 'reopened');
+  React.useEffect(() => {
+    if (setup !== 'arrives') return;
+    const timer = setTimeout(() => setSetupShown(true), 500);
+    return () => clearTimeout(timer);
+  }, [setup]);
+  const setupStatus = setupShown ? presentAgentSessionStartBlockLine({
+    text: t('machineAgents.blockNotInstalledShort', { agent: 'Release captain' }),
+    detail: t('machineAgents.blockNotInstalled', { agent: 'Release captain', machine: 'storefront-builder-2' }),
+    action: { label: t('machineAgents.setUp'), onPress: noop, testID: 'new-session-agent-blocker.action' },
+  }, theme.colors.state.warning) : undefined;
+  const sharedComputer = React.useMemo(() => failure || setup
+    ? [buildRequesterDisclosureStatusBadge(failure ? { owner: 'J6 Owner', machine: 't-1815bd97', signIn: 'full' }
+      : { owner: 'Ada', machine: 'storefront-builder-2', signIn: 'full' })] : undefined, [failure, setup]);
   const { width, height } = useWindowDimensions();
   const [move, setMove] = React.useState<NewSessionDockMove | null>(null);
   const [lifted, setLifted] = React.useState(false);
@@ -206,8 +223,8 @@ function Dock(props: Readonly<{ kind: 'bot' | 'session'; state?: string; failure
                   placeholder={
                     bot ? t('bots.create.placeholder') : t('session.inputPlaceholder')
                   }
-                  attachmentRowItems={template || failure ? [] : ATTACHMENTS}
-                  connectionStatus={failure ? launchStatus : undefined}
+                  attachmentRowItems={template || failure || setup ? [] : ATTACHMENTS}
+                  connectionStatus={failure ? launchStatus : setupStatus}
                   statusBadges={sharedComputer}
                   cardNotice={state === 'undelivered' ? <UndeliveredFirstMessageNotice /> : botDraftCardNotice({ template, start: state ? BOT_DRAFT_STARTS[state] : undefined })}
                   statusTrailingActions={bot ? undefined : actions}

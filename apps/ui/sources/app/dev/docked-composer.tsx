@@ -8,7 +8,7 @@ const DockedComposerSpecimen = retryableLazy(async () => ({
     .DockedComposerSpecimen,
 }));
 
-/** Static dev-only QA entry for the docked new-session composer, outside authenticated mounts. `?kind=bot|session&page=home|transcript&theme=light|dark`, `&failure=short|refused|output|long`. */
+/** Static dev-only QA entry for the docked new-session composer, outside authenticated mounts. `?kind=bot|session&page=home|transcript&theme=light|dark`, `&failure=short|refused|output|long`, `&setup=reopened|arrives`. */
 export default function DockedComposerDevScreen() {
   const params = useLocalSearchParams<{
     kind?: string;
@@ -16,6 +16,7 @@ export default function DockedComposerDevScreen() {
     theme?: string;
     state?: string;
     failure?: string;
+    setup?: string;
   }>();
   if (!isDevRouteEnabled()) return null;
   return (
@@ -26,6 +27,7 @@ export default function DockedComposerDevScreen() {
         theme={params.theme === 'light' ? 'light' : 'dark'}
         state={params.state}
         failure={params.failure}
+        setup={params.setup}
       />
     </React.Suspense>
   );

@@ -52,7 +52,8 @@ vi.mock('./useInstrumentStripModel', async (importOriginal) => {
   } };
 });
 
-installWebLayoutBridge();
+// As a browser reports it: a box that keeps its size is not reported again.
+installWebLayoutBridge({ sizeChangesOnly: true });
 
 // Prepare the real component graph during collection, outside the render assertion budget.
 const { SessionInstrumentStrip } = await import('./SessionInstrumentStrip');
@@ -421,6 +422,57 @@ describe('the composer status line on a phone (owner 2026-11-10)', () => {
     // Both ways on stand on one line, never one of them alone under the sentence.
     expect(Math.abs(layout.rect('continue').top - layout.rect('details').top)).toBeLessThan(2);
   });
+
+  describe.each(['Runs on Ada’s storefront-builder-2', 'Runs on Ada’s storefront-build'])('beside "%s"', (runsOn) => it.each([
+    ['stands there from the first frame', [{ width: 358, text: 'sentence' }]],
+    ['comes after the strip', [{ width: 358, text: null }, { width: 358, text: 'sentence' }]],
+    ['follows a short word', [{ width: 358, text: 'Offline' }, { width: 358, text: 'sentence' }]],
+    ['stands there when the window gets narrow', [{ width: 850, text: 'sentence' }, { width: 358, text: 'sentence' }]],
+  ] as const)('keeps what an Agent needs, and its Set up, clear of a shared computer\'s badge when it %s', async (_order, steps) => {
+    const sentence = 'Release captain isn’t set up.';
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    let layout: WebLayoutMeasurement | undefined;
+    for (const { width, text } of steps) {
+      await act(async () => {
+        root!.render(
+          <View testID="frame" style={{ width }}>
+            <SessionInstrumentStrip
+              contentInsetX={12}
+              connectionStatus={text === null ? null : {
+                text: text === 'sentence' ? sentence : text, color: '#b60', dotColor: '#b60',
+                action: text === 'sentence' ? { label: 'Set up', onPress: () => {}, testID: 'set-up' } : undefined,
+              }}
+              statusBadges={[{ key: 'runs-on', label: runsOn, labelNumberOfLines: 0, tone: 'neutral', testID: 'badge',
+                icon: () => <View style={{ width: 14, height: 14 }} />, renderPopover: () => null }]}
+              statusTrailingActions={<>
+                <NewSessionDraftComposerActions deleteDisabled={false} onStartAnother={() => {}} onDelete={async () => {}} />
+                <View style={{ width: 24, height: 24 }} />
+              </>}
+            />
+          </View>,
+        );
+      });
+      layout = await measureWebLayout(host, {
+        viewport: { width: width < 560 ? 390 : 1440, height: 844 },
+        texts: [runsOn],
+        settle: (replay) => act(replay),
+      });
+    }
+    const words = layout!.rect('agent-input-connection-status-text');
+    const setUp = layout!.rect('set-up');
+    const badge = layout!.rect('badge');
+    expect(words.width).toBeGreaterThan(120);
+    expect(words.clipped).toBe(false);
+    expect(setUp.receivesPointer).toBe(true);
+    expect(setUp.bottom).toBeLessThanOrEqual(badge.top + 0.5);
+    expect(badge.right).toBeLessThanOrEqual(layout!.rect('frame').right + 0.5);
+    // Its own row gives the sentence its full width, and that measurement does not send it back.
+    await act(async () => { window.dispatchEvent(new Event('resize')); });
+    const again = await measureWebLayout(host!, { viewport: { width: 390, height: 844 }, texts: [runsOn], settle: (replay) => act(replay) });
+    for (const id of ['agent-input-connection-status-text', 'set-up', 'badge']) expect(again.rect(id)).toEqual(layout!.rect(id));
+  }));
 
   it('keeps a trailing instrument on the status line instead of wrapping it to a row of its own', async () => {
     host = document.createElement('div');
