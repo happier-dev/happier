@@ -52,6 +52,21 @@ export function sameDesignRevision(left: ArtifactRevisionV1, right: ArtifactRevi
     return left.headerVersion === right.headerVersion && left.bodyVersion === right.bodyVersion;
 }
 
+export type ReportDisplayedDesignChoiceFailure = (retry: () => Promise<void>) => void;
+
+export async function writeDisplayedDesignChoice(
+    write: () => Promise<boolean>,
+    report: ReportDisplayedDesignChoiceFailure,
+    onRetry?: () => void | Promise<void>,
+) {
+    async function attempt() {
+        const saved = await write();
+        if (!saved) report(async () => { if (await attempt()) await onRetry?.(); });
+        return saved;
+    }
+    return attempt();
+}
+
 export function designDisplayedRevision(host: Pick<PluginUiHostApi, 'deviceState'>) {
     async function read(key: string, options: DesignRevisionReadOptions) {
         const result = await host.deviceState?.({ operation: 'read', scope: 'plugin', key }, options).catch(error => {

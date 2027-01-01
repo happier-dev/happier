@@ -18,7 +18,8 @@ import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import type { DesignBreakpointProjection } from '../artifacts/designSystemV1.js';
 import { designBrowserMedia } from '../render/designBrowserMedia.js';
 import { connectMountedDesignRender } from '../render/mountedDesignRender.js';
-import { DesignImprovementRoundIdentitySchema, designDisplayedRevision, sameDesignRevision, type DesignImprovementRoundIdentity } from './designDisplayedRevision.js';
+import { DesignImprovementRoundIdentitySchema, designDisplayedRevision, sameDesignRevision, writeDisplayedDesignChoice,
+    type DesignImprovementRoundIdentity, type ReportDisplayedDesignChoiceFailure } from './designDisplayedRevision.js';
 import { watchDesignAppearance } from './designAppearance.js';
 import { listDesignArtifacts, readDesignWorkDocument } from './designArtifactReads.js';
 import { duplicateDesignArtifact } from './designArtifactWrites.js';
@@ -426,25 +427,20 @@ export async function mountDesignPage(context: RenderContext) {
         return handoff;
     }
 
+    const reportDisplayedChoiceFailure: ReportDisplayedDesignChoiceFailure = retryChoice => {
+        unavailable(new PluginError({ code: 'storage_unavailable' }), () => {
+            showStatus('');
+            void retryChoice().catch(error => unavailable(error, undefined));
+        }, say('plugins.design.ui.theDesignPanelActionCould', 'The Design panel action could not be completed.'));
+    };
+
     async function saveRefinedChoice(ref: Pick<DesignPanelCandidateSelection['ref'], 'serverId' | 'artifactId'>, revision: ArtifactRevisionV1,
         { original, round }: Pick<DesignPanelCandidateSelection, 'original' | 'round'>, onRetry?: () => Promise<void>) {
-        const save = () => displayed.write(ref, revision, { ...options, round }, 'refined', original);
-        async function retryChoice() {
-            if (await save()) {
-                showStatus('');
-                await onRetry?.();
-            } else {
-                reportFailure();
-            }
-        }
-        function reportFailure() {
-            unavailable(new PluginError({ code: 'storage_unavailable' }), () => {
-                void retryChoice().catch(error => unavailable(error, undefined));
-            }, say('plugins.design.ui.theDesignPanelActionCould', 'The Design panel action could not be completed.'));
-        }
-        const saved = await save();
-        if (!saved) reportFailure();
-        return saved;
+        return writeDisplayedDesignChoice(
+            () => displayed.write(ref, revision, { ...options, round }, 'refined', original),
+            reportDisplayedChoiceFailure,
+            onRetry,
+        );
     }
 
     async function changedPanelChoice(ref: Pick<DesignPanelCandidateSelection['ref'], 'serverId' | 'artifactId'>, shown: ArtifactRevisionV1,
@@ -1186,7 +1182,7 @@ export async function mountDesignPage(context: RenderContext) {
             ...(details ? { inDetails: { artifactId: details.artifactId, round: details.round, onDone: details.onDone } } : {}),
             element: card, signal: panelSignal, session, selfAccountId: accountId,
             launchInput: details ? { panelRunId: details.panelRunId, session } : launchInput, executeAction,
-            presentFailure: failureWords,
+            presentFailure: failureWords, reportDisplayedChoiceFailure,
             feedbackPresentation: { hostApi, surface: context.surface, expressionHost },
             waitForMarkupApproval, waitForHandoffApproval,
             readSessionEngine,

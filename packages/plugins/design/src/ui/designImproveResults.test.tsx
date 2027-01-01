@@ -576,8 +576,9 @@ it.each([false, true])('uses the admitted save revision for a rejected older dra
     expect(card.onRefine).toHaveBeenCalledTimes(2);
 });
 
-it('saves the selected rejected round after reopening a card with an earlier promotion', async () => {
-    const { displayedRound } = improvementDeviceState();
+it.each(['saved', 'initially refused'] as const)('saves the selected rejected round after reopening a card with an earlier promotion (%s)', async choice => {
+    let refuse = choice === 'initially refused';
+    const { displayedRound } = improvementDeviceState(() => false, () => refuse);
     const options: Parameters<typeof mountImprovement>[1] = {
         rounds: 2, displayedRound,
         readDisplayedRevision: (ref, options) => displayedRound.read(ref, ref.revision, options),
@@ -587,6 +588,14 @@ it('saves the selected rejected round after reopening a card with an earlier pro
     await act(async () => first.button('Refine')!.click());
     expect(first.onRefine).toHaveBeenCalledOnce();
     const firstRevision = first.home.revisions.get(first.ref.artifactId)!;
+    expect(firstRevision.bodyVersion).toBe(first.revision.bodyVersion + 1);
+    if (refuse) {
+        const retry = first.button('Retry');
+        expect.soft(retry).toBeDefined();
+        refuse = false;
+        await act(async () => retry?.click());
+        expect(first.saves).toHaveLength(1);
+    }
     await act(async () => first.close());
 
     const reopened = await mountImprovement([], { ...options, home: first.home });
@@ -619,7 +628,7 @@ it('shows a rejected round in the media and widths of the revision it was drawn 
     expect(saves).toEqual([]);
 });
 
-function improvementDeviceState(readUnavailable = () => false) {
+function improvementDeviceState(readUnavailable = () => false, writeUnavailable = () => false) {
     const values = new Map<string, JsonValue>();
     const reads: string[] = [];
     const deviceState: NonNullable<PluginUiHostApi['deviceState']> = async request => {
@@ -629,6 +638,7 @@ function improvementDeviceState(readUnavailable = () => false) {
         }
         if (request.operation === 'write') values.set(request.key, request.value);
         if (request.operation === 'update') {
+            if (Object.hasOwn(request.set, '1') && writeUnavailable()) return { status: 'unavailable', reason: 'storage_unavailable' };
             const previous = values.get(request.key);
             const current = previous && typeof previous === 'object' && !Array.isArray(previous) ? previous : request.initial;
             values.set(request.key, { ...current, ...request.set });

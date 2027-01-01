@@ -28,7 +28,8 @@ import { DesignImproveSheetHost, designImprovementRounds, designImprovementVaria
 import { useDesignPanelEngines, type DesignImproveSetup } from './editor/DesignWorkControls.js';
 import { DesignPanelCard, DesignPanelCardStatus, type DesignPanelMix, type DesignPanelNotice, type DesignPanelPreview, type DesignPanelReview, type DesignPanelVariant } from './designPanelCard.js';
 import { designMixPart, designMixPartKey, toggleDesignMixPart } from './editor/designNavigation.js';
-import { sameDesignRevision, type DesignImprovementRoundIdentity, type DesignRevisionReadOptions, type DisplayedDesignRevision } from './designDisplayedRevision.js';
+import { sameDesignRevision, writeDisplayedDesignChoice, type DesignImprovementRoundIdentity, type DesignRevisionReadOptions,
+    type DisplayedDesignRevision, type ReportDisplayedDesignChoiceFailure } from './designDisplayedRevision.js';
 import { createDesignPanelStartControl } from './designPanelStartControl.js';
 import { readDesignPanelVisitorTest, type DesignPanelVisitorReach, type DesignPanelVisitorTest } from '../workflows/designPanelVisitorTest.js';
 import { pageVersionIds } from '../actions/designVisitorTest.js';
@@ -96,6 +97,7 @@ type MountInput = Readonly<{
     onPreviewDraft?: (opened: DesignArtifactEditorOpened, frameId: string) => void;
     /** The host's words for a refused Action (the page's one presenter); without it a refusal reads as Design's own sentence. */
     presentFailure?: PresentDesignFailure;
+    reportDisplayedChoiceFailure?: ReportDisplayedDesignChoiceFailure;
     onRefine?: (candidate: DesignPanelCandidateSelection, protection?: { part: DesignMixPart; locked: boolean }) => Promise<OpenLatest | void>;
     onShowDrawn?: (candidate: DesignPanelCandidateSelection, drawn: boolean) => Promise<DisplayedDesignRevision | undefined>;
     onRestoreTurn?: (candidate: DesignPanelCandidateSelection) => Promise<ArtifactRevisionV1 | undefined>;
@@ -288,7 +290,7 @@ type ImprovementCard = Readonly<{
     refreshReview(): void;
     name: string;
     engines: { improve?: unknown; judge?: unknown; labels?: DesignPanelImproveEngineLabels };
-    settle(candidate: DesignPanelCandidateSelection): Promise<DesignPanelCandidateSelection>;
+    settle(candidate: DesignPanelCandidateSelection, report: ReportDisplayedDesignChoiceFailure): Promise<DesignPanelCandidateSelection>;
 }>;
 
 type VariantReviewTarget = Readonly<{
@@ -302,7 +304,7 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
     signal: AbortSignal;
     visitorTest?: DesignPanelVisitorTest;
     /** Keep improving one design of this panel, drawn by the engine the panel accepted for it. */
-    improveSetup: (candidate: DesignPanelCandidateSelection) => DesignImproveSetup;
+    improveSetup: (candidate: DesignPanelCandidateSelection, report: ReportDisplayedDesignChoiceFailure) => DesignImproveSetup;
     /** The widget's one model-list request. */
     listEngines: NonNullable<Parameters<typeof useDesignPanelEngines>[0]>;
     rows?: readonly PanelRow[];
@@ -491,7 +493,7 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
         let failure: string | undefined;
         try {
             const fresh = await opening;
-            if (fresh) setup = improveSetup(fresh);
+            if (fresh) setup = improveSetup(fresh, reportDisplayedChoiceFailure);
         } catch (error) {
             failure = await variantOpenFailure(error);
         }
@@ -558,8 +560,19 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
         });
     } : undefined;
 
+    const reportDisplayedChoiceFailure: ReportDisplayedDesignChoiceFailure = input.reportDisplayedChoiceFailure ?? (retry => {
+        setNotice({
+            text: say('plugins.design.ui.theDesignPanelActionCould', 'The Design panel action could not be completed.'),
+            tone: 'failed',
+            action: { label: say('plugins.design.ui.retry', 'Retry'), onPress() {
+                setNotice(undefined);
+                void runControl(retry);
+            } },
+        });
+    });
+
     async function refine(candidate: DesignPanelCandidateSelection, protection?: { part: DesignMixPart; locked: boolean }) {
-        const target = improvement && candidate.retainedDraft ? await improvement.settle(candidate) : candidate;
+        const target = improvement && candidate.retainedDraft ? await improvement.settle(candidate, reportDisplayedChoiceFailure) : candidate;
         const run = await input.onRefine?.(target, protection);
         setStale(run ? { candidate: target, run } : undefined, target.index);
     }
@@ -1214,7 +1227,7 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             improvePreviewAttempts.set(index, reading);
             return pending;
         }
-        async function settleImproved(candidate: DesignPanelCandidateSelection) {
+        async function settleImproved(candidate: DesignPanelCandidateSelection, report: ReportDisplayedDesignChoiceFailure) {
             const fresh = await refreshImproved(candidate.index, { requireReadable: true });
             if (!fresh) throw new Error(say('plugins.design.ui.thisRoundHasNothingSaved', 'This round has nothing saved to go on from.'));
             if (!fresh.retainedDraft) return fresh;
@@ -1243,7 +1256,11 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             });
             lastRoundSave = saving.catch(() => after);
             const settling = saving.then(async revision => {
-                await input.displayedRound?.write(fresh.ref, revision, { ...options, round: fresh.round }, 'drawn', revision);
+                const displayed = input.displayedRound;
+                if (displayed) await writeDisplayedDesignChoice(
+                    () => displayed.write(fresh.ref, revision, { ...options, round: fresh.round }, 'drawn', revision),
+                    report,
+                );
                 const settled = await refreshImproved(candidate.index, { saved: { revision, original: revision } });
                 if (!settled) throw new Error(say('plugins.design.ui.theSavedDesignFrameIs', 'The saved Design frame is unavailable.'));
                 return settled;
@@ -1282,8 +1299,8 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
                 current={current} mode={mode} observationFailure={observationFailure}
                 stop={pendingRun && run.availability.cancel ? stop : undefined}
                 listEngines={listEngines}
-                improveSetup={candidate => improveSetup({ ref: improve.ref,
-                    revision: async () => (await settleImproved(candidate)).ref.revision,
+                improveSetup={(candidate, report) => improveSetup({ ref: improve.ref,
+                    revision: async () => (await settleImproved(candidate, report)).ref.revision,
                     frameId: improve.frameId, name, ...(candidate.index === 0 ? {} : { drewWith: engines[0] }) })} />);
         }
         function render() {
