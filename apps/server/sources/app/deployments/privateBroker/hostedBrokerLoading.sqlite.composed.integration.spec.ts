@@ -21,6 +21,7 @@ import { createAccountTokenForTests } from '../../../../../ui/sources/dev/testki
 import {
     prepareInstalledBrokerEntry, prepareInstalledBrokerOAuthEntry, prepareInstalledBrokerPress,
 } from '../../../../../ui/sources/sync/ops/actions/actionAccountAutomationArming';
+import { GITHUB_MANAGED_APP_BROKER_PLUGIN_ID } from '../../integrations/github/githubScopedAppActionIds';
 import { createBrokerTestDatabase } from './privateBroker.testFixture';
 
 const pluginId = 'test.bundled-broker';
@@ -39,6 +40,8 @@ async function writePackages(directory: string, count: number, entryFails: boole
     await writeFile(imports, '');
     const selected = './hosted-broker';
     const dependencies: Record<string, string> = {};
+    const fixtureEntry = 'export { hostedBrokerContribution } from '
+        + JSON.stringify(new URL('./hostedBrokerLoading.testFixture.ts', import.meta.url).href) + ';';
     for (let index = 0; index < count; index++) {
         const name = index === 0 ? packageName : '@test/idle-' + index;
         const id = index === 0 ? pluginId : 'test.idle-' + index;
@@ -47,16 +50,20 @@ async function writePackages(directory: string, count: number, entryFails: boole
         await mkdir(path, { recursive: true });
         await mkdir(sourcePath, { recursive: true });
         dependencies[name] = '*';
-        const manifest = { name, type: 'module', exports: { [selected]: './entry.js' },
+        const manifest = { name, type: 'module', exports: { [selected]: { 'happier-source': './entry.js', default: './entry.js' } },
             happier: { hostedBroker: { pluginId: id, entry: selected, actions: { describe: { effect: 'read', authenticationModeIds: { fixture: ['oauth', 'token'] } } }, oauth: { fixture: ['oauth'] } } } };
         const packageJson = JSON.stringify(manifest);
         await writeFile(join(sourcePath, 'package.json'), packageJson);
+        // Discovery reads the package source. Load markers and failures belong to the runtime entry.
+        await writeFile(join(sourcePath, 'entry.js'), index === 0
+            ? fixtureEntry
+            : 'export const hostedBrokerContribution = ' + JSON.stringify({ pluginId: id }) + ';');
         await writeFile(join(path, 'package.json'), packageJson);
         const source = index !== 0
             ? "throw new Error('Unselected plugin loaded');"
             : entryFails
                 ? "throw Object.assign(new TypeError('Fixture module could not load (fixture-secret)'), { token: 'fixture-secret' });"
-                : 'export { hostedBrokerContribution } from ' + JSON.stringify(new URL('./hostedBrokerLoading.testFixture.ts', import.meta.url).href) + ';';
+                : fixtureEntry;
         await writeFile(join(path, 'entry.js'), [
             "import { appendFileSync } from 'node:fs';",
             'appendFileSync(' + JSON.stringify(imports) + ', ' + JSON.stringify(id + '\n') + ');',
@@ -67,9 +74,14 @@ async function writePackages(directory: string, count: number, entryFails: boole
     await writeFile(serverManifest, JSON.stringify({ dependencies }));
     const projection = join(directory, 'hostedBrokerPluginImports.mts');
     const manifests = readServerPluginManifests({ root: plugins, serverPackage: serverManifest });
-    await writeFile(join(directory, 'hostedBrokerPluginDeclarations.mts'), renderHostedBrokerPluginDeclarations(manifests));
-    await writeFile(projection, renderHostedBrokerPluginImports(manifests, './hostedBrokerPluginDeclarations.mts'));
     expect(manifests).toHaveLength(count);
+    // The Broker extends the generated GitHub declaration at startup.
+    const github = readServerPluginManifests().find(manifest =>
+        manifest.happier?.hostedBroker?.pluginId === GITHUB_MANAGED_APP_BROKER_PLUGIN_ID);
+    if (!github) throw new Error('Missing bundled GitHub Broker manifest');
+    const packages = [...manifests, github];
+    await writeFile(join(directory, 'hostedBrokerPluginDeclarations.mts'), renderHostedBrokerPluginDeclarations(packages));
+    await writeFile(projection, renderHostedBrokerPluginImports(packages, './hostedBrokerPluginDeclarations.mts'));
     return { imports, projection };
 }
 
