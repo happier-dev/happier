@@ -1319,9 +1319,10 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
   }>) => Promise<boolean>;
 }>) {
   const [
-    { resolveCustomHappierToolsContext },
+    { selectCustomHappierToolsContext },
     { createSessionCustomMcpClientPool },
     { createSessionMcpCustomToolsBridge },
+    { projectWorkflowCodeMcpSecretRefusal },
     { bootstrapAccountSettingsContext },
     { createInvocationSavedSecretOperationContextV1 },
     { McpServerCatalogUnavailableError, isRetryableMcpServerCatalogUnavailableError, readMcpServersSettingsFromAccountSettings },
@@ -1333,6 +1334,7 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
     import('@/agent/tools/happierTools/customMcp/resolveCustomHappierToolsContext'),
     import('@/agent/tools/happierTools/customMcp/sessionCustomMcpClientPool'),
     import('@/mcp/runtime/sessionMcpToolsBridge'),
+    import('./createWorkflowCodeModeConnection'),
     import('@/settings/accountSettings/bootstrapAccountSettingsContext'),
     import('@/settings/secrets/savedSecretOperationContext'),
     import('@/mcp/servers/readMcpServersSettingsFromAccountSettings'),
@@ -1422,7 +1424,7 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
       await readCurrentMcpServerCatalogForOperation({ operationContext, serverId: params.serverId, signal: params.signal });
       accountSettingsSnapshot = operationContext.readSnapshot() ?? accountSettingsSnapshot;
     }
-    return await resolveCustomHappierToolsContext({
+    return await selectCustomHappierToolsContext({
       credentials: brokerCredentials,
       accountSettingsSnapshot,
       operationContext,
@@ -1445,16 +1447,31 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
   };
   const pool = createSessionCustomMcpClientPool({
     processEnv: environment.env,
-    ...(customContext.prepareTransport ? { prepareTransport: customContext.prepareTransport } : {}),
     isCurrent: isBrokerCurrent,
     signal: params.signal,
   });
-  const baseServers = new Map(Object.entries(customContext.mcpServers).filter(([source]) => source !== 'happier')
-    .map(([source, config]) => [source, {
+  const baseServers = new Map(customContext.servers.filter(({ name }) => name !== 'happier')
+    .map(({ name: source, settings }) => [source, {
       id: source,
       source,
-      connection: customContext.sessionConnections?.[source] ?? { kind: 'stdio' as const, config },
-      settings: customContext.settingsByName?.[source],
+      settings,
+      connection: {
+        kind: 'lazy' as const,
+        async resolve(signal: AbortSignal) {
+          const materialized = await customContext.materialize(source, signal).catch(error => {
+            const refusal = projectWorkflowCodeMcpSecretRefusal(error);
+            throw refusal ? createActionExecuteFailureError(refusal) : error;
+          });
+          const config = materialized.mcpServers[source];
+          const connection = materialized.sessionConnections?.[source] ?? (config ? { kind: 'stdio' as const, config } : undefined);
+          if (!connection || connection.kind === 'lazy') {
+            try { materialized.cleanup(); }
+            catch { logger.debug('[mcp] Custom tool configuration cleanup failed'); }
+            throw createActionExecuteFailureError({ ok: false, errorCode: 'server_not_found', error: 'Unknown MCP server source.' });
+          }
+          return { ...connection, dispose: materialized.cleanup };
+        },
+      },
     }]));
   const readLiveSettings = async (signal: AbortSignal) => {
     if (observation) {
@@ -1593,20 +1610,7 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
     bridge,
     close: async () => {
       observation?.release();
-      let poolError: unknown;
-      let cleanupError: unknown;
-      try {
-        await pool.dispose();
-      } catch (error) {
-        poolError = error;
-      }
-      try {
-        customContext.cleanup();
-      } catch (error) {
-        cleanupError = error;
-      }
-      if (poolError) throw poolError;
-      if (cleanupError) throw cleanupError;
+      await pool.dispose();
     },
   };
 }

@@ -330,7 +330,7 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
     await expect(tools.call({ source: 'fixture', tool: 'echo', args: {} })).rejects.toMatchObject({ code: 'server_not_found' });
   });
 
-  it('carries a withdrawn MCP header secret refusal through all Code tool operations', async () => {
+  it('isolates a withdrawn MCP header secret across Code tool operations', async () => {
     let calls = 0;
     const remote = await startTestMcpHttpServer(undefined, undefined, undefined, server => {
       server.server.setRequestHandler('tools/call', async () => {
@@ -339,6 +339,8 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
       });
     });
     cleanups.push(remote.stop);
+    const healthy = await startTestMcpHttpServer();
+    cleanups.push(healthy.stop);
     const credentials = { token: makeToken('acct-installed'), encryption: null, credentialProvenance: 'stored_session' as const };
     const resourceId = 'private-fixture-header';
     const value = 'private-fixture-value';
@@ -356,8 +358,17 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
     const server = catalog.servers[0]!;
     const serverHttpBaseUrl = resolveServerHttpBaseUrl();
     const snapshot = makeSnapshot({ scopeKey: resolveAccountSettingsScopeKey(credentials), revision: 1,
-      catalog: { ...catalog, servers: [{ ...server, remote: { url: remote.url,
-        headers: { Authorization: { t: 'savedSecret', secretId: ref } } } }] },
+      catalog: {
+        ...catalog,
+        servers: [
+          { ...server, remote: { url: remote.url, headers: { Authorization: { t: 'savedSecret', secretId: ref } } } },
+          { ...server, id: 'healthy-server', name: 'healthy', remote: { url: healthy.url, headers: {} } },
+        ],
+        bindings: [
+          ...catalog.bindings,
+          { ...catalog.bindings[0]!, id: 'healthy-binding', serverId: 'healthy-server' },
+        ],
+      },
     });
     let withdrawn = false;
     const home = vi.spyOn(axios, 'get').mockImplementation(async url => {
@@ -388,6 +399,12 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
     });
     withdrawn = true;
     const tools = openCodeTools();
+    await expect.soft(tools.search({ source: 'healthy' })).resolves.toMatchObject({
+      tools: expect.arrayContaining([expect.objectContaining({ id: 'healthy/echo' })]),
+    });
+    await expect.soft(tools.describe({ id: 'healthy/echo' })).resolves.toMatchObject({ id: 'healthy/echo' });
+    await expect.soft(tools.call({ source: 'healthy', tool: 'echo', args: { text: 'still available' } }))
+      .resolves.toBeDefined();
     const refusal = { code: 'saved_secret_resolution_failed', details: { reason: 'forbidden' } };
     await expect.soft(tools.search({ source: 'fixture' })).rejects.toMatchObject(refusal);
     await expect.soft(tools.describe({ id: 'fixture/echo' })).rejects.toMatchObject(refusal);
@@ -395,7 +412,11 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
     const mixed = await tools.search({ query: 'session' });
     expect.soft(mixed).toMatchObject({
       tools: expect.arrayContaining([expect.objectContaining({ source: 'happier' })]),
-      warnings: [{ source: 'mcp', error: refusal.code }],
+      warnings: [{ source: 'fixture', error: refusal.code }],
+    });
+    await expect(tools.search({ query: 'echo' })).resolves.toMatchObject({
+      tools: expect.arrayContaining([expect.objectContaining({ source: 'healthy', tool: 'echo' })]),
+      warnings: [{ source: 'fixture', error: refusal.code }],
     });
     expect(JSON.stringify(mixed)).not.toContain(resourceId);
     expect(JSON.stringify(mixed)).not.toContain(value);

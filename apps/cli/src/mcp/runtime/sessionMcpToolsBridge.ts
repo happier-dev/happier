@@ -9,6 +9,7 @@ import type { Client } from "@/mcp/sdk/client";
 import { McpServerCatalogUnavailableError } from '@/mcp/servers/readMcpServersSettingsFromAccountSettings';
 import { CredentialRequestRedirectError } from '@happier-dev/cli-common/homeTarget';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { callMcpToolWithResolvedTimeout } from '@/mcp/mcpToolCallRequestOptions';
 import { isRemoteMcpRequestAuthFailure, RemoteMcpAuthenticationFailureSchema, RemoteMcpAuthenticationRequiredError } from '@/mcp/bridges/remoteMcpAuthenticationFailure';
 import { createSessionCustomMcpClientPool, type SessionCustomMcpConnection } from '@/agent/tools/happierTools/customMcp/sessionCustomMcpClientPool';
@@ -80,6 +81,8 @@ function readSignInFailure(error: unknown) {
 
 function projectToolCallFailure(error: unknown, server: SessionCustomMcpServer): Extract<CustomCallResult, { ok: false }> {
   if (error instanceof PluginError) throw error;
+  const failure = parseActionExecuteFailure(error);
+  if (failure) return failure;
   const signIn = readSignInFailure(error);
   if (signIn) {
     const signInMessage = `Happier is not signed in to ${server.settings?.title ?? server.settings?.name ?? server.source}. Sign in to it in Happier under Settings > MCP servers, then try again.`;
@@ -312,6 +315,7 @@ export function createSessionMcpCustomToolsBridge(input: Readonly<{
           return { tools: projectDiscoveredCustomMcpTools(server.source, tools.filter(isModelVisible), server.settings?.tools) };
         } catch (error) {
           active.throwIfAborted();
+          if (source !== undefined && parseActionExecuteFailure(error)) throw error;
           return { warning: { source: server.source, error: projectToolCallFailure(error, server).error } };
         }
       });

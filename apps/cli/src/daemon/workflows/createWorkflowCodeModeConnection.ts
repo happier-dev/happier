@@ -74,6 +74,24 @@ export type WorkflowCodeMcpBrokerOpener = (params: Readonly<{
 type ScriptToolFailure = Extract<ScriptToolResult, { ok: false }>;
 type WorkflowCodeMcpBrokerFailure = Readonly<{ failure: ScriptToolFailure }>;
 
+export function projectWorkflowCodeMcpSecretRefusal(error: unknown): ScriptToolFailure | undefined {
+  if (error instanceof SavedSecretOperationAdmissionError || error instanceof SavedSecretResolutionError) {
+    const errorCode = 'saved_secret_resolution_failed' satisfies SavedSecretResolutionError['code'];
+    const reason = error instanceof SavedSecretOperationAdmissionError
+      ? savedSecretOperationAdmissionStatus(error.reason)
+      : error.status;
+    const failureCause = error instanceof SavedSecretOperationAdmissionError ? error.failureCause : undefined;
+    return {
+      ok: false,
+      errorCode,
+      error: errorCode,
+      details: { reason },
+      ...(failureCause ? { failureCause } : {}),
+    };
+  }
+  return undefined;
+}
+
 function toScriptToolResult(result: ActionExecuteResult): ScriptToolResult {
   if (result.ok) {
     return { ok: true, result: result.result ?? null };
@@ -174,8 +192,10 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
     }
   };
 
-  const projectCatalogFailure = (error: unknown, signal: AbortSignal): WorkflowCodeMcpBrokerFailure => {
+  const projectMcpFailure = (error: unknown, signal: AbortSignal): WorkflowCodeMcpBrokerFailure => {
     signal.throwIfAborted();
+    const refusal = parseActionExecuteFailure(error);
+    if (refusal) return { failure: toScriptToolFailure(refusal) };
     if (!(error instanceof McpServerCatalogUnavailableError)) throw error;
     return { failure: { ok: false, errorCode: error.code, error: error.message, details: { reason: error.reason } } };
   };
@@ -201,21 +221,9 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
       if (signal.aborted) {
         return { failure: { ok: false, errorCode: 'cancelled', error: 'cancelled' } };
       }
-      if (error instanceof McpServerCatalogUnavailableError) return projectCatalogFailure(error, signal);
-      if (error instanceof SavedSecretOperationAdmissionError || error instanceof SavedSecretResolutionError) {
-        const errorCode = 'saved_secret_resolution_failed' satisfies SavedSecretResolutionError['code'];
-        const reason = error instanceof SavedSecretOperationAdmissionError
-          ? savedSecretOperationAdmissionStatus(error.reason)
-          : error.status;
-        const failureCause = error instanceof SavedSecretOperationAdmissionError ? error.failureCause : undefined;
-        return { failure: {
-          ok: false,
-          errorCode,
-          error: errorCode,
-          details: { reason },
-          ...(failureCause ? { failureCause } : {}),
-        } };
-      }
+      if (error instanceof McpServerCatalogUnavailableError) return projectMcpFailure(error, signal);
+      const secretRefusal = projectWorkflowCodeMcpSecretRefusal(error);
+      if (secretRefusal) return { failure: secretRefusal };
       return { failure: { ok: false, errorCode: 'mcp_broker_unavailable', error: 'mcp_broker_unavailable' } };
     });
   };
@@ -315,7 +323,7 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
         const [actionOutcome, broker] = await Promise.all([action, brokerOpening]);
         if (actionOutcome && !actionOutcome.ok && actionOutcome.errorCode === 'cancelled') return actionOutcome;
         const listed = broker && !('failure' in broker)
-          ? await broker.list(signal, sourceFilter).catch(error => projectCatalogFailure(error, signal))
+          ? await broker.list(signal, sourceFilter).catch(error => projectMcpFailure(error, signal))
           : broker;
         const refusal = listed && 'failure' in listed ? listed.failure : null;
         if (sourceFilter && refusal) return refusal;
@@ -358,7 +366,7 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
           signal.throwIfAborted();
           const refusal = parseActionExecuteFailure(error);
           if (refusal) return toScriptToolFailure(refusal);
-          if (error instanceof McpServerCatalogUnavailableError) return projectCatalogFailure(error, signal).failure;
+          if (error instanceof McpServerCatalogUnavailableError) return projectMcpFailure(error, signal).failure;
           if (error instanceof Error && 'code' in error && error.code === 'unknown_tool') {
             return { ok: false, errorCode: 'unknown_tool', error: error.message };
           }
@@ -393,7 +401,7 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
           toolName: tool,
           args,
           ...(requesterAccountId ? { requesterAccountId } : {}),
-        }, signal).catch(error => projectCatalogFailure(error, signal).failure);
+        }, signal).catch(error => projectMcpFailure(error, signal).failure);
         return outcome.ok
           ? { ok: true, result: outcome.result ?? null }
           : toScriptToolFailure(outcome);
