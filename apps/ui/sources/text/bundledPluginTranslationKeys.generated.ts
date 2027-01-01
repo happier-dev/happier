@@ -5612,6 +5612,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.documentPreviews.office.approvalCell'
     | 'plugins.documentPreviews.office.approvalDescription'
     | 'plugins.documentPreviews.office.approvalFile'
+    | 'plugins.documentPreviews.office.approvalHeading'
     | 'plugins.documentPreviews.office.approvalKeptFile'
     | 'plugins.documentPreviews.office.approvalNow'
     | 'plugins.documentPreviews.office.approvalParagraph'
@@ -5976,6 +5977,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.github.deploymentReview.unreadable.description'
     | 'plugins.github.deploymentReview.viewRun'
     | 'plugins.github.deploymentReview.waitUntil'
+    | 'plugins.github.deploymentReview.waitingFor'
     | 'plugins.github.deploymentReview.whoCanApprove'
     | 'plugins.github.hosting.repository.create.description'
     | 'plugins.github.hosting.repository.create.title'
@@ -18564,6 +18566,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.documentPreviews.office.approvalCell",
   "plugins.documentPreviews.office.approvalDescription",
   "plugins.documentPreviews.office.approvalFile",
+  "plugins.documentPreviews.office.approvalHeading",
   "plugins.documentPreviews.office.approvalKeptFile",
   "plugins.documentPreviews.office.approvalNow",
   "plugins.documentPreviews.office.approvalParagraph",
@@ -18928,6 +18931,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.github.deploymentReview.unreadable.description",
   "plugins.github.deploymentReview.viewRun",
   "plugins.github.deploymentReview.waitUntil",
+  "plugins.github.deploymentReview.waitingFor",
   "plugins.github.deploymentReview.whoCanApprove",
   "plugins.github.hosting.repository.create.description",
   "plugins.github.hosting.repository.create.title",
