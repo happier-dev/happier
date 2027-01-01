@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { act, createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -15,11 +16,16 @@ import type { AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol
 import type { ComputerActionResultV1 } from '@happier-dev/protocol/computer/v1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { ApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { nameSessionInOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { parseVoiceToolResultsFollowUp } from '@happier-dev/protocol/voice/toolResultsChannel';
 import type { VoiceRealtimeJsonValue, VoiceRealtimeToolResultV1 } from '@happier-dev/protocol/voice/realtime/events';
 import { createOpenAiHostTextPlayback, type VoiceRealtimeCanonicalEvent } from '@happier-dev/plugin-sdk/voice/client';
 
+import { createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
@@ -93,20 +99,28 @@ const snapshot = { adapterId: 'local_conversation', sessionId: VOICE_AGENT_GLOBA
 
 /** One call as it runs: the controller, its tools and the Home are real. Only the model, whose words and tool calls the test supplies, is not. */
 async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy> = {}, currentSessionId: string | null = null,
-    { canApproveRequests = true, asksFirst, allows, openSessionOnScreen = false, boundSession = false }: {
-        canApproveRequests?: boolean; asksFirst?: ActionId; allows?: ActionId; openSessionOnScreen?: boolean; boundSession?: boolean;
+    { canApproveRequests = true, asksFirst, allows, openSessionOnScreen = false, boundSession = false, foreignMachine = false }: {
+        canApproveRequests?: boolean; asksFirst?: ActionId; allows?: ActionId; openSessionOnScreen?: boolean; boundSession?: boolean; foreignMachine?: boolean;
     } = {}) {
     const accountId = 'alice';
-    const serverId = await home.addHome({ name: 'Studio', serverUrl: 'https://voice-asks.test', serverIdentityId: 'srv_voice_asks', accountId, currentAccount: true });
+    const secret = new Uint8Array(32).fill(31);
+    const credentials = foreignMachine ? { token: createAccountTokenForTests(accountId, { currentAccount: true }),
+        secret: encodeBase64(secret, 'base64url') } : undefined;
+    const serverId = await home.addHome({ name: 'Studio', serverUrl: 'https://voice-asks.test', serverIdentityId: 'srv_voice_asks', accountId, currentAccount: true,
+        ...(credentials ? { credentials, accountEncryptionMode: 'e2ee' } as const : {}) });
+    const custody = foreignMachine ? { custodian: { accountId: 'bob', displayName: 'Bob' }, accessClass: 'full' as const } : {};
+    if (credentials) home.answer(serverId, '/v1/account/encryption/currentness', {
+        body: await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret, homeId: 'srv_voice_asks', accountId }),
+    });
     const scope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId };
     let content: Extract<AccountSettingsStoredContentEnvelope, { t: 'plain' }> = { t: 'plain', v: { voice: { ...settingsDefaults.voice,
         providerId: 'local_conversation', canApproveRequests, privacy: { ...settingsDefaults.voice.privacy, shareDeviceInventory: true, ...privacy } },
         ...(asksFirst ? { actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: { [asksFirst]: { approvalRequiredSurfaces: ['voice'] } } }) } : {}),
         ...(allows ? { actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: {}, approvalWaivedSurfaces: { [allows]: ['voice'] } }) } : {}) } };
     let version = 1;
-    home.answer(serverId, 'GET /v2/account/settings', { select: () => ({ body: { content, version } }) });
+    if (!credentials) home.answer(serverId, 'GET /v2/account/settings', { select: () => ({ body: { content, version } }) });
     let saving: Promise<void> | null = null;
-    home.answer(serverId, 'POST /v2/account/settings', { select: async raw => {
+    if (!credentials) home.answer(serverId, 'POST /v2/account/settings', { select: async raw => {
         await saving;
         const request = AccountSettingsV2UpdateRequestSchema.parse(raw);
         if (!request.content || request.content.t !== 'plain') throw new Error('Expected a plain Account fixture');
@@ -169,12 +183,18 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
     const machineCapabilities = { operationProtocolCapabilitiesRevision: 1,
         operationProtocolCapabilities: { sessionMessageReply: { protocolVersions: [1] as const } } };
     for (const actionId of ['action.spec.get', 'session.message.send', 'session.spawn_new', 'computer.input', 'approval.request.decide'] as const) {
-        await answerExternalActionAccountForHome(home, serverId, { machineId: MACHINE, tokenEpoch: 0, requesterInvocation: 'optional', actionId,
-            machine: machineCapabilities,
-            async execute(input, { requestId, invocation, signal }) {
+        await answerExternalActionAccountForHome(home, serverId, { machineId: MACHINE, tokenEpoch: 0, actionId,
+            machine: machineCapabilities, ...(foreignMachine && actionId === 'session.message.send' ? { sessionId: SESSION } : {}), ...custody,
+            requesterInvocation: foreignMachine && actionId !== 'action.spec.get' ? 'credentials' : 'optional',
+            ...(foreignMachine ? { failure: (result: unknown) => ActionExecuteFailureSchema.safeParse(result).data ?? null } : {}),
+            async execute(input: unknown, context: { requestId?: string; signal?: AbortSignal | null; invocation?: { surface: NonNullable<Parameters<typeof daemon.execute>[2]>['surface'] } }) {
+                const { requestId, invocation, signal } = context;
                 const asks = actionId !== 'action.spec.get';
                 const decidesFromApp = beforeDecisionRead !== undefined && actionId === 'approval.request.decide';
-                if (actionId === 'approval.request.decide') decisionSignal = signal;
+                if (actionId === 'approval.request.decide') {
+                    decisionSignal = signal;
+                    if (foreignMachine) expect(input).toHaveProperty('openedAsk');
+                }
                 const answered = await daemon.execute(actionId, input, { serverId, serverIdentityId: 'srv_voice_asks', runtimeAccountId: accountId,
                     actionCaller: { kind: 'host' }, surface: asks ? 'voice' : invocation?.surface ?? 'ui', authority: asks ? 'present_user' : 'account_automation',
                     ...(asks ? { actionRequestId: requestId, externalActionTarget: { kind: 'machine', machineId: MACHINE } } as const : {}),
@@ -186,9 +206,9 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
             } });
     }
     await answerExternalActionAccountForHome(home, serverId, { machineId: MACHINE, tokenEpoch: 0, requesterInvocation: 'optional', actionId: 'computer.target.get',
-        machine: machineCapabilities, execute: () => sharedTarget });
+        machine: machineCapabilities, ...custody, execute: () => sharedTarget });
     const metadata = { path: '/work/blue', host: 'desk', machineId: MACHINE, summary: { text: gitOnMachine.willow ? 'Cedar' : 'Blue notes', updatedAt: 1 } };
-    const session = createSessionFixture({ id: SESSION, serverId: scope.serverId, active: true, encryptionMode: 'plain', metadata,
+    const session = createSessionFixture({ id: SESSION, serverId: scope.serverId, active: true, encryptionMode: credentials ? 'e2ee' : 'plain', metadata,
         viewer: createSessionViewerFixture({ follow: { follows: true, notificationLevel: 'all_messages', includeInVoice: true } }) });
     const machine = createMachineFixture({ id: MACHINE, kind: 'persistent', active: true, metadata: { host: 'desk', displayName: 'Desk', homeDir: '/home/alice', platform: 'linux', happyCliVersion: '0.3.0', happyHomeDir: '/home/alice/.happier' } });
     const willowMetadata = { ...metadata, path: gitOnMachine.willow, summary: { text: 'Willow', updatedAt: 1 } };
@@ -196,8 +216,28 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
     storage.setState(state => ({ ...state, profileScope: scope, sessions: { ...state.sessions, [SESSION]: session, ...(willow ? { [WILLOW]: willow } : {}) },
         machines: { [MACHINE]: machine }, machineListByServerId: { ...state.machineListByServerId, [serverId]: [machine] },
         settings: { ...state.settings, voice: content.v.voice as typeof state.settings.voice } }));
+    const plainSessionRow = createPlainSessionCurrentProjectionRecordFixture({ id: SESSION, active: true, metadata });
+    let sessionRow = plainSessionRow;
+    if (credentials) {
+        const { encryption } = await account.resolveAccountEncryption();
+        if (!encryption) throw new Error('Expected the requester’s Session encryption');
+        const dataKey = new Uint8Array(32).fill(32);
+        await encryption.initializeSessions(new Map([[SESSION, dataKey]]));
+        const cipher = encryption.getSessionEncryption(SESSION);
+        if (!cipher || plainSessionRow.ownerMetadata?.t !== 'plain') throw new Error('Expected the Session metadata fixture');
+        sessionRow = { ...plainSessionRow, encryptionMode: 'e2ee',
+            metadata: await cipher.encryptRaw(JSON.parse(plainSessionRow.metadata ?? '{}')),
+            ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                ownerMetadata: { ...plainSessionRow.ownerMetadata.v, ...nameSessionInOwnerMetadataV1(SESSION, dataKey) },
+                material: { type: 'legacy', secret },
+                randomBytes: length => crypto.getRandomValues(new Uint8Array(length)),
+            }),
+            dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'self', purpose: 'session' })),
+        };
+    }
     for (const query of ['', '?accessProjectionVersion=1']) {
-        home.answer(serverId, `/v2/sessions/${SESSION}${query}`, { body: { session: createPlainSessionCurrentProjectionRecordFixture({ id: SESSION, active: true, metadata }) } });
+        home.answer(serverId, `/v2/sessions/${SESSION}${query}`, { body: { session: sessionRow } });
         if (willow) home.answer(serverId, `/v2/sessions/${WILLOW}${query}`, { body: { session: createPlainSessionCurrentProjectionRecordFixture({ id: WILLOW, active: true, metadata: willowMetadata }) } });
     }
 
@@ -323,6 +363,13 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
             return (result.result as { artifactId: string }).artifactId;
         },
         waiting: () => feature.waitingRequests.read(),
+        async replaceRequestedMessage(artifactId: string, message: string) {
+            const artifact = await read(artifactId);
+            if (typeof artifact?.body !== 'string') throw new Error('Expected the saved request');
+            const request = ApprovalRequestSchema.parse(JSON.parse(artifact.body));
+            const changed = ApprovalRequestSchema.parse({ ...request, actionArgs: { ...readRecord(request.actionArgs), message } });
+            expect(await account.updateArtifact(artifactId, buildApprovalRequestArtifactHeaderV1(changed), JSON.stringify(changed), artifact)).not.toBeNull();
+        },
         computerInput,
         /** The person shares their screen, and Voice has a picture of it. */
         async sharesScreen(access: 'see' | 'use' = 'use') {
@@ -1158,6 +1205,34 @@ describe('What Voice asks aloud before it does something', () => {
 
         expect(call.requests()).toContainEqual(expect.objectContaining({ id: artifactId, status: second ? 'executed' : 'canceled' }));
         expect(call.sentMessages).toEqual(second ? [{ sessionId: SESSION, message, reply: 'return', returnToSessionId: SESSION }] : []);
+    });
+
+    it.each(['unchanged', 'changed'] as const)('settles a spoken yes for a %s request on another person’s Machine', async state => {
+        await begin({ shareSessionSummary: true }, SESSION, { foreignMachine: true });
+        const message = 'How is the review going?';
+        const asked = await call.calls('sendSessionMessage', { message, reply: 'none', sessionTitle: null });
+        expect(asked, JSON.stringify(asked)).toMatchObject({ status: 'success', output: { kind: 'approval_request_created', artifactId: expect.any(String) } });
+        expect(asked.summary).toContain(message);
+        expect(asked.output).not.toHaveProperty('request');
+        const { artifactId } = asked.output;
+        expect(call.waiting()).toMatchObject([{ artifactId }]);
+        expect(call.waiting()[0]).not.toHaveProperty('request');
+        expect(call.waiting()[0]).not.toHaveProperty('shownApprovalRequest');
+        await call.reads({ text: asked.summary });
+        if (state === 'changed') await call.replaceRequestedMessage(artifactId, 'Send this replacement instead');
+        call.personSpeaks();
+        const decision = await says(artifactId);
+
+        if (state === 'changed') {
+            expect(decision, JSON.stringify({ decision, delivered: call.sentMessages })).toMatchObject({
+                output: { result: { status: 'failed', execution: { ok: false, errorCode: 'approval_stale', effectAttempted: false } } },
+            });
+            expect(decision.summary).toContain(t('approvals.staleFailure'));
+            expect(call.sentMessages).toEqual([]);
+        } else {
+            expect(decision).toMatchObject({ status: 'success' });
+            expect(call.sentMessages).toEqual([{ sessionId: SESSION, message, reply: 'none', returnToSessionId: undefined }]);
+        }
     });
 
     it('reports the queued message once when return release fails after an approved send', async () => {

@@ -128,11 +128,13 @@ export async function readSpokenApprovalQuestion({ artifactId, account, input, p
     const onScreen = { full: t('voiceSurface.approvalDetailsOnScreen'), short: null };
     const artifact = await account.fetchArtifact(artifactId, { prepareRecipientKeys: false });
     const parsed = typeof artifact?.body === 'string' ? approvalArtifactBodyMatchesHeaderV1(artifact.header ?? {}, artifact.body) : null;
-    if (!artifact || parsed?.family !== 'built_in' || isHistoricalPublishApprovalRequestV2(parsed.request)) return onScreen;
+    if (!artifact || !parsed) return onScreen;
+    const requestOnScreen = { ...onScreen, request: parsed.request };
+    if (parsed.family !== 'built_in' || isHistoricalPublishApprovalRequestV2(parsed.request)) return requestOnScreen;
     const request = localizeContributedApproval(parsed.request, account.accountLifetime.scope);
     // A stored request can hold an Action that no longer exists.
     const known = ActionIdSchema.safeParse(request.actionId);
-    if (!known.success) return onScreen;
+    if (!known.success) return requestOnScreen;
     const actionId = known.data;
     const speaker = createSpeaker(account, prefs);
     const { sharesNames, nameOf, sayable } = speaker;
@@ -174,7 +176,7 @@ export async function readSpokenApprovalQuestion({ artifactId, account, input, p
             }
         } else speaker.withhold();
     }
-    return { full: inSentences([title, ...facts, ...(speaker.withheld() ? [t('voiceSurface.approvalDetailsOnScreen')] : [])]),
+    return { request: parsed.request, full: inSentences([title, ...facts, ...(speaker.withheld() ? [t('voiceSurface.approvalDetailsOnScreen')] : [])]),
         short: saysWhat ? inSentences([title]) : null };
 }
 

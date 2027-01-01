@@ -405,5 +405,7 @@ export function resolveSpokenActionOutcome(
   const status = ApprovalRequestStatusSchema.safeParse(body.status);
   if (!status.success) return unknown;
   const decision = t(`approvals.status.${status.data}`);
-  return typeof body.title === 'string' ? `${decision}: ${body.title}` : decision;
+  const named = typeof body.title === 'string' ? `${decision}: ${body.title}` : decision;
+  const reason = status.data === 'failed' ? resolveActionExecutionFailureMessage(body.execution, '') : null;
+  return reason ? `${named}. ${reason}` : named;
 }

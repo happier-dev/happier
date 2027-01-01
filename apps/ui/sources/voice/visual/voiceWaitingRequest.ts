@@ -9,6 +9,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { areSessionAddressesEqual, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import type { ShownApprovalRequest } from '@/sync/ops/actions/targetActionApprovalReplay';
 import { isVoiceActionApprovalPending, type VoiceApprovalAsk, type VoiceApprovalGuidance } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { classifyHomeActionOutcome } from '@/sync/ops/home/homeActionOutcome';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -27,7 +28,13 @@ export type VoiceWaitingRequest = Readonly<{ artifactId: string; actionId: Actio
 }>;
 
 /** What is asked aloud, and the one sentence that names the request. */
-export type SpokenApprovalQuestion = Readonly<{ full: string; /** None when the sentence may not say what happens and where. */ short: string | null }>;
+export type SpokenApprovalQuestion = Readonly<{
+    full: string;
+    /** None when the sentence may not say what happens and where. */
+    short: string | null;
+    /** The stored request used to prepare the question. */
+    request?: ShownApprovalRequest['request'];
+}>;
 
 /** Reports the approval an Action asked for and returns the lifetime of its observation, if registered. */
 export type AskVoiceApproval = (artifactId: string, scope: ServerAccountScope, spokenQuestion?: SpokenApprovalQuestion,
@@ -65,6 +72,7 @@ export type VoiceWaitingRequests = Readonly<{
     subscribe(listener: () => void): () => void;
     /** What Voice was answered when it asked for this request, while that still waits: who decides it and what is asked aloud. */
     readAsked(artifactId: unknown): (ActionExecuteResult & VoiceApprovalAsk) | null;
+    readShownApprovalRequest(artifactId: unknown): ShownApprovalRequest | undefined;
     /** Voice decided this request itself. How it ended is the answer to that call, so it isn't told again. */
     decided(artifactId: unknown, answer: Promise<ActionExecuteResult>): void;
     decideLocal(artifactId: string, decision: LocalDecision): Promise<ActionExecuteResult> | undefined;
@@ -92,6 +100,7 @@ export function createVoiceWaitingRequests(host: Readonly<{
     const waiting = new Map<string, Readonly<{
         actionId: ActionId; input: unknown; target: VoiceRequest['target']; once: VoiceRequest['once'];
         answer: ActionExecuteResult & VoiceApprovalAsk;
+        shownApprovalRequest: ShownApprovalRequest | undefined;
         decideLocal?(decision: LocalDecision, spoken: boolean): Promise<ActionExecuteResult>;
         withdraw(): Promise<ActionExecuteResult>; decided(answer: Promise<ActionExecuteResult>): void;
     }>>();
@@ -109,6 +118,7 @@ export function createVoiceWaitingRequests(host: Readonly<{
             return () => { listeners.delete(listener); };
         },
         readAsked: artifactId => waiting.get(String(artifactId))?.answer ?? null,
+        readShownApprovalRequest: artifactId => waiting.get(String(artifactId))?.shownApprovalRequest,
         decided(artifactId, answer) { waiting.get(String(artifactId))?.decided(answer); },
         decideLocal: (artifactId, decision) => waiting.get(artifactId)?.decideLocal?.(decision, true),
         async withdraw(artifactId) {
@@ -180,7 +190,8 @@ export function createVoiceWaitingRequests(host: Readonly<{
                     const guidance = spokenQuestion === undefined ? 'tap_required' : 'spoken_decision';
                     const answer = { ok: true, result: { kind: 'approval_request_created', artifactId, actionId }, voiceApprovalGuidance: guidance,
                         ...(spokenQuestion ? { voiceApprovalQuestion: spokenQuestion.full } : {}) } as const;
-                    waiting.set(artifactId, { actionId, input, target, once, answer, withdraw, decideLocal, decided(result) {
+                    const shownApprovalRequest = spokenQuestion?.request ? { artifactId, request: spokenQuestion.request } : undefined;
+                    waiting.set(artifactId, { actionId, input, target, once, answer, shownApprovalRequest, withdraw, decideLocal, decided(result) {
                         // An approval that still runs ends later, and only then is there something to tell.
                         decided = result.then(({ ok, ...decision }) => ok && 'result' in decision
                             && !isVoiceActionApprovalPending(decision.result) && readRecord(decision.result).status !== 'approved', () => false);

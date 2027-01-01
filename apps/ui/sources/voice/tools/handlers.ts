@@ -914,10 +914,13 @@ export function createVoiceToolHandlers(
       : undefined;
     const trackSessionMessageSend: typeof voiceHooks.trackSessionMessageSend = (address, account) =>
       voiceHooks.trackSessionMessageSend(address, account, ctx?.deferredReplyStopSignal);
-    const executeWithReply = onSessionReplyAwaited ? createFrontDoorActionExecute(undefined, {
-      ...actionExecuteOptions, onSessionReplyAwaited, trackSessionMessageSend,
+    const shownApprovalRequest = decidesApproval ? waitingRequests?.readShownApprovalRequest(input?.artifactId) : undefined;
+    const executeForInvocation = onSessionReplyAwaited || shownApprovalRequest ? createFrontDoorActionExecute(undefined, {
+      ...actionExecuteOptions,
+      ...(onSessionReplyAwaited ? { onSessionReplyAwaited, trackSessionMessageSend } : {}),
+      ...(shownApprovalRequest ? { shownApprovalRequest } : {}),
     }) : invocationExecute;
-    const invoke = (sendExecute = executeWithReply, signal = ctx?.signal) => executeSpokenAction(sendExecute, allRuns ? 'action.options.resolve' : actionId, allRuns
+    const invoke = (sendExecute = executeForInvocation, signal = ctx?.signal) => executeSpokenAction(sendExecute, allRuns ? 'action.options.resolve' : actionId, allRuns
       ? allRunsInput : actionInput, {
         surface: 'voice',
         // A send's Voice operands have already been validated and bound to the native Action input.
