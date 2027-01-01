@@ -94,8 +94,10 @@ describe('openNewSession Host API producer', () => {
             props: expect.objectContaining({
                 sessionId: null, serverId: 'server-a',
                 workspace: { machineId: 'machine-2', cwd: '/ledger', workspaceId: 'project-2' },
-                draft: expect.objectContaining({ scope: 'repository', cwd: '/ledger',
-                    steps: [expect.objectContaining({ instructions: expect.stringContaining('Check the sale flow.') })] }),
+                draft: expect.objectContaining({
+                    scope: 'repository', cwd: '/ledger', instructions: 'Check the sale flow.',
+                    steps: [expect.objectContaining({ kind: 'try', tryIt: expect.objectContaining({ exploreApp: true }) })],
+                }),
             }),
         }));
         await expect(handler(request(payload))).resolves.toMatchObject({
