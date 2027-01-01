@@ -40,6 +40,9 @@ it.each(cases)('requires the native Cloud payer to launch $agentId on an enrolle
       response.setHeader('content-type', 'application/json');
       response.end(JSON.stringify(body));
     };
+    if (request.method === 'GET' && path === '/v1/account/plugin-settings/happier.agent.codex') {
+      return json({ status: 'absent' });
+    }
     switch (path) {
       case '/v1/account/profile': return json({ id: custodianAccountId });
       case '/v1/account/encryption/currentness': return json({
