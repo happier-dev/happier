@@ -113,6 +113,8 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
     const { saved, savedListRevision, writeFailure } = instance.consoleSavedState(targetKey);
     let cancellation = new AbortController();
     let opening = new AbortController();
+    // What the person has open. A save, verify or delete answering after they moved on leaves it alone.
+    let held = {};
     let closed = false;
     function flushDraft() {
         return text.flushDraft().catch(instance.client.presentDeviceStorageError);
@@ -130,6 +132,7 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
         writeFailure.set('write', failure);
     }
     function resetQueryExecution() {
+        held = {};
         requestedOffset = undefined;
         originalRead = undefined;
         originalTarget = undefined;
@@ -430,6 +433,7 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
             opening = new AbortController();
             return opening.signal;
         },
+        held: () => held,
         /** Open a saved revision: its SQL becomes the Console text. */
         openSaved(query: SavedQuery & { sql: string }) {
             if (closed) return;
@@ -439,18 +443,21 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
             return text.edit(query.sql).catch(instance.client.presentDeviceStorageError);
         },
         /** A save, verify or deprecate answered with this revision of the SQL the Console holds. */
-        adoptSaved(query: SavedQuery, sql: string) {
-            if (closed) return;
-            const held = execution.get('run');
-            if (held.error && ranSql !== undefined && !matchesSavedQuerySql({ sql }, ranSql)) {
-                keepWriteFailure(held.error);
-                const { error, ...rest } = held;
+        adoptSaved(query: SavedQuery, sql: string, from = held): boolean {
+            if (closed) return false;
+            savedListRevision.set('list', savedListRevision.get('list') + 1);
+            if (from !== held) return false;
+            const run = execution.get('run');
+            if (run.error && ranSql !== undefined && !matchesSavedQuerySql({ sql }, ranSql)) {
+                keepWriteFailure(run.error);
+                const { error, ...rest } = run;
                 execution.set('run', rest);
             }
             saved.set('saved', { ...query, sql });
-            savedListRevision.set('list', savedListRevision.get('list') + 1);
+            return true;
         },
         closeSaved() {
+            held = {};
             saved.set('saved', null);
             showWriteFailure();
         },
@@ -464,10 +471,11 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
             return text.edit('').catch(instance.client.presentDeviceStorageError);
         },
         /** The open query was deleted: its SQL stays as unsaved Console text. */
-        savedDeleted() {
+        savedDeleted(from = held) {
             if (closed) return;
-            saved.set('saved', null);
             savedListRevision.set('list', savedListRevision.get('list') + 1);
+            if (from !== held) return;
+            saved.set('saved', null);
             showWriteFailure();
         },
         setText: (sql: string) => editDraft(sql, text.edit).catch(instance.client.presentDeviceStorageError),

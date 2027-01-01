@@ -440,9 +440,9 @@ export function DatabaseConsole({ targetKey, oneTimeOrigin, databaseActions, acc
   if (flow && (flow.targetKey !== targetKey || flow.queryKey !== queryKey)) {
     setFlow(null);
   } else if (flow?.kind === 'save') {
-    return <SaveQueryFlow targetKey={targetKey} savedQuery={savedQuery} onClose={close} onSaved={(query, sql, retryTeam) => {
+    return <SaveQueryFlow targetKey={targetKey} savedQuery={savedQuery} onClose={close} onSaved={(query, sql, from, retryTeam) => {
+      if (!savedQuery.adoptSaved(query, sql, from)) return;
       setFlow(retryTeam ? { kind: 'share', targetKey, queryKey: savedQueryRowKey(query), retryTeam } : null);
-      savedQuery.adoptSaved(query, sql);
     }} />;
   } else if (flow?.kind === 'share' && saved) {
     return <ShareSavedQuery query={saved} team={flow.retryTeam} step={flow.retryTeam !== undefined} onDone={close} onCancel={close} />;

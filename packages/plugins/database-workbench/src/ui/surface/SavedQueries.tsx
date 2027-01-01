@@ -246,7 +246,7 @@ export function SaveQueryFlow(
   props: Readonly<{
     targetKey: string;
     savedQuery: ReturnType<typeof useDatabaseSavedQuery>;
-    onSaved(query: SavedQuery, sql: string, retryTeam?: SavedQueryTeam): void;
+    onSaved(query: SavedQuery, sql: string, from: object, retryTeam?: SavedQueryTeam): void;
     onClose(): void;
   }>,
 ) {
@@ -255,6 +255,7 @@ export function SaveQueryFlow(
   const descriptor = instance.target(props.targetKey);
   const { saved, badge } = props.savedQuery;
   const console = instance.console(props.targetKey);
+  const held = console.held();
   const sql = console.text.get().sql;
   const own = saved ? isOwnSavedQuery(saved) : false;
   const savedSql = own ? saved?.sql : undefined;
@@ -422,7 +423,7 @@ export function SaveQueryFlow(
               }
               if (settled.kind !== 'query') return;
               // The save shares it too. Only when that part failed is the share offered again.
-              props.onSaved(settled.query, statement, settled.shareApplied === false ? team : undefined);
+              props.onSaved(settled.query, statement, held, settled.shareApplied === false ? team : undefined);
             },
           }}
         />
@@ -574,6 +575,7 @@ export function useSavedQueryMenu(
     : null, [open, folded, saved, exact]);
   const own = saved ? isOwnSavedQuery(saved) : false;
   if (!saved) return NO_SAVED_QUERY_MENU;
+  const held = instance.console(props.targetKey).held();
   const settleChange = (value: PluginUiActionControlExecution, onDone?: () => void) => {
     const settled = projectPluginActionControlExecutionV1(value, t);
     if (isPluginActionConfirmationDeclined(settled)) return;
@@ -592,8 +594,7 @@ export function useSavedQueryMenu(
       return;
     }
     if (settled.kind !== 'query' || saved.sql === undefined) return;
-    adoptSaved(settled.query, saved.sql);
-    setOpen(false);
+    if (adoptSaved(settled.query, saved.sql, held)) setOpen(false);
   };
   const label = t('plugins.database.savedQuery.more', 'More');
   const createViewLabel = t('plugins.database.savedQuery.createView', 'Create Data View');
@@ -704,7 +705,7 @@ export function useSavedQueryMenu(
           title={t('plugins.database.savedQuery.delete', 'Delete query')}
           reviewedInput={savedQueryRef(saved)}
           controller={{ prepare: () => ({ input: savedQueryRef(saved) }),
-            onSettled: value => settleChange(value, () => instance.console(props.targetKey).savedDeleted()) }}
+            onSettled: value => settleChange(value, () => instance.console(props.targetKey).savedDeleted(held)) }}
         />
       ) : null}
       <Button

@@ -1713,6 +1713,62 @@ describe('saved queries in the Console', () => {
     expect(console.saved.get('saved')).toMatchObject({ rowId: second.rowId, label: second.label, sql: otherSql });
   });
 
+  it.each([
+    { change: 'save', action: 'queries/save', start: 'Save query', after: 'another query' },
+    { change: 'save', action: 'queries/save', start: 'Save query', after: 'a new query' },
+    { change: 'verification', action: 'queries/verify', start: 'Mark revision 1 Verified', after: 'another query' },
+    { change: 'deletion', action: 'queries/delete', start: 'Delete query', after: 'another query' },
+  ])('keeps $after when the $change of the earlier one answers late', async ({ change, action, start, after }) => {
+    const sql = 'SELECT ?1 AS region';
+    const { page, control, remote, instance, targetKey } = await mountConsole({ sql: '', showRail: true, holdSqliteConnection: true });
+    const save = async (label: string, value: string) => SavedDatabaseQueryReadResultV1Schema.parse(
+      await remote.invoke('queries/save', { label, connectionRef, sql, parameters: [{ name: '?1', defaultValue: { type: 'text', value } }] }));
+    const first = await save('First report', 'north');
+    const second = await save('Second report', 'south');
+    const console = instance.console(targetKey);
+    await act(async () => { console.adoptSaved(second, sql); await console.openSaved({ ...first, sql }); });
+    await settle();
+    await page.press(await page.getByRole('button', { name: 'More' }));
+    if (change === 'save') {
+      await page.press(await page.getByRole('button', { name: 'Edit parameter defaults' }));
+      await settle();
+      await act(async () => typeInto('Value of ?1', 'west'));
+    }
+    const { invoke } = remote;
+    const answer = createDeferred<void>();
+    const changed = createDeferred<void>();
+    vi.spyOn(remote, 'invoke').mockImplementation(async (name, input, shared) => {
+      const result = await invoke(name, input, shared);
+      if (name === action) {
+        changed.resolve();
+        await answer.promise;
+      }
+      return result;
+    });
+    let pressed!: ReturnType<typeof control.press>;
+    await act(async () => { pressed = control.press(start); await changed.promise; });
+    if (after === 'a new query') await act(async () => { await console.newQuery(); });
+    else await page.press(await page.getByRole('button', { name: 'Second reportDraft · revision 1' }));
+    await settle();
+    await act(async () => { answer.resolve(); await pressed; });
+    await settle();
+
+    if (after === 'a new query') {
+      expect(console.saved.get('saved')).toBeNull();
+      expect(console.text.get().sql).toBe('');
+    } else {
+      expect(console.saved.get('saved')).toMatchObject({ rowId: second.rowId });
+      await act(async () => control.press('Run'));
+      await settle();
+      expect(console.execution.get('run').result).toMatchObject({ ok: true, results: [{ rows: [{ cells: [{ value: 'south' }] }] }] });
+    }
+    // The earlier change itself still counts.
+    const rail = document.body.textContent ?? '';
+    if (change === 'save') expect(rail).toContain('First reportDraft · revision 2');
+    if (change === 'verification') expect(rail).toContain('First reportVerified · revision 1');
+    if (change === 'deletion') expect(rail).not.toContain('First report');
+  });
+
   it('keeps the query opened last, and what was typed in it, when an earlier one answers late', async () => {
     const { page, remote, instance, targetKey } = await mountConsole({ sql: '', showRail: true });
     const save = async (label: string, sql: string) => SavedDatabaseQueryReadResultV1Schema.parse(
