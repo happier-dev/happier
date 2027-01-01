@@ -44,6 +44,7 @@ import { WorkflowCheckReadingV1Schema, WorkflowPublicCheckReadingV1Schema } from
 import { hostedAlertObservationEvent, hostedAlertReadingEvent } from "@/app/dataViews/hostedDataViewAlertRunEvents";
 import { readHostedDataViewIdsForArtifact } from "@/app/dataViews/hostedDataViewRemovalService";
 import { isPrismaErrorCode } from "@/storage/prisma";
+import { storageSql } from "@/storage/storageSql";
 import { lockAutomationForMutationInTx } from "./lockAutomationForMutation";
 import { markAccountChanged, type AccountChangePublication } from "@/app/changes/markAccountChanged";
 import { publishDeletedWorkflowRunsFollowWakesInTx, readWorkflowRunsFollowAudienceInTx } from "@/app/session/follow/changes";
@@ -4284,6 +4285,8 @@ export async function publishHomeMonitorTriggerMutationInTx(tx: Tx, automation: 
         publication: { previous: forPublication(automation), current: forPublication(updated) } });
 }
 
+const settledWorkflowCustody = "settled" as const;
+
 /**
  * A Run may leave retained history only after both its execution lifecycle and
  * any Conversation reply custody have reached terminal states. Retention and
@@ -4296,7 +4299,7 @@ export function automationRunCustodyTerminalWhere() {
         replyHandoffState: { in: [...AUTOMATION_RUN_REPLY_HANDOFF_TERMINAL_STATES] },
         AND: [{ OR: [
             { workflowCustodyState: null },
-            { workflowCustodyState: "settled" as const },
+            { workflowCustodyState: settledWorkflowCustody },
         ] }],
     };
 }
@@ -4325,14 +4328,42 @@ export async function readAutomationLiveCauseRunIdsTx(
     accountId: string,
     additionalLiveRunWhere?: Prisma.AutomationRunWhereInput,
 ): Promise<ReadonlySet<string>> {
-    const liveWhere = { NOT: automationRunCustodyTerminalWhere() };
-    const liveRuns = await tx.automationRun.findMany({ where: {
-        accountId, ...(additionalLiveRunWhere ? { OR: [liveWhere, additionalLiveRunWhere] } : liveWhere),
-    }, select: { id: true } });
+    const { sql, dialect } = storageSql();
+    const roots = new Set<string>();
+    const retain = (runs: readonly { id: string }[]) => {
+        for (const { id } of runs) roots.add(id);
+    };
+    if (dialect === "sqlite") {
+        const { state, replyHandoffState } = automationRunCustodyTerminalWhere();
+        // Prisma cannot pin SQLite's indexes. Resolve handoff rowids from the covering
+        // handoff index before reading Account ownership from the few matching rows.
+        retain(await tx.$queryRaw<{ id: string }[]>(sql.sql`
+            SELECT "id" FROM "AutomationRun" INDEXED BY "AutomationRun_accountId_state_dueAt_idx"
+            WHERE "accountId" = ${accountId} AND "state" NOT IN (${sql.join(state.in)})
+            UNION
+            SELECT "id" FROM "AutomationRun"
+            WHERE "rowid" IN (
+                SELECT "rowid" FROM "AutomationRun" INDEXED BY "AutomationRun_replyHandoffState_replyHandoffDueAt_idx"
+                WHERE "replyHandoffState" NOT IN (${sql.join(replyHandoffState.in)})
+            ) AND "accountId" = ${accountId}
+            UNION
+            SELECT "id" FROM "AutomationRun" INDEXED BY "workflow_repo_lookup"
+            WHERE "accountId" = ${accountId} AND "workflowCustodyState" <> ${settledWorkflowCustody}
+        `));
+        if (additionalLiveRunWhere) {
+            retain(await tx.automationRun.findMany({
+                where: { accountId, OR: [additionalLiveRunWhere] }, select: { id: true },
+            }));
+        }
+    } else {
+        const liveWhere = { NOT: automationRunCustodyTerminalWhere() };
+        retain(await tx.automationRun.findMany({ where: {
+            accountId, ...(additionalLiveRunWhere ? { OR: [liveWhere, additionalLiveRunWhere] } : liveWhere),
+        }, select: { id: true } }));
+    }
     const liveTurns = await tx.sessionTurn.findMany({ where: {
         status: "in_progress", initiator: "workflow", session: { accountId },
     }, select: { initiator: true, workDepth: true, workflowInvocationJson: true } });
-    const roots = new Set(liveRuns.map(run => run.id));
     for (const turn of liveTurns) {
         const runId = parseStoredSessionTurnFacts(turn).workflowInvocation?.runId;
         if (runId !== undefined) roots.add(runId);

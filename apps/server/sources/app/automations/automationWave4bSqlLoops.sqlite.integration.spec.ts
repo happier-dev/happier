@@ -22,7 +22,7 @@ import {
 import { admitAutomationRunsTx } from './automationRunAdmissionService';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 
-type ObservedCall = Readonly<{ model?: string; action: string; args?: unknown }>;
+type ObservedCall = Readonly<{ model?: string; action: string; args?: unknown; rawSql?: string }>;
 
 function serializePlainRecipe(): string {
     const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({
@@ -54,7 +54,7 @@ async function recordCalls<T>(fn: () => Promise<T>): Promise<{ result: T; calls:
     const calls: ObservedCall[] = [];
     const stop = observeSqliteRequests({
         before: (req) => {
-            calls.push({ model: req.model, action: req.action, args: req.args });
+            calls.push({ model: req.model, action: req.action, args: req.args, rawSql: req.rawSql });
         },
     });
     try {
@@ -206,9 +206,10 @@ describe('Wave 4B server SQL batching contracts (SQLite real DB)', () => {
         expect(result.has(unrelated.id)).toBe(false);
 
         const automationRunReads = calls.filter(
-            c => c.model === 'AutomationRun' && (c.action === 'findUnique' || c.action === 'findMany'),
+            c => (c.model === 'AutomationRun' && (c.action === 'findUnique' || c.action === 'findMany'))
+                || (c.action === 'queryRaw' && c.rawSql?.includes('FROM "AutomationRun"')),
         );
-        // 1 query for liveRuns + 3 depth levels (live -> parent -> grandparent) = 4 queries, NOT 1 + 6 * 3 = 19.
+        // One query selects live roots. The ancestry walk uses one query per depth (three here).
         expect(automationRunReads.length).toBeLessThanOrEqual(4);
     });
 

@@ -121,6 +121,7 @@ import { getDbProviderFromEnv, isPrismaErrorCode, prismaRuntime } from "@/storag
 import { timeWebLatencyPhase } from '@/utils/webLatencyTrace';
 import { captureReadSnapshot } from '@/storage/captureReadSnapshot';
 import { portableQueryChunks, portableQueryMaxChunkSize } from '@/storage/portableQueryChunks';
+import { artifactTeamAudiencePairKey } from '@/app/artifacts/artifactTeamAudiencePairs';
 import { sqlTextSetSubquery, sqlTimestampParam, storageSql, storedDateTimestamp } from '@/storage/storageSql';
 import { updateRowsFromValuesInTx } from "@/storage/updateRowsFromValues";
 import { log } from '@/utils/logging/log';
@@ -2419,22 +2420,64 @@ export async function listMachineControlWorkflowRuns(params: PageOptions & Reado
 
 /** Discover frozen Run audiences and resolve them with the requested current trigger audience. */
 async function readWorkflowRunCandidateVisibilityInTx(tx: Tx, accountId: string, filters: readonly Prisma.AutomationRunWhereInput[],
-    triggerAudience?: WorkflowRunAudiencePair, authentication?: SessionAccessAuthentication) {
+    triggerAudience?: WorkflowRunAudiencePair, authentication?: SessionAccessAuthentication, exactRunSelection = false) {
     const pairs = new Map<string, WorkflowRunAudiencePair>();
-    if (triggerAudience) pairs.set(JSON.stringify([triggerAudience.sourceArtifactId, triggerAudience.visibleTeamId]), triggerAudience);
-    for (const where of filters) {
-        const candidates = await tx.automationRun.groupBy({
-            by: ["sourceArtifactId", "visibleTeamId"],
-            where: { AND: [where, { accountId: { not: accountId }, sourceArtifactId: { not: null }, visibleTeamId: { not: null } }] },
-        });
-        for (const { sourceArtifactId, visibleTeamId } of candidates) {
-            if (sourceArtifactId && visibleTeamId) {
-                pairs.set(JSON.stringify([sourceArtifactId, visibleTeamId]), { sourceArtifactId, visibleTeamId });
+    if (triggerAudience) {
+        pairs.set(artifactTeamAudiencePairKey(triggerAudience.sourceArtifactId, triggerAudience.visibleTeamId), triggerAudience);
+    }
+    const readPairs = async (sources?: readonly string[]) => {
+        for (const where of filters) {
+            const candidates = await tx.automationRun.groupBy({
+                by: ["sourceArtifactId", "visibleTeamId"],
+                where: { AND: [where, {
+                    accountId: { not: accountId },
+                    sourceArtifactId: sources === undefined ? { not: null } : { in: [...sources] },
+                    visibleTeamId: { not: null },
+                }] },
+            });
+            for (const { sourceArtifactId, visibleTeamId } of candidates) {
+                if (sourceArtifactId && visibleTeamId) {
+                    pairs.set(artifactTeamAudiencePairKey(sourceArtifactId, visibleTeamId), { sourceArtifactId, visibleTeamId });
+                }
             }
         }
+    };
+    const { sql, dialect } = storageSql();
+    // Exact IDs already narrow the Run read by primary key. Other providers keep the existing query plan.
+    if (exactRunSelection || dialect !== "sqlite") {
+        await readPairs();
+        return withWorkflowRunAccess(() => resolveWorkflowRunVisibilityScopesInTx(tx, {
+            actorAccountId: accountId, candidatePairs: [...pairs.values()], authentication,
+        }));
     }
-    return await withWorkflowRunAccess(() => resolveWorkflowRunVisibilityScopesInTx(tx, {
-        actorAccountId: accountId, candidatePairs: [...pairs.values()], authentication,
+    return withWorkflowRunAccess(() => resolveWorkflowRunVisibilityScopesInTx(tx, {
+        actorAccountId: accountId, authentication,
+        readCandidatePairsInTx: async teamIds => {
+            const teams = sqlTextSetSubquery(dialect, teamIds, "utf8mb4_bin");
+            // Prisma cannot correlate a frozen Run audience with these source relationships.
+            // Find possible sources through their Team indexes; the resolver still admits each exact pair.
+            const sources = await tx.$queryRaw<{ sourceArtifactId: string }[]>(sql.sql`
+                WITH audience AS (
+                    SELECT "id" AS "sourceArtifactId", "ownerTeamId" AS "teamId"
+                    FROM "Artifact" WHERE "ownerTeamId" IN (${teams})
+                    UNION ALL
+                    SELECT "artifactId", "teamId" FROM "ArtifactGrant" WHERE "teamId" IN (${teams})
+                )
+                SELECT DISTINCT "sourceArtifactId" FROM audience
+                WHERE EXISTS (
+                    SELECT 1 FROM "AutomationRun" AS r INDEXED BY "AutomationRun_source_created_id_idx"
+                    WHERE r."sourceArtifactId" = audience."sourceArtifactId"
+                      AND r."visibleTeamId" = audience."teamId" AND r."accountId" <> ${accountId}
+                )
+            `);
+            // Leave half the bound parameters for each Run filter's own selectors.
+            for (const chunk of portableQueryChunks({
+                values: sources.map(source => source.sourceArtifactId), bindingsPerValue: 2, fixedBindings: 6,
+            })) {
+                await readPairs(chunk);
+            }
+            return [...pairs.values()];
+        },
     }));
 }
 
@@ -2602,7 +2645,8 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
             ? withWorkflowRunAccess(() => resolveWorkflowRunVisibilityScopesInTx(tx, { actorAccountId: accountId, sourceArtifactIds: selectedSourceIds,
                 authentication: params.authentication }))
             : readWorkflowRunCandidateVisibilityInTx(tx, accountId, workArms === null ? [filters(afterDate, afterId)]
-                : workArms.map(arm => ({ ...filters(afterDate, afterId), ...arm })), triggerAudience, params.authentication);
+                : workArms.map(arm => ({ ...filters(afterDate, afterId), ...arm })), triggerAudience, params.authentication,
+            params.runId !== undefined || params.runIds !== undefined);
     };
     const captureBatch = async (tx: Tx, callerScope: Prisma.AutomationRunWhereInput,
         readPageKeys: ReturnType<typeof createWorkflowRunKeyProjectionReader> | null,
@@ -2978,7 +3022,7 @@ export async function readWorkflowRunReadings(input: Readonly<{
         before = { startedAt, runId };
     }
     return inReadSnapshot(async tx => {
-        const filters = portableQueryChunks({ values: triggerIds, bindingsPerValue: 1, fixedBindings: 6 }).map(ids => ({
+        const filters = portableQueryChunks({ values: triggerIds, bindingsPerValue: 2, fixedBindings: 6 }).map(ids => ({
             originKind: "automation", triggerId: { in: [...ids] }, workflowCustodyState: { not: null },
         }));
         const scopes = await readWorkflowRunCandidateVisibilityInTx(tx, accountId, filters, undefined, authentication);
@@ -3161,7 +3205,7 @@ async function readWorkflowAutomationSummaryVisibilityInTx(tx: Tx, accountId: st
         ...automationIds.map(id => ({ id, kind: "automation" as const })),
         ...sourceArtifactIds.map(id => ({ id, kind: "source" as const })),
     ];
-    const filters = portableQueryChunks({ values: selections, bindingsPerValue: 1, fixedBindings: 6 }).map(chunk => {
+    const filters = portableQueryChunks({ values: selections, bindingsPerValue: 2, fixedBindings: 6 }).map(chunk => {
         const automations: string[] = [];
         const sources: string[] = [];
         for (const selection of chunk) {

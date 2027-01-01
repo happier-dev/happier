@@ -196,8 +196,10 @@ export type WorkflowRunAudiencePair = Readonly<{ sourceArtifactId: string; visib
 export async function resolveWorkflowRunVisibilityScopesInTx(tx: Tx, input: Readonly<{
     actorAccountId: string;
     authentication?: SessionAccessAuthentication;
-} & ({ sourceArtifactIds?: readonly string[]; candidatePairs?: never }
-    | { candidatePairs: readonly WorkflowRunAudiencePair[]; sourceArtifactIds?: never })>):
+} & ({ sourceArtifactIds?: readonly string[]; candidatePairs?: never; readCandidatePairsInTx?: never }
+    | { candidatePairs: readonly WorkflowRunAudiencePair[]; sourceArtifactIds?: never; readCandidatePairsInTx?: never }
+    | { readCandidatePairsInTx: (effectiveTeamIds: readonly string[]) => Promise<readonly WorkflowRunAudiencePair[]>;
+        sourceArtifactIds?: never; candidatePairs?: never })>):
     Promise<ReadonlyArray<Readonly<{ sourceArtifactId: string; visibleTeamIds: readonly string[] }>>> {
     const artifactWhere: Prisma.ArtifactWhereInput = {
         OR: [{ kind: null }, { kind: { in: [...WORKFLOW_ARTIFACT_STORED_KINDS] } }],
@@ -220,9 +222,10 @@ export async function resolveWorkflowRunVisibilityScopesInTx(tx: Tx, input: Read
         const liveTeamIds = new Set(memberships.filter(membership => membership.effective).map(membership => membership.teamId));
         if (liveTeamIds.size === 0) continue;
         const scope = { artifactWhere, artifactBindings };
-        const followed = pairs ? await readArtifactTeamAudiencePairsInTx(tx, {
+        const candidates = pairs ?? await input.readCandidatePairsInTx?.([...liveTeamIds]);
+        const followed = candidates ? await readArtifactTeamAudiencePairsInTx(tx, {
             ...scope,
-            candidatePairs: pairs.flatMap(pair => liveTeamIds.has(pair.visibleTeamId)
+            candidatePairs: candidates.flatMap(pair => liveTeamIds.has(pair.visibleTeamId)
                 ? [{ artifactId: pair.sourceArtifactId, teamId: pair.visibleTeamId }] : []),
         }) : await readArtifactTeamAudiencePairsInTx(tx, {
             ...scope, teamIds: [...liveTeamIds], ...(artifactIds ? { artifactIds } : {}),
