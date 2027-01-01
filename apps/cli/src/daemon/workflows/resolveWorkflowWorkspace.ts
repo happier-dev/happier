@@ -925,7 +925,10 @@ export function createCoordinatorWorkspaceResolver(input: Readonly<{
           ? params.sessionCreationKey ?? (params.freshSessionWorkspace
             ? readWorkflowStepSessionCreationKey(params.runId, owner.recordId) : undefined)
           : undefined;
-        await persistWorkspaceProgress(owner, { descriptor, ...(sessionCreationKey ? { sessionCreationKey } : {}) }, selectedProject);
+        await persistWorkspaceProgress(owner, { descriptor,
+          ...(sessionCreationKey ? { sessionCreationKey,
+            ...(params.poolWorkerStart ? { poolWorkerStart: params.poolWorkerStart } : {}) } : {}),
+        }, selectedProject);
       },
       verifyRecordedWorkspace: verifyWorkspaceForClaim,
     });

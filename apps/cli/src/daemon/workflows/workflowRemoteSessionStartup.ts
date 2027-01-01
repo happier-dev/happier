@@ -10,7 +10,10 @@ import { SessionSpawnNewActionResultV1Schema, projectSessionSpawnNewRefusalFailu
 import { readDeferredWorkflowSessionStartupApprovalV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowRemoteSessionStartup } from './sessionStepExecutor';
 import { WorkflowSessionCompositionError } from './workflowConversation';
-import { readRetainedWorkflowSessionStartupFailure, readWorkflowSessionStartupError } from './workflowSessionStartupFailure';
+import {
+  readRetainedWorkflowSessionStartupFailure, readWorkflowSessionStartupError,
+  retryWorkflowSessionStartupForCapacity, WorkflowSessionCapacityRefusal,
+} from './workflowSessionStartupFailure';
 
 type StartupRequest = Parameters<WorkflowRemoteSessionStartup>[0];
 type StartupObservation = ReturnType<typeof ActionOperationGetV1ResponseSchema.parse>;
@@ -23,7 +26,7 @@ export function createWorkflowRemoteSessionStartup(deps: Readonly<{
   observeApproval?: (request: Readonly<{ artifactId: string; machineId: string; requestId: string; signal?: AbortSignal }>) => Promise<ActionExecuteResult>;
   discover: (request: Readonly<{ machineId: string; runId: string; creationKey: string; signal?: AbortSignal }>) => Promise<string | null>;
 }>): WorkflowRemoteSessionStartup {
-  return async request => {
+  const observeStart = async (request: StartupRequest) => {
     const { creationKey, executionTarget: { serverId, machineId } } = request.input;
     const { executionRunWorkflowRunId: runId, signal } = request.context;
     if (!runId || !creationKey) throw new WorkflowSessionCompositionError('workspace_conflict');
@@ -36,9 +39,16 @@ export function createWorkflowRemoteSessionStartup(deps: Readonly<{
         throw new WorkflowSessionCompositionError('workflow_startup_discovery_unavailable');
       }
     };
+    const throwCapacityRefusal = (result: unknown) => {
+      const parsed = SessionSpawnNewActionResultV1Schema.safeParse(result);
+      if (parsed.success && parsed.data.type === 'error' && parsed.data.code === 'waiting_for_capacity') {
+        throw new WorkflowSessionCapacityRefusal(parsed.data.details);
+      }
+    };
     const effectResult = (result: unknown) => {
       const session = SessionSpawnNewActionResultV1Schema.safeParse(result);
       if (session.success && session.data.type === 'error') {
+        if (session.data.code === 'waiting_for_capacity') throw new WorkflowSessionCapacityRefusal(session.data.details);
         const refusal = projectSessionSpawnNewRefusalFailureV1(session.data);
         throw new WorkflowSessionCompositionError(refusal.errorCode, refusal.error,
           undefined, undefined, undefined, refusal.failureCause);
@@ -56,6 +66,7 @@ export function createWorkflowRemoteSessionStartup(deps: Readonly<{
       signal?.throwIfAborted();
       const result = await deps.dispatch(request);
       if (!result.ok && !isActionOutcomeUnknownErrorCodeV1(result.errorCode)) {
+        throwCapacityRefusal(result.details);
         throw new WorkflowSessionCompositionError(result.errorCode, result.error, undefined, undefined, undefined, result.failureCause);
       }
       if (result.ok) {
@@ -114,13 +125,34 @@ export function createWorkflowRemoteSessionStartup(deps: Readonly<{
       if (approval && !deps.observeApproval) throw new WorkflowSessionCompositionError('approval_context_unavailable');
       const settled = approval ? await deps.observeApproval!({ artifactId: approval.artifactId, machineId, requestId: creationKey, signal }) : undefined;
       if (settled && !settled.ok && !isActionOutcomeUnknownErrorCodeV1(settled.errorCode)) {
+        throwCapacityRefusal(settled.details);
         throw new WorkflowSessionCompositionError(settled.errorCode, settled.error, undefined, undefined, undefined, settled.failureCause);
       }
-      const sessionId = effectResult(settled?.ok ? settled.result : operation.result);
-      if (sessionId) return sessionId;
+      const result = effectResult(settled?.ok ? settled.result : operation.result);
+      if (result !== undefined) return result;
     }
     const sessionId = await discover();
     if (sessionId) return sessionId;
     throw new WorkflowSessionCompositionError('action_outcome_unknown');
+  };
+
+  return async request => {
+    const { pendingPoolCapacityWait, waitForPoolCapacity } = request;
+    if (pendingPoolCapacityWait && waitForPoolCapacity) {
+      // The lead may have lost the reply after room returned. Keep the
+      // Session the first dispatch committed before waiting for room again.
+      const id = await observeStart({ ...request, retainedOperation: undefined, observationOnly: true })
+        .catch(error => {
+          if (error instanceof WorkflowSessionCompositionError && error.code === 'action_outcome_unknown') return undefined;
+          throw error;
+        });
+      if (typeof id === 'string') return id;
+      await waitForPoolCapacity(pendingPoolCapacityWait);
+    }
+    const retry = { ...request, retainedOperation: undefined, retainedOperationSnapshot: undefined, observationOnly: false };
+    return await retryWorkflowSessionStartupForCapacity(
+      retrying => observeStart(retrying || (pendingPoolCapacityWait && waitForPoolCapacity) ? retry : request),
+      waitForPoolCapacity,
+    );
   };
 }

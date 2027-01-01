@@ -1,4 +1,5 @@
 import { InternalTaskBaseUnavailableV1Schema, InternalTaskStartAdmissionV1Schema } from '../todos/todoStartV1.js';
+import { MachinePoolWorkerStartV1Schema } from "../machines/pools/capacityV1.js";
 import { WORKSPACE_FILE_UNSUPPORTED } from '../workspaces/manifestSchema.js';
 import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
@@ -236,21 +237,25 @@ export const WorkflowWorkspaceProgressV1Schema = lazyZodSchema(() => z.strictObj
   creationIntent: z.optional(WorkflowWorkspaceCreationIntentV1Schema),
   descriptor: z.optional(WorkflowWorkspaceDescriptorV1Schema),
   sessionCreationKey: z.optional(z.string().check(z.minLength(1))),
-}).check(z.refine((value) => value.descriptor !== undefined || (value.creationIntent !== undefined && value.sessionCreationKey === undefined), {
+  poolWorkerStart: z.optional(MachinePoolWorkerStartV1Schema),
+}).check(z.refine((value) => (value.descriptor !== undefined || (value.creationIntent !== undefined && value.sessionCreationKey === undefined))
+  && (value.poolWorkerStart === undefined || value.sessionCreationKey !== undefined), {
   message: 'Workspace progress requires creation intent or a resolved descriptor',
 })));
 export type WorkflowWorkspaceProgressV1 = z.infer<typeof WorkflowWorkspaceProgressV1Schema>;
 
-/** Preserve the admitted folder while making a replacement's remote start distinct. */
-export function rekeyWorkflowReplacementWorkspaceV1(
+/** Keep the admitted folder while clearing its capacity restriction and rekeying a remote replacement. */
+export function prepareWorkflowReplacementWorkspaceV1(
   workspace: WorkflowWorkspaceProgressV1 | undefined,
   leadMachineId: string | undefined,
   runId: string,
   recordId: string,
 ): WorkflowWorkspaceProgressV1 | undefined {
-  if (!workspace?.sessionCreationKey || !workspace.descriptor || !leadMachineId
-    || workspace.descriptor.machineId === leadMachineId) return workspace;
-  return { ...workspace, sessionCreationKey: readWorkflowStepSessionCreationKey(runId, recordId) };
+  if (!workspace) return undefined;
+  const { poolWorkerStart: _previousPoolPlacement, ...retained } = workspace;
+  if (!retained.sessionCreationKey || !retained.descriptor || !leadMachineId
+    || retained.descriptor.machineId === leadMachineId) return retained;
+  return { ...retained, sessionCreationKey: readWorkflowStepSessionCreationKey(runId, recordId) };
 }
 
 export const WorkflowWorkspaceResolutionV1Schema = lazyZodSchema(() => z.union([

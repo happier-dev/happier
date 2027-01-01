@@ -2,7 +2,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { MachinePoolIdV1Schema } from './idV1.js';
 
-const MachinePoolCapacityBlockerV1Schema = lazyZodSchema(() => z.strictObject({
+export const MachinePoolCapacityBlockerV1Schema = lazyZodSchema(() => z.strictObject({
   machineId: z.string().check(z.minLength(1)),
   reason: z.enum(['machine_busy', 'session_target_reached']),
 }));

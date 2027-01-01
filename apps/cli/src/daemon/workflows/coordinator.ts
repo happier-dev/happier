@@ -248,6 +248,7 @@ export type WorkflowCoordinatorInvocation = Readonly<{
   judgedGoalRevision?: string | null;
   discussionReplyTo?: WorkflowProgressEnvelopeV1['discussionReplyTo'];
   resultContract?: WorkflowProgressEnvelopeV1['resultContract'];
+  poolCapacityWait?: WorkflowProgressEnvelopeV1['poolCapacityWait'];
   wait?: WorkflowProgressEnvelopeV1['wait'];
   workspace?: WorkflowWorkspaceProgressV1;
   frame?: WorkflowInvocationFrameV1;
@@ -325,6 +326,7 @@ export type WorkflowCoordinatorStore = Readonly<{
     reason?: string;
     reasonMessage?: string;
     observedAgentTurns?: number;
+    poolCapacityWait?: WorkflowProgressEnvelopeV1['poolCapacityWait'];
     reasonDetails?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['details'];
     failureCause?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['failureCause'];
     runtimeIssueV1?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['runtimeIssueV1'];
@@ -443,6 +445,7 @@ export type WorkflowStepExecutor = (params: Readonly<{
   readOriginInputControl?: () => Promise<'running' | 'pause_requested' | 'cancel_requested'>;
   /** Durable admission fence after preparation, immediately before releasing input. */
   beforeInputAdmission: (renderedText?: string) => Promise<void>;
+  onPoolCapacityWait?: (wait: NonNullable<WorkflowProgressEnvelopeV1['poolCapacityWait']>, observe?: () => Promise<void>) => Promise<void>;
   /** A native start for this invocation, keyed in its actual conversation. */
   onAgentTurnStarted?: (conversationId: string, turnId: string) => void;
   /** Exact pre-terminal Workflow fact emitted by its execution owner. */
@@ -486,6 +489,7 @@ export type WorkflowStepPreparer = (params: Readonly<{
   automationCause?: AutomationRunCause;
   originSessionId?: string;
   origin?: WorkflowAcceptedOriginV1;
+  onPoolCapacityWait?: (wait: NonNullable<WorkflowProgressEnvelopeV1['poolCapacityWait']>, observe?: () => Promise<void>) => Promise<void>;
   onOriginInputOffered?: NonNullable<Parameters<WorkflowStepExecutor>[0]['onOriginInputOffered']>;
   authorization: WorkflowAcceptedAuthorizationV1;
   item?: Readonly<{ value: WorkflowJsonValue; index: number; position: number; count: number }>;
@@ -494,6 +498,7 @@ export type WorkflowStepPreparer = (params: Readonly<{
 }>) => Promise<Readonly<{
   conversationWorkspace?: WorkflowConversationWorkspace;
   freshSessionWorkspace?: WorkflowConversationWorkspace;
+  poolWorkerStart?: WorkflowWorkspaceProgressV1['poolWorkerStart'];
   preparedStep?: unknown;
   failure?: Readonly<{ kind: 'failed' | 'needs_attention'; code: string; reasonDetails?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['details'] }>;
 }>>;
@@ -512,6 +517,7 @@ export type WorkflowWorkspaceResolver = (params: Readonly<{
   useConversationWorkspace?: boolean;
   conversationWorkspace?: WorkflowConversationWorkspace;
   freshSessionWorkspace?: WorkflowConversationWorkspace;
+  poolWorkerStart?: WorkflowWorkspaceProgressV1['poolWorkerStart'];
   sessionCreationKey?: string;
   projectWorkspace?: WorkflowWorkspaceSource;
   publishProjectWorkspaceWithAdmission?: true;
@@ -6889,12 +6895,27 @@ async function executeStepBlock(
     ...(admitted.execution && !(isOriginInput && !rejoining) ? { execution: admitted.execution } : {}),
     ...(admitted.recovery ? { recovery: admitted.recovery } : {}),
     ...(admitted.workspace ? { workspace: admitted.workspace } : {}),
+    ...(admitted.poolCapacityWait ? { poolCapacityWait: admitted.poolCapacityWait } : {}),
     ...(admitted.previousAttemptRecordId ? { previousAttemptRecordId: admitted.previousAttemptRecordId } : {}),
     ...(admitted.observationDeadline ? { observationDeadline: admitted.observationDeadline } : {}),
   };
   const executionInput: MaterializedWorkflowStepInput = { ...input,
     ...(replyParent ? { discussionReplyTo: replyParent } : {}) };
   let durableExecution = admitted.execution;
+  let waitingAfterStartupRefusal = false;
+  const onPoolCapacityWait: NonNullable<Parameters<WorkflowStepExecutor>[0]['onPoolCapacityWait']> = async (poolCapacityWait, observe) => {
+    // The receiver refused before creating a Session. Stop can settle the leaf
+    // while it waits for room. Once another dispatch is possible, observe it as usual.
+    waitingAfterStartupRefusal = observe !== undefined;
+    assertWorkflowAbortSignal(context);
+    const current = observe ? await context.deps.store.read(key) : admitted;
+    if (current?.lifecycle !== 'waiting_for_capacity' || !sameStrictJsonValue(current.poolCapacityWait, poolCapacityWait)) {
+      admitted = await context.deps.store.commitFact({ key, lifecycle: 'waiting_for_capacity', poolCapacityWait });
+    }
+    assertWorkflowAbortSignal(context);
+    await observe?.();
+    waitingAfterStartupRefusal = false;
+  };
   const inputAskRequestId = deriveWorkflowSessionInputAskRequestIdV1({ purpose: 'invocation', runId: context.runId, invocationRecordId: admitted.recordId });
   const isInputAsk = (execution: NonNullable<WorkflowProgressEnvelopeV1['execution']>) => execution.kind === 'action'
     && execution.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && execution.actionRequestId === inputAskRequestId;
@@ -6968,6 +6989,7 @@ async function executeStepBlock(
         ...(context.automationCause ? { automationCause: context.automationCause } : {}),
         ...(context.originSessionId ? { originSessionId: context.originSessionId } : {}),
         ...(context.origin ? { origin: context.origin } : {}),
+        onPoolCapacityWait,
         ...(onOriginInputOffered ? { onOriginInputOffered } : {}),
         ...(recoveryPrevious?.execution ? { recoveryPreviousExecution: recoveryPrevious.execution } : {}),
         ...(recoveryPrevious?.workspace?.descriptor
@@ -6981,7 +7003,9 @@ async function executeStepBlock(
         ...(frame.iteration ? { iteration: frame.iteration } : {}),
         ...(context.signal ? { signal: context.signal } : {}),
       }).catch(async (error: unknown) => {
-        if (context.signal?.aborted || error instanceof WorkflowControlBoundary || error instanceof WorkflowRuntimeInterruption
+        assertWorkflowAbortSignal(context);
+        if (error instanceof WorkflowControlBoundary || error instanceof WorkflowRuntimeInterruption
+          || error instanceof WorkflowStepRevisionChanged
           || classifyServerEndpointError(error, { allowMessageHeuristics: false }).retryable
           || parseActionExecuteFailure(error)) throw error;
         // Preparation precedes native dispatch. An unexpected local failure has
@@ -7051,11 +7075,13 @@ async function executeStepBlock(
         ? { conversationWorkspace: preparedStep.conversationWorkspace }
         : {}),
       ...(preparedStep?.freshSessionWorkspace ? { freshSessionWorkspace: preparedStep.freshSessionWorkspace } : {}),
+      ...(preparedStep?.poolWorkerStart ? { poolWorkerStart: preparedStep.poolWorkerStart } : {}),
       ...(sessionCreationKey ? { sessionCreationKey } : {}),
     });
     if (!rejoining) assertWorkflowAbortSignal(context);
     const resolvedWorkspace = await requireWorkflowWorkspace(workspaceResolution, admitted, context);
     const stepWorkspace: WorkflowWorkspaceProgressV1 = { ...invocation.workspace, descriptor: resolvedWorkspace,
+      ...(preparedStep?.poolWorkerStart ? { poolWorkerStart: preparedStep.poolWorkerStart } : {}),
       ...(sessionCreationKey ? { sessionCreationKey } : {}) };
     const workspaceForAdmission = workspaceResolution.publishWithAdmission ? stepWorkspace : undefined;
     let execution: WorkflowStepExecutionResult;
@@ -7128,10 +7154,13 @@ async function executeStepBlock(
         ? { offeredOriginText: admitted.input.renderedText } : {}),
       ...(frame.item ? { item: frame.item } : {}),
       ...(frame.iteration ? { iteration: frame.iteration } : {}),
+      onPoolCapacityWait,
       beforeInputAdmission: async (renderedText) => {
         await context.deps.waitForNewWorkAdmission?.(context.signal);
         assertWorkflowAbortSignal(context);
-        if (!isOriginInput && (admitted.lifecycle === 'pending' || admitted.lifecycle === 'waiting_for_capacity' || admitted.lifecycle === 'admitting'
+        if (!isOriginInput && (admitted.lifecycle === 'pending'
+          || admitted.lifecycle === 'waiting_for_capacity' && !admitted.workspace?.poolWorkerStart
+          || admitted.lifecycle === 'admitting'
           || (admitted.lifecycle === 'waiting_for_approval' && admitted.execution?.kind === 'action'
             && (admitted.execution.actionId === 'discussion.invite' || isInputAsk(admitted.execution))))) {
           try {
@@ -7270,17 +7299,23 @@ async function executeStepBlock(
           const invitationToStartup = currentExecution?.kind === 'action' && currentExecution.actionId === 'discussion.invite'
             && incoming.actionId === 'session.spawn_new' && incoming.actionRequestId === creationKey
             && currentExecution.localInputId === creationKey && incoming.input.creationKey === creationKey;
+          const current = await context.deps.store.read(key);
+          // The receiver proved the previous startup had no effect. Its next
+          // operation may change, while the admitted Session identity stays fixed.
+          const retryingPoolStart = current?.lifecycle === 'waiting_for_capacity' && current.poolCapacityWait
+            && incoming.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && incoming.actionRequestId === creationKey
+            && currentExecution?.kind === 'action'
+            && currentExecution.awaitedOperations?.[0]?.serverId === incoming.awaitedOperations?.[0]?.serverId;
           if (currentExecution && !invitationToStartup && (currentExecution.kind !== 'action'
             || currentExecution.actionId !== incoming.actionId || currentExecution.actionRequestId !== incoming.actionRequestId
             || !sameStrictJsonValue(currentExecution.input, incoming.input)
-            || !sameStrictJsonValue(currentExecution.awaitedOperations, incoming.awaitedOperations))) {
+            || !retryingPoolStart && !sameStrictJsonValue(currentExecution.awaitedOperations, incoming.awaitedOperations))) {
             throw new Error('workflow_invocation_fact_conflict');
           }
           if (!approvalHold && incoming.actionId !== (executionTarget.kind === 'session' ? 'session.spawn_new' : 'execution.run.start')
             || incoming.awaitedOperations?.some(operation => operation.machineId !== resolvedWorkspace.machineId)) {
             throw new Error('workflow_invocation_fact_conflict');
           }
-          const current = await context.deps.store.read(key);
           if (current?.lifecycle === 'cancel_requested' || current?.lifecycle === 'cancelled'
             || context.signal?.aborted) return;
           durableExecution = incoming;
@@ -7470,7 +7505,7 @@ async function executeStepBlock(
       execution = { ...execution, ...workflowPersonStoppedStepOutcome(step,
         stopsWorkflowOwnedWork(context.signal) || await context.deps.store.readControl(context.runId) === 'cancel_requested') };
     }
-    if (execution.kind === 'cancelled' && durableExecution?.kind === 'action'
+    if (execution.kind === 'cancelled' && !waitingAfterStartupRefusal && durableExecution?.kind === 'action'
       && durableExecution.actionId === 'session.spawn_new') {
       // Ending startup observation before input admission does not end the
       // original spawn. Recovery must observe that operation and handle any

@@ -68,6 +68,39 @@ it('pushes enrolled guest changes to its audience when its controller disconnect
     expect(await cursor()).toBeGreaterThan(offline);
 });
 
+it('publishes one Machine change for the current disconnect and none for a retired publisher', async () => {
+    const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: '{}', active: true } });
+    const identity = { accountId: owner.id, machineId: machine.id };
+    const disconnect = (isCurrent: boolean) => recordMachineDisconnect(identity, async () => isCurrent, async () => {});
+    const cursor = async () => (await db.account.findUniqueOrThrow({ where: { id: owner.id }, select: { seq: true } })).seq;
+    const initial = await cursor();
+
+    await disconnect(false);
+    expect(await cursor()).toBe(initial);
+    expect((await db.machine.findUniqueOrThrow({ where: { id: machine.id } })).active).toBe(true);
+
+    await disconnect(true);
+    expect(await cursor()).toBe(initial + 1);
+    const offline = await db.machine.findUniqueOrThrow({
+        where: { id: machine.id }, select: { active: true, presenceTransitions: true },
+    });
+    expect(offline.active).toBe(false);
+    expect(offline.presenceTransitions).not.toBeNull();
+
+    await disconnect(false);
+    expect(await cursor()).toBe(initial + 1);
+    await disconnect(true);
+    const change = await db.accountChange.findUniqueOrThrow({ where: {
+        accountId_kind_entityId: { accountId: owner.id, kind: 'machine', entityId: machine.id },
+    } });
+    expect(change.cursor).toBe(initial + 2);
+    expect(await cursor()).toBe(initial + 2);
+    expect(await db.machine.findUniqueOrThrow({
+        where: { id: machine.id }, select: { active: true, presenceTransitions: true },
+    })).toEqual(offline);
+});
+
 it('retains the exact deadline decision and recovery, with no enrollment or heartbeat occurrence', async () => {
     const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
     const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: '{}', active: false } });

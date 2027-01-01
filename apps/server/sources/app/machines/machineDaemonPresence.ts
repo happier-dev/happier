@@ -82,33 +82,32 @@ export async function observeMachinePoolPressure(params: Readonly<{
     machineIds: readonly string[];
     policy: MachinePoolPressureWatchV1;
     onRoom?: (machineId: string) => void;
-}>): Promise<Readonly<{
-    presence: MachineDaemonPresenceInventory;
-    fullMachineIds: ReadonlySet<string>;
-    release: () => void;
-}>> {
+}>) {
     const transport = readMachinePoolPressureTransport(params.io);
     const observed = new Map([...new Set(params.machineIds)].flatMap(machineId => transport
         ? [[machineId, transport.observe({ accountId: params.accountId, machineId }, params.policy, params.onRoom)] as const]
         : []));
-    const socketsByMachine = new Map<string, Map<string, MachinePoolPressureSocket>>();
-    const presence = await readMachineRoomPresence(params, readMachineDaemonSocketIdentity, (socket, machineId) => {
-        if (!observed.has(machineId)) return;
-        const daemon = readMachinePoolPressureSocket(socket);
-        if (!daemon) return;
-        let selected = socketsByMachine.get(machineId);
-        if (!selected) {
-            selected = new Map();
-            socketsByMachine.set(machineId, selected);
-        }
-        selected.set(daemon.id, daemon);
-    });
-    const fullMachineIds = new Set<string>();
-    await Promise.all([...observed].map(async ([machineId, observation]) => {
-        const sockets = socketsByMachine.get(machineId);
-        if (sockets && await observation.read(sockets)) fullMachineIds.add(machineId);
-    }));
-    return { presence, fullMachineIds, release: () => {
+    const read = async () => {
+        const socketsByMachine = new Map<string, Map<string, MachinePoolPressureSocket>>();
+        const presence = await readMachineRoomPresence(params, readMachineDaemonSocketIdentity, (socket, machineId) => {
+            if (!observed.has(machineId)) return;
+            const daemon = readMachinePoolPressureSocket(socket);
+            if (!daemon) return;
+            let selected = socketsByMachine.get(machineId);
+            if (!selected) {
+                selected = new Map();
+                socketsByMachine.set(machineId, selected);
+            }
+            selected.set(daemon.id, daemon);
+        });
+        const fullMachineIds = new Set<string>();
+        await Promise.all([...observed].map(async ([machineId, observation]) => {
+            const sockets = socketsByMachine.get(machineId);
+            if (sockets && await observation.read(sockets)) fullMachineIds.add(machineId);
+        }));
+        return { presence, fullMachineIds };
+    };
+    return { ...await read(), read, release: () => {
         for (const observation of observed.values()) observation.release();
     } };
 }

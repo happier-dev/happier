@@ -109,7 +109,7 @@ import { bindReviewWorkflowTurnScopeV1, readAdmittedReviewWorkflowDocumentV1, RE
 import { deriveWorkflowDestinationsV1 } from '@happier-dev/protocol/workflows/workflowDestinationsV1';
 import { resolveWorkflowRetainedConversationAttemptV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { readFailedWorkflowSessionStartup } from './workflowSessionStartupFailure';
-import { placeWorkflowPoolRunV1, readWorkflowStepSessionCreationKey, rekeyWorkflowReplacementWorkspaceV1, WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, WORKFLOW_API_TOKEN_REMOTE_SESSION_REQUIRES_LEAD_V1,
+import { placeWorkflowPoolRunV1, readWorkflowStepSessionCreationKey, prepareWorkflowReplacementWorkspaceV1, WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, WORKFLOW_API_TOKEN_REMOTE_SESSION_REQUIRES_LEAD_V1,
   WORKFLOW_ENCRYPTED_REMOTE_SESSION_REQUIRES_OWN_LEAD_V1, WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1, WorkflowWorkspaceResolutionV1Schema } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { countWorkflowStepsV1, rewriteWorkflowBlockReferences } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { workflowTriggerDisplayNameV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
@@ -146,7 +146,8 @@ import { ManagedMachineControllerError } from '@/machines/managed/controllerErro
 import { readWorktreeChangeFingerprint } from '@/scm/readWorktreeChangeFingerprint';
 import { withRepositoryAccountSelection } from '@/scm/withRepositoryAccountSelection';
 import { fetchWorkspacePullRequestHead } from '@/scm/workspace/workspaceCommitExport';
-import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
+import { carryServerRetryAfter, classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
+import { createAuthenticationHttpStatusError, createHttpStatusError, isAuthenticationStatus, NOT_AUTHENTICATED_MESSAGE, readServerRefusalCode } from '@/api/client/httpStatusError';
 import { readWorkflowRunStorageFailure } from './workflowRunStorageClient';
 import { createAutomationStoredContentReader } from './openAutomationStoredContent';
 import { readWorkflowDiscussionRoundBindingV1, WorkflowDiscussionRoundProjectResultV1Schema,
@@ -156,10 +157,16 @@ import { getRandomBytes } from '@/api/encryption';
 import { isAxiosError } from 'axios';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import axios from '@/api/client/credentialAxios';
+import { REMOTE_HOME_ENROLLMENT_POLL_INTERVAL_MS, retryHomeOperation, waitForHomeRetry } from '@/api/client/retryHomeOperation';
 import { machinePoolActionEndpointPathV1 } from '@happier-dev/protocol/machines/pools/actionsV1';
 import { listCurrentAccountMachines } from '@/api/machine/resolveCurrentAccountMachineTarget';
 import { deriveWorkflowSessionCreationTag } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
-import { MachinePoolErrorV1Schema, MachinePoolResolveResultV1Schema } from '@happier-dev/protocol/machines/pools/v1';
+import {
+  MachinePoolErrorV1Schema, MachinePoolResolveResultV1Schema,
+  MACHINE_POOL_WORKFLOW_PLACEMENT_PATH_V1, MachinePoolWorkflowPlacementResultV1Schema,
+  type MachinePoolCapacityWaitV1, type MachinePoolWorkflowPlacementInputV1,
+} from '@happier-dev/protocol/machines/pools/v1';
+import { createWorkflowPoolPlacement } from './workflowPoolPlacement';
 import { readMachineReachDenialDetailsV1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { createManagedPresetHydrator } from '@/machines/managed/presetHydration';
 import { readManagedMachineReads } from '@/machines/managed/readManagedMachine';
@@ -665,6 +672,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       ...(progress.replyOutcome ? { replyOutcome: progress.replyOutcome } : {}),
       ...(progress.resultContract === undefined ? {} : { resultContract: progress.resultContract }),
       ...(progress.wait ? { wait: progress.wait } : {}),
+      ...(progress.poolCapacityWait ? { poolCapacityWait: progress.poolCapacityWait } : {}),
       ...(progress.usage === undefined ? {} : { usage: progress.usage }),
       ...(reason ? { reason } : {}),
       ...(progress.reason?.message !== undefined ? { reasonMessage: progress.reason.message } : {}),
@@ -2342,11 +2350,12 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       const attempt = (BigInt(index.attempt) + 1n).toString();
       const { review: _review, result: _result, reason: _reason, execution: _execution,
         timing: _timing, loopProgress: _loopProgress, replyOutcome: _reply, reportOutcome: _report, validationIssues: _validationIssues,
-        observationDeadline: _deadline, usage: _usage, interaction: _interaction, sessionPermissionPending: _sessionPermissionPending, ...retained } = persisted.progress;
-      const workspace = rekeyWorkflowReplacementWorkspaceV1(retained.workspace, this.params.machineId, this.params.runId, recordId);
+        observationDeadline: _deadline, usage: _usage, interaction: _interaction, sessionPermissionPending: _sessionPermissionPending,
+        poolCapacityWait: _poolCapacityWait, ...retained } = persisted.progress;
+      const workspace = prepareWorkflowReplacementWorkspaceV1(retained.workspace, this.params.machineId, this.params.runId, recordId);
       // A refused remote launch can be retried on its recorded computer even
       // when the previous attempt never acquired a conversation.
-      const freshStart = replacement.kind === 'retry' && workspace !== retained.workspace
+      const freshStart = replacement.kind === 'retry' && workspace?.sessionCreationKey !== retained.workspace?.sessionCreationKey
         && (!_execution || readFailedWorkflowSessionStartup(_execution))
         && !await resolveWorkflowRetainedConversationAttemptV1({
           invocation: persisted, readInvocation: this.readInvocationBindingRow,
@@ -5170,7 +5179,60 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     const allowedMachineIds = remoteStartRefusal
       ? [params.machineId].filter(machineId => !reachableMachines || reachableMachines.includes(machineId))
       : reachableMachines;
-    const selectPoolMachine = async (poolId: string, requestKey: string, signal?: AbortSignal) => {
+    const poolPlacement = stepPlacement && createWorkflowPoolPlacement({
+      select: (requestKeys, signal) => retryHomeOperation(poolReplyRetry(signal), async () => {
+        const outcome = await requestPoolPlacement({ operation: 'select', poolId: stepPlacement.poolId, requestKeys }, signal);
+        if (outcome.kind !== 'selected') throw new Error('workflow_pool_placement_response_invalid');
+        return outcome.results;
+      }),
+      wait: (wait, signal, machineId) => retryHomeOperation(poolReplyRetry(signal), async () => {
+        await requestPoolPlacement({ operation: 'wait', poolId: wait.poolId, blockers: wait.blockers,
+          ...(machineId === undefined ? {} : { committed: true }) }, signal,
+          machineId === undefined ? allowedMachineIds : allowedMachineIds?.filter(id => id === machineId) ?? [machineId]);
+      }),
+    });
+    function poolReplyRetry(signal: AbortSignal) {
+      return { signal, pollIntervalMs: REMOTE_HOME_ENROLLMENT_POLL_INTERVAL_MS };
+    }
+    const waitForCommittedPoolCapacity = poolPlacement && (async (wait: MachinePoolCapacityWaitV1, signal: AbortSignal) => {
+      const began = performance.now();
+      await poolPlacement.wait(wait, signal, wait.blockers[0]?.machineId);
+      // Home can see room while the Machine has starts in progress for other Accounts.
+      // An immediate Home reply must yield before replaying the same refused start.
+      const remaining = REMOTE_HOME_ENROLLMENT_POLL_INTERVAL_MS - (performance.now() - began);
+      if (remaining > 0) await waitForHomeRetry(remaining, signal);
+    });
+    async function requestPoolPlacement(input: MachinePoolWorkflowPlacementInputV1, signal: AbortSignal, machineIds = allowedMachineIds) {
+      const response = await axios.post<unknown>(
+        `${resolveServerHttpBaseUrl()}${MACHINE_POOL_WORKFLOW_PLACEMENT_PATH_V1}`,
+        { ...input, ...(machineIds === undefined ? {} : { allowedMachineIds: machineIds }) },
+        { headers: { Authorization: `Bearer ${params.execution.credentials.token}` }, signal, validateStatus: () => true,
+          maxRedirects: 0 },
+      );
+      const refusal = MachinePoolErrorV1Schema.safeParse(response.data);
+      if (refusal.success) throw new WorkflowSessionCompositionError(refusal.data.code);
+      const outcome = MachinePoolWorkflowPlacementResultV1Schema.safeParse(response.data);
+      const expected = input.operation === 'select' ? 'selected' : 'changed';
+      if (response.status >= 200 && response.status < 300 && outcome.success) {
+        if (outcome.data.kind === expected) return outcome.data;
+        if (outcome.data.kind === 'server_shutdown') {
+          throw Object.assign(new Error('Home stopped during Workflow pool placement'), { retryable: true });
+        }
+      }
+      const code = readServerRefusalCode(response.data);
+      const failure = createHttpStatusError(response.status, 'Workflow pool reply unavailable');
+      const disposition = classifyServerEndpointError(failure);
+      // A proxy can cut the exchange with an empty success reply or a retryable HTTP status.
+      const emptyReply = response.status >= 200 && response.status < 300 && (response.data == null || response.data === '');
+      if (emptyReply || (disposition.retryable && disposition.kind !== 'generation_conflict')) {
+        throw carryServerRetryAfter(Object.assign(failure, { retryable: true }), response);
+      }
+      const authCode = isAuthenticationStatus(response.status)
+        ? createAuthenticationHttpStatusError(response.status, NOT_AUTHENTICATED_MESSAGE, response.data).code
+        : undefined;
+      throw new WorkflowSessionCompositionError(code ?? authCode ?? (response.status === 404 ? 'not_found' : 'target_unavailable'));
+    }
+    const selectPressedPoolMachine = async (poolId: string, requestKey: string, signal?: AbortSignal) => {
       const response = await axios.post<unknown>(
         `${resolveServerHttpBaseUrl()}${machinePoolActionEndpointPathV1('machines.pools.resolve')}`, {
           purpose: 'workflow', poolId, requestKey,
@@ -5184,7 +5246,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       if (refusal.success) throw new WorkflowSessionCompositionError(refusal.data.code);
       const selection = MachinePoolResolveResultV1Schema.safeParse(response.data);
       if (!selection.success || selection.data.poolId !== poolId) throw new WorkflowSessionCompositionError('target_unavailable');
-      if (selection.data.kind === 'resolved') return selection.data.machineId;
+      if (selection.data.kind === 'resolved') return selection.data;
       if (selection.data.kind === 'unavailable' && (selection.data.code || selection.data.reason === 'presence_unavailable')) {
         throw new WorkflowSessionCompositionError(selection.data.code ?? selection.data.reason);
       }
@@ -5195,15 +5257,48 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       if (execution.invocation.workspace?.descriptor || !execution.invocationRecordId) return undefined;
       const launch = execution.participant?.kind === 'model' ? execution.participant.launch : undefined;
       const requestId = readWorkflowStepSessionCreationKey(claim.runId, execution.invocationRecordId);
-      const machineId = launch?.executionTarget.machineId
-        ?? (stepPlacement && await selectPoolMachine(stepPlacement.poolId, requestId, execution.signal));
+      const signal = execution.signal ?? claim.signal ?? new AbortController().signal;
+      let selected: Extract<ReturnType<typeof MachinePoolResolveResultV1Schema.parse>, { kind: 'resolved' }> | undefined;
+      if (!launch && stepPlacement && poolPlacement) {
+        const automatic = execution.invocation.previousAttemptRecordId === undefined
+          && (execution.item !== undefined || execution.iteration !== undefined || currentRun.origin.kind === 'automation');
+        if (!automatic) selected = await selectPressedPoolMachine(stepPlacement.poolId, requestId, signal);
+        else {
+          let wait = execution.invocation.poolCapacityWait;
+          for (;;) {
+            if (wait) {
+              await execution.onPoolCapacityWait?.(wait);
+              await poolPlacement.wait(wait, signal);
+              wait = undefined;
+            }
+            signal.throwIfAborted();
+            const choice = await poolPlacement.select(requestId, signal);
+            signal.throwIfAborted();
+            if (choice.poolId !== stepPlacement.poolId) throw new WorkflowSessionCompositionError('target_unavailable');
+            if (choice.kind === 'resolved') {
+              selected = choice;
+              break;
+            }
+            if (choice.kind === 'waiting_for_capacity') {
+              wait = choice;
+              continue;
+            }
+            throw new WorkflowSessionCompositionError((choice.kind === 'unavailable' ? choice.code : undefined)
+              ?? remoteStartRefusal ?? (choice.kind === 'unavailable' ? choice.reason : 'no_available_machine'));
+          }
+        }
+      }
+      const machineId = launch?.executionTarget.machineId ?? selected?.machineId;
+      const poolWorkerStart = selected?.poolWorkerStart;
       if (!machineId) return undefined;
       if (machineDriveReach && readMachineReachDenialDetailsV1(machineDriveReach, callerMachineId, machineId)) {
         throw new WorkflowSessionCompositionError('machine_reach_denied');
       }
       if (remoteStartRefusal && machineId !== params.machineId) throw new WorkflowSessionCompositionError(remoteStartRefusal);
       if (machineId === params.machineId) {
-        return launch ? undefined : { machineId, directory: accepted.workspaceTarget.project.directory };
+        return launch ? undefined : {
+          workspace: { machineId, directory: accepted.workspaceTarget.project.directory }, poolWorkerStart,
+        };
       }
       const [receiver] = await listCurrentAccountMachines({
         credentials: params.execution.credentials, token: params.execution.credentials.token,
@@ -5233,7 +5328,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         throw new WorkflowSessionCompositionError(failure.errorCode, failure.error,
           undefined, undefined, undefined, failure.failureCause);
       }
-      return { machineId, directory: prepared.preparedTarget.directory };
+      return { workspace: { machineId, directory: prepared.preparedTarget.directory }, poolWorkerStart };
     };
     const { remoteSessionStartup } = params.execution;
     const freshConversation = createProductionFreshWorkflowSessionConversation({
@@ -5259,6 +5354,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       ...(params.execution.action ? { action: params.execution.action } : {}),
       ...(sessionStartup ? { sessionStartup } : {}),
       ...(remoteSessionStartup ? { remoteSessionStartup } : {}),
+      ...(waitForCommittedPoolCapacity ? { waitForPoolCapacity: waitForCommittedPoolCapacity } : {}),
     });
     const resolveFrozenRole = (executionParams: Pick<Parameters<WorkflowStepExecutor>[0], 'role'>) => executionParams.role;
     const homeOrigin = createWorkflowHomeOriginInput(storage);
@@ -5704,8 +5800,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             };
           }
           const preparedStep = await conversations.prepare(executionParams);
-          const freshSessionWorkspace = preparedStep.freshSession ? await prepareFreshSessionPlacement(executionParams) : undefined;
-          if (freshSessionWorkspace) return { preparedStep, freshSessionWorkspace };
+          const freshPlacement = preparedStep.freshSession ? await prepareFreshSessionPlacement(executionParams) : undefined;
+          if (freshPlacement) return { preparedStep, freshSessionWorkspace: freshPlacement.workspace,
+            ...(freshPlacement.poolWorkerStart ? { poolWorkerStart: freshPlacement.poolWorkerStart } : {}) };
           return {
             preparedStep,
             ...(preparedStep.existing

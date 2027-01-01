@@ -1,4 +1,4 @@
-import { MachinePoolCreateInputV1Schema, MachinePoolErrorV1Schema, MachinePoolGetInputV1Schema, MachinePoolListInputV1Schema, MachinePoolListOutputV1Schema, MachinePoolResolveInputV1Schema, MachinePoolResolveResultV1Schema, MachinePoolUpdateInputV1Schema, type MachinePoolResolveResultV1 } from '@happier-dev/protocol/machines/pools/v1';
+import { MACHINE_POOL_WORKFLOW_PLACEMENT_PATH_V1, MachinePoolWorkflowPlacementInputV1Schema, MachinePoolWorkflowPlacementResultV1Schema, MachinePoolCreateInputV1Schema, MachinePoolErrorV1Schema, MachinePoolGetInputV1Schema, MachinePoolListInputV1Schema, MachinePoolListOutputV1Schema, MachinePoolResolveInputV1Schema, MachinePoolResolveResultV1Schema, MachinePoolUpdateInputV1Schema, type MachinePoolResolveResultV1 } from '@happier-dev/protocol/machines/pools/v1';
 import { MACHINE_POOL_COMPUTE_REFUSALS_HTTP_PROJECTION_V1, MACHINE_POOL_LOAD_LIMITS_HTTP_PROJECTION_V1, MachinePoolWireInputSchemasV1, MachinePoolWireOutputSchemasV1, machinePoolActionEndpointPathV1 } from '@happier-dev/protocol/machines/pools/actionsV1';
 import { z } from "zod/mini";
 
@@ -10,6 +10,7 @@ import {
     getMachinePool,
     listMachinePools,
     prepareMachinePoolDelete,
+    placeWorkflowPoolSessions,
     resolveMachinePool,
     updateMachinePool,
 } from "@/app/machines/pools/machinePoolService";
@@ -121,6 +122,30 @@ export function registerMachinePoolRoutes(
             ? await prepareMachinePoolDelete({ accountId: request.userId, poolId: request.body.poolId })
             : await deleteMachinePool({ accountId: request.userId, input: request.body, io: deps.io });
         return result.ok ? await reply.send(result.value) : await reply.code(statusForError(result.error.code)).send(result.error);
+    });
+
+    const shutdown = new AbortController();
+    app.addHook('preClose', async () => { shutdown.abort(); });
+    app.post(MACHINE_POOL_WORKFLOW_PLACEMENT_PATH_V1, {
+        preHandler, attachValidation: true,
+        schema: { body: MachinePoolWorkflowPlacementInputV1Schema, response: { 200: MachinePoolWorkflowPlacementResultV1Schema, ...errors } },
+    }, async (request, reply) => {
+        if (request.validationError) return await reply.code(400).send({ code: 'invalid_request', message: 'Invalid Machine Pool request.' });
+        const left = new AbortController();
+        const leave = () => { if (!reply.raw.writableFinished) left.abort(); };
+        reply.raw.once('close', leave);
+        try {
+            const result = await placeWorkflowPoolSessions({ accountId: request.userId, input: request.body, io: deps.io, request,
+                signal: AbortSignal.any([left.signal, shutdown.signal]),
+                authentication: readTeamOperationAuthenticationFromRequest(request) });
+            if (left.signal.aborted) return reply;
+            if (request.body.operation === 'wait' && shutdown.signal.aborted) {
+                return await reply.send({ kind: 'server_shutdown' });
+            }
+            return result.ok ? await reply.send(result.value) : await reply.code(statusForError(result.error.code)).send(result.error);
+        } finally {
+            reply.raw.off('close', leave);
+        }
     });
 
     app.post(machinePoolActionEndpointPathV1("machines.pools.resolve"), {

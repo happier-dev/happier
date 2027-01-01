@@ -121,7 +121,7 @@ import { projectTargetActionApprovalInput } from '../actionApprovalPresentation.
 import { workflowInputToFieldHint, type WorkflowBlock, type WorkflowDefinitionV1, type WorkflowIngressContextV1 } from '../../workflows/workflowV1.js';
 import type { WorkflowAcceptedWorkspaceTargetPreparation, WorkflowWorkspaceProgressV1, WorkflowProjectTargetV1 } from '../../workflows/workflowWorkspaceV1.js';
 import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, WORKFLOW_CONTINUATION_REVISION_RESULT_V1,
-  WorkflowCommittedRevisionV1Schema, rekeyWorkflowReplacementWorkspaceV1, withoutUnchosenWorkflowCloneV1 } from '../../workflows/workflowWorkspaceV1.js';
+  WorkflowCommittedRevisionV1Schema, prepareWorkflowReplacementWorkspaceV1, withoutUnchosenWorkflowCloneV1 } from '../../workflows/workflowWorkspaceV1.js';
 import type { MachineSetupApplyInputV1, MachineSetupUpdatesRolloutInputV1 } from '../../machines/managed/actionsV1.js';
 import { BACKUP_RECEIVER_SETUP_CHILDREN_V1, MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '../../machines/managed/actionIdsV1.js';
 import { formatWorkflowDefinitionRefV1, parseWorkflowDefinitionRefV1, projectWorkflowListedRepositorySourceV1 } from '../../workflows/workflowDefinitionRefV1.js';
@@ -4974,7 +4974,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const replacementIdByPriorId = new Map(replacements.map((item) => [item.prior.index.id, item.newId]));
     const prepared = await Promise.all(replacements.map(async (item) => {
       const isSelected = item.prior.index.id === prior.index.id;
-      const workspace = rekeyWorkflowReplacementWorkspaceV1(
+      const workspace = prepareWorkflowReplacementWorkspaceV1(
         item.prior.progress.workspace, openedAccepted.accepted.machineId, args.input.runId, item.newId);
       const progress = createRecoveredWorkflowInvocationProgress({
         prior: { ...item.prior.progress, ...(workspace ? { workspace } : {}) }, priorRecordId: item.prior.index.id, attempt: item.newAttempt,
@@ -5104,7 +5104,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       recordId: string,
     ): WorkflowProgressEnvelopeV1 => {
       if (choice.kind === 'reattach') throw workflowError('invalid_input');
-      const workspace = rekeyWorkflowReplacementWorkspaceV1(
+      const workspace = prepareWorkflowReplacementWorkspaceV1(
         prior.progress.workspace, openedAccepted.accepted.machineId, args.input.runId, recordId);
       return createRecoveredWorkflowInvocationProgress({
         prior: { ...prior.progress, ...(workspace ? { workspace } : {}) }, priorRecordId: prior.index.id,

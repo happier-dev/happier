@@ -55,7 +55,7 @@ import type { ActionCompletionOperation } from '@happier-dev/protocol/actions/ac
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import { rethrowWorkflowSessionStartupFailure } from './workflowSessionStartupFailure';
+import { rethrowWorkflowSessionStartupFailure, retryWorkflowSessionStartupForCapacity } from './workflowSessionStartupFailure';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { isAnotherPersonsMachine } from '@/api/machine/resolveCurrentAccountMachineTarget';
 import { canonicalAbsolutePathsEqual } from '@/utils/path/expandHomeDirPath';
@@ -202,6 +202,9 @@ export type CreateFreshWorkflowSessionConversation = (params: Readonly<{
   launch?: SessionSpawnNewSelectionV2;
   workspace: WorkflowWorkspaceDescriptorV1;
   sessionStartBaseProvenance?: ActionExecutorContext['sessionStartBaseProvenance'];
+  poolWorkerStart?: NonNullable<WorkflowProgressEnvelopeV1['workspace']>['poolWorkerStart'];
+  pendingPoolCapacityWait?: WorkflowProgressEnvelopeV1['poolCapacityWait'];
+  onPoolCapacityWait?: Parameters<WorkflowStepExecutor>[0]['onPoolCapacityWait'];
   creationKey: string;
   invocationRecordId?: string;
   initialTitle?: string;
@@ -231,6 +234,8 @@ export type WorkflowRemoteSessionStartup = (request: Readonly<{
   retainedOperation?: ActionCompletionOperation;
   retainedOperationSnapshot?: unknown;
   onObservation?: (operation: ActionOperationSnapshotV1) => Promise<void>;
+  pendingPoolCapacityWait?: WorkflowProgressEnvelopeV1['poolCapacityWait'];
+  waitForPoolCapacity?: (wait: NonNullable<WorkflowProgressEnvelopeV1['poolCapacityWait']>) => Promise<void>;
 }>) => Promise<string>;
 
 /** Installed original Session startup custody, never an alternate creator. */
@@ -294,6 +299,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
   machineAdmissionTransport: NonNullable<Parameters<typeof enqueueWorkflowSessionInput>[0]['machineAdmissionTransport']>;
   sessionStartup?: WorkflowSessionStartup;
   remoteSessionStartup?: WorkflowRemoteSessionStartup;
+  waitForPoolCapacity?: (wait: NonNullable<WorkflowProgressEnvelopeV1['poolCapacityWait']>, signal: AbortSignal) => Promise<void>;
   /** Run-claim-scoped reuse of startup harness and /v1/features; cleared on claim abort. */
   runStartupScope?: WorkflowRunSessionStartupScope;
   /** The Run's canonical Action policy and approval/replay owner. */
@@ -301,7 +307,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
 }>): CreateFreshWorkflowSessionConversation {
   const isCurrentHome = (serverId: string) => serverId === deps.serverId || serverId === deps.serverIdentityId
     || isServerProfileHomeIdentity(deps.serverId, serverId);
-  return async ({ selection: authoredSelection, directory: authoredDirectory, launch, workspace, sessionStartBaseProvenance, creationKey, invocationRecordId, initialTitle, frozenRole, admittedPresetSecretBindingsV1, initialTriggers, observationOnly, retainedStartupOperation, retainedStartupOperationSnapshot, startupAuthorization, origin: acceptedOrigin, source, sourceKey, frozenChildrenSavedBy, automationCause, workflowApprovalProfileSource, startedBy, startReviewedProfile, retainedInvitationApproval, onInvitationApproval, onStartupObservation, tools, signal }) => {
+  return async ({ selection: authoredSelection, directory: authoredDirectory, launch, workspace, sessionStartBaseProvenance, poolWorkerStart, pendingPoolCapacityWait: retainedPoolCapacityWait, onPoolCapacityWait, creationKey, invocationRecordId, initialTitle, frozenRole, admittedPresetSecretBindingsV1, initialTriggers, observationOnly, retainedStartupOperation, retainedStartupOperationSnapshot, startupAuthorization, origin: acceptedOrigin, source, sourceKey, frozenChildrenSavedBy, automationCause, workflowApprovalProfileSource, startedBy, startReviewedProfile, retainedInvitationApproval, onInvitationApproval, onStartupObservation, tools, signal }) => {
     signal?.throwIfAborted();
     const remoteStart = workspace.machineId !== deps.machineId;
     if (remoteStart && (!deps.remoteSessionStartup || !invocationRecordId)) {
@@ -467,6 +473,18 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
       if (participant.answerPolicy !== 'when_addressed') throw new WorkflowSessionCompositionError('discussion_answer_policy_denied');
       signal?.throwIfAborted();
     };
+    // A Run-wide selection wait can outlive the daemon that recorded it.
+    // Once a workspace is chosen, only its own blockers belong to startup.
+    const pendingPoolCapacityWait = retainedPoolCapacityWait?.blockers.every(blocker => blocker.machineId === workspace.machineId)
+      ? retainedPoolCapacityWait : undefined;
+    const observePoolCapacity = deps.waitForPoolCapacity;
+    const waitForPoolCapacity = poolWorkerStart && onPoolCapacityWait && observePoolCapacity && signal
+      ? async (wait: NonNullable<WorkflowProgressEnvelopeV1['poolCapacityWait']>) => {
+        if (wait.poolId !== poolWorkerStart.poolId || wait.blockers.some(blocker => blocker.machineId !== workspace.machineId)) {
+          throw new WorkflowSessionCompositionError('workspace_conflict');
+        }
+        await onPoolCapacityWait(wait, () => observePoolCapacity(wait, signal));
+      } : undefined;
     if (remoteStart) {
       // The receiver opens its own Run and resolves its own startup policy and secrets.
       const serverId = deps.serverIdentityId ?? deps.serverId;
@@ -504,33 +522,52 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
         ...(observationOnly ? { observationOnly } : {}),
         ...(retainedStartupOperation ? { retainedOperation: retainedStartupOperation, retainedOperationSnapshot: retainedStartupOperationSnapshot } : {}),
         ...(onStartupObservation ? { onObservation: operation => onStartupObservation(operation, serverId) } : {}),
+        ...(waitForPoolCapacity ? { pendingPoolCapacityWait, waitForPoolCapacity } : {}),
       });
       await confirmDiscussionBinding(sessionId);
       return { sessionId, machineId: workspace.machineId, directory: workspace.directory, origin, workDepth: deps.workDepth + 1 };
     }
+    const discoverLocalStartup = () => findCommittedWorkflowStartupSession({ credentials: deps.credentials,
+      serverId: deps.serverId, machineId: deps.machineId, runId: deps.originRunId, creationKey,
+      ...(signal ? { signal } : {}) }).catch(() => {
+      signal?.throwIfAborted();
+      throw new WorkflowSessionCompositionError('workflow_startup_discovery_unavailable');
+    });
+    let localResumeOnly = observationOnly;
     if (retainedStartupOperation) {
-      if (!deps.sessionStartup) throw new WorkflowSessionCompositionError('workflow_session_startup_observation_unavailable');
-      let sessionId: string;
-      try {
-        ({ sessionId } = await deps.sessionStartup({ creationKey, retainedOperation: retainedStartupOperation,
-          retainedOperationSnapshot: retainedStartupOperationSnapshot,
-          ...(startupAuthorization ? { authorization: startupAuthorization } : {}),
-          request: { credentials: deps.credentials, serverId: deps.serverId, machineId: deps.machineId,
-            directory: workspace.directory, spawnNonce: creationKey, ...(signal ? { signal } : {}) },
-          ...(onStartupObservation ? { onObservation: operation => onStartupObservation(operation, deps.serverId) } : {}) }));
-      } catch (error) {
-        if (!(error instanceof WorkflowSessionCompositionError) || error.code !== 'workflow_startup_owner_absent') throw error;
-        const recovered = await findCommittedWorkflowStartupSession({ credentials: deps.credentials,
-          serverId: deps.serverId, machineId: deps.machineId, runId: deps.originRunId, creationKey,
-          ...(signal ? { signal } : {}) }).catch(() => {
-          signal?.throwIfAborted();
-          throw new WorkflowSessionCompositionError('workflow_startup_discovery_unavailable');
-        });
-        if (!recovered) throw error;
-        sessionId = recovered;
+      const sessionStartup = deps.sessionStartup;
+      if (!sessionStartup) throw new WorkflowSessionCompositionError('workflow_session_startup_observation_unavailable');
+      const sessionId = await retryWorkflowSessionStartupForCapacity(async retry => {
+        // After the observed refusal and capacity wait, use the admitted launch below.
+        if (retry) return undefined;
+        try {
+          const created = await sessionStartup({ creationKey, retainedOperation: retainedStartupOperation,
+            retainedOperationSnapshot: retainedStartupOperationSnapshot,
+            ...(startupAuthorization ? { authorization: startupAuthorization } : {}),
+            request: { credentials: deps.credentials, serverId: deps.serverId, machineId: deps.machineId,
+              directory: workspace.directory, spawnNonce: creationKey, ...(signal ? { signal } : {}) },
+            ...(onStartupObservation ? { onObservation: operation => onStartupObservation(operation, deps.serverId) } : {}) });
+          return created.sessionId;
+        } catch (error) {
+          if (!(error instanceof WorkflowSessionCompositionError) || error.code !== 'workflow_startup_owner_absent') throw error;
+          const recovered = await discoverLocalStartup();
+          if (!recovered) throw error;
+          return recovered;
+        }
+      }, waitForPoolCapacity);
+      if (sessionId) {
+        await confirmDiscussionBinding(sessionId);
+        return { sessionId, machineId: deps.machineId, directory: workspace.directory, origin, workDepth: deps.workDepth + 1 };
       }
-      await confirmDiscussionBinding(sessionId);
-      return { sessionId, machineId: deps.machineId, directory: workspace.directory, origin, workDepth: deps.workDepth + 1 };
+      localResumeOnly = false;
+    } else if (pendingPoolCapacityWait && waitForPoolCapacity) {
+      const sessionId = await discoverLocalStartup();
+      if (sessionId) {
+        await confirmDiscussionBinding(sessionId);
+        return { sessionId, machineId: deps.machineId, directory: workspace.directory, origin, workDepth: deps.workDepth + 1 };
+      }
+      await waitForPoolCapacity(pendingPoolCapacityWait);
+      localResumeOnly = false;
     }
     // The plugin list may have failed when the daemon started. A cold computer can read it only now, while it holds the Run.
     if (selection.agentTarget) await readAdmittedAgentCatalogSnapshotForRequest({
@@ -588,7 +625,8 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
       directory: workspace.directory,
       approvedNewDirectoryCreation: false,
       spawnNonce: creationKey,
-      ...(observationOnly ? { resumeOnly: true } : {}),
+      ...(poolWorkerStart ? { poolWorkerStart } : {}),
+      ...(localResumeOnly ? { resumeOnly: true } : {}),
       ...(discussionParticipant ? { originKind: 'discussion', discussionParticipant }
         : { originKind: 'run_step', originRunId: deps.originRunId,
           ...(deps.originSessionId ? { originSessionId: deps.originSessionId,
@@ -688,6 +726,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
       ...(selection.projectContext ? { projectContext: selection.projectContext } : {}),
       executionTarget: { serverId: deps.serverId, machineId: deps.machineId },
       directory, creationKey, agentTarget: selection.agentTarget,
+      ...(poolWorkerStart ? { poolWorkerStart } : {}),
       ...(deps.managedTargetPlacement ? { managedTargetPlacement: deps.managedTargetPlacement } : {}),
       ...(approvalProfileId === undefined ? {} : { approvalProfileId }),
       ...(request.agentModeId ? { agentModeId: request.agentModeId } : {}),
@@ -720,8 +759,9 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
       input: projectSessionSpawnNewActionInputV2(authoredSpawnInput) };
     logger.infoFile('[WORKFLOW] Run phase', { event: 'workflow_run_phase', runId: deps.originRunId,
       phase: 'session_spawn_start', timestamp: new Date().toISOString() });
-    const created = await deps.sessionStartup!({ creationKey,
-      request: { ...creationRequest, ...(discussionReservation ? { discussionParticipantLaunch: discussionReservation.launch } : {}) },
+    const created = await retryWorkflowSessionStartupForCapacity(retry => deps.sessionStartup!({ creationKey,
+      request: { ...creationRequest, ...(retry ? { resumeOnly: false } : {}),
+        ...(discussionReservation ? { discussionParticipantLaunch: discussionReservation.launch } : {}) },
       authorization: startupAuthorization!, actionAdmission: {
         ...actionAdmission,
         ...(selection.helperQuietReport ? { quietReport: 'status' in selection.helperQuietReport
@@ -734,7 +774,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
       ...(onStartupObservation ? { onObservation: operation => onStartupObservation(operation, deps.serverId) } : {}) })
       .catch((error: unknown) => rethrowWorkflowSessionStartupFailure(
         error, createSessionCreationSpawnNonce(correspondence.sessionCreationTag),
-      ));
+      )), waitForPoolCapacity);
     signal?.throwIfAborted();
     await confirmDiscussionBinding(created.sessionId);
     return { sessionId: created.sessionId, machineId: deps.machineId,
@@ -2066,6 +2106,9 @@ export function createProductionWorkflowConversationOwner(deps: Readonly<{
         ...(initialTitle === null ? {} : { initialTitle }),
         workspace: params.workspace,
         ...(params.sessionStartBaseProvenance ? { sessionStartBaseProvenance: params.sessionStartBaseProvenance } : {}),
+        ...(params.invocation.workspace?.poolWorkerStart ? { poolWorkerStart: params.invocation.workspace.poolWorkerStart } : {}),
+        pendingPoolCapacityWait: params.invocation.poolCapacityWait,
+        onPoolCapacityWait: params.onPoolCapacityWait,
         invocationRecordId: params.invocationRecordId ?? params.invocation.logicalInvocationRecordId,
         creationKey: readWorkflowStepSessionCreationKey(params.runId, params.invocationRecordId ?? params.invocation.logicalInvocationRecordId),
         startupAuthorization: params.authorization,

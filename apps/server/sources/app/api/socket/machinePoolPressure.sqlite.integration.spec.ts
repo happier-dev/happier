@@ -5,12 +5,14 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { serializePrivateLabelStoredV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { MACHINE_POOL_PRESSURE_CHANGE_EVENT_V1, MACHINE_POOL_PRESSURE_WATCH_EVENT_V1, type MachinePoolPressureReplyV1, type MachinePoolPressureWatchV1 } from '@happier-dev/protocol/machines/pools/v1';
 import { registerMachinePoolRoutes } from '@/app/api/routes/machines/pools/registerMachinePoolRoutes';
 import { startSocket } from '@/app/api/socket';
 import { enrollMachineForSocket } from '@/app/api/testkit/machineSocketCredential.testkit';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { getMachineDaemonPresenceInventory, observeMachinePoolPressure } from '@/app/machines/machineDaemonPresence';
+import { markSessionProjectionRecipientsChanged } from '@/app/session/changeTracking/markSessionProjectionRecipientsChanged';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -36,7 +38,80 @@ describe('Pool pressure on the current Machine daemon socket', () => {
 
     afterAll(async () => { await sqlite?.close(); });
 
-    it('reuses full per Pool through reconnect and only wakes eligible observers on an explicit room verdict', () => withSqlTelemetryScope(async () => {
+    it('settles selection and committed capacity holds on orderly Home shutdown', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const machineId = randomUUID();
+        const poolId = randomUUID();
+        await db.machine.create({ data: { id: machineId, accountId: owner.id, metadata: '{}' } });
+        await db.machinePool.create({ data: { id: poolId, accountId: owner.id,
+            name: serializePrivateLabelStoredV1(plainPrivateLabel('Shutdown pool')),
+            members: { create: { machineId, priorityTier: 0, enabled: true } } } });
+        const token = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
+        const app = createAuthenticatedTestApp({ authentication: 'real' });
+        let observations = 0;
+        registerMachinePoolRoutes(app, { io: { in: () => ({ fetchSockets: async () => { observations++; return []; } }) } });
+        const left = new AbortController();
+        try {
+            const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+            const waitInput = { operation: 'wait', poolId, blockers: [{ machineId, reason: 'machine_busy' }] };
+            const held = [waitInput, { ...waitInput, allowedMachineIds: [machineId], committed: true }].map(body =>
+                fetch(`${origin}/v1/machines/pools/workflow-placement`, {
+                    method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', connection: 'close' },
+                    signal: left.signal, body: JSON.stringify(body),
+                }).then(async reply => ({ status: reply.status, body: await reply.json() })).catch(() => undefined));
+            await expect.poll(() => observations).toBe(2);
+            const closing = app.close();
+            try {
+                await expect.poll(async () => Promise.race([
+                    Promise.all(held), new Promise(resolve => setTimeout(() => resolve('held'), 100)),
+                ])).toEqual([
+                    { status: 200, body: { kind: 'server_shutdown' } },
+                    { status: 200, body: { kind: 'server_shutdown' } },
+                ]);
+            } finally {
+                left.abort();
+                await closing;
+            }
+        } finally {
+            left.abort();
+            await app.close();
+        }
+    });
+
+    it('refuses a committed capacity wait when its computer is removed from the Pool', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const machineId = randomUUID();
+        const poolId = randomUUID();
+        await db.machine.create({ data: { id: machineId, accountId: owner.id, metadata: '{}' } });
+        const pool = await db.machinePool.create({ data: { id: poolId, accountId: owner.id,
+            name: serializePrivateLabelStoredV1(plainPrivateLabel('Give up computer')),
+            members: { create: { machineId, priorityTier: 0, enabled: true } } } });
+        const app = createAuthenticatedTestApp();
+        let observations = 0;
+        registerMachinePoolRoutes(app, { io: { in: () => ({ fetchSockets: async () => { observations++; return []; } }) } });
+        const left = new AbortController();
+        try {
+            const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+            const held = fetch(`${origin}/v1/machines/pools/workflow-placement`, {
+                method: 'POST', headers: { 'x-test-user-id': owner.id, 'content-type': 'application/json' },
+                signal: left.signal, body: JSON.stringify({ operation: 'wait', poolId, allowedMachineIds: [machineId], committed: true,
+                    blockers: [{ machineId, reason: 'machine_busy' }] }),
+            }).then(async reply => ({ status: reply.status, body: await reply.json() })).catch(() => undefined);
+            await expect.poll(() => observations).toBe(1);
+            const edited = await app.inject({ method: 'POST', url: '/v1/machines/pools/update',
+                headers: { 'x-test-user-id': owner.id },
+                payload: { poolId, expectedRevision: pool.revision, name: plainPrivateLabel('Give up computer'), members: [] } });
+            expect(edited.statusCode, edited.body).toBe(200);
+            await expect.poll(async () => Promise.race([
+                held, new Promise(resolve => setTimeout(() => resolve('held'), 100)),
+            ])).toEqual({ status: 400, body: { code: 'member_machine_not_eligible', machineIds: [machineId] } });
+        } finally {
+            left.abort();
+            await app.close();
+        }
+    });
+
+    it('reuses full per Pool through reconnect and holds for an absent receiver and wakes when it rejoins', () => withSqlTelemetryScope(async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
         const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -47,6 +122,7 @@ describe('Pool pressure on the current Machine daemon socket', () => {
         ] });
         const machineId = randomUUID();
         const otherMachineId = randomUUID();
+        const joiningMachineId = randomUUID();
         const plainMachine = {
             metadata: encodePlainMachineStoredContent({ host: 'pressure-test', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/pressure', happyHomeDir: '/home/pressure/.happier' }),
@@ -55,11 +131,12 @@ describe('Pool pressure on the current Machine daemon socket', () => {
         await db.machine.createMany({ data: [
             { ...plainMachine, id: machineId, accountId: owner.id },
             { ...plainMachine, id: otherMachineId, accountId: outsider.id },
+            { ...plainMachine, id: joiningMachineId, accountId: owner.id },
         ] });
         const accountToken = (accountId: string) =>
             createAccountTokenForTests(accountId, { kind: 'account', authority: 'present_user', signIn: 'new' });
-        const [ownerAuth, outsiderAuth, ownerToken, requesterToken, outsiderToken] = await Promise.all([
-            enrollMachineForSocket(machineId), enrollMachineForSocket(otherMachineId),
+        const [ownerAuth, outsiderAuth, joiningAuth, ownerToken, requesterToken, outsiderToken] = await Promise.all([
+            enrollMachineForSocket(machineId), enrollMachineForSocket(otherMachineId), enrollMachineForSocket(joiningMachineId),
             accountToken(owner.id), accountToken(requester.id), accountToken(outsider.id),
         ]);
         const grant = await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
@@ -126,6 +203,11 @@ describe('Pool pressure on the current Machine daemon socket', () => {
             const refused = await resolve(tight.poolId, 'automatic', outsiderToken!);
             expect(refused.statusCode, refused.body).toBe(404);
             expect(watches).toEqual([]);
+            const deniedBatch = await app.inject({ method: 'POST', url: '/v1/machines/pools/workflow-placement',
+                headers: { authorization: `Bearer ${outsiderToken}` },
+                payload: { operation: 'select', poolId: tight.poolId, requestKeys: ['outsider'] } });
+            expect(deniedBatch.statusCode).toBe(404);
+            expect(watches).toEqual([]);
             const beforePlacement = countPlacementReads();
             const waiting = await resolve(tight.poolId, 'automatic');
             expect(waiting.statusCode, waiting.body).toBe(200);
@@ -136,6 +218,18 @@ describe('Pool pressure on the current Machine daemon socket', () => {
             const roomyPlacement = await resolve(roomy.poolId, 'automatic');
             expect(roomyPlacement.statusCode, roomyPlacement.body).toBe(200);
             expect(roomyPlacement.json()).toMatchObject({ kind: 'resolved', machineId });
+            const scoped = await post('resolve', requesterToken!, {
+                poolId: tight.poolId, purpose: 'workflow', requestKey: 'scoped-workflow', startOrigin: 'automatic',
+                allowedMachineIds: [machineId, otherMachineId],
+            });
+            expect(scoped.statusCode, scoped.body).toBe(200);
+            expect(scoped.json()).toMatchObject({
+                kind: 'waiting_for_capacity', blockers: [{ machineId, reason: 'machine_busy' }],
+            });
+            const waitInput = { operation: 'wait', poolId: tight.poolId,
+                blockers: [{ machineId, reason: 'machine_busy' }] };
+            const resumeWait = app.inject({ method: 'POST', url: '/v1/machines/pools/workflow-placement',
+                headers: { authorization: `Bearer ${requesterToken}` }, payload: waitInput });
             const beforeQuiet = countPlacementReads();
             expect(beforeQuiet).toBeGreaterThan(beforePlacement);
 
@@ -178,6 +272,10 @@ describe('Pool pressure on the current Machine daemon socket', () => {
             expect(wakes).toEqual([]);
             expect(countPlacementReads()).toBe(beforeQuiet);
 
+            // The join wakes placement, but a reconnect without a verdict does not clear retained pressure.
+            const wake = await resumeWait;
+            expect(wake.statusCode, wake.body).toBe(200);
+            expect(wake.json()).toEqual({ kind: 'changed' });
             reading = 'room';
             await publishRoom(installed);
             await publishRoom(installed);
@@ -187,6 +285,129 @@ describe('Pool pressure on the current Machine daemon socket', () => {
             expect(resumed?.statusCode, resumed?.body).toBe(200);
             expect(resumed?.json()).toMatchObject({ kind: 'resolved', machineId });
             expect(countPlacementReads() - beforeQuiet).toBe(1);
+            // Reopen a committed receiver's capacity wait after the HTTP connection was cut.
+            reading = 'full';
+            installed.emit(MACHINE_POOL_PRESSURE_CHANGE_EVENT_V1, { ...tight, verdict: 'full' });
+            await flush(installed);
+            const heldWait = (signal: AbortSignal) => fetch(`${origin}/v1/machines/pools/workflow-placement`, {
+                method: 'POST',
+                headers: { authorization: `Bearer ${requesterToken}`, 'content-type': 'application/json' },
+                signal, body: JSON.stringify({ ...waitInput, allowedMachineIds: [machineId] }),
+            });
+            const cut = new AbortController();
+            const cutWait = heldWait(cut.signal).catch(() => undefined);
+            await expect.poll(async () => (await observe(tight)).fullMachineIds.has(machineId)).toBe(true);
+            cut.abort();
+            await cutWait;
+
+            installed.disconnect();
+            await expect.poll(async () => (await getMachineDaemonPresenceInventory({
+                io: app.machineDaemonPresence, accountId: owner.id, machineIds: [machineId],
+            })).machineIds.has(machineId)).toBe(false);
+            const reopened = new AbortController();
+            const reopenedWait = heldWait(reopened.signal).catch(() => undefined);
+            try {
+                const stayedHeld = await Promise.race([
+                    reopenedWait.then(() => false),
+                    new Promise<boolean>(resolve => setTimeout(() => resolve(true), 250)),
+                ]);
+                expect(stayedHeld, 'An absent receiver does not have room').toBe(true);
+                reading = 'room';
+                await connect(installed);
+                await expect((await reopenedWait)?.json()).resolves.toEqual({ kind: 'changed' });
+                expect((await resolve(tight.poolId, 'automatic')).json()).toMatchObject({
+                    kind: 'resolved', machineId,
+                });
+            } finally {
+                reopened.abort();
+                await reopenedWait;
+            }
+            for (const count of [2, 20]) {
+                const before = countPlacementReads();
+                const batch = await app.inject({ method: 'POST', url: '/v1/machines/pools/workflow-placement',
+                    headers: { authorization: `Bearer ${requesterToken}` },
+                    payload: { operation: 'select', poolId: roomy.poolId, requestKeys: Array.from({ length: count }, (_, n) => `item-${n}`) } });
+                expect(batch.statusCode, batch.body).toBe(200);
+                expect(batch.json()).toMatchObject({ kind: 'selected',
+                    results: Array.from({ length: count }, () => ({ kind: 'resolved', machineId })) });
+                expect(countPlacementReads() - before).toBe(1);
+            }
+            const rentalPoolId = randomUUID();
+            const preset = await db.managedMachinePreset.create({ data: {
+                homeId: 'home', custodianAccountId: owner.id, name: 'Rental',
+            } });
+            await db.machinePool.create({ data: {
+                id: rentalPoolId, accountId: owner.id, name: serializePrivateLabelStoredV1(plainPrivateLabel('Rental pool')),
+                presetMembers: { create: { presetId: preset.id, priorityTier: 0, sessionsPerMachine: 1, maximumMachines: 1 } },
+            } });
+            await db.managedMachine.create({ data: {
+                homeId: 'home', custodianAccountId: owner.id, admittedActionRequestId: 'rental-placement',
+                admittedInput: {}, launch: {}, retention: {}, wakeOnAcceptedMessage: false,
+                machinePoolId: rentalPoolId, presetId: preset.id, enrolledMachineId: machineId, allocation: 'bound',
+            } });
+            const sessionId = randomUUID();
+            await db.session.create({ data: { id: sessionId, tag: sessionId, accountId: owner.id, metadata: '{}',
+                active: true, runtimeMachineTarget: { homeId: `srv_${'c'.repeat(32)}`, accountId: owner.id,
+                    sessionId, machineId, installationId: randomUUID() } } });
+            const rentalPlacement = await post('resolve', ownerToken!, {
+                poolId: rentalPoolId, purpose: 'workflow', requestKey: 'rental-worker', startOrigin: 'automatic',
+            });
+            expect(rentalPlacement.json()).toMatchObject({
+                kind: 'waiting_for_capacity', blockers: [{ machineId, reason: 'session_target_reached' }],
+            });
+            const beforeRentalWait = countPlacementReads();
+            let rentalWoke = false;
+            const rentalWake = app.inject({ method: 'POST', url: '/v1/machines/pools/workflow-placement',
+                headers: { authorization: `Bearer ${ownerToken}` },
+                payload: { operation: 'wait', poolId: rentalPoolId, blockers: rentalPlacement.json().blockers },
+            }).then(reply => { rentalWoke = true; return reply; });
+            await expect.poll(countPlacementReads).toBe(beforeRentalWait + 1);
+            expect(rentalWoke).toBe(false);
+            await inTx(async tx => {
+                await tx.session.update({ where: { id: sessionId }, data: { active: false } });
+                await markSessionProjectionRecipientsChanged({ tx, sessionId, usageAccountingChanged: false,
+                    followReceiverAvailabilityChanged: true });
+            });
+            expect((await rentalWake).json()).toEqual({ kind: 'changed' });
+            const nextRental = await post('resolve', ownerToken!, {
+                poolId: rentalPoolId, purpose: 'workflow', requestKey: 'rental-worker', startOrigin: 'automatic',
+            });
+            expect(nextRental.json()).toMatchObject({ kind: 'resolved', machineId });
+
+            // Only the rental is online when Home measures the Session target.
+            // A second eligible computer can make progress while that target stays full.
+            await db.machinePoolMember.create({ data: {
+                poolId: rentalPoolId, machineId: joiningMachineId, enabled: true, priorityTier: 0,
+            } });
+            await db.session.update({ where: { id: sessionId }, data: { active: true } });
+            const select = () => app.inject({ method: 'POST', url: '/v1/machines/pools/workflow-placement',
+                headers: { authorization: `Bearer ${ownerToken}` },
+                payload: { operation: 'select', poolId: rentalPoolId, requestKeys: ['joining-computer'] },
+            });
+            const beforeJoin = await select();
+            const blocker = { machineId, reason: 'session_target_reached' };
+            expect(beforeJoin.json()).toMatchObject({
+                kind: 'selected', results: [{ kind: 'waiting_for_capacity', blockers: [blocker] }],
+            });
+            const beforeJoinWait = countPlacementReads();
+            const controller = new AbortController();
+            let joinWoke = false;
+            const joinWake = app.inject({ method: 'POST', url: '/v1/machines/pools/workflow-placement',
+                headers: { authorization: `Bearer ${ownerToken}` }, signal: controller.signal,
+                payload: { operation: 'wait', poolId: rentalPoolId, blockers: [blocker] },
+            }).then(reply => { joinWoke = true; return reply; }).catch(() => undefined);
+            try {
+                await expect.poll(countPlacementReads).toBe(beforeJoinWait + 1);
+                expect(joinWoke).toBe(false);
+                await connect(client(joiningAuth));
+                await expect.poll(() => joinWoke).toBe(true);
+                expect((await joinWake)?.json()).toEqual({ kind: 'changed' });
+                expect((await select()).json()).toMatchObject({
+                    kind: 'selected', results: [{ kind: 'resolved', machineId: joiningMachineId }],
+                });
+            } finally {
+                controller.abort();
+            }
         } finally {
             for (const release of releases) release();
             for (const socket of clients) socket.disconnect();

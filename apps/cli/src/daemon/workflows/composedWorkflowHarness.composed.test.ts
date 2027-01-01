@@ -1,4 +1,6 @@
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
+import { createStartingMachinePoolWorkers } from '@/daemon/lifecycle/startingMachinePoolWorkers';
 import { readWorkflowRunEditedLeafV1, readWorkflowRunStepSettingsV1, workflowRunUpdateRequestDigestV1, type WorkflowRunEditedLeafV1 } from '@happier-dev/protocol/workflows/workflowRunRevisionV1';
 import { openWorkflowRunRevisionRecordV1, sealWorkflowRunRevisionStoredEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import {
@@ -101,6 +103,11 @@ import { readWorkflowStepSessionCreationKey } from '@happier-dev/protocol/workfl
 import { DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } from '@happier-dev/protocol/account/settings/sessionAgentStartAllowListsV1';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
+import { createWorkflowRemoteSessionStartup } from './workflowRemoteSessionStartup';
+import { findCommittedWorkflowStartupSession } from './invocationRecoveryObserver';
+import { deriveWorkflowSessionCreationTag } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionSpawnNewActionIdV1';
 import { createBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { ApprovalRequestV2Schema, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { resolveApprovalRequesterConfirmationV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -1346,15 +1353,26 @@ it.each(['Try again', 'automatic retry'] as const)('starts exactly one Session o
   const remoteSessionId = 'retry-receiver-session';
   const manual = retryMode === 'Try again';
   const firstRefusal = manual ? 'target_unavailable' : 'ETIMEDOUT';
+  const poolWorkerStart = { startOrigin: 'automatic', poolId, minimumFreeMemoryPercent: 40 };
+  const launch = step('launch', manual ? {} : { retry: { maxAttempts: 2, allowSideEffects: true } });
   const acceptedEnvelope = await sealDirectAccepted({ runId, directory,
     definition: { version: 1, inputs: [], defaults: { agentTarget, connectedServices: null },
-      blocks: [step('launch', manual ? {} : { retry: { maxAttempts: 2, allowSideEffects: true } })] },
+      blocks: manual ? [launch] : [{
+        kind: 'loop', id: 'batch', repetition: { kind: 'items', execution: 'parallel', failurePolicy: 'fail_stop',
+          items: { kind: 'literal', value: [0] } }, body: [launch],
+      }] },
     newSessionPlacement: { kind: 'pool', homeId: 'stable-home', poolId },
   });
   const storage = createWorkflowRunStorageTestkit({ runId, machineId, accountId, origin: { kind: 'direct' }, acceptedEnvelope });
-  vi.spyOn(axios, 'post').mockImplementation(async (url, body) => String(url).endsWith('/v1/machines/pools/resolve')
-    ? { status: 200, data: { kind: 'resolved', poolId, machineId: receiver, priorityTier: 0 } }
-    : await writeSessionReadiness(String(url), body));
+  const placement = { kind: 'resolved', poolId, machineId: receiver, priorityTier: 0 };
+  vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+    if (String(url).endsWith('/v1/machines/pools/resolve')) return { status: 200, data: placement };
+    if (String(url).endsWith('/v1/machines/pools/workflow-placement')) {
+      expect(body).toMatchObject({ operation: 'select', poolId, requestKeys: [expect.any(String)] });
+      return { status: 200, data: { kind: 'selected', results: [{ ...placement, poolWorkerStart }] } };
+    }
+    return await writeSessionReadiness(String(url), body);
+  });
   vi.spyOn(axios, 'get').mockImplementation(async url => String(url).endsWith(`/v1/machines/${receiver}`)
     ? { status: 200, data: { machine: { id: receiver, kind: 'persistent', active: true, managedMachineRef: null,
       revokedAt: null, replacedByMachineId: null, access: { role: 'manage', accessState: 'ready', resourceMode: 'plain',
@@ -1391,9 +1409,11 @@ it.each(['Try again', 'automatic retry'] as const)('starts exactly one Session o
     if (!start) throw new WorkflowSessionCompositionError('target_unavailable');
     admittedKeys.push(requestId);
     if (admittedKeys.length === 1) {
+      expect(start.input.poolWorkerStart).toEqual(manual ? undefined : poolWorkerStart);
       await request.onObservation?.(firstOperation(requestId, manual ? 'running' : 'failed'));
       throw new WorkflowSessionCompositionError(firstRefusal);
     }
+    expect(start.input.poolWorkerStart).toBeUndefined();
     created.push(remoteSessionId);
     freshSessionRecords.set(remoteSessionId, createSessionRecordFixture({ id: remoteSessionId, active: true,
       encryptionMode: 'plain', machineId: receiver, metadata: JSON.stringify({ machineId: receiver, path: receiverDirectory,
@@ -1448,6 +1468,336 @@ it.each(['Try again', 'automatic retry'] as const)('starts exactly one Session o
   expect(created).toEqual([remoteSessionId]);
   expect(sessionInput.enqueue).toHaveBeenCalledOnce();
   expect(sessionInput.enqueue).toHaveBeenCalledWith(expect.objectContaining({ sessionId: remoteSessionId, targetMachineId: receiver }));
+});
+
+it.each([
+  { count: 2, mode: 'plain', restart: false, stop: false },
+  { count: 20, mode: 'e2ee', restart: true, stop: false },
+  { count: 1, mode: 'plain', restart: true, stop: false, selectLeadAfterWait: true },
+  { count: 2, mode: 'plain', restart: false, stop: true },
+  { count: 2, mode: 'plain', restart: true, stop: false, receiverRefuses: true },
+  { count: 2, mode: 'plain', restart: false, stop: false, receiverRefuses: true, lostReply: true },
+  { count: 2, mode: 'plain', restart: false, stop: true, receiverRefuses: true },
+  { count: 2, mode: 'plain', restart: false, stop: false, editWaiting: true },
+  { count: 1, mode: 'plain', restart: false, stop: false, cutWait: true },
+  { count: 1, mode: 'plain', restart: false, stop: false, receiverRefuses: true, chosenWaitCut: true },
+  { count: 1, mode: 'plain', restart: false, stop: false, poolEmptied: true },
+  { count: 1, mode: 'plain', restart: false, stop: false, homeShutdown: true },
+  { count: 1, mode: 'plain', restart: false, stop: false, receiverRefuses: true, homeShutdown: true },
+  { count: 1, mode: 'plain', restart: false, stop: false, refusal: { status: 401, data: { error: 'invalid_token' }, code: 'invalid_token' } },
+  { count: 1, mode: 'plain', restart: false, stop: false, refusal: { status: 403, data: { error: 'forbidden' }, code: 'forbidden' } },
+  { count: 1, mode: 'plain', restart: false, stop: false, refusal: { status: 404, data: { error: 'not_found' }, code: 'not_found' } },
+  { count: 1, mode: 'plain', restart: false, stop: false, receiverRefuses: true,
+    refusal: { status: 400, data: { code: 'member_machine_not_eligible', machineIds: ['pool-worker'] }, code: 'member_machine_not_eligible' } },
+  { count: 1, mode: 'plain', restart: false, stop: false, localRefusal: true },
+  { count: 1, mode: 'plain', restart: false, stop: false, receiverRefuses: true, homeAlreadyHasRoom: true },
+] as const)('waits once for a batch of $count fresh $mode Sessions (restart=$restart, stop=$stop, receiver refuses=$receiverRefuses, lost reply=$lostReply, edit=$editWaiting, cut wait=$cutWait, chosen wait cut=$chosenWaitCut, pool emptied=$poolEmptied, local refusal=$localRefusal, Home room=$homeAlreadyHasRoom, lead chosen after wait=$selectLeadAfterWait, Home shutdown=$homeShutdown, refusal=$refusal)', async ({ count, mode, restart, stop, ...scenario }) => {
+  const directory = await projectDirectory();
+  const runId = randomUUID();
+  const poolId = randomUUID();
+  const localRefusal = 'localRefusal' in scenario;
+  const selectLeadAfterWait = 'selectLeadAfterWait' in scenario;
+  const receiver = localRefusal || selectLeadAfterWait ? machineId : 'pool-worker';
+  const requester = 'workflow-requester';
+  const { encryption, prepare, accountSecret } = await createDirectRunKeyFixture(mode, 1, requester);
+  const { runCrypto, keyCensus } = await prepare(runId, 3);
+  const credentials: StoredCredentials = {
+    token: `header.${Buffer.from(JSON.stringify({ sub: requester })).toString('base64url')}.signature`,
+    encryption: mode === 'e2ee' ? { type: 'legacy', secret: accountSecret } : null,
+  };
+  const editWaiting = 'editWaiting' in scenario;
+  const launch = step('launch', { ...(editWaiting ? {} : { inputMode: 'none' }), execution: { conversation: { kind: 'fresh' } },
+    document: { text: editWaiting ? 'old-settings' : '', references: [], attachments: [] } });
+  const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: { agentTarget, connectedServices: null },
+    blocks: [{ kind: 'loop', id: 'batch', repetition: { kind: 'items', execution: editWaiting ? 'sequential' : 'parallel', failurePolicy: 'fail_stop',
+      items: { kind: 'literal', value: Array.from({ length: count }, (_, index) => index) } },
+      body: [launch] }],
+  };
+  const acceptedEnvelope = await sealDirectAccepted({ runId, directory, definition, accountId: requester, runCrypto,
+    newSessionPlacement: { kind: 'pool', homeId: 'stable-home', poolId } });
+  const kit = createWorkflowRunStorageTestkit({ runId, machineId, accountId: requester, origin: { kind: 'direct' }, acceptedEnvelope, keyCensus });
+  const capacityWait = { kind: 'waiting_for_capacity', poolId, blockers: [
+    { machineId: receiver, reason: 'machine_busy' },
+    ...(selectLeadAfterWait ? [{ machineId: 'pool-worker', reason: 'machine_busy' }] : []),
+  ] };
+  const poolWorkerStart = { startOrigin: 'automatic', poolId, minimumFreeMemoryPercent: 40 };
+  const batches: string[][] = [];
+  const observers: AbortSignal[] = [];
+  const receiverRefuses = 'receiverRefuses' in scenario;
+  const lostReply = 'lostReply' in scenario;
+  const cutWait = 'cutWait' in scenario;
+  const chosenWaitCut = 'chosenWaitCut' in scenario;
+  const homeShutdown = 'homeShutdown' in scenario;
+  const refusal = 'refusal' in scenario ? scenario.refusal : undefined;
+  const poolEmptied = 'poolEmptied' in scenario;
+  const homeAlreadyHasRoom = 'homeAlreadyHasRoom' in scenario;
+  let room = receiverRefuses || localRefusal;
+  let workerFull = localRefusal;
+  const workers = createStartingMachinePoolWorkers({ machineId: () => receiver, readPressure: () => workerFull ? 'full' : 'room' });
+  const roomAvailable = Promise.withResolvers<void>();
+  vi.mocked(axios.post).mockImplementation(async (url, body, options) => {
+    if (String(url).endsWith('/v1/machines/pools/resolve')) {
+      throw new Error('automatic batch unexpectedly used the single placement endpoint');
+    }
+    if (!String(url).endsWith('/v1/machines/pools/workflow-placement')) return await writeSessionReadiness(String(url), body);
+    expect(options?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
+    if (body.operation === 'select') {
+      batches.push(body.requestKeys);
+      if (cutWait && observers.length < 3 && batches.length > 1) {
+        throw new Error('Workflow selected before its interrupted hold completed');
+      }
+      if (poolEmptied && batches.length > 1) {
+        return { status: 200, data: { kind: 'selected', results: [
+          { kind: 'unavailable', poolId, reason: 'no_available_machine' },
+        ] } };
+      }
+      const results = room ? body.requestKeys.map(() => ({ kind: 'resolved', poolId, machineId: receiver,
+        priorityTier: 0, poolWorkerStart })) : [capacityWait];
+      return { status: 200, data: { kind: 'selected', results } };
+    }
+    expect(body).toEqual({ operation: 'wait', poolId, blockers: capacityWait.blockers,
+      ...(receiverRefuses || localRefusal ? { allowedMachineIds: [receiver], committed: true } : {}) });
+    const signal = options?.signal as AbortSignal;
+    observers.push(signal);
+    if (refusal) {
+      if (observers.length !== 1) throw new Error('Workflow retried a permanent Home refusal');
+      return { status: refusal.status, data: refusal.data };
+    }
+    if (homeShutdown && observers.length === 1) {
+      return { status: 200, data: { kind: 'server_shutdown' } };
+    }
+    if ((cutWait || chosenWaitCut) && observers.length === 1) throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+    if (cutWait && observers.length === 2) return { status: 524, data: '<html>Origin timed out</html>' };
+    if (homeAlreadyHasRoom) return { status: 200, data: { kind: 'changed' } };
+    const aborted = Promise.withResolvers<void>();
+    signal.addEventListener('abort', () => aborted.resolve(), { once: true });
+    await Promise.race([roomAvailable.promise, aborted.promise]);
+    signal.throwIfAborted();
+    return { status: 200, data: { kind: 'changed' } };
+  });
+  vi.mocked(axios.get).mockImplementation(async url => {
+    if (!String(url).endsWith(`/v1/machines/${receiver}`)) return await readSessionReadiness(String(url));
+    return { status: 200, data: { machine: { id: receiver, kind: 'persistent', active: true,
+      managedMachineRef: null, revokedAt: null, replacedByMachineId: null, access: {
+        role: 'manage', accessState: 'ready', resourceMode: mode,
+        custodian: { accountId: requester, displayName: 'Requester' },
+      } } } };
+  });
+  const dispatches = new Map<string, string>();
+  const remote: NonNullable<Parameters<typeof workflowDaemonProcess>[0]['remoteSessionStartup']> = async request => {
+    const row = kit.rows().find(({ index }) => index.id === request.invocationId)?.index;
+    expect(row).toBeDefined();
+    const progress = openRowProgress(kit, row!, runCrypto);
+    expect(progress.workspace).toMatchObject({ descriptor: { machineId: receiver, directory },
+      sessionCreationKey: request.input.creationKey, poolWorkerStart });
+    expect(dispatches.has(request.invocationId)).toBe(false);
+    const id = randomUUID();
+    dispatches.set(request.invocationId, id);
+    const sessionCreationTag = deriveWorkflowSessionCreationTag('stable-home', runId, request.input.creationKey);
+    const sessionCreationCorrespondenceV1 = buildSessionCreationCorrespondence({
+      identity: { sessionCreationTag },
+      recipe: {
+        execution: { machineId: receiver, directory: { kind: 'path', path: directory } },
+        organization: { folderId: null, tagIds: [] },
+        agentTarget,
+      },
+    });
+    freshSessionCreationTags.set(sessionCreationTag, id);
+    const metadata = { machineId: receiver, path: directory, claudeSessionId: id, sessionCreationCorrespondenceV1,
+      runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} } };
+    freshSessionRecords.set(id, createSessionRecordFixture({ id, active: true, machineId: receiver, encryptionMode: mode,
+      metadata: mode === 'e2ee' ? encodeBase64(encryptLegacy(metadata, accountSecret)) : JSON.stringify(metadata),
+      origin: { kind: 'run_step', runId }, workDepth: 1 }));
+    return id;
+  };
+  const startKeys: string[] = [];
+  const attemptTimes: number[] = [];
+  const local: WorkflowSessionStartup = async input => {
+    startKeys.push(input.creationKey);
+    expect(input.request).toMatchObject({ machineId: receiver, directory, spawnNonce: input.creationKey, poolWorkerStart });
+    const admission = workers.begin(Symbol(), input.request.poolWorkerStart);
+    if (!admission.admitted) throw Object.assign(new Error(admission.wait.kind), {
+      code: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED, details: { errorDetail: admission.wait },
+    });
+    const row = leaves()[0]?.index;
+    if (!row || dispatches.size > 0) throw new Error('unexpected_local_start');
+    const id = randomUUID();
+    dispatches.set(row.id, id);
+    freshSessionRecords.set(id, createSessionRecordFixture({ id, active: true, machineId: receiver, encryptionMode: 'plain',
+      metadata: JSON.stringify({ machineId: receiver, path: directory, claudeSessionId: id }),
+      origin: { kind: 'run_step', runId }, workDepth: 1 }));
+    return { sessionId: id };
+  };
+  const refusals = new Map<string, ReturnType<typeof ActionOperationSnapshotV1Schema.parse>>();
+  const remoteWithNativeReceipt = () => createWorkflowRemoteSessionStartup({
+    accountId: requester,
+    dispatch: async request => {
+      const row = kit.rows().find(({ index }) => index.id === request.invocationId)?.index;
+      expect(row).toBeDefined();
+      const requestId = request.input.creationKey;
+      startKeys.push(requestId);
+      expect(request.input).toMatchObject({
+        directory: { kind: 'path', path: directory },
+        executionTarget: { serverId: 'stable-home', machineId: receiver },
+      });
+      expect(openRowProgress(kit, row!, runCrypto).workspace).toMatchObject({
+        descriptor: { machineId: receiver, directory }, sessionCreationKey: requestId, poolWorkerStart,
+      });
+      const operationId = randomUUID();
+      const first = !refusals.has(requestId);
+      if (homeAlreadyHasRoom) {
+        attemptTimes.push(performance.now());
+        if (attemptTimes.length > 3) throw new Error('receiver retried without room');
+      }
+      const id = first || homeAlreadyHasRoom && attemptTimes.length < 3 ? undefined : await remote(request);
+      if (id && lostReply) return { ok: false, errorCode: 'action_outcome_unknown' };
+      const result = id
+        ? { type: 'success', disposition: 'created', sessionId: id, executionTarget: request.input.executionTarget,
+          organizationPlacement: { sectionId: null, tagIds: [] }, initialInput: { status: 'notRequested' } }
+        : { type: 'error', code: 'waiting_for_capacity', retryable: true, effectAttempted: false, details: capacityWait };
+      refusals.set(requestId, ActionOperationSnapshotV1Schema.parse({
+        version: 1, title: 'Start Session', operationId, revision: 2, actionId: SESSION_SPAWN_NEW_ACTION_ID_V1,
+        state: id ? 'succeeded' : 'failed', scope: { accountId: requester, machineId: receiver }, requestId,
+        createdAt: 1, startedAt: 1, settledAt: 2, cancellation: 'supported', result,
+        ...(id ? {} : { error: { ok: false, errorCode: 'waiting_for_capacity', error: 'waiting_for_capacity', effectAttempted: false } }),
+      }));
+      return { ok: true, result: { status: 'accepted', machineId: receiver, operationId } };
+    },
+    observe: async ({ operationId }, mode) => {
+      const operation = [...refusals.values()].find(record => record.operationId === operationId);
+      if (!operation) throw new Error('unknown_fixture_operation');
+      return { kind: 'found', operation: mode === 'get'
+        ? ActionOperationSnapshotV1Schema.parse({ ...operation, state: 'running', settledAt: undefined, result: undefined, error: undefined })
+        : operation };
+    },
+    discover: async request => await findCommittedWorkflowStartupSession({
+      ...request, credentials, serverId: 'server-1', serverIdentityId: 'stable-home',
+    }),
+  });
+  const prepareTarget = async () => ({ ok: true as const, preparedTarget: { ok: true as const, directory,
+    directoryKind: 'path' as const, directoryCreationRequired: false, checkout: null } });
+  const sessionInput = sessionInputBoundary();
+  let submitRevision: ((input: WorkflowRunRevisionAdmittedSubmissionV1) => Promise<WorkflowRunUpdateResultV1>) | undefined;
+  const start = () => {
+    const controller = new AbortController();
+    const coordinate = workflowDaemonProcess({ storage: kit, directory, accountId: requester, credentials, encryption,
+      sessionInput, remoteSessionStartup: receiverRefuses ? remoteWithNativeReceipt() : remote,
+      ...(localRefusal || selectLeadAfterWait ? { sessionStartup: local } : {}), prepareFreshSessionTarget: prepareTarget });
+    const settled = coordinate({ runId, attempt: 0, expectedRevision: kit.run().revision,
+      accountCurrentness: encryption.witness, acceptedEnvelope, signal: controller.signal,
+      registerRunRevisionSubmission: submit => { submitRevision = submit; },
+    }).then(value => ({ value }), error => ({ error }));
+    return { controller, settled };
+  };
+  const leaves = () => kit.rows().map(({ index }) => ({ index, progress: openRowProgress(kit, index, runCrypto) }))
+    .filter(({ progress }) => progress.invocationPath.blockId === 'launch');
+  let active = start();
+  try {
+    if (homeAlreadyHasRoom) {
+      await expect(active.settled).resolves.toMatchObject({ value: { state: 'succeeded' } });
+      expect(attemptTimes).toHaveLength(3);
+      // A warm Home has returned immediately twice. The second rejection must
+      // still yield a Home retry interval before another receiver start.
+      expect(attemptTimes[2]! - attemptTimes[1]!).toBeGreaterThan(250);
+      expect(dispatches.size).toBe(1);
+      expect(new Set(startKeys).size).toBe(1);
+      return;
+    }
+    if (refusal) {
+      const terminal = await active.settled;
+      expect(leaves()[0]?.progress.reason).toMatchObject({ code: refusal.code });
+      expect(terminal).toMatchObject({ value: { state: receiverRefuses ? 'failed' : 'interrupted' } });
+      expect(observers).toHaveLength(1);
+      expect(batches).toHaveLength(1);
+      expect(startKeys).toHaveLength(receiverRefuses ? 1 : 0);
+      expect(dispatches.size).toBe(0);
+      return;
+    }
+    await Promise.race([
+      vi.waitFor(() => {
+        expect(observers).toHaveLength(cutWait ? 3 : chosenWaitCut || homeShutdown ? 2 : 1);
+        expect(leaves().filter(({ index }) => index.lifecycle === 'waiting_for_capacity')).toHaveLength(editWaiting ? 1 : count);
+      }, { timeout: 6000 }),
+      active.settled.then(outcome => {
+        throw new Error(`Workflow settled before the capacity wait: ${JSON.stringify({
+          outcome, reasons: leaves().map(({ progress }) => progress.reason),
+        })}`);
+      }),
+    ]);
+    expect(leaves().every(({ progress }) => progress.poolCapacityWait?.poolId === poolId)).toBe(true);
+    expect(batches.map(keys => keys.length)).toEqual([editWaiting ? 1 : count]);
+    if (chosenWaitCut || homeShutdown) expect(startKeys).toHaveLength(receiverRefuses ? 1 : 0);
+    if (poolEmptied) {
+      roomAvailable.resolve();
+      await vi.waitFor(() => {
+        expect(leaves()[0]?.progress.reason).toMatchObject({ code: 'no_available_machine' });
+      });
+      await expect(active.settled).resolves.toMatchObject({ value: { state: 'interrupted' } });
+      expect(batches).toHaveLength(2);
+      expect(dispatches.size).toBe(0);
+      return;
+    }
+    expect(dispatches.size).toBe(0);
+    if (stop) {
+      await expect(kit.execute({ operation: 'cancel', runId, expectedRevision: kit.run().revision }))
+        .resolves.toMatchObject({ intent: 'cancel_requested' });
+      active.controller.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+      await expect(active.settled).resolves.toMatchObject({ value: { state: 'cancelled' } });
+      expect(kit.run()).toMatchObject({ state: 'cancelled' });
+      expect(observers[0]?.aborted).toBe(true);
+      roomAvailable.resolve();
+      expect(dispatches.size).toBe(0);
+      expect(batches).toHaveLength(1);
+      return;
+    }
+    if (editWaiting) {
+      expect(submitRevision).toBeDefined();
+      const requestId = 'edit-awaiting-room';
+      const id = workflowRunRevisionRecordIdV1(runId, requester, requestId);
+      const edited = { ...launch, document: { ...launch.document, text: 'edited-settings' } };
+      const loop = definition.blocks[0]!;
+      if (loop.kind !== 'loop') throw new Error('missing_fixture_loop');
+      const revised = { ...definition, blocks: [{ ...loop, body: [edited] }] };
+      const settings = readWorkflowRunStepSettingsV1(edited, launch);
+      if (!settings) throw new Error('missing_fixture_edit');
+      await expect(submitRevision!({ runId, editedAtMs: 42, editorAccountId: requester, requestId, revisionRecord: {
+        id, revision: 1, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowRunRevisionStoredEnvelopeV1({
+          mode: 'plain', randomBytes, binding: { v: 1, purpose: 'run_revision', accountId: requester, runId, recordId: id, revision: 1 },
+          revision: { requestDigest: workflowRunUpdateRequestDigestV1({ expectedRevision: 0, definition: revised }),
+            settings: [settings], materializedLeaves: [] },
+        })),
+      } })).resolves.toEqual({ kind: 'accepted', revision: 1 });
+    }
+    if (restart) {
+      active.controller.abort(new WorkflowRuntimeInterruption());
+      await active.settled;
+      expect(observers[0]?.aborted).toBe(true);
+      active = start();
+      await vi.waitFor(() => expect(observers).toHaveLength(2));
+      expect(batches).toHaveLength(1);
+    }
+    room = true;
+    workerFull = false;
+    roomAvailable.resolve();
+    await expect(active.settled).resolves.toMatchObject({ value: { state: 'succeeded' } });
+    expect(batches.map(keys => keys.length)).toEqual(editWaiting ? [1, 1, 1] : receiverRefuses || localRefusal ? [count] : [count, count]);
+    expect(dispatches.size).toBe(count);
+    if (receiverRefuses || localRefusal) expect(startKeys.toSorted()).toEqual(leaves().flatMap(({ index }) => {
+      const key = `workflow:${runId}:${index.id}`;
+      return [key, key];
+    }).sort());
+    if (editWaiting) expect(sessionInput.enqueue.mock.calls.map(([request]) => leafLabel(request.text)))
+      .toEqual(['old-settings', 'edited-settings']);
+    expect(leaves()).toHaveLength(count);
+    for (const { index, progress } of leaves()) {
+      expect(index.lifecycle).toBe('completed');
+      expect(progress.poolCapacityWait).toBeUndefined();
+      expect(progress.execution).toMatchObject({ sessionId: dispatches.get(index.id) });
+    }
+  } finally {
+    active.controller.abort(new WorkflowRuntimeInterruption());
+    await active.settled;
+  }
 });
 
 async function startWorkflowWithSelectedFreshSession(input: Readonly<{

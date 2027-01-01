@@ -1,4 +1,5 @@
 import { ActionOperationSnapshotV1Schema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
+import type { MachinePoolCapacityWaitV1 } from '@happier-dev/protocol/machines/pools/v1';
 import type { WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { ActionCompletionOperation } from '@happier-dev/protocol/actions/actionCompletion';
 import { readActionFailurePresentationV1 } from '@happier-dev/protocol/actions/actionFailurePresentation';
@@ -12,6 +13,29 @@ import { readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/c
 import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import { WINDOWS_TERMINAL_ACCESS_FAILURE } from '@/daemon/platform/windows/windowsTerminalSpawn';
+
+export class WorkflowSessionCapacityRefusal extends WorkflowSessionCompositionError {
+  constructor(readonly wait: MachinePoolCapacityWaitV1) {
+    super('waiting_for_capacity');
+  }
+}
+
+/** Replay only a startup the creator refused before attempting the effect. */
+export async function retryWorkflowSessionStartupForCapacity<T>(
+  start: (retry: boolean) => Promise<T>,
+  wait?: (details: MachinePoolCapacityWaitV1) => Promise<void>,
+): Promise<T> {
+  let retry = false;
+  for (;;) {
+    try {
+      return await start(retry);
+    } catch (error) {
+      if (!(error instanceof WorkflowSessionCapacityRefusal) || !wait) throw error;
+      await wait(error.wait);
+      retry = true;
+    }
+  }
+}
 
 /** Retain the creator's existing typed projection, including its retry decision. */
 export function readWorkflowSessionStartupRefusal(error: unknown): Extract<SessionSpawnNewResultV1, { type: 'error' }> | undefined {
@@ -35,6 +59,7 @@ export function readWorkflowSessionStartupRefusal(error: unknown): Extract<Sessi
 function workflowSessionStartupRefusalError(
   refusal: Extract<SessionSpawnNewResultV1, { type: 'error' }>, occurredAt: number,
 ): WorkflowSessionCompositionError {
+  if (refusal.code === 'waiting_for_capacity') return new WorkflowSessionCapacityRefusal(refusal.details);
   const launch = 'launchError' in refusal ? refusal.launchError : undefined;
   const provider = 'providerError' in refusal ? refusal.providerError : undefined;
   const code = launch?.code ?? provider?.code ?? refusal.code;

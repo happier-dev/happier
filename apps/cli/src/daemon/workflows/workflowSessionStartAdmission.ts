@@ -62,7 +62,7 @@ export async function readWorkflowSessionStartAdmission(input: Readonly<{
   if (!binding || !leaf || !publisher || !invocation || leaf.invocationId !== invocation.index.id
     || !workspace?.descriptor || admission.run.ownerAccountId !== binding.accountId
     || invocation.progress.blockKind !== 'step' || !opened.success) return null;
-  const { descriptor, sessionCreationKey } = workspace;
+  const { descriptor, sessionCreationKey, poolWorkerStart } = workspace;
   const spawn = opened.data;
   const directory = spawn.directory;
   if (binding.target.kind !== 'machine' || binding.target.machineId !== input.machineId
@@ -98,6 +98,7 @@ export async function readWorkflowSessionStartAdmission(input: Readonly<{
   const projected = SessionSpawnNewInputV2Schema.safeParse({
     ...launch, ...sessionChoices, ...spawnChoices, ...teamAccess,
     executionTarget: spawn.executionTarget, directory, creationKey: sessionCreationKey,
+    ...(poolWorkerStart ? { poolWorkerStart } : {}),
     ...(configuration ? { configuration } : {}),
     ...(chosenSelection.acpSessionModeId ? { agentModeId: chosenSelection.acpSessionModeId } : {}),
     ...(role ? { roleId: role.roleId } : {}),

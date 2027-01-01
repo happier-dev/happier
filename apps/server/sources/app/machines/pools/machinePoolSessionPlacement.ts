@@ -21,7 +21,7 @@ const pressActionIds = {
 } satisfies Record<MachinePoolPressPurposeV1, string>;
 
 /** The person's running Sessions per Machine, from the placement each Session already carries. */
-async function readActiveSessionCountsInTx(tx: Tx, accountId: string): Promise<Map<string, number>> {
+export async function readActiveSessionCountsInTx(tx: Tx, accountId: string): Promise<Map<string, number>> {
     const sessions = await tx.session.findMany({ where: { accountId, active: true, archivedAt: null },
         select: { id: true, accountId: true, runtimeMachineTarget: true } });
     const counts = new Map<string, number>();
@@ -42,7 +42,7 @@ async function readWakeableMachineIdsInTx(tx: Tx, machineIds: readonly string[])
             && resolveManagedMachineWakeStateV1(projectManagedMachine(row), row.enrolledMachineId) ? [row.enrolledMachineId] : []));
 }
 
-async function readWakeablePressMachineIdsInTx(tx: Tx, actorAccountId: string, machineIds: readonly string[],
+export async function readWakeablePressMachineIdsInTx(tx: Tx, actorAccountId: string, machineIds: readonly string[],
     purpose: MachinePoolPressPurposeV1): Promise<ReadonlySet<string>> {
     const bindings = await readManagedWakeTargetBindingsInTx(tx, machineIds.map(machineId => ({ machineId, actorAccountId })),
         { requireWakeAvailability: true });
@@ -109,7 +109,7 @@ export async function selectMachinePoolSessionComputersInTx(tx: Tx, params: Sess
     const selectExisting = async (requestKey: string, tier: number, avoid?: ReadonlySet<string>) => {
         const eligible = (member: MachinePoolSelectableMemberV1) => member.priorityTier === tier && hasRoom(member) && !avoid?.has(member.machineId);
         const ready = select(requestKey, running.filter(eligible));
-        if (ready || (pressPurpose === undefined && !presets.some(preset => preset.priorityTier === tier))) return ready;
+        if (ready || params.connectedOnly || (pressPurpose === undefined && !presets.some(preset => preset.priorityTier === tier))) return ready;
         if (wakeable === undefined) {
             if (pressPurpose) wakeable = await readWakeablePressMachineIdsInTx(tx, params.accountId, stoppedIds, pressPurpose);
             else if (params.sleepingProjectWorkers) wakeable = await readWakeableProjectPoolMachineIdsInTx(tx, params.accountId, stoppedIds);
@@ -119,11 +119,6 @@ export async function selectMachinePoolSessionComputersInTx(tx: Tx, params: Sess
     };
 
     const choose = async (requestKey: string): Promise<MachinePoolResolveResultV1> => {
-        if (params.connectedOnly) {
-            const existing = select(requestKey, running.filter(hasRoom));
-            return existing ? { kind: 'resolved', poolId, ...existing }
-                : { kind: 'unavailable', poolId, reason: 'no_available_machine' };
-        }
         if (automatic) {
             for (const tier of tiers) {
                 const existing = await selectExisting(requestKey, tier, fullMachineIds);

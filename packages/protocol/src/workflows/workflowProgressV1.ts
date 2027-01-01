@@ -2,6 +2,7 @@ import { isVersionedArtifact, WorkerDeliverablesV1Schema } from '../sessions/rel
 import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { WorkStartPreferencesV1Schema } from '../sessions/workStartPreferencesV1.js';
 import { AutomaticCheckStartRefusalV1Schema } from '../actions/actionFailurePresentation.js';
+import { MachinePoolCapacityWaitV1Schema } from '../machines/pools/capacityWaitV1.js';
 import { AccountNoticeListItemsV1Schema } from '../activity/usageNoticeArtifactV1.js';
 import { WorkflowTurnPurposeV1Schema } from './workflowTurnPurposeV1.js';
 import { BrowserRecordingOutcomeReasonV1Schema, BrowserWorkflowFilmActionChapterV1Schema } from '../browser/recording/v1.js';
@@ -949,6 +950,7 @@ export const WorkflowProgressEnvelopeV1Schema = lazyZodSchema(() => z.strictObje
   replyOutcome: z.optional(SessionMessageReplyOutcomeV1Schema),
   reportOutcome: z.optional(WorkflowRunReportOutcomeV1Schema),
   review: z.optional(WorkflowReviewV1Schema),
+  poolCapacityWait: z.optional(MachinePoolCapacityWaitV1Schema),
   /** Private metadata captured from the accepted Workflow wait leaf. */
   wait: z.optional(WorkflowWaitMetadataV1Schema),
   usage: z.optional(WorkflowUsageV1Schema),
@@ -1065,7 +1067,7 @@ export function workflowWaitDateSettlementReasonV1(
 /** The first admitted settings of an occurrence. Rows without an admission can still take an edit. */
 export function readWorkflowInvocationDefinitionPinV1(
   progress: Pick<WorkflowProgressEnvelopeV1, 'definitionRevision' | 'previousAttemptRecordId' | 'execution' | 'resultContract'>
-    & Partial<Pick<WorkflowProgressEnvelopeV1, 'blockKind' | 'frame'>> & Readonly<{ input?: unknown }>,
+    & Partial<Pick<WorkflowProgressEnvelopeV1, 'blockKind' | 'frame' | 'workspace'>> & Readonly<{ input?: unknown }>,
   lifecycle: WorkflowInvocationLifecycleV1,
 ): WorkflowRunDefinitionRevisionV1 | undefined {
   if (progress.blockKind === 'loop' && progress.frame?.source.kind === 'iteration') {
@@ -1075,6 +1077,7 @@ export function readWorkflowInvocationDefinitionPinV1(
   if (progress.definitionRevision !== undefined) return progress.definitionRevision;
   if (progress.execution !== undefined || progress.previousAttemptRecordId !== undefined
     || progress.blockKind === 'step' && (progress.input !== undefined || progress.resultContract !== undefined
+      || progress.workspace?.sessionCreationKey !== undefined
       || lifecycle !== 'pending' && lifecycle !== 'waiting_for_capacity')) {
     return WORKFLOW_RUN_BASE_DEFINITION_REVISION_V1;
   }
@@ -1274,6 +1277,7 @@ export const WorkflowInvocationFactV1Schema = lazyZodSchema(() => z.strictObject
   reasonMessage: z.optional(z.string()),
   observedAgentTurns: z.optional(z.number().check(z.int(), z.nonnegative())),
   failureCause: z.optional(ActionFailureCauseV1Schema),
+  poolCapacityWait: z.optional(MachinePoolCapacityWaitV1Schema),
   reasonDetails: z.optional(WorkflowReasonDetailsV1Schema),
   runtimeIssueV1: z.optional(SessionRuntimeIssueV1Schema),
   sessionPermissionPending: z.optional(z.boolean()),
@@ -1303,7 +1307,7 @@ export function applyWorkflowInvocationFactV1(
   }>,
 ): WorkflowProgressEnvelopeV1 {
   const owned = WorkflowInvocationFactV1Schema.parse(fact);
-  const { result, reading, observedStepImageCount, reason, reasonMessage, reasonDetails, failureCause, runtimeIssueV1, sharedConversationInvocationRecordId, workspace, resultProvenance, alertConditionStates, checkReading, ...fields } = owned;
+  const { result, reading, observedStepImageCount, reason, reasonMessage, reasonDetails, failureCause, poolCapacityWait: reportedCapacityWait, runtimeIssueV1, sharedConversationInvocationRecordId, workspace, resultProvenance, alertConditionStates, checkReading, ...fields } = owned;
   // An approval hold is provisional: it ends when the approved work goes on (a Code step runs again before it
   // settles) or settles, so that work's own outcome is what stays recorded. Other retained reasons stay immutable.
   const settlesApprovalStop = observation?.lifecycle === 'cancelled'
@@ -1344,11 +1348,15 @@ export function applyWorkflowInvocationFactV1(
       && currentProgress.review?.resultSource?.kind === 'published'
       ? settlePublishedWorkflowStepImageReceipt(currentProgress.result, observedStepImageCount)
       : currentProgress.result;
-  const { reason: _retiredReason, ...withoutReason } = currentProgress;
-  const retainedProgress = retiresReason ? withoutReason : currentProgress;
+  const { poolCapacityWait, ...withoutCapacityWait } = currentProgress;
+  const capacityWait = observation && observation.lifecycle !== 'waiting_for_capacity'
+    ? undefined : reportedCapacityWait ?? poolCapacityWait;
+  const { reason: _retiredReason, ...withoutReason } = withoutCapacityWait;
+  const retainedProgress = retiresReason ? withoutReason : withoutCapacityWait;
   const { provisionalResult: _replacedProvisional, ...withoutProvisionalResult } = retainedProgress;
   return WorkflowProgressEnvelopeV1Schema.parse({
     ...(committedResult === undefined ? retainedProgress : withoutProvisionalResult), ...definedFields,
+    ...(capacityWait ? { poolCapacityWait: capacityWait } : {}),
     ...(hostLostDuringDetachedInput ? { uncertainPriorEffects: { activity: 'stopped' } } : {}),
     ...(observation && observation.lifecycle !== 'waiting_for_approval' && currentProgress.sessionPermissionPending
       ? { sessionPermissionPending: false } : {}),

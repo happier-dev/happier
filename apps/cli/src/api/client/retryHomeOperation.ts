@@ -54,7 +54,7 @@ export function isInterruptedSessionStartupHomeRead(cause: SessionRuntimeIssueV1
   return cause?.actionCause?.phase === STARTUP_HOME_READ_PHASE && cause.retryable === true;
 }
 
-async function waitForHomeRetry(waitMs: number, signal?: AbortSignal): Promise<void> {
+export async function waitForHomeRetry(waitMs: number, signal?: AbortSignal): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const elapsed = new Promise<void>(resolve => { timer = setTimeout(resolve, waitMs); });
   try {

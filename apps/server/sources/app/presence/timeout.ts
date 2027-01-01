@@ -3,6 +3,7 @@ import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfi
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
+import { markAccountsChanged } from '@/app/changes/markAccountChanged';
 import { settleDeploymentsOnControllerOffline } from '@/app/deployments/deploymentService';
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
 import { db } from "@/storage/db";
@@ -166,7 +167,7 @@ export async function markManagedMachineOfflineInTx(tx: Tx, machineId: string): 
     return persistMachineOfflineInTx(tx, current);
 }
 
-/** Any known publisher withdrawal uses the same offline transition as deadline expiry. */
+/** Withdraw current socket presence, retaining an offline transition only when still active. */
 export async function recordMachineDisconnect(
     identity: Readonly<{ accountId: string; machineId: string }>,
     isCurrentPublisher: () => Promise<boolean>,
@@ -174,8 +175,14 @@ export async function recordMachineDisconnect(
 ): Promise<void> {
     const machine = await inTx(async tx => {
         const current = await lockMachinePresenceInTx(tx, identity.machineId);
-        if (!current || current.accountId !== identity.accountId || !current.active
+        if (!current || current.accountId !== identity.accountId
             || current.revokedAt || current.replacedByMachineId || !await isCurrentPublisher()) return null;
+        if (!current.active) {
+            // A confirmed stop can precede the socket timeout. Readers now need the new socket census.
+            const accountIds = await resolveCurrentMachineRecipientAccountIdsInTx(tx, current.id);
+            await markAccountsChanged(tx, { accountIds, kind: 'machine', entityId: current.id });
+            return null;
+        }
         return persistMachineOfflineInTx(tx, current);
     }).finally(releasePublisher);
     if (machine) await publishInactiveMachines([machine]);
