@@ -45,6 +45,18 @@ describe('a question asked in a message', () => {
         expect(read(send(single))?.questions).toEqual([{ question: 'Which printer?', options: [{ label: trimmed }] }]);
     });
 
+    it('says which of several chats asked which question, in words an older App still reads', () => {
+        const sources = [{ sessionId: 'letters', title: 'Spring letters', questions: [0, 2] }, { sessionId: 'prices', title: 'Prices', questions: [1] }];
+        const request: AskedRequest = { questions: ['Which day?', 'How much?', 'Which printer?'].map(question => ({ question, options: [] })),
+            line: '1, 3. is not a chat', picked: [], sources };
+        const content = send(request);
+        expect(words(content)).toContain('\n\n1, 3. The chat: [reference]\n\n2. The chat: [reference]');
+        expect(read(content)).toEqual(request);
+        // An older App doesn't say it.
+        const older = { ...request, sources: sources.map(({ sessionId, title }) => ({ sessionId, title })) };
+        expect(read(send(older))).toEqual(older);
+    });
+
     it('leaves every other message ordinary', () => {
         const content = send({ ...plain, questions: [{ question: 'Which day?', options: [{ label: 'Monday' }] }] });
         expect(read(content, 'nora')).toBeNull();

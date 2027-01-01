@@ -14,7 +14,12 @@ export type AskedQuestion = Readonly<{
     options: readonly Readonly<{ label: string; description?: string }>[];
 }>;
 
-export type AskedSource = Readonly<{ sessionId: string; title: string }>;
+export type AskedSource = Readonly<{
+    sessionId: string;
+    title: string;
+    /** Which questions this chat asked, counted from 0. Absent for one chat and in a message of an older App. */
+    questions?: readonly number[];
+}>;
 
 export type AskedRequest = Readonly<{
     questions: readonly AskedQuestion[];
@@ -31,6 +36,9 @@ const text = (value: string): DiscussionMessagePartV1 => ({ t: 'text', text: val
 const QUOTE = '\n\n> ';
 const OPTION = /^\n {3}(\d+)\. $/;
 const BETWEEN_LABEL_AND_DESCRIPTION = ' — ';
+
+/** "1, 3. " before a chat's link, where several chats stand below the questions. */
+const FROM_QUESTIONS = /^\n\n(\d+(?:, \d+)*)\. /;
 
 const GIVEN = /^\n\n\[([^\]]*)\]\(([^)]+)\)$/;
 
@@ -67,7 +75,8 @@ export function writeAskedRequest(request: AskedRequest, sourceLabel: string,
         if (picked.trim()) parts.push(text(QUOTE), text(picked.trim().replace(/\n/g, '\n> ')));
     }
     for (const source of request.sources) {
-        parts.push(text(`\n\n${sourceLabel} `), referenceFor(source));
+        const from = request.sources.length > 1 && source.questions?.length ? `${source.questions.map(index => index + 1).join(', ')}. ` : '';
+        parts.push(text(`\n\n${from}${sourceLabel} `), referenceFor(source));
     }
     return parts;
 }
@@ -121,7 +130,8 @@ export function readAskedRequest(content: DiscussionMessageContentV1 | null | un
         if (!peek()?.startsWith('\n\n') || reference?.t !== 'reference' || reference.reference.kind !== MENTION_KIND_V1.session) return null;
         const sessionId = readMentionRefOpaqueForKindV1(MENTION_KIND_V1.session, reference.reference.ref);
         if (!sessionId) return null;
-        sources.push({ sessionId, title: reference.reference.label ?? '' });
+        const from = FROM_QUESTIONS.exec(peek()!)?.[1]?.split(', ').map(number => Number(number) - 1);
+        sources.push({ sessionId, title: reference.reference.label ?? '', ...(from ? { questions: from } : {}) });
         at += 2;
     }
     if (!given) return { questions, line, picked, sources };

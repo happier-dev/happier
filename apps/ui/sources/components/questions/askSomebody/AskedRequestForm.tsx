@@ -46,20 +46,23 @@ export function AskedRequestForm(props: Readonly<{
     }) : null, [lifetime]);
     const answered = useAnsweredQuestions(request.questions.length > 1 && !request.given ? repository : null, discussionId, messageId, props.accountId);
     const open = request.questions.flatMap((asked, index) => answered?.has(index) ? [] : [{ asked, index }]);
-    const [source, ...others] = request.sources;
-    const links = request.sources.map(chat => <OpenChat key={chat.sessionId} serverId={serverId} chat={chat} given={request.given} />);
+    const links = (chats: readonly AskedSource[]) => chats.map(chat => <OpenChat key={chat.sessionId} serverId={serverId} chat={chat} given={request.given} />);
+    const chatOf = (index: number) => request.sources.length === 1 ? request.sources[0] : request.sources.find(chat => chat.questions?.includes(index));
+    // A message of an older App doesn't say which chat asked what: those chats stand together below the last question.
+    const unplaced = request.sources.length === 1 ? [] : request.sources.filter(chat => !chat.questions?.length);
     return <View testID={`asked-request.${messageId}`}>
         {request.picked.map((passage, index) => <View key={index} style={[styles.passage, index === 0 && styles.firstPassage]}>
             <Icon name="quotes" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
             <Text selectable variant="body" style={[styles.grow, styles.quiet]}>{passage}</Text>
         </View>)}
         {request.given ? <GivenRequestForm target={{ serverId, accountId: props.accountId, discussionId, messageId }} request={request} route={request.given}
-            name={name} lifetime={lifetime} repository={repository}>{links}</GivenRequestForm> : open.map(({ asked, index }, at) => <Question key={index} asked={asked} request={request} name={name} repository={repository} leads={at === 0}
-            target={{ serverId, accountId: props.accountId, discussionId, messageId, index }}
-            // One chat stands over its question; with several, which is whose isn't known.
-            from={source && others.length === 0 ? source.title : undefined}>
-            {others.length === 0 || at === open.length - 1 ? links : null}
-        </Question>)}
+            name={name} lifetime={lifetime} repository={repository}>{links(request.sources)}</GivenRequestForm> : open.map(({ asked, index }, at) => {
+            const chat = chatOf(index);
+            return <Question key={index} asked={asked} request={request} name={name} repository={repository} leads={at === 0}
+                target={{ serverId, accountId: props.accountId, discussionId, messageId, index }} from={chat?.title}>
+                {links([...chat ? [chat] : [], ...at === open.length - 1 ? unplaced : []])}
+            </Question>;
+        })}
         <View style={styles.sees}>
             <Icon name="eye" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
             <Text variant="body" style={[styles.grow, styles.quiet]}>{request.sources.length === 0 ? t('askSomebody.you.sees', { name, count: request.questions.length })

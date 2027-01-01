@@ -210,6 +210,22 @@ it.each([1, 2])('sends %i question(s) so that the person gets them back whole, w
     });
 });
 
+it('says which chat asked which question when they come from several', async () => {
+    const { serverId, scope, input } = await fixture();
+    const [city, train] = input.items as [typeof input.items[number], typeof input.items[number]];
+    const items = [city, { ...train, occurrence: { ...scope, sessionId: 'train-source', requestId: 'request-1', turnId: 'turn-1' } }];
+    getStorage().getState().applySessions([createSessionFixture({ id: 'train-source', serverId, active: true, encryptedContentAvailability: 'ready', agentStateVersion: 1,
+        agentState: { requests: { 'request-1': { tool: 'AskUserQuestion', arguments: { questions: train.questions }, kind: 'user_action', turnId: 'turn-1', createdAt: 1 } }, completedRequests: {} },
+    })]);
+    const thread = answerDiscussionThreadForTests(homes, serverId, { loseCreate: false, loseFirstRejoin: false });
+    expect(await createConsultationActions(scope).ask({ ...input, items, sources: [{ sessionId: 'private-source', title: 'Cities' }, { sessionId: 'train-source', title: 'Trains' }] }))
+        .toMatchObject({ ok: true });
+    const content = DiscussionMessageContentV1Schema.parse((thread.messages[0]!.content as { v: unknown }).v);
+    expect(readAskedRequest(content, 'bob')?.sources).toEqual([
+        { sessionId: 'private-source', title: 'Cities', questions: [0] }, { sessionId: 'train-source', title: 'Trains', questions: [1] },
+    ]);
+});
+
 it('leaves no unhandled error when the question closes while its advice is being read', async () => {
     const { serverId, scope, input } = await fixture();
     answerDiscussionThreadForTests(homes, serverId, { loseCreate: false, loseFirstRejoin: false });

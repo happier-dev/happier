@@ -114,6 +114,14 @@ async function readSessionOwner(scope: ServerAccountScope, sessionId: string): P
     }
 }
 
+/** The chats behind the questions, each with the questions it asked: with several, the person reads which is whose. */
+function sourcesWithQuestions(record: ConsultationRecord, draft: ConsultationDraft) {
+    const sessions = new Map(record.occurrences.flatMap(occurrence =>
+        'sessionId' in occurrence ? [[consultationOccurrenceKey(record.scope, occurrence), occurrence.sessionId]] as const : []));
+    const asking = draft.questions.flatMap(item => (item.asked ?? item.lines).map(() => sessions.get(item.key)));
+    return (draft.sources ?? []).map(source => ({ ...source, questions: asking.flatMap((sessionId, index) => sessionId === source.sessionId ? [index] : []) }));
+}
+
 async function dispatch(record: ConsultationRecord, draft: ConsultationDraft): Promise<Dispatch> {
     const { adviser, scope, id } = record;
     const stillAsking = () => readConsultationRecord(scope, id)?.state === 'asking';
@@ -145,7 +153,7 @@ async function dispatch(record: ConsultationRecord, draft: ConsultationDraft): P
         title: draft.title,
         content: { v: 1, parts: addressed ? [{ t: 'mention', participant: addressed }, ...(adviser.kind === 'person' ? writeAskedRequest({
             questions: draft.questions.flatMap(item => item.asked ?? item.lines.map(question => ({ question, options: [] }))),
-            line: draft.line, picked: draft.picked, sources: draft.sources ?? [],
+            line: draft.line, picked: draft.picked, sources: sourcesWithQuestions(record, draft),
         }, t('askSomebody.sourceLink')) : [{ t: 'text' as const, text: ' ' + text }])]
             : [{ t: 'text', text: draft.title }] },
         ...(borrowedFrom ? { participants: [{ kind: 'account', accountId: borrowedFrom }] }

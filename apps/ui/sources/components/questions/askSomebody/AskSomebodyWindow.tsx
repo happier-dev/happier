@@ -122,7 +122,7 @@ function BoundWindow(props: WindowProps & Readonly<{
         onChoose: (participant: Readonly<{ kind: 'account'; accountId: string }>, principal: SharePrincipalPresentation) =>
             choose({ kind: 'person', principal, accountId: participant.accountId }),
         chosen: chosen?.kind === 'person' ? [chosen.principal] : [] }), [choose, chosen]);
-    const source = useContextualStartParticipantSource({ accountLifetime: binding, enabled: true, busy: pending,
+    const source = useContextualStartParticipantSource({ accountLifetime: binding, enabled: true,
         sessionsContext: t('session.collaboration.discussion.secondOpinion.yourSession'),
         excludeSessionId: askerSessionId ?? undefined, consumerSessionId: askerSessionId ?? undefined,
         onChoose, onReplace: React.useCallback((_previous: unknown, next: AuthoredExecutableParticipantSelectionV1) => onChoose(next), [onChoose]),
@@ -337,7 +337,7 @@ function BoundWindow(props: WindowProps & Readonly<{
             return;
         }
         setChrome?.({ kind: 'card', header: 'question', screenKey: 'ask', title: t('askSomebody.title', { count }), subtitle, back: undefined,
-            footer: <ModalCardFooterActions cancel={{ onPress: onClose, disabled: pending }} status={failure} statusTestID="ask-somebody.failure"
+            footer: <ModalCardFooterActions phoneCancel cancel={{ onPress: onClose, disabled: pending }} status={failure} statusTestID="ask-somebody.failure"
                 lead={!adviser || failure ? null : <FooterNote person={adviser.kind === 'person'} name={adviser.name} />}>
                 <RoundButton testID="ask-somebody.ask" title={adviser ? t('askSomebody.ask', { name: adviser.name }) : t('sideQuestion.ask')}
                     disabled={!adviser || pending || shareFirst !== null} loading={pending} action={ask} />
