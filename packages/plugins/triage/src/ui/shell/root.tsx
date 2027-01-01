@@ -1306,13 +1306,11 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   const searchInputValue = searchDraft?.value ?? surface.search.query;
   /** The settled query follows the same preflighted path as every routed lens edit. */
   const changeSearch = React.useCallback((query: string) => {
-    const draft = { value: query };
-    setSearchDraft(draft);
+    // Keep the text the reader typed. An address acknowledgment can arrive
+    // before the list query commits, so it cannot retire the input's draft.
+    setSearchDraft({ value: query });
     React.startTransition(() => {
-      // A refused search keeps the typed text beside its notice.
-      void requestLensEdit({ kind: 'searchChanged', query }, 'lens', true)?.then(accepted => {
-        if (accepted !== null) setSearchDraft(current => current === draft ? null : current);
-      });
+      void requestLensEdit({ kind: 'searchChanged', query }, 'lens', true);
     });
   }, [requestLensEdit]);
   /**
