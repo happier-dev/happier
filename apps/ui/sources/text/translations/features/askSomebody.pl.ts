@@ -73,6 +73,12 @@ export const askSomebody = createAskSomebodyTranslations({
         notYours: 'Tylko właściciel czatu może przekazać to pytanie',
         notKnown: 'Nie wiadomo jeszcze, czy to pytanie można przekazać',
     },
+    needsPerson: {
+        question: 'Musi na to odpowiedzieć człowiek, w sesji, w której padło pytanie.',
+        secret: 'Chodzi o sekret. Musi na to odpowiedzieć człowiek, w sesji, w której padło pytanie.',
+        money: 'Chodzi o pieniądze. Musi na to odpowiedzieć człowiek, w sesji, w której padło pytanie.',
+        customers: 'Chodzi o wiadomość do klienta. Musi na to odpowiedzieć człowiek, w sesji, w której padło pytanie.',
+    },
     shareEditLine: ({ name, level }) => `${name} może czytać tę sesję, ale nie może w niej odpowiadać. Najpierw ustaw „${level}”.`,
     changed: 'To pytanie w międzyczasie się zmieniło. Zamknij okno i sprawdź ponownie.',
     failed: "Nie udało się wysłać pytania.",

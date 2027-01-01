@@ -231,6 +231,27 @@ describe('managed workflow Run presentation', () => {
             execution: { kind: 'action', actionId } as WorkflowProgressEnvelopeV1['execution'] })).toBe(cause === null ? null : t(cause));
     });
 
+    it.each([
+        ['question_kind_unknown', 'question'], ['question_lasting', 'question'], ['permission_requires_person', 'question'],
+        ['question_secret', 'secret'], ['question_money', 'money'], ['question_customer_message', 'customers'],
+        // Refused because of who asked, not because of the question.
+        ['present_user_required', null],
+    ] as const)('says that a person has to answer a question a step may not (%s)', (errorCode, words) => {
+        const code = 'present_user_required';
+        const sentence = words === null ? t('settingsActions.reasons.presentUserRequired') : t(`askSomebody.needsPerson.${words}`);
+        const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
+            blockKind: 'action', attempt: invocation.attempt, logicalInvocationRecordId: invocation.id,
+            invocationPath: { blockId: 'answer', scope: [] },
+            execution: { kind: 'action', localInputId: 'input', actionId: 'session.user_action.answer', actionRequestId: 'request', input: {} },
+            reason: { code, message: code, failureCause: { phase: 'rpc.handler.manager_question.policy', errorClass: 'RpcError', errorCode, httpStatus: null } } });
+        const run = createWorkflowRunSummaryFixture({ state: 'failed', errorCode: code });
+        expect(projectWorkflowInvocationRecovery({ run, invocation, progress, machineHomeDirectory: null }).failureCause)
+            .toMatchObject({ kind: 'reported_failure', code, headline: sentence });
+        expect(describeWorkflowStepStop(progress.reason!, null)).toBe(sentence);
+        expect(resolveWorkflowRunProblemPresentation(run, progress.reason!.failureCause)?.message).toBe(sentence);
+    });
+
     it('says that a person stopped the step, on the step and on its waiting Run', () => {
         const code = WORKFLOW_STEP_STOPPED_BY_PERSON;
         const run = createWorkflowRunSummaryFixture({ state: 'interrupted', errorCode: code });

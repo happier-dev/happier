@@ -10,7 +10,7 @@ import { isMachineAgentStartRefusalCode } from '@/components/machines/agents/mac
 import { presentExecutionRunResultFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { readHappierActionCallId } from '@/components/sessions/transcript/references/happierActionToolResult';
 import { resolveMachineAccessWithdrawalCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
-import { describeFileOutsideSessionFolder, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { describeFileOutsideSessionFolder, describeQuestionAnswerRefusal, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { formatApprovalDecisionFailureLabel } from '@/components/approvals/approvalStatusLabel';
 
@@ -53,6 +53,8 @@ function resolveCauseSummary(cause: string | null): string | null {
     if (cause === null) return null;
     if (cause === 'unsupported_surface') return t('voice.readiness.short.unavailableHere');
     if (cause === 'machine_manage_required') return t('toolView.actionOutcome.cause.machineManageRequired');
+    const questionRefusal = describeQuestionAnswerRefusal(cause);
+    if (questionRefusal) return questionRefusal;
     const withdrawal = resolveMachineAccessWithdrawalCopy(cause);
     if (withdrawal) return withdrawal;
     if (cause === 'external_authorization_refused') return t('toolView.actionOutcome.cause.authorizationRefused');

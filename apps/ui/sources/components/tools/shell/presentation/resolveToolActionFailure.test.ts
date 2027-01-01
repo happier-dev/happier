@@ -29,6 +29,15 @@ describe('resolveToolActionFailure', () => {
             summary: t('toolView.actionOutcome.cause.fileOutsideSessionFolder') });
     });
 
+    it.each([
+        ['question_money', 'askSomebody.needsPerson.money'],
+        ['present_user_required', 'settingsActions.reasons.presentUserRequired'],
+    ] as const)('tells an Agent’s refused answer apart from a refused caller (%s)', (errorCode, key) => {
+        const tool = actionCall('session.user_action.answer', { ok: false, errorCode: 'present_user_required', error: 'present_user_required',
+            failureCause: { phase: 'rpc.handler.manager_question.policy', errorClass: 'RpcError', errorCode, httpStatus: null } });
+        expect(resolveToolActionFailure(tool)).toMatchObject({ outcome: 'refused', code: 'present_user_required', summary: t(key) });
+    });
+
     it.each(['artifact.export', 'artifact.create'])('doesn’t blame the folder when %s is refused for another reason', actionId => {
         const tool = actionCall(actionId, { ok: false, errorCode: 'artifact_source_forbidden', error: 'artifact_source_forbidden' });
         expect(resolveToolActionFailure(tool)).toMatchObject({ code: 'artifact_source_forbidden', summary: null });

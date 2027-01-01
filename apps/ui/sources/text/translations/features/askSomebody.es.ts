@@ -72,6 +72,12 @@ export const askSomebody = createAskSomebodyTranslations({
         notYours: 'Solo quien es dueño del chat puede pasar esta pregunta',
         notKnown: 'Aún no se sabe si se puede pasar esta pregunta',
     },
+    needsPerson: {
+        question: 'Debe responder una persona, en la sesión donde se hizo la pregunta.',
+        secret: 'Se pide un secreto. Debe responder una persona, en la sesión donde se hizo la pregunta.',
+        money: 'Es cuestión de dinero. Debe responder una persona, en la sesión donde se hizo la pregunta.',
+        customers: 'Es un mensaje a un cliente. Debe responder una persona, en la sesión donde se hizo la pregunta.',
+    },
     shareEditLine: ({ name, level }) => `${name} puede leer esta sesión, pero no responder en ella. Dale primero «${level}».`,
     changed: 'Esta pregunta ha cambiado mientras tanto. Cierra esto y vuelve a mirar.',
     failed: "No se pudo enviar la pregunta.",

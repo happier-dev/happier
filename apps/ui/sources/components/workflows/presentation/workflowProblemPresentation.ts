@@ -75,7 +75,7 @@ import { describeLeveledSettingPlace, isOwnLeveledSettingSource } from '@/compon
 import { describeMachinePoolUnavailable } from '@/components/machines/pools/machinePoolRowPresentation';
 import { describeManagedCreationFailureCode } from '@/components/settings/machines/managed/managedCreationPresentation';
 import {
-    describeActionExecutionPrerequisite, describeConnectedAccountPoolRefusal, isHomeUnreachableFailureCode, isMachineUnreachableFailureCode,
+    describeActionExecutionPrerequisite, describeConnectedAccountPoolRefusal, describeQuestionAnswerRefusal, isHomeUnreachableFailureCode, isMachineUnreachableFailureCode,
     presentActionExecutionFailure, resolveActionExecutionFailureMessage,
 } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
@@ -909,6 +909,8 @@ export function resolveWorkflowRunProblemPresentation(
             return describeWorkflowTargetUnavailableProblem('diagnostic' in cause ? cause.diagnostic : undefined);
         }
     }
+    const questionRefusal = describeQuestionAnswerRefusal(cause?.errorCode);
+    if (questionRefusal !== null) return { ...present(null, GENERIC_RUN_FAILURE), message: questionRefusal };
     return describeWorkflowSavedContentAuthorshipProblem(code, cause)
         ?? describeKnownWorkflowRunFailure(code, undefined, machineLabel) ?? present(null, GENERIC_RUN_FAILURE);
 }
@@ -1162,7 +1164,7 @@ function readWorkflowPageAddress(execution: WorkflowProgressEnvelopeV1['executio
 
 /**
  * What a step's own record says beyond its code: a Code step that ran out of time and may have changed something, a page
- * the browser couldn't open, and an answer whose question was closed or replaced, or a delegation whose Session could not resume.
+ * the browser couldn't open, a question only a person may answer, an answer whose question was closed or replaced, or a delegation whose Session could not resume.
  */
 export function describeWorkflowStepEnding(progress: Pick<WorkflowProgressEnvelopeV1, 'reason' | 'execution' | 'result'>): string | null {
     const { reason, execution, result } = progress;
@@ -1176,6 +1178,8 @@ export function describeWorkflowStepEnding(progress: Pick<WorkflowProgressEnvelo
     }
     const pageNotOpened = describeWorkflowPageNotOpened(reason?.failureCause, execution);
     if (pageNotOpened !== null) return pageNotOpened;
+    const questionRefusal = describeQuestionAnswerRefusal(reason?.failureCause?.errorCode);
+    if (questionRefusal !== null) return questionRefusal;
     return reason?.code === 'stale' && execution?.kind === 'action' && isSessionAttentionResponseActionId(execution.actionId)
         ? t('workflows.recovery.answerCameTooLate') : null;
 }

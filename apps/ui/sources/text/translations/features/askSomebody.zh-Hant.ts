@@ -72,6 +72,12 @@ export const askSomebody = createAskSomebodyTranslations({
         notYours: '只有聊天的擁有者可以交出這個問題',
         notKnown: '還無法確認這個問題能否交給別人',
     },
+    needsPerson: {
+        question: '需要由人在提出問題的工作階段中回答。',
+        secret: '這個問題要求提供密鑰，需要由人在提出問題的工作階段中回答。',
+        money: '這個問題涉及金錢，需要由人在提出問題的工作階段中回答。',
+        customers: '這是傳給客戶的訊息，需要由人在提出問題的工作階段中回答。',
+    },
     shareEditLine: ({ name, level }) => `${name} 可以查看這個工作階段，但不能在裡面回答。請先設為「${level}」。`,
     changed: '這個問題已經有變化。請關閉後再看一次。',
     failed: "問題未能送出。",

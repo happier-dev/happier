@@ -66,6 +66,12 @@ export const askSomebody = createAskSomebodyTranslations({
         notYours: 'Only the owner of the chat can give this away',
         notKnown: 'Not known yet if this can be given away',
     },
+    needsPerson: {
+        question: 'A person has to answer this, in the session where it was asked.',
+        secret: 'This asks for a secret. A person has to answer it, in the session where it was asked.',
+        money: 'This is about money. A person has to answer it, in the session where it was asked.',
+        customers: 'This is a message to a customer. A person has to answer it, in the session where it was asked.',
+    },
     shareEditLine: ({ name, level }) => `${name} can read this session, but not answer in it. Set “${level}” for ${name} first.`,
     changed: 'This question changed in the meantime. Close this and look again.',
     failed: 'The question didn’t go out.',

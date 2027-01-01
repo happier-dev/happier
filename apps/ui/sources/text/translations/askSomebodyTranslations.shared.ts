@@ -75,6 +75,8 @@ export type AskSomebodyCopy = Readonly<{
         notYours: string;
         notKnown: string;
     }>;
+    /** Why an Agent's or a Workflow step's answer was refused: these stay with a person. */
+    needsPerson: Readonly<{ question: string; secret: string; money: string; customers: string }>;
     /** They can open the chat but not answer in it. */
     shareEditLine: (params: { name: string; level: string }) => string;
     changed: string;

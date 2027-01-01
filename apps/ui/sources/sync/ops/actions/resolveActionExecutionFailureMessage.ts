@@ -3,6 +3,7 @@ import { ARTIFACT_SOURCE_OUTSIDE_FOLDER_ERROR_V1 } from '@happier-dev/protocol/a
 import { ARTIFACT_VIEW_ONLY_V1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { DatabaseAccessRefusalV1Schema, type DatabaseAccessRefusalV1 } from '@happier-dev/protocol/databases/databaseAccessSummaryV1';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm';
+import { AgentQuestionAnswerRefusalV1Schema, type AgentQuestionAnswerRefusalV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
 import { readRoleLeftOutV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
 import { isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
 import { API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, API_TOKEN_PRESENT_USER_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
@@ -336,6 +337,21 @@ const databaseAccessRefusalKeys = {
     database_agent_access_read_only: 'approvals.databaseAgentReadOnly',
     database_statistics_manage_required: 'plugins.database.failure.database_statistics_manage_required',
 } as const satisfies Record<DatabaseAccessRefusalV1, string>;
+
+const questionAnswerRefusalKeys = {
+    permission_requires_person: 'askSomebody.needsPerson.question',
+    question_secret: 'askSomebody.needsPerson.secret',
+    question_lasting: 'askSomebody.needsPerson.question',
+    question_kind_unknown: 'askSomebody.needsPerson.question',
+    question_money: 'askSomebody.needsPerson.money',
+    question_customer_message: 'askSomebody.needsPerson.customers',
+} as const satisfies Record<AgentQuestionAnswerRefusalV1, string>;
+
+/** Why an Agent or a Workflow step may not answer a question; null for every other code. */
+export function describeQuestionAnswerRefusal(code: unknown): string | null {
+    const refusal = AgentQuestionAnswerRefusalV1Schema.safeParse(code);
+    return refusal.success ? t(questionAnswerRefusalKeys[refusal.data]) : null;
+}
 
 const savedKeyRefusalKeys = {
     plain_broker_signer_on_another_device: 'errors.sharedAccountOtherDevice',
@@ -917,6 +933,9 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === 'approval_required') return options?.notAppliedMessage ?? t('notifications.activity.permissionFallbackBody');
     if (code === 'approval_stale') return t(isProjectCopyDestinationOccupied(record.details)
         ? 'projects.open.copyDestinationOccupied' : 'approvals.staleFailure');
+    // The refusal's cause names the question; its wrapper below is also what an API token or a plugin gets.
+    const questionAnswerRefusal = describeQuestionAnswerRefusal(code);
+    if (questionAnswerRefusal) return questionAnswerRefusal;
     if (code === 'present_user_required') return t('settingsActions.reasons.presentUserRequired');
     const teamAuthentication = resolveTeamAuthenticationRefusalCopy(code);
     if (teamAuthentication) return teamAuthentication;
