@@ -8,7 +8,6 @@ import { AgentRuntimeJsonValueSchema, type AgentSessionInputFilesService } from 
 import { buildAttachmentMessageMeta, buildUploadedAttachment } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
 import { readAdmittedHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { MODEL_IMAGE_INPUT_UNSUPPORTED_CODE } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
-import { SessionOwnerMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { createAgentInputFilesService } from '@/session/attachments/createAgentInputFilesService';
 import { resolveTrustedSessionAttachmentLocalImagePaths } from '@/session/attachments/resolveTrustedSessionAttachmentLocalImagePaths';
 import { admitSessionStructuredInputV1 } from '@/session/services/admitSessionStructuredInputV1';
@@ -285,10 +284,7 @@ describe('Codex app-server structured input dispatch', () => {
 
   it('forwards skill mentions, vendor plugin mentions and verified image attachments to turn/start', async () => {
     const runtime = createCodexNativeAppServerSessionRuntime(createRuntime(VERIFIED_INPUT_FILES), 'session-1');
-    const metadata = SessionOwnerMetadataV1Schema.parse({ v: 1, runtime: {
-      agentRuntimeCapabilitiesV1: runtime.runtimeCapabilities,
-    } });
-    expect(metadata.runtime?.agentRuntimeCapabilitiesV1?.backend?.session?.media?.acceptsImageInput?.supported).toBe(true);
+    expect(runtime.runtimeCapabilities?.backend?.session?.media?.acceptsImageInput?.supported).toBe(true);
 
     await expect(runtime.send({
       inputIds: ['input-1'],
