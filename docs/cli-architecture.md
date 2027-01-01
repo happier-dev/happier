@@ -2925,6 +2925,10 @@ Home's Session proof, their terminals behind terminal custody, their Services
 behind Services requester custody, and their Projects in their own Account rows.
 Copy once of a guest's own Project also runs there. It writes only into a new
 folder directly under the owner's `~/src`; an existing folder is refused.
+A Restricted guest Session's **Copy once** uses the same Project Open checkout
+owner. Project Open maps the managed Session reservation to a new Project
+checkout under that root and returns its path for launch. The signed copy permit
+carries the source and file choice, and the checkout uses no Connected Accounts.
 Machine administration (host commands, installs, setup, desktop control) stays
 Manage at Home and at its own owners. Route-specific admission, approval and
 credential checks still apply.

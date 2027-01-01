@@ -14,7 +14,7 @@ import { configuration } from '@/configuration';
 import type { preparePrivateProjectOpenCheckout, PrivateProjectCheckoutOpenRuntime } from './privateProjectOpenCheckout';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { basename, posix, normalize } from 'node:path';
+import { basename, join, posix, normalize } from 'node:path';
 import { ActionFailureCauseV1Schema, parseActionExecuteFailure, projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readHostReviewedChildReceivingAdmissionV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { projectCheckoutParentPath, OpenProjectResultV1Schema, ProjectOpenSyncMaterializationResultV1Schema, type ProjectOpenSyncMaterializationResultV1, type OpenProjectInputV1, type OpenProjectResultV1 } from '@happier-dev/protocol/projects/openProjectV1';
@@ -402,22 +402,26 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
     if (admittedIdentity.kind === 'unknown') return refused(admittedIdentity.reason);
     const agentCheckout = await resolveAgentCheckout(input, runtime, admittedIdentity, context.signal);
     const agentCheckoutIdentity = agentCheckout?.identity;
-    // A Restricted guest's files always go to that guest's own user. On a Full computer they follow the user the Session runs as.
-    const daemonSessionCopy = sessionCopy !== undefined && !agentCheckout;
-    if (daemonSessionCopy && (context.callerInputAuthorization?.binding.restrictedTarget
-      || !isRequesterOwnWorkPlacedOnDaemonForHost(admittedIdentity, runtime.readAgentIsolation))) return refused('agent_isolation_unavailable');
     if (agentCheckout) input = agentCheckout.input;
     const executionIdentity = agentCheckoutIdentity ?? admittedIdentity;
+    // A guest's own work can run on the daemon when the owner has turned separate users off.
+    const ownWorkOnDaemon = !agentCheckoutIdentity
+      && isRequesterOwnWorkPlacedOnDaemonForHost(executionIdentity, runtime.readAgentIsolation);
+    const daemonSessionCopy = sessionCopy !== undefined && !agentCheckoutIdentity;
+    if (daemonSessionCopy && !ownWorkOnDaemon) return refused('agent_isolation_unavailable');
+    const fullDaemonSessionCopy = daemonSessionCopy && !context.callerInputAuthorization?.binding.restrictedTarget;
+    const daemonCopyRoot = requester.restrictedCopy && !fullDaemonSessionCopy && ownWorkOnDaemon
+      ? normalize(projectCheckoutParentPath(resolveMachineRpcWorkingDirectory())) : undefined;
+    if (daemonCopyRoot && daemonSessionCopy && input.materialization.kind === 'sync') {
+      const reserved = readReservedSessionDirectoryName(input.materialization.targetPath);
+      // A Project checkout name keeps Session launch from treating the copied folder as a managed allocation.
+      if (reserved) input = { ...input, materialization: { ...input.materialization, targetPath: join(daemonCopyRoot, `session-${reserved}`) } };
+    }
     // Placement decides where a checkout runs; SCM custody decides whose Git sign-in it uses.
     const custody = selectScmRequesterCustody(context, false);
     const selectedFolder = input.source.kind === 'folder' ? input.source.path
       : input.source.kind === 'source' ? input.source.checkoutPath : undefined;
-    // Where the owner turned isolation off, a guest's own Project opens on the daemon like their Agent runs.
-    const ownWorkOnDaemon = !agentCheckoutIdentity
-      && isRequesterOwnWorkPlacedOnDaemonForHost(executionIdentity, runtime.readAgentIsolation);
-    const daemonCopyRoot = requester.restrictedCopy && !daemonSessionCopy && ownWorkOnDaemon
-      ? normalize(projectCheckoutParentPath(resolveMachineRpcWorkingDirectory())) : undefined;
-    const usesOwnerRoot = (!requester.restrictedCopy || daemonSessionCopy) && !agentCheckoutIdentity && (isHostRequesterUnrestrictedOwner(executionIdentity)
+    const usesOwnerRoot = (!requester.restrictedCopy || fullDaemonSessionCopy) && !agentCheckoutIdentity && (isHostRequesterUnrestrictedOwner(executionIdentity)
       || ownWorkOnDaemon
       || selectedFolder !== undefined && input.materialization.kind === 'attach'
         && executionIdentity.requester.accountId === admission.custodianAccountId);

@@ -2,7 +2,7 @@ import type { ApiMachineClient } from '@/api/apiMachine';
 import { prepareManagedSessionDirectoryRemovalAsMember } from './memberSessionDirectoryRemoval';
 import { createHash } from 'node:crypto';
 import { lstat, rename, rm } from 'node:fs/promises';
-import { posix, win32 } from 'node:path';
+import { basename, dirname, join, posix, win32 } from 'node:path';
 import { z } from 'zod/mini';
 import type { StopSessionResult } from '@happier-dev/protocol';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
@@ -76,10 +76,11 @@ export function isManagedSessionDirectoryPath(directory: string): boolean {
   return segments.some((segment, index) => segment === MANAGED_DIRECTORY_NAME && ALLOCATION_ID.test(segments[index + 1] ?? ''));
 }
 
-/** The folder this daemon itself reserved for a Session under this directory, or under its own root. */
-export function readReservedSessionDirectoryName(directory: string, workspaceRoot: string): string | null {
-  const name = posix.basename(directory);
-  return ALLOCATION_ID.test(name) && [workspaceRoot, posix.join(configuration.activeServerDir, MANAGED_DIRECTORY_NAME)].includes(posix.dirname(directory))
+/** Reads the name reserved under the daemon's allocation root or the supplied member workspace root. */
+export function readReservedSessionDirectoryName(directory: string, workspaceRoot?: string): string | null {
+  const name = basename(directory);
+  const parent = dirname(directory);
+  return ALLOCATION_ID.test(name) && (parent === workspaceRoot || parent === join(configuration.activeServerDir, MANAGED_DIRECTORY_NAME))
     ? name : null;
 }
 

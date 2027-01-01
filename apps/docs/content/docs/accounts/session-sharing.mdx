@@ -111,6 +111,8 @@ If separate users are enabled but Linux cannot set up the requester's user, Happ
 
 When separate users are off or unavailable (including on macOS and Windows), a guest runs as the shared Agent user (if Agent isolation is on) or as the daemon's OS user (if Agent isolation is off). In fallback mode without isolation, a guest's Agent runs as you and can access your files, Git credentials, and screen (though Happier's Computer controls still require **Can manage**). In 0.3 development, it still doesn't start with your Agent sign-in: a guest's Sessions and background Runs use separate Agent folders and the guest's own accounts. Shared-user execution also lets peers read credentials delivered to that OS user; keep that in mind before choosing [Direct delivery](/accounts/team-credentials#direct-delivery-on-a-shared-machine). When separate users are on, a **Can manage** person's own terminal also opens as their own OS user.
 
+In 0.3 development, when Agent isolation is off on a **Restricted** Machine, choose **Copy once** to bring files from your own Machine into a new folder under the owner’s `~/src`. The owner can read the copied files. Your Session starts in that new folder.
+
 ## Share reusable work (0.3 development)
 
 Open a saved workflow and choose **Share** from its menu, or an Account role and

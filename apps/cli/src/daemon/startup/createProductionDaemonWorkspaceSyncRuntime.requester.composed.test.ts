@@ -9,7 +9,7 @@ import { logger } from '@/ui/logger';
 import axios from 'axios';
 import { readAgentIsolationMemberBindingForAccount } from '@/daemon/agentIsolation/memberBindings';
 import { join } from 'node:path';
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
 import { connect } from 'node:net';
@@ -2216,8 +2216,11 @@ it.skipIf(process.platform !== 'linux').each([
   ['Project Open', 'disabled'], ['Project Open', 'unpreparable'], ['Project Open', 'no Use'], ['Project Open', 'outside'], ['Project Open', 'occupied'],
   ['Project Open', 'member withdrawal'], ['Session start', 'member withdrawal'],
   ['Session start on a Full computer', 'member withdrawal'],
+  ['Session start', 'disabled'], ['Session start', 'occupied'], ['Session start', 'outside'], ['Session start', 'linked'],
+  ['Session start', 'unpreparable'], ['Session start', 'shared user'], ['Session start', 'unread policy'],
 ] as const)('opens a guest copy only within its admitted checkout (%s, %s)', async (parent, scenario) => {
-  const isolationOff = scenario !== 'unpreparable' && scenario !== 'member withdrawal';
+  const isolationOff = scenario !== 'unpreparable' && scenario !== 'member withdrawal'
+    && scenario !== 'shared user' && scenario !== 'unread policy';
   executionBoundary.member = !isolationOff;
   const { isDeepStrictEqual } = await import('node:util');
   const { HandoffTargetReplacementPreflightV1Schema } = await import('@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas');
@@ -2241,8 +2244,11 @@ it.skipIf(process.platform !== 'linux').each([
   const { installed, fixture, targetPath: memberPath, targetRef: fixtureRef, request: sync } = setup;
   const sessionStart = parent !== 'Project Open';
   const ownParent = join(installed.directory, 'src');
-  const targetPath = sessionStart ? join(setup.member.workspaceRoot, 'c'.repeat(64))
-    : !isolationOff ? memberPath : join(scenario === 'outside' ? installed.directory : ownParent, 'guest-project');
+  const reservation = createManagedSessionDirectories().prepareForCreation({ sessionCreationTag: 'copy-once' });
+  const targetPath = sessionStart && !isolationOff ? join(setup.member.workspaceRoot, 'c'.repeat(64))
+    : !isolationOff ? memberPath : join(scenario === 'outside' ? installed.directory : ownParent,
+      sessionStart ? `session-${reservation.allocationId}` : 'guest-project');
+  const requestedPath = sessionStart && scenario === 'disabled' ? reservation.directory : targetPath;
   const targetRef = { ...fixtureRef, rootPath: targetPath };
   let agentUsersOff = false;
   if (isolationOff) {
@@ -2253,7 +2259,11 @@ it.skipIf(process.platform !== 'linux').each([
     await mkdir(targetPath, { recursive: true });
     await writeFile(join(targetPath, 'private.txt'), 'owner bytes');
   }
-  if (scenario === 'unpreparable') {
+  if (scenario === 'linked') {
+    await mkdir(ownParent, { recursive: true });
+    await symlink(join(installed.directory, 'absent'), targetPath, 'dir');
+  }
+  if (scenario === 'unpreparable' && !sessionStart) {
     const mount = native.mounts[0]!;
     native.mounts[0] = { ...mount, mode: 0o40755 };
   }
@@ -2262,7 +2272,7 @@ it.skipIf(process.platform !== 'linux').each([
   const home = installed.homeServerIdentityId;
   type TargetPhaseCall = NonNullable<Parameters<typeof composeBindChildSourcePhaseTestRuntime>[0]['callWorkspaceTargetPhase']>;
   let forwardTargetPhase: TargetPhaseCall | undefined;
-  const source = scenario === 'disabled' ? await composeBindChildSourcePhaseTestRuntime({
+  const source = scenario === 'disabled' && !sessionStart ? await composeBindChildSourcePhaseTestRuntime({
     socketIo, withScmRuntime: true, serverId: home, profileId: installed.serverId,
     sourceMachineId: writer.machineId, credentials: createRequesterHopAccount({ accountId: 'member-a' }).credentials,
     callWorkspaceTargetPhase: (descriptor, context) => {
@@ -2278,7 +2288,7 @@ it.skipIf(process.platform !== 'linux').each([
   const sourceKeys = installationKeyPairFixture();
   const sourceRecipient = { ...writer, ...installationRecipientFixture(sourceKeys, writer.installationId) };
   const phases: string[] = [];
-  const encrypted = scenario === 'disabled';
+  const encrypted = source !== undefined;
   const accountEncryptionMode = encrypted ? 'e2ee' as const : 'plain' as const;
   const transportMaterial = { type: 'dataKey' as const, machineKey: tweetnacl.randomBytes(32) };
   const receivingRecipient = await readOwnInstallationRecipient(installed.installation);
@@ -2286,7 +2296,7 @@ it.skipIf(process.platform !== 'linux').each([
   const openInput = () => OpenProjectInputV1Schema.parse({ serverId: home, machineId: receiver.machineId,
     source: { kind: 'workspace', workspaceId: sourceRef.id,
       checkout: { serverId: home, workspaceId: sourceRef.id, machineId: sourceRef.machineId, rootPath: sourceRef.rootPath } },
-    materialization: { kind: 'sync', targetPath, workspaceAction: { kind: 'copy_once', contentPolicy: sync.actionInput.contentPolicy } } });
+    materialization: { kind: 'sync', targetPath: requestedPath, workspaceAction: { kind: 'copy_once', contentPolicy: sync.actionInput.contentPolicy } } });
   let borrowerGrantCurrent = scenario !== 'no Use';
   let sourceCalls = 0;
   const endedOperations: string[] = [];
@@ -2338,20 +2348,24 @@ it.skipIf(process.platform !== 'linux').each([
       if (!carrier) throw new Error('Restricted Project copy receiver did not open the admitted carrier');
       retainRequesterWorkspaceSyncRows(authorization, carrier.rows, { sourceSeal: carrier.source });
     }
-    return openProject(input, {
+    const open = (request: typeof input) => openProject(request, {
       serverId: installed.serverId, serverHttpBaseUrl: installed.serverHttpBaseUrl,
       machineId: receiver.machineId, accountId: 'requester', readCredentials: async () => installed.bootstrap.credentials,
       readAgentIsolation: () => ({ enabled: !isolationOff, status: isolationOff ? { kind: 'disabled' }
         : { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' } }),
       privateCheckout: { prepareNativeOperation: request => installed.machine.prepareNativeOperation(request) },
       workspaceSyncAdapter: fixture.parent.handoffAdapter,
-      ...(sessionStart ? { readAgentIsolation: () => agentUsersOff
-        ? { enabled: false as const, status: { kind: 'disabled' as const }, workspaceRoots: [] }
-        : { enabled: true as const, memberProvisioning: 'linuxUsersV1' as const, workspaceRoots: [setup.member.workspaceRoot],
-            status: { kind: 'effective' as const, platform: 'linux' as const, agentUser: 'happier-agent' } } } : {}),
-      callWorkspaceSource: async ({ operationId, copyTarget, context: openContext }) => {
+      ...(sessionStart ? { readAgentIsolation: () => {
+        if (scenario === 'unread policy') return { enabled: false as const, status: { kind: 'unavailable' as const, code: 'metadata_unavailable' as const }, workspaceRoots: [] };
+        if (agentUsersOff || isolationOff) return { enabled: false as const, status: { kind: 'disabled' as const }, workspaceRoots: [] };
+        if (scenario === 'unpreparable') return { enabled: true as const, status: { kind: 'unavailable' as const, code: 'agent_user_missing' as const }, workspaceRoots: [] };
+        return { enabled: true as const, ...(scenario === 'shared user' ? {} : { memberProvisioning: 'linuxUsersV1' as const }),
+          workspaceRoots: [setup.member.workspaceRoot], status: { kind: 'effective' as const, platform: 'linux' as const, agentUser: 'happier-agent' } };
+      } } : {}),
+      callWorkspaceSource: async ({ operationId, copyTarget, request: materialization, context: openContext }) => {
         sourceCalls++;
         if (!copyTarget) throw new Error('Restricted Project Open did not publish its prepared target');
+        expect(copyTarget.rootPath).toBe(targetPath);
         const manager = new RpcHandlerManager({ scopePrefix: receiver.machineId, localMachineId: receiver.machineId,
           encryptionMode: 'plain', logger: () => {},
           resolveProjectOpenCopyTarget: root => root.token === authorization.token
@@ -2373,7 +2387,7 @@ it.skipIf(process.platform !== 'linux').each([
         const method = `${writer.machineId}:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN}`;
         const sourceContent = createWorkspaceSyncTargetContent({ destination: writer, recipient: sourceRecipient,
           method, routing: routing.source });
-        const params = await socketRpcCodec.encodeParams(sourceContent, input, { method, callId: 'a'.repeat(32) });
+        const params = await socketRpcCodec.encodeParams(sourceContent, materialization, { method, callId: 'a'.repeat(32) });
         const sourceAuthorization = carrier ? { ...authorization, requesterAccountContext: carrier.source } : authorization;
         const workspaceSyncSourceExecution = WorkspaceSyncSourceExecutionV1Schema.parse({
           method, requestId, params,
@@ -2459,7 +2473,7 @@ it.skipIf(process.platform !== 'linux').each([
           owner: { kind: 'copy_once', operation: { v: 1, operationId, controllerMachineId: writer.machineId,
             alphaWorkspaceRefId: sourceRef.id, betaWorkspaceRefId: copyTarget.id, contentPolicy: sync.actionInput.contentPolicy } },
           targetWorkspaceRefId: copyTarget.id, endpointRole: 'beta', policyDigest: sync.actionInput.contentPolicy.policyDigest,
-          createIfMissing: true, seedRequestKey: 'a'.repeat(64), targetBootstrap: isolationOff ? 'materialize_from_source_workspace' : 'use_existing' });
+          createIfMissing: true, seedRequestKey: 'a'.repeat(64), targetBootstrap: 'use_existing' });
         const { requesterAccountContext: _receiverBox, ...targetAuthorization } = authorization;
         const prepare = () => manager.handleRequest({
           method: `${receiver.machineId}:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE}`,
@@ -2468,7 +2482,9 @@ it.skipIf(process.platform !== 'linux').each([
           workspaceSyncSourceExecution,
         });
         const prepared = await prepare();
-        expect(prepared, JSON.stringify(prepared)).toMatchObject({ state: 'ready', ...(sessionStart ? {} : { created: isolationOff }) });
+        expect(prepared, JSON.stringify(prepared)).toMatchObject({ state: 'ready', ...(sessionStart && !isolationOff ? {} : { created: isolationOff }) });
+        // Model the remote copy stream at the transport boundary after the real receiver has claimed the folder.
+        if (sessionStart && isolationOff) await writeFile(join(targetPath, 'payload.txt'), 'source payload');
         const retained = fixture.parent.handoffAdapter.resolvePrivateExecution?.({ operationId })?.execution.nativeSync;
         if (!retained) throw new Error('Target prepare did not retain the native checkout');
         void retained.ended.then(() => { endedOperations.push(operationId); });
@@ -2490,7 +2506,7 @@ it.skipIf(process.platform !== 'linux').each([
         } else {
           expect(release).toEqual({ ok: true, released: true });
           // A Session's own new folder goes with the abandoned copy. A folder that was there before stays and is free again.
-          if (sessionStart) await expect(probe()).rejects.toMatchObject({ code: 'workspace_root_identity_unavailable' });
+          if (sessionStart && !isolationOff) await expect(probe()).rejects.toMatchObject({ code: 'workspace_root_identity_unavailable' });
           else {
             const available = await probe();
             expect(available).not.toHaveProperty('kind');
@@ -2503,23 +2519,47 @@ it.skipIf(process.platform !== 'linux').each([
     }, { signal: new AbortController().signal, callerAuthority: 'present_user', callerInputAuthorization: authorization,
       ...(scope ? { sessionCopyScope: scope } : {}),
       originalActionEnvelope: envelope, machineAdmission: receivingAdmission, verifyMachineAdmissionCurrent: async () => borrowerGrantCurrent });
+    if (scope && scenario === 'disabled') {
+      const { prepareEnrolledSessionProjectFiles } = await import('@/session/creation/prepareEnrolledSessionProjectFiles');
+      let opened: Awaited<ReturnType<typeof open>> | undefined;
+      const prepared = await prepareEnrolledSessionProjectFiles({
+        executionTarget, targetDirectory: requestedPath,
+        sessionCopy: { scope, open: async request => { opened = await open(request); return opened; } },
+      });
+      if (opened?.kind === 'opened') expect(prepared).toMatchObject({ ok: true, directory: targetPath });
+      if (!opened) throw new Error('Session preparation did not call Project Open');
+      return opened;
+    }
+    return open(input);
   };
   if (scenario !== 'member withdrawal') {
     const result = await runOpen('restricted-open');
     if (scenario === 'disabled') {
       expect(result, JSON.stringify({ result, phases })).toMatchObject({ kind: 'opened', directory: targetPath, setup: 'notRequired' });
       expect(sourceCalls).toBe(1);
-      expect(phases).toEqual([
+      if (sessionStart) {
+        await expect(readFile(join(targetPath, 'payload.txt'), 'utf8')).resolves.toBe('source payload');
+        await expect(readdir(requestedPath)).rejects.toMatchObject({ code: 'ENOENT' });
+        expect(await runOpen('restricted-open')).toMatchObject({ kind: 'refused', effectAttempted: false });
+        expect(sourceCalls).toBe(1);
+        await expect(readFile(join(targetPath, 'payload.txt'), 'utf8')).resolves.toBe('source payload');
+      } else {
+        expect(phases).toEqual([
         RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT,
         RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE,
         RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE,
       ]);
-      await expect(readFile(join(targetPath, 'payload.txt'), 'utf8')).resolves.toBe('before quiesce');
+        await expect(readFile(join(targetPath, 'payload.txt'), 'utf8')).resolves.toBe('before quiesce');
+      }
     } else {
       expect(result, JSON.stringify(result)).toMatchObject(scenario === 'no Use'
-        ? { kind: 'refused', code: 'machine_access_denied' } : { kind: 'refused' });
+        ? { kind: 'refused', code: 'machine_access_denied' }
+        : sessionStart && !isolationOff ? { kind: 'refused', code: 'agent_isolation_unavailable' }
+          : { kind: 'refused', effectAttempted: false });
       expect(sourceCalls).toBe(0);
       if (scenario === 'occupied') await expect(readFile(join(targetPath, 'private.txt'), 'utf8')).resolves.toBe('owner bytes');
+      if (scenario === 'outside') await expect(readdir(targetPath)).rejects.toMatchObject({ code: 'ENOENT' });
+      if (scenario === 'linked') await expect(readlink(targetPath)).resolves.toBe(join(installed.directory, 'absent'));
     }
     expect(fixture.parent.handoffAdapter.resolvePrivateExecution?.({ operationId: 'restricted-open' })).toBeNull();
     return;
@@ -2536,9 +2576,9 @@ it.skipIf(process.platform !== 'linux').each([
   expect(fixture.parent.handoffAdapter.resolvePrivateExecution?.({ operationId: 'restricted-second' })).toBeNull();
   if (parent !== 'Session start') return;
 
-  // Without separate users the guest's files have no folder of their own here, so nothing is asked for or written.
+  // A member directory stops being an eligible copy destination when the guest runs as the daemon user.
   agentUsersOff = true;
-  expect(await runOpen('restricted-without-users')).toMatchObject({ kind: 'refused', code: 'agent_isolation_unavailable', effectAttempted: false });
+  expect(await runOpen('restricted-without-users')).toMatchObject({ kind: 'refused', effectAttempted: false });
   expect(endedOperations).toEqual(['restricted-first', 'restricted-second']);
 });
 
