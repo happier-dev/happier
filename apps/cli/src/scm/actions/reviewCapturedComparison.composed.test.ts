@@ -10,7 +10,7 @@ import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { AutomationRunCauseSchema, AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationRunCause';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
-import { ExecutionRunStartRequestSchema } from '@happier-dev/protocol';
+import { ExecutionRunStartRequestSchema, type ActionExecutorDeps } from '@happier-dev/protocol';
 import { isJsonObject, projectNativeJsonValueForTransport, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { buildReviewStepsWorkflowV1 } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
@@ -41,13 +41,18 @@ import { projectCapturedComparison } from '../comparisons/projectCapturedCompari
 import { captureScmComparison, deleteCapturedScmComparison, readCapturedScmComparison } from '../comparisons/captureScmComparison';
 import { resolveReviewScmScope } from '@/agent/reviews/scope/resolve';
 import { ReviewProfile } from '@/agent/executionRuns/profiles/review/ReviewProfile';
-import { materializeWorkflowStepInput, resolveWorkflowActionFieldBinding } from '@/daemon/workflows/input';
+import { materializeWorkflowStepInput, resolveWorkflowActionFieldBinding, WorkflowInputResolutionError } from '@/daemon/workflows/input';
 import { createWorkflowRunStorageTestkit } from '@/daemon/workflows/workflowRunStorage.testkit';
 import { createScmBackendRegistry } from '@/scm/registry';
 import { createGitBackend } from '../../../../../packages/plugins/scm-git/src/backend';
 import { runWithRealGitScmRuntime } from '../../../../../packages/plugins/scm-git/src/testkit/scmRuntime.test-support';
 import { activate as activateCodeRabbit } from '../../../../../packages/plugins/review-coderabbit/src/activate';
 import { PLUGIN_MANIFEST as CODERABBIT_MANIFEST } from '../../../../../packages/plugins/review-coderabbit/src/manifest';
+import { PLUGIN_MANIFEST as DEEPSEC_MANIFEST } from '../../../../../packages/plugins/review-deepsec/src/manifest';
+import { projectManifestAgentContribution } from '@/plugins/projection/registry/projectManifestAgentContribution';
+import { buildExecutionRunProfileCatalog } from '@/agent/executionRuns/profiles/intentRegistry';
+import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability/v1';
+import { buildReviewEngineInventory } from '@/session/actions/inventory/buildReviewEngineInventoryItems';
 import { gitCheckpointAdapter, resolveGitCheckpointBackendContext } from '@/scm/checkpoints/gitCheckpointAdapter';
 import { SCM_COMMIT_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ScmCommitCreateResponseSchema } from '@happier-dev/protocol/scm';
@@ -151,6 +156,166 @@ describe('Review captured comparison transport', () => {
         expect(await reviewRecords.read(reviewId)).toBeNull();
       } finally {
         if (comparisonId) await deleteCapturedScmComparison({ cwd, comparisonId });
+        await rm(cwd, { recursive: true, force: true });
+      }
+    })));
+
+  it.each([
+    { kind: 'range', selected: false },
+    { kind: 'branch', selected: false },
+    { kind: 'pull-request', selected: false },
+    { kind: 'new-commits', selected: false },
+    { kind: 'new-commits', selected: true },
+  ] as const)('starts native reviewers with the admitted $kind comparison (files selected: $selected)', async scenario =>
+    runWithScmAccountScope('review-native-scope', () => runWithRealGitScmRuntime(async () => {
+      const { kind, selected } = scenario;
+      const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-native-scope-' });
+      const cwd = fixture.rootPath;
+      const sessionId = 'scope-session';
+      const target = { kind: 'machine', machineId: 'scope-machine' } as const;
+      const { workspaceIntegration: _workspaceIntegration, ...gitBackend } = createGitBackend();
+      const registry = createScmBackendRegistry([gitBackend]);
+      const records = createInMemoryReviewRecordPortV1();
+      const captures = new Set<string>();
+      const git = (...args: string[]) => runScmExecutable(cwd, 'git', args).trim();
+      const locator = { providerId: 'github', repository: 'owner/repo', number: 17 };
+      const pullRequest = { kind: 'pullRequest', locator: { ...locator, sourceAction: {
+        action: { pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.listChangedFiles }, input: {},
+      } } } as const;
+      let head = fixture.headCommit;
+      const paths = ['first.txt', 'second.txt'];
+      const commit = async (version: string) => {
+        for (const path of paths) await writeFile(join(cwd, path), version);
+        git('add', '--', ...paths);
+        git('commit', '-m', version);
+        head = git('rev-parse', 'HEAD');
+      };
+      const readPullRequestComparisonPage: ReadPullRequestComparisonPage = async ({ projection }) => projection === 'head'
+        ? { kind: 'pullRequestHead', locator, headOid: head }
+        : { kind: 'changedFiles', rows: paths.map(path => ({
+            path, status: 'added' as const, diffAvailable: true, evidence: { state: 'available' as const, patch: '@@ -0,0 +1 @@\n+change\n' },
+          })), omittedRowCount: 0, projectionTruncated: false,
+          comparison: { locator, beforeOid: fixture.headCommit, baseOid: fixture.headCommit, headOid: head,
+            totalFileCount: paths.length, enumeratedFileCount: paths.length, freshness: 'current',
+            inventory: 'complete', content: 'complete', reasons: [] },
+        };
+      const scmActionExecute: NonNullable<ActionExecutorDeps['scmActionExecute']> = async request => {
+        const response = await executeScmActionOperation({ actionId: request.actionId, input: request.input, workingDirectory: cwd,
+          registry, authorizeSession: async id => id === sessionId, readPullRequestComparisonPage });
+        const capture = ScmComparisonCaptureOutputSchema.safeParse(response);
+        if (capture.success && capture.data.success) captures.add(capture.data.comparison.id);
+        return response;
+      };
+      try {
+        await commit('first commit');
+        const priorHead = head;
+        const source: ScmComparisonSource = kind === 'range' ? { kind: 'revisionRange', baseOid: fixture.headCommit, headOid: head }
+          : kind === 'branch' ? { kind: 'branch', base: fixture.headCommit, head: 'HEAD' } : pullRequest;
+        const captured = await captureScmComparison({ cwd, source, sessionId, readPullRequestComparisonPage });
+        captures.add(captured.comparison.id);
+        const captureInput = { cwd, source, sessionId, comparisonId: captured.comparison.id };
+        const reviewInput = ReviewStartInputSchema.parse({ sessionId, cwd, source, instructions: 'Review these changes.',
+          ...(selected ? { selectedFiles: paths } : {}),
+          reviewers: [{ kind: 'engine', engineId: 'coderabbit' }, { kind: 'engine', engineId: 'deepsec' },
+            { kind: 'model', launch: {
+              agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+              executionTarget: { serverId: 'home', machineId: target.machineId }, directory: { kind: 'path', path: cwd },
+            } }],
+        });
+        const reviewerIds = reviewReviewerIdsForStartV1(reviewInput);
+        const initial = await prepareReviewRoundV1({ reviewInput, comparison: captured.comparison,
+          reviewStart: { reviewId: 'scope-review', subjectKind: 'comparison', sourceKind: 'direct', reviewerIds,
+            comparisonId: captured.comparison.id, comparisonCapture: { input: captureInput, target } },
+        }, { reviewRecords: records, comparisonTarget: target, startedAt: 1, workflowRunId: 'original-review-workflow',
+          captureComparison: async () => { throw new Error('Expected to use the captured comparison'); },
+        });
+        const graph = buildReviewStepsWorkflowV1(reviewInput, initial.reviewRound, captured.comparison, captureInput);
+        const materialize = (replay?: Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['replay']) =>
+          materializeWorkflowAcceptedSnapshotV1({ definition: graph.definition, replay, admission: { kind: 'user' },
+            context: { inputs: { ...graph.inputs, ...(replay ? { previousRoundContext: { scope: 'new_commits', runId: 'original-review-workflow' } } : {}) }, source: { kind: 'inline' }, machineId: target.machineId,
+              executionTarget: { kind: 'detached_run' }, workspaceTarget: { project: { machineId: target.machineId, directory: cwd, checkoutRootPath: cwd } },
+              authorization: { principal: { kind: 'host' } } },
+            effects: { resolveTargetAvailability: async () => true,
+              readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) },
+          });
+        const accepted = await materialize();
+        if (!accepted.ok) throw new Error(JSON.stringify(accepted));
+        if (kind === 'new-commits') {
+          await records.settle({ ...initial.reviewRound, runs: [], outcome: 'completed', finishedAt: 2,
+            reviewerOutcomes: reviewerIds.map(key => ({ key, outcome: 'completed', reviewOutcome: 'complete', materialization: { kind: 'complete' } })),
+          });
+          await commit('second commit');
+        }
+        const run = kind === 'new-commits' ? await materialize({ snapshot: accepted.snapshot, reviewScope: 'new_commits' }) : accepted;
+        if (!run.ok) throw new Error(JSON.stringify(run));
+        const declarations = [CODERABBIT_MANIFEST, DEEPSEC_MANIFEST].map(value => PluginPortableReleaseManifestV1Schema.parse(value));
+        const agents = declarations.flatMap(manifest => manifest.contributes.agents.map(definition =>
+          projectManifestAgentContribution({ pluginId: manifest.id, provenance: 'first_party', source: { kind: 'bundled' }, definition })));
+        const profileCatalog = buildExecutionRunProfileCatalog(declarations.flatMap(manifest =>
+          manifest.contributes.executionRunProfiles.map(definition => ({ pluginId: manifest.id, sourceCustody: { kind: 'development' as const, registeredRootId: manifest.id }, definition }))));
+        const launched = new Map<string, unknown>();
+        const executor = createActionExecutor({
+          reviewRecords: () => records, scmActionExecute,
+          resolveApiTokenGrantSessionMachineId: async () => target.machineId,
+          executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: target.machineId }),
+          reviewEnginesList: query => buildReviewEngineInventory({ ...query, profileCatalog,
+            registrySnapshot: { agentDefinitionsById: new Map(agents.map(agent => [agent.id, agent])), executionRunProfiles: [] },
+            acpCatalogSnapshot: { status: 'ready', revision: 1, record: { v: 1, definitions: [] } } }),
+          executionRunStart: async (_sessionId, request) => {
+            const input = request.intentInput;
+            const engineId = String(input?.engineId);
+            launched.set(engineId, input);
+            return { runId: `run-${engineId}`, callId: 'call', sidechainId: 'sidechain' };
+          },
+        });
+        const context = { surface: 'ui', authority: 'present_user', bypassApprovals: true, externalActionTarget: target,
+          actionCaller: { kind: 'workflowRun', runId: 'scope-workflow', authorization: reviewWorkflowAuthorization } } as const;
+        const leaves = collectWorkflowLeavesV1(run.snapshot.definition);
+        const prepare = leaves.find(leaf => leaf.kind === 'action' && leaf.actionId === REVIEW_PREPARE_ROUND_ACTION_ID_V1);
+        if (prepare?.kind !== 'action') throw new Error('Expected the Review preparation');
+        let prepared: unknown;
+        const runtime = {
+          inputs: run.snapshot.inputs,
+          resolveResult: async () => StrictJsonValueSchema.parse(prepared),
+          resolveWorkspace: async () => { throw new Error('Unexpected workspace reference'); },
+        };
+        const resolveInput = async (fields: typeof prepare.input) => Object.fromEntries((await Promise.all(
+          Object.entries(fields).map(async ([name, binding]) => {
+            try {
+              return [name, await resolveWorkflowActionFieldBinding(binding, runtime, undefined, 'plain')];
+            } catch (error) {
+              if (binding.kind === 'result' && binding.optional && error instanceof WorkflowInputResolutionError
+                && error.code === 'missing_reference') return undefined;
+              throw error;
+            }
+          }))).filter(entry => entry !== undefined));
+        const prepareResult = await executor.execute(REVIEW_PREPARE_ROUND_ACTION_ID_V1, await resolveInput(prepare.input), context);
+        if (!prepareResult.ok) throw new Error(JSON.stringify(prepareResult));
+        prepared = ReviewPreparedRoundV1Schema.parse(prepareResult.result);
+        expect(prepared).toMatchObject({ scmReviewScope: { selectedPaths: paths },
+          ...(kind === 'new-commits' ? { comparison: { source: { kind: 'revisionRange', baseOid: priorHead, headOid: head } } } : {}) });
+        const ordinary = leaves.find(leaf => leaf.kind === 'step');
+        if (ordinary?.kind !== 'step') throw new Error('Expected the ordinary reviewer');
+        const prompt = await materializeWorkflowStepInput({ document: ordinary.document, references: ordinary.input, runtime });
+        for (const path of paths) expect(prompt.text).toContain(path);
+        const starts = [];
+        for (const leaf of leaves) {
+          if (leaf.kind === 'action' && leaf.actionId === REVIEW_START_ACTION_ID_V1) {
+            starts.push(await executor.execute(REVIEW_START_ACTION_ID_V1, await resolveInput(leaf.input), context));
+          }
+        }
+        if (selected) {
+          expect(starts[0]).toMatchObject({ ok: true, result: { perEngineOutcome: [{ outcome: 'launch_failed',
+            errorCode: 'review_scope_unsupported', error: 'review_scope_unsupported' }] } });
+          expect(launched.has('coderabbit')).toBe(false);
+          expect(launched.get('deepsec')).toMatchObject({ selectedPaths: paths });
+        } else {
+          expect(starts[0]).toMatchObject({ ok: true, result: { results: [{ ok: true, result: { runId: 'run-coderabbit' } }] } });
+          expect(launched.get('coderabbit')).toHaveProperty('comparisonId');
+          expect(launched.get('coderabbit')).not.toHaveProperty('selectedPaths');
+        }
+      } finally {
+        for (const comparisonId of captures) await deleteCapturedScmComparison({ cwd, sessionId, comparisonId });
         await rm(cwd, { recursive: true, force: true });
       }
     })));

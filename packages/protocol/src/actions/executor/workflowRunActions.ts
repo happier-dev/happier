@@ -2287,7 +2287,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           ...(accepted.origin?.originSessionId ? { defaultSessionId: accepted.origin.originSessionId } : {}),
         }, input: WorkflowActionInputSchemasV1['workflow.run.start'].parse({ ...input, executionTarget: accepted.executionTarget,
           source: { ...inlineSource, definition: replayRequest.scope === 'new_commits'
-            ? bindReviewWorkflowPreparedScopeV1(changed.definition) : changed.definition },
+            ? bindReviewWorkflowPreparedScopeV1(changed.definition, changed.inputs.reviewInput) : changed.definition },
           inputs: { ...changed.inputs, ...continuationInputs, [WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1]: startInputs[WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1]! },
           ...(accepted.metadata ? { metadata: accepted.metadata } : {}),
           ...(accepted.roleOverrides ? { roleOverrides: accepted.roleOverrides } : {}),

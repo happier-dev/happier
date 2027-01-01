@@ -1137,7 +1137,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     if (!staysInScope) return { ok: false, error: { code: 'session_trigger_project_mismatch' } };
   }
   const runtimeRoot = replay?.reviewScope === 'new_commits'
-    ? (await import('./builtins/reviewAndConverge.js')).bindReviewWorkflowPreparedScopeV1(root)
+    ? (await import('./builtins/reviewAndConverge.js')).bindReviewWorkflowPreparedScopeV1(root, input.context.inputs.reviewInput)
     : root;
   const frozenRoot = purpose === 'definition' ? structuredClone(root) : freezeWorkflowLoopLimitsV1(runtimeRoot, input.context.inputs);
   if (!frozenRoot) return invalidInput();

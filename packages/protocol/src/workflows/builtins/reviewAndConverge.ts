@@ -1,6 +1,6 @@
 import type { WorkflowDefinitionV1, WorkflowActionLeafV1, WorkflowActionFieldBindingV1, WorkflowBlock } from '../workflowV1.js';
 import type { WorkflowCondition } from '../workflowReferenceV1.js';
-import { StrictJsonValueSchema, type JsonValue } from '../../json/strictJsonValue.js';
+import { isJsonObject, StrictJsonValueSchema, type JsonValue } from '../../json/strictJsonValue.js';
 import { ScmComparisonSchema, type ScmComparison, type ScmComparisonSource } from '../../scm/comparison.js';
 import { ScmComparisonCaptureInputSchema, type ScmComparisonCaptureInput } from '../../scm/diffSummary.js';
 import { ReviewRoundBindingV1Schema, type ReviewRoundBindingV1 } from '../../reviews/reviewRoundAddressV1.js';
@@ -88,8 +88,13 @@ export function supportsReviewReviewerRetryV1(definition: WorkflowDefinitionV1, 
   return reviewerIds.every(id => retryable.has(id));
 }
 
-/** Native reviewer leaves use the paths admitted by the same step that supplies their capture. */
-export function bindReviewWorkflowPreparedScopeV1(definition: WorkflowDefinitionV1): WorkflowDefinitionV1 {
+function reviewWorkflowRequestsPaths(reviewInput: Readonly<Record<string, unknown>>): boolean {
+  return [reviewInput.selectedPaths, reviewInput.selectedFiles].some(paths => Array.isArray(paths) && paths.length > 0);
+}
+
+/** An explicit selection follows the paths admitted by the same step that supplies the capture. */
+export function bindReviewWorkflowPreparedScopeV1(definition: WorkflowDefinitionV1, reviewInput: JsonValue | undefined): WorkflowDefinitionV1 {
+  if (!isJsonObject(reviewInput) || !reviewWorkflowRequestsPaths(reviewInput)) return definition;
   const prepareIds = new Set([...walkWorkflowBlocks(definition.blocks)].flatMap(block =>
     block.kind === 'action' && block.actionId === REVIEW_PREPARE_ROUND_ACTION_ID_V1 ? [block.id] : []));
   if (prepareIds.size === 0) return definition;
