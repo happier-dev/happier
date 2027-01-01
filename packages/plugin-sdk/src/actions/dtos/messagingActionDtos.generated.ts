@@ -9,8 +9,8 @@ export type MessagingActionInputById = {
         idempotencyKey: string;
         sessionId: SessionTargetV1<true>;
         message: string;
-        timeoutSeconds?: number | undefined;
         reply?: 'none' | 'return' | 'wait' | undefined;
+        timeoutSeconds?: number | undefined;
         recipient?: undefined | {
             kind: 'agent_team_broadcast';
             teamId: string;
@@ -144,8 +144,8 @@ export type MessagingActionInputById = {
                 way: string[];
                 group?: string | undefined;
                 order?: number | undefined;
-                notReached?: string | undefined;
                 worksWhen?: string | undefined;
+                notReached?: string | undefined;
                 alsoTry?: string | undefined;
             };
             evidence?: undefined | {

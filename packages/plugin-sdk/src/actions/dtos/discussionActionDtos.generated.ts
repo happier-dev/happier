@@ -359,8 +359,8 @@ export type DiscussionActionResultById = {
                 modelId?: string | undefined;
                 name?: string | undefined;
             };
-            invitedByAccountId?: string | undefined;
             crewInvitation?: true | undefined;
+            invitedByAccountId?: string | undefined;
             launchUnavailable?: true | undefined;
         } | {
             participant: ActionDtoShape_af6e5f7add1347bd;
