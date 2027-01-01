@@ -12299,6 +12299,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.job.showAll'
     | 'plugins.triage.tasks.job.standsHere'
     | 'plugins.triage.tasks.job.startPhase'
+    | 'plugins.triage.tasks.job.startSome.one'
+    | 'plugins.triage.tasks.job.startSome.other'
     | 'plugins.triage.tasks.job.startTasks.one'
     | 'plugins.triage.tasks.job.startTasks.other'
     | 'plugins.triage.tasks.job.startsNow'
@@ -12526,6 +12528,10 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.write.dependencyCycle'
     | 'plugins.triage.tasks.write.emptyField'
     | 'plugins.triage.tasks.write.failed'
+    | 'plugins.triage.tasks.write.failedAt'
+    | 'plugins.triage.tasks.write.failedPermission'
+    | 'plugins.triage.tasks.write.failedSignIn'
+    | 'plugins.triage.tasks.write.failedWait'
     | 'plugins.triage.tasks.write.graphChanged'
     | 'plugins.triage.tasks.write.jiraRichNotes'
     | 'plugins.triage.tasks.write.moving'
@@ -25121,6 +25127,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.job.showAll",
   "plugins.triage.tasks.job.standsHere",
   "plugins.triage.tasks.job.startPhase",
+  "plugins.triage.tasks.job.startSome.one",
+  "plugins.triage.tasks.job.startSome.other",
   "plugins.triage.tasks.job.startTasks.one",
   "plugins.triage.tasks.job.startTasks.other",
   "plugins.triage.tasks.job.startsNow",
@@ -25348,6 +25356,10 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.write.dependencyCycle",
   "plugins.triage.tasks.write.emptyField",
   "plugins.triage.tasks.write.failed",
+  "plugins.triage.tasks.write.failedAt",
+  "plugins.triage.tasks.write.failedPermission",
+  "plugins.triage.tasks.write.failedSignIn",
+  "plugins.triage.tasks.write.failedWait",
   "plugins.triage.tasks.write.graphChanged",
   "plugins.triage.tasks.write.jiraRichNotes",
   "plugins.triage.tasks.write.moving",

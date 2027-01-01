@@ -3046,6 +3046,7 @@ export type WorkflowsActionResultById = {
         managedGithubRepositoryHook?: ActionDtoShape_abee98aa8af30502;
         managedSep3415Webhook?: ActionDtoShape_9555a3f0a1e9005d;
         postWriteFailure?: ActionDtoShape_6f724bad23609afc;
+        databaseFindingAlertsInactive?: true | undefined;
         triggerDefinition?: undefined | {
             triggerId: string;
             definition: WorkflowsActionDefinition7;
@@ -3211,6 +3212,7 @@ export type WorkflowsActionResultById = {
         managedGithubRepositoryHook?: ActionDtoShape_abee98aa8af30502;
         managedSep3415Webhook?: ActionDtoShape_9555a3f0a1e9005d;
         postWriteFailure?: ActionDtoShape_6f724bad23609afc;
+        databaseFindingAlertsInactive?: true | undefined;
         triggerDefinition?: undefined | {
             triggerId: string;
             definition: WorkflowsActionDefinition7;
@@ -3222,6 +3224,7 @@ export type WorkflowsActionResultById = {
         deleted: true;
         removedRevision?: number | undefined;
         postWriteFailure?: ActionDtoShape_6f724bad23609afc;
+        databaseFindingAlertsInactive?: true | undefined;
         brokerPermissionWithdrawal?: 'not_withdrawn' | undefined;
     } | {
         set: {
@@ -3382,6 +3385,7 @@ export type WorkflowsActionResultById = {
         managedGithubRepositoryHook?: ActionDtoShape_abee98aa8af30502;
         managedSep3415Webhook?: ActionDtoShape_9555a3f0a1e9005d;
         postWriteFailure?: ActionDtoShape_6f724bad23609afc;
+        databaseFindingAlertsInactive?: true | undefined;
         triggerDefinition?: undefined | {
             triggerId: string;
             definition: WorkflowsActionDefinition7;

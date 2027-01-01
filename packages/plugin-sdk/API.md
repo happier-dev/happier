@@ -2477,6 +2477,8 @@
 | `./events` | `ConnectedServiceQuotaEventV1` | type | any |
 | `./events` | `ConnectedServiceQuotaEventV1ProtocolSchema` | value | any |
 | `./events` | `CurrentSourceCatalog` | type | any |
+| `./events` | `DATABASE_FINDING_EVENT_REF` | value | any |
+| `./events` | `DATABASE_FINDING_SOURCE_CONTRACT_VERSION` | value | any |
 | `./events` | `DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1` | value | any |
 | `./events` | `DEPLOYMENT_DEPLOY_ACTION_ID_V1` | value | any |
 | `./events` | `DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1` | value | any |
@@ -2484,6 +2486,8 @@
 | `./events` | `DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1` | value | any |
 | `./events` | `DEPLOYMENT_RECEIPT_EVENT_REFS_V1` | value | any |
 | `./events` | `DEPLOYMENT_ROLLBACK_ACTION_ID_V1` | value | any |
+| `./events` | `DatabaseFindingEventSourceV1` | type | any |
+| `./events` | `DatabaseFindingEventSourceV1Schema` | value | any |
 | `./events` | `DeploymentFailedEventV1ProtocolSchema` | value | any |
 | `./events` | `DeploymentReceiptChangedEventV1ProtocolSchema` | value | any |
 | `./events` | `DeploymentReceiptEventSetupV1ProtocolSchema` | value | any |
@@ -2565,6 +2569,7 @@
 | `./events` | `automationSubjectKeyV1` | value | any |
 | `./events` | `buildTaskResourceChangeEntityIdV1` | value | any |
 | `./events` | `createPluginEventAutomationSetupResultV1JsonSchema` | value | any |
+| `./events` | `databaseFindingEventSourceInstanceId` | value | any |
 | `./events` | `deploymentInProgressStates` | value | any |
 | `./events` | `isAutomationEventSourcesListPageProgressingV1` | value | any |
 | `./events` | `isFolderFileArrivedEventRefV1` | value | any |
