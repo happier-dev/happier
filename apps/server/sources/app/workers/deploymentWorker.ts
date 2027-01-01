@@ -14,7 +14,7 @@ import { claimHostedDeploymentInTx, isHostedDeploymentExecutionActiveInTx, recov
     readNextHostedProviderObservationAt, readHostedRecoveryCandidates, readNextHostedRecoveryStartAfter, type HostedDeploymentExecution } from '@/app/deployments/deploymentService';
 import { brokerDeploymentEffectResultV1, observePrivateDeploymentJob } from '@/app/deployments/hostedDeploymentOperationContract';
 import { deploymentWriteIsolationLevel } from '@/app/deployments/deploymentEnvironmentService';
-import { readDeploymentCredentialCustody, submitPrivateBrokerOperation, submitPrivateBrokerRequest } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
+import { readDeploymentCredentialCustody, submitPrivateBrokerRequest } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 
 import { db } from '@/storage/db';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
@@ -126,9 +126,7 @@ async function runClaimedDeployment(job: HostedDeploymentExecution, signal: Abor
                 brokerDeploymentEffectResultV1, effectSignal)
             : 'press' in brokerAuthority
             ? await submitPrivateBrokerRequest(BROKER_JOBS_PATH_V1, brokerAuthority, brokerDeploymentEffectResultV1, effectSignal)
-            : 'request' in brokerAuthority
-                ? await submitPrivateBrokerOperation(brokerAuthority, PrivateBrokerEffectResultV1Schema, effectSignal)
-                : await submitPrivateBrokerRequest(DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1, brokerAuthority, PrivateBrokerEffectResultV1Schema, effectSignal);
+            : await submitPrivateBrokerRequest(DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1, brokerAuthority, PrivateBrokerEffectResultV1Schema, effectSignal);
         if (run.ok) {
             if (isPrivateBrokerEffectPendingV1(run.result.state)) {
                 if (run.result.providerDeploymentId) {

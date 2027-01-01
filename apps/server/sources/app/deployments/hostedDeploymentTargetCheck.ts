@@ -5,7 +5,7 @@ import { projectHostedDeploymentInspectionOperands } from '@happier-dev/protocol
 import { findExistingDeploymentTargetLinkV1, readDeploymentTargetInspectionV1 } from '@happier-dev/deployments';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { DeploymentTargetCheckResultV1Schema, DeploymentTargetHostedOptionsResultV1Schema, PRIVATE_VERCEL_BROKER_PLUGIN_ID, type DeploymentBrokerInspectionInputV1,
+import { DEPLOYMENT_BROKER_PRIVATE_INSPECT_HTTP_PATH_V1, DeploymentTargetCheckResultV1Schema, DeploymentTargetHostedOptionsResultV1Schema, PRIVATE_VERCEL_BROKER_PLUGIN_ID, type DeploymentBrokerInspectionInputV1,
     type DeploymentHostedTargetReadV1, type DeploymentTargetCheckResultV1, type DeploymentTargetHostedCheckInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { isPrivateBrokerCredentialResourceId } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
 import { readProjectSourceRepositoryIdentityV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
@@ -18,7 +18,7 @@ import { inReadSnapshot, inTx } from '@/storage/inTx';
 import type { DeploymentAuthentication } from './deploymentAdmission';
 import { plainDeploymentTargetLinkReadInput, readPlainDeploymentContentsInTx } from './deploymentStoredContent';
 import { listDeploymentTargetLinksInTx } from './deploymentTargetLinkReadService';
-import { submitPrivateBrokerOperation, submitPrivateBrokerRequest } from './privateBroker/submitPrivateBrokerOperation';
+import { submitPrivateBrokerRequest } from './privateBroker/submitPrivateBrokerOperation';
 
 function failure(errorCode: string): ActionExecuteFailure {
     return { ok: false, errorCode, error: errorCode };
@@ -121,7 +121,9 @@ export async function readBrokerHostedDeploymentTarget(input: DeploymentBrokerIn
     const metadata = await inReadSnapshot(tx => readHostedTargetCheckScopeInTx(tx, { ...scope, requesterAccountId, authentication }, { privateBroker: true }));
     if (!metadata.ok) return failure(metadata.error);
     if (!metadata.source || metadata.source.revision !== request.sourceRevision) return failure('resource_changed');
-    const inspection = await submitPrivateBrokerOperation(signed, DeploymentTargetCheckResultV1Schema, signal);
+    const inspection = await submitPrivateBrokerRequest(
+        DEPLOYMENT_BROKER_PRIVATE_INSPECT_HTTP_PATH_V1, signed, DeploymentTargetCheckResultV1Schema, signal,
+    );
     return projectHostedTargetAssociation(inspection, { ...scope, target: {
         pluginId: PRIVATE_VERCEL_BROKER_PLUGIN_ID, localId: readPlatformDeploymentTarget(`${PRIVATE_VERCEL_BROKER_PLUGIN_ID}/vercel`).contributionId,
     } }, 'vercel', metadata.owner, requesterAccountId, authentication);

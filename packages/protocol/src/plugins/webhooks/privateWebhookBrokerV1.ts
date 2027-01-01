@@ -159,7 +159,6 @@ export const PrivateWebhookVerificationV1Schema = lazyZodSchema(() => z.strictOb
 }));
 
 export const PrivateWebhookBrokerReferenceV1Schema = lazyZodSchema(() => z.strictObject(scope()));
-export type PrivateWebhookBrokerReferenceV1 = z.output<typeof PrivateWebhookBrokerReferenceV1Schema>;
 export const StoredPrivateWebhookBindingV1Schema = lazyZodSchema(() => z.strictObject({
     reference: z.union([PrivateWebhookBrokerReferenceV1Schema, BrokerWebhookVerifierReferenceV1Schema]), active: z.boolean(),
     signedVerifierEntry: z.optional(SignedBrokerEntryV1Schema),

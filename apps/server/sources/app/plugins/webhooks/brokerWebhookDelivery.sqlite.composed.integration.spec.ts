@@ -1,4 +1,4 @@
-import { enrollInstalledBrokerWebhookVerifier } from '../../../../../ui/sources/sync/api/plugins/webhooks/brokerVerifier';
+import { enrollInstalledBrokerWebhookVerifier, withdrawInstalledBrokerWebhookVerifier } from '../../../../../ui/sources/sync/api/plugins/webhooks/brokerVerifier';
 import { plainInstalledBrokerSignerKey } from '../../../../../ui/sources/sync/ops/actions/plainInstalledBrokerSigner';
 import { writeDeviceLocalStorageString } from '../../../../../ui/sources/auth/storage/deviceLocalStorage';
 import { createAccountTokenForTests } from '@/testkit/lightSqliteHarness';
@@ -43,6 +43,8 @@ import {
     PRIVATE_WEBHOOK_VERIFICATION_PATH_V1,
 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import { completeHomeWebhookEventEnrollment } from './privateWebhookCredential';
+import { registerPluginWebhookEndpointRoutes } from '@/app/api/routes/plugins/webhooks/registerPluginWebhookEndpointRoutes';
+import { PluginWebhookActionHttpPathsV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { registerHomeBrokerRoutes } from '@/app/api/routes/deployments/registerHomeBrokerRoutes';
 import { sealBrokerEntrySecret } from '@/app/deployments/privateBroker/privateBrokerEntrySecret';
 import { signStandardWebhookV1 } from './verifiers/catalog';
@@ -619,7 +621,7 @@ describe("Broker webhook delivery through the App and Home", () => {
         }
     });
 
-    it('binds a signed verifier entry through the Home and uses one private request to accept a public delivery', async () => {
+    it('verifies public deliveries with a signed entry while the computer is offline, replaces the secret and turns delivery off', async () => {
         const verifierKind = 'standard_webhooks_v1';
         const { account, route, endpoint } = await seedCurrentTarget(verifierKind);
         const origin = 'https://private-broker.test';
@@ -648,6 +650,7 @@ describe("Broker webhook delivery through the App and Home", () => {
         try {
             registerHomeBrokerRoutes(home);
             registerPluginWebhookIngressRoute(home, { env });
+            registerPluginWebhookEndpointRoutes(home, undefined, env);
             const signing = { routeId: route.id, endpointId: endpoint.id, endpointRevision: endpoint.revision,
                 kind: 'standard_webhooks_v1' };
             const ownerSigningPublicKey = encodeBase64(await deriveAccountMlDsa65PublicKey(signer), 'base64url');
@@ -664,9 +667,9 @@ describe("Broker webhook delivery through the App and Home", () => {
                     : broker.app.inject({ ...request, headers: { authorization: `Bearer ${submitToken}` } });
             };
             const payload = JSON.stringify({ type: 'payment.received' });
-            const send = (id: string, unsigned = 'home-request', signedId = id) => {
+            const send = (id: string, unsigned = 'home-request', signedId = id, signingSecret = secret) => {
                 const timestamp = String(Math.floor(Date.now() / 1000));
-                const signature = signStandardWebhookV1({ secret, id: signedId, timestamp, body: payload });
+                const signature = signStandardWebhookV1({ secret: signingSecret, id: signedId, timestamp, body: payload });
                 return home.inject({ method: 'POST', url: `/v1/plugins/webhooks/${route.opaqueRouteId}`, payload,
                     headers: { 'content-type': 'application/json', 'webhook-id': id, 'webhook-timestamp': timestamp,
                         'webhook-signature': signature, 'x-request-id': unsigned } });
@@ -702,10 +705,12 @@ describe("Broker webhook delivery through the App and Home", () => {
                 }
             };
             await addUnrelatedEntries(1);
-            const installed = await enrollInstalledBrokerWebhookVerifier(await createWebhookEnrollmentAccount(home, scope, key, signer), {
+            const installedAccount = await createWebhookEnrollmentAccount(home, scope, key, signer);
+            const target = {
                 routeId: route.id, webhookEndpointId: endpoint.id, revision: endpoint.revision,
                 contribution: { pluginId: endpoint.pluginId, localId: endpoint.webhookContributionId }, kind: verifierKind,
-            });
+            } as const;
+            const installed = await enrollInstalledBrokerWebhookVerifier(installedAccount, target);
             const previousSecret = secret;
             secret = installed.signingSecret;
             expect(secret).not.toBe(previousSecret);
@@ -723,6 +728,30 @@ describe("Broker webhook delivery through the App and Home", () => {
             console.info('Webhook warm ingress (50 each)', JSON.stringify({ today, twoEntries, twentyEntries }));
             const wrongRevision = await submitTestEntry({ ...signing, endpointRevision: endpoint.revision + 1 });
             expect(wrongRevision.statusCode).toBe(403);
+            const rotated = await enrollInstalledBrokerWebhookVerifier(installedAccount, {
+                ...target, replaces: installed,
+            });
+            secret = rotated.signingSecret;
+            expect((await send('old-secret', undefined, undefined, installed.signingSecret)).statusCode).toBe(401);
+            expect((await send('new-secret')).statusCode).toBe(202);
+            await withdrawInstalledBrokerWebhookVerifier({
+                ...installedAccount,
+                async post(url, payload) {
+                    const response = await home.inject({ method: 'POST', url, payload: JSON.stringify(payload),
+                        headers: { 'x-test-user-id': account.id, 'content-type': 'application/json' } });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return response.json();
+                },
+            }, rotated);
+            const revoke = await home.inject({
+                method: 'POST', url: PluginWebhookActionHttpPathsV1['plugin.webhook.endpoint.revoke'],
+                headers: { 'x-test-user-id': account.id },
+                payload: { webhookEndpointId: endpoint.id, expectedRevision: rotated.endpointRevision,
+                    idempotencyKey: randomUUID() },
+            });
+            expect(revoke.statusCode, revoke.body).toBe(200);
+            expect(revoke.json()).toMatchObject({ kind: 'revoked' });
+            expect((await send('after-revocation')).statusCode).toBe(404);
         } finally {
             relay.mockRestore();
             vi.unstubAllEnvs();

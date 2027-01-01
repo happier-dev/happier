@@ -14,17 +14,16 @@ import {
 import {
     BrokerSignInCompletedV1Schema, BrokerSignInStartedV1Schema, type BrokerSignInReadV1, type BrokerSignInStartV1,
 } from '@happier-dev/protocol/broker/brokerOAuthV1';
-import {
+import type {
     DEPLOYMENT_BROKER_PRIVATE_CREDENTIAL_HTTP_PATH_V1, DEPLOYMENT_BROKER_PRIVATE_INSPECT_HTTP_PATH_V1,
-    type SignedPrivateBrokerOperationV1Schema,
 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import {
+import type {
     PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1, PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
-    type PRIVATE_PROVISION_BROKER_KEY_HTTP_PATH_V1,
+    PRIVATE_PROVISION_BROKER_KEY_HTTP_PATH_V1,
 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
-import {
+import type {
     DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1, DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1,
-    DEPLOYMENT_BROKER_PRIVATE_CANCEL_HTTP_PATH_V1, type SignedPrivateBrokerEffectV1,
+    DEPLOYMENT_BROKER_PRIVATE_CANCEL_HTTP_PATH_V1,
 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
 import { PRIVATE_WEBHOOK_CREDENTIAL_PATH_V1, PRIVATE_WEBHOOK_VERIFICATION_PATH_V1 }
     from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
@@ -121,19 +120,6 @@ const streamingFetchOptions = () => process.versions.bun ? { timeout: false } : 
     dispatcher: new Dispatcher1Wrapper(getGlobalDispatcher().compose(dispatch => (options, handler) =>
         dispatch({ ...options, bodyTimeout: 0 }, handler))),
 };
-
-/** This process authenticates only to the private transport. The worker decides broker authority. */
-export async function submitPrivateBrokerOperation<T extends z.ZodMiniType>(
-    signed: z.infer<typeof SignedPrivateBrokerOperationV1Schema> | SignedPrivateBrokerEffectV1,
-    resultSchema: T,
-    signal: AbortSignal,
-): Promise<z.output<T> | z.output<typeof ActionExecuteFailureSchema>> {
-    const operation = signed.request.operation;
-    const path = operation === 'vercel.inspect' ? DEPLOYMENT_BROKER_PRIVATE_INSPECT_HTTP_PATH_V1
-        : operation === 'vercel.deploy' || operation === 'vercel.rollback' ? DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1
-            : DEPLOYMENT_BROKER_PRIVATE_CREDENTIAL_HTTP_PATH_V1;
-    return submitPrivateBrokerRequest(path, signed, resultSchema, signal);
-}
 
 type PrivateBrokerBodyPath = typeof import('./privateBrokerSocialMedia').BROKER_SOCIAL_MEDIA_PATH
     | typeof import('./privateBrokerSessionContract').BROKER_SESSIONS_PATH;

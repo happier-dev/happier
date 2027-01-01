@@ -8,4 +8,3 @@ export const DeploymentBrokerAccountCloseV1Schema = lazyZodSchema(() => z.strict
     operation: z.literal('account.close'), homeId: DeploymentIdentifierV1Schema, accountId: DeploymentIdentifierV1Schema,
 }));
 export const DeploymentBrokerAccountCloseResultV1Schema = lazyZodSchema(() => z.strictObject({ ok: z.literal(true) }));
-export type DeploymentBrokerAccountCloseV1 = z.output<typeof DeploymentBrokerAccountCloseV1Schema>;
