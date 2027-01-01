@@ -109,8 +109,8 @@ vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async (importOrigin
     ) => {
       sent.push({ actionId, input, serverId: options.serverId });
       if (actionId === 'workflow.trigger.list') {
-        const { lifetimeSession } = WorkflowTriggerListRequestV1Schema.parse(input);
-        const sessionId = lifetimeSession?.sessionId;
+        const request = WorkflowTriggerListRequestV1Schema.parse(input);
+        const sessionId = 'lifetimeSession' in request ? request.lifetimeSession?.sessionId : undefined;
         if (sessionId !== 'older' && sessionId !== 'recent') return { ok: true, result: { sets: [] } };
         return { ok: true, result: WorkflowTriggerListResultV1Schema.parse({ sets: [{
           automationId: `${sessionId}-schedule`, scopeSessionId: sessionId, revision: 1, enabled: true, health: 'available',

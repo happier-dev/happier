@@ -358,7 +358,7 @@ it('shows the refusal for the second crossing without replacing the first runnin
         expect(startResponse).not.toHaveBeenCalled();
         const props = check.screen.root.findByType(NumberCheckDetail).props;
         expect(props.responseRun).toBeUndefined();
-        expect(await props.startResponse()).toMatchObject({ kind: 'run' });
+        expect(await props.startResponse?.()).toMatchObject({ kind: 'run' });
         expect(startResponse).toHaveBeenCalledWith({ at: B, occurrenceKey: expect.any(String) });
         expect(list.mock.lastCall?.[0]).toMatchObject({ occurrenceKey: startResponse.mock.lastCall?.[0].occurrenceKey });
         second = false;

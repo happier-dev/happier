@@ -7,6 +7,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { io } from 'socket.io-client';
 import { decodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import {
     buildAccountStoredContentCompatibilitySocketAuthV1,
     CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
@@ -153,7 +154,7 @@ it.skipIf(process.platform === 'win32')('preserves Machine presence across Home 
                 automationId, name: 'Run once', enabled: true,
                 executionRecipe: createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: '/repo', prompt: 'Run checks' }),
                 assignments: [{ machineId: returning.id, enabled: true, priority: 1 }],
-                triggers: [{ triggerId: randomUUID(), trigger: { kind: 'schedule', enabled: true,
+                triggers: [{ triggerId: AutomationTriggerIdSchema.parse(randomUUID()), trigger: { kind: 'schedule', enabled: true,
                     schedule: { kind: 'once', scheduledAt: dueDuringDowntime } } }],
             } });
         } finally {
