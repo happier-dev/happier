@@ -939,7 +939,7 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
 
     const jumpToBottomAffordance = resolveJumpToBottomAffordanceState({
         distanceFromBottom: jumpToBottomGeometry.distanceFromBottom,
-        enabled: !livePreview && jumpEnabled && !(platformOS === 'web' && planInView === true),
+        enabled: !livePreview && jumpEnabled,
         hasMoreNewerBeyondRenderedWindow: targetWindowHasNewerBeyondRenderedWindow,
         isPinned: scrollPin.isPinned,
         minNewActivityCount: jumpMinNewCount,

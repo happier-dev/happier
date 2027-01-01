@@ -49,6 +49,8 @@ const { useSessionScreenIsFocused } = await import('@/components/sessions/shell/
 const { useSessionSurfaceActivation } = await import('@/components/sessions/shell/view/useSessionSurfaceActivation');
 const { Dimensions } = await import('react-native');
 const { ChatList } = await import('@/components/sessions/transcript/ChatList');
+const { ComposerKeyboardProvider } = await import('@/components/sessions/keyboardAvoidance/ComposerKeyboardContext');
+const { useComposerKeyboardLayout } = await import('@/components/sessions/keyboardAvoidance/useComposerKeyboardLayout');
 const { TRANSCRIPT_WEB_SCROLL_EVENT_THROTTLE_MS } = await import('@/components/sessions/transcript/_constants');
 const { invokeNextPendingRequest, usePendingNavigationLanding } = await import('@/activity/source/pendingNavigationRuntime');
 const { NextPendingNavigationHost } = await import('./NextPendingNavigationHost');
@@ -332,6 +334,7 @@ describe('Next focus through the mounted RN-web transcript', () => {
 describe('waiting plans through the mounted RN-web viewport', () => {
     const planText = 'Put the waterfront first';
     const requestId = 'waiting-plan';
+    const planFootHeight = 52;
 
     async function openPlanJourney({ savedViewport = false, tallPlan = false, presentation = 'phone' }: {
         savedViewport?: boolean; tallPlan?: boolean; presentation?: 'header' | 'phone';
@@ -346,6 +349,16 @@ describe('waiting plans through the mounted RN-web viewport', () => {
             }
             unobserve(element: Element) { this.elements.delete(element); }
             disconnect() { resizeObservers.delete(this.callback); }
+        });
+        const intersectionObservers = new Set<() => void>();
+        vi.stubGlobal('IntersectionObserver', class {
+            private readonly report: () => void;
+            constructor(callback: IntersectionObserverCallback) {
+                this.report = () => callback([], this as unknown as IntersectionObserver);
+            }
+            observe() { intersectionObservers.add(this.report); }
+            unobserve() {}
+            disconnect() { intersectionObservers.delete(this.report); }
         });
         if (presentation === 'header') {
             vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 1200, height: 900, fontScale: 1, scale: 1 });
@@ -365,6 +378,10 @@ describe('waiting plans through the mounted RN-web viewport', () => {
             const inPlanRow = row !== null && row === planRow();
             const planTop = tallPlan ? 850 : 980;
             const top = !isScroller(this) && row && port ? (inPlanRow ? planTop : 0) - port.scrollTop : 0;
+            if (inPlanRow && getComputedStyle(this).position === 'sticky') {
+                const rowBottom = top + (tallPlan ? 350 : 120);
+                return new DOMRect(0, Math.max(top, Math.min(rowBottom, 300) - planFootHeight), 800, planFootHeight);
+            }
             const height = isScroller(this) ? 300 : inPlanRow ? (tallPlan ? 350 : 120) : row ? planTop : 0;
             return new DOMRect(0, top, 800, height);
         });
@@ -404,7 +421,11 @@ describe('waiting plans through the mounted RN-web viewport', () => {
         connection = await restoreServerAccountForTest({ serverUrl, accountId, request: createSessionReadBatchFetchBoundary(homes.request) });
         const now = Date.now();
         const scope = getActiveServerAccountScope();
-        const plan = { tool: 'ExitPlanMode', kind: 'permission', arguments: { plan: planText }, createdAt: now - 10 };
+        const plan = { tool: 'ExitPlanMode', kind: 'permission', arguments: { plan: planText }, createdAt: now - 10,
+            nativeChoices: { requirementId: requestId, source: 'native-test', choices: [
+                { id: 'approve', label: 'Approve', decision: 'approved', scope: 'once', response: { approved: true } },
+                { id: 'deny', label: 'Keep planning', decision: 'denied', scope: 'once', response: { approved: false } },
+            ] } };
         const sessions = Object.fromEntries(['plan', 'other'].map(id => [id, createSessionFixture({
             id, serverId, active: true, activeAt: now, updatedAt: now,
             metadata: { path: '/tmp', host: 'test', flavor: 'claude' },
@@ -468,6 +489,7 @@ describe('waiting plans through the mounted RN-web viewport', () => {
         let focused = true;
         const routes: string[] = [];
         function Destination() {
+            const keyboardLayout = useComposerKeyboardLayout({ safeAreaBottom: 0 });
             bindingReady = useServerCredentialAccountScopeBindings([serverId]).get(serverId)?.isCurrent() === true;
             const screenFocused = useSessionScreenIsFocused();
             useSessionSurfaceActivation({ sessionId: currentId, serverId, surfaceVisible: screenFocused, surfaceFocused: screenFocused, routeAnchor: screenFocused });
@@ -475,7 +497,9 @@ describe('waiting plans through the mounted RN-web viewport', () => {
             pendingJump = usePendingNavigationLanding(address)?.focusTarget === 'prompt';
             return <>
                 <PendingNavigationPill address={address} presentation={presentation} />
-                <ChatList session={sessions[currentId]!} sessionSurfaceKey={`plan:${currentId}`} />
+                <ComposerKeyboardProvider layout={keyboardLayout}>
+                    <ChatList session={sessions[currentId]!} sessionSurfaceKey={`plan:${currentId}`} />
+                </ComposerKeyboardProvider>
                 <PendingNavigationSettledNotice address={address} />
             </>;
         }
@@ -524,6 +548,7 @@ describe('waiting plans through the mounted RN-web viewport', () => {
                 port.dispatchEvent(new WheelEvent('wheel', { deltaY: top - port.scrollTop, bubbles: true }));
                 port.scrollTop = top;
             });
+            await React.act(async () => { for (const report of intersectionObservers) report(); });
         };
         const setWaiting = async (waiting: boolean) => {
             await React.act(async () => {
@@ -618,16 +643,22 @@ describe('waiting plans through the mounted RN-web viewport', () => {
         }
     });
 
-    it('hides the web jump button while the waiting plan intersects the viewport', async () => {
+    it('keeps the web jump button 12 px above the answers of a waiting plan in view', async () => {
         const journey = await openPlanJourney({ tallPlan: true });
+        const jump = () => container!.querySelector('[data-testid="transcript-jump-to-bottom"]');
+        const jumpBottom = () => Number.parseFloat(container!.querySelector<HTMLElement>(
+            '[data-testid="transcript-jump-to-bottom-keyboard-offset"]')?.style.bottom ?? '');
         await vi.waitFor(() => expect(journey.isLanding()).toBe(false));
         await journey.scrollTo(0);
-        await vi.waitFor(() => expect(container!.querySelector('[data-testid="transcript-jump-to-bottom"]')).not.toBeNull());
-        await journey.scrollTo(560);
+        await vi.waitFor(() => expect(jump()).not.toBeNull());
+        expect(jumpBottom()).toBe(12);
+        await journey.scrollTo(620);
         expect(journey.planIsInView()).toBe(true);
-        await vi.waitFor(() => expect(container!.querySelector('[data-testid="transcript-jump-to-bottom"]')).toBeNull());
+        await vi.waitFor(() => expect(jumpBottom()).toBe(planFootHeight + 12));
+        expect(jump()).not.toBeNull();
         await journey.scrollTo(0);
-        await vi.waitFor(() => expect(container!.querySelector('[data-testid="transcript-jump-to-bottom"]')).not.toBeNull());
+        await vi.waitFor(() => expect(jumpBottom()).toBe(12));
+        expect(jump()).not.toBeNull();
     });
 
     it('ends an automatic landing quietly when another device answers', async () => {

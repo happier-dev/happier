@@ -8,8 +8,10 @@ import type { CollectionVirtualizerHandle } from '@happier-dev/plugin-ui/compone
 import { PAGE_ROW_TOUCH_MIN_HEIGHT_PX } from '@/components/ui/lists/pageRowMetrics';
 import { createNearViewportTracker } from '@/components/widgets/nearViewport';
 import { measureWindowBounds, type WindowBounds } from '@/components/ui/treeDragDrop';
+import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { RetainedPresentationViewportContext, useOptionalRetainedPresentationSlotsStore } from '@/components/ui/presentation/retainedPresentationSlots';
 
+import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { MarkdownCodeBlockWrapStateProvider } from '@/components/markdown/MarkdownCodeBlockWrapState';
 import { useTranscriptCornerClearance } from '@/components/sessions/keyboardAvoidance/ComposerKeyboardContext';
 import { ComposerKeyboardFloatingInset } from '@/components/sessions/keyboardAvoidance/ComposerKeyboardFloatingInset';
@@ -29,6 +31,14 @@ export type {
     TranscriptRendererAtEndState,
 } from './renderer/types';
 
+// The corner control makes room for what stands there in one calm move.
+const JUMP_TRANSITION_STYLE = Platform.OS === 'web'
+    ? ({
+        transitionProperty: 'bottom',
+        transitionDuration: `${motionTokens.durationMs.base}ms`,
+        transitionTimingFunction: motionTokens.easingCss.standard,
+    } as object)
+    : null;
 const TRANSCRIPT_LIST_SHELL_STYLE = { flex: 1, minHeight: 0 } as const;
 
 const pageGeometry: PageCollectionGeometry = {
@@ -75,12 +85,13 @@ function TranscriptJumpToBottom(props: Readonly<{
     button: NonNullable<TranscriptListShellProps<unknown>['jumpToBottom']>;
 }>): React.ReactElement {
     const cornerClearance = useTranscriptCornerClearance();
+    const reducedMotion = useReducedMotionPreference();
     return (
         <ComposerKeyboardFloatingInset
             testID="transcript-jump-to-bottom-keyboard-offset"
             baseBottom={12 + (props.avoidTranscriptCorner ? cornerClearance : 0)}
             hideUnderComposerOverlay
-            style={{ position: 'absolute', right: 12 }}
+            style={[{ position: 'absolute', right: 12 }, reducedMotion ? null : JUMP_TRANSITION_STYLE]}
         >
             <JumpToBottomButton
                 testID="transcript-jump-to-bottom"

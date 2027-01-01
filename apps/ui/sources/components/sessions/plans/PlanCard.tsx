@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Platform, View, useWindowDimensions, type TextProps } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { TranscriptStickyFoot } from '@/components/sessions/keyboardAvoidance/TranscriptStickyFoot';
 import { useOptionalSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { useSessionGoalPlanSection, type SessionGoalPlanSection } from '@/components/sessions/workState/SessionGoalInConversation';
 
@@ -31,8 +32,6 @@ import type { PlanCardCheck, PlanCardContent, PlanCardModel, PlanCardOption, Pla
 const PHONE_WIDTH_PX = 600;
 const MARK_PX = 16;
 const CARD_PADDING_PX = SURFACE_CARD_PADDING_PX.md.horizontal;
-// React Native Web passes `sticky` through to CSS; native platforms scroll the row with its card.
-const IN_VIEW = Platform.OS === 'web' ? { position: 'sticky' as 'relative', bottom: 0, zIndex: 1 } : {};
 // Only the sides are cut, so a control's focus ring and press area keep their height on the web.
 const CUT_BESIDE = Platform.OS === 'web' ? { overflowX: 'clip' as 'hidden' } : { overflow: 'hidden' as const };
 /** Rows the person adds have no id from the source yet. */
@@ -289,7 +288,7 @@ function PlanCardBody(props: PlanCardProps & Readonly<{
 
             {props.supplement}
             {props.settlementNotice}
-            {props.renderFrame ? null : answersInView ? <View style={[styles.answers, phone ? styles.answersPhone : null]}>{footer}</View> : footer}
+            {props.renderFrame ? null : answersInView ? <TranscriptStickyFoot style={[styles.answers, phone ? styles.answersPhone : null]}>{footer}</TranscriptStickyFoot> : footer}
         </>
     );
     const body = props.framed
@@ -713,7 +712,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     briefText: { flexShrink: 1 },
     // Reaches the card's edges, so nothing of the plan shows around it.
     answers: {
-        ...IN_VIEW, marginHorizontal: -CARD_PADDING_PX, marginBottom: -CARD_PADDING_PX, paddingHorizontal: CARD_PADDING_PX,
+        marginHorizontal: -CARD_PADDING_PX, marginBottom: -CARD_PADDING_PX, paddingHorizontal: CARD_PADDING_PX,
         marginTop: -theme.space.s8, paddingTop: theme.space.s8, paddingBottom: CARD_PADDING_PX, backgroundColor: theme.colors.edge.cardFill,
         borderBottomLeftRadius: SURFACE_CARD_RADIUS_PX, borderBottomRightRadius: SURFACE_CARD_RADIUS_PX,
     },
