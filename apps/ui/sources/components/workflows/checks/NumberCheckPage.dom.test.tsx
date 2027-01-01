@@ -353,9 +353,9 @@ it('starts what had no computer once that computer is on, and says why when the 
     expect(on.text('number-check.crossing-refusal')).not.toContain('Studio Mac');
     expect(on.text('number-check.start-response')).toContain('Start');
     await on.press('number-check.start-response');
-    expect(on.find('number-check.start-failed')).toBeNull();
-    await on.shown('number-check.start-failed');
-    expect(on.text('number-check.start-failed')).toContain('already running as many Workflows');
+    expect(on.text('number-check.crossing-refusal')).not.toContain('already running');
+    // The notice whose button was pressed says it, not a line of its own between two notices.
+    await vi.waitFor(async () => { await act(async () => {}); expect(on.text('number-check.crossing-refusal')).toContain('already running as many Workflows'); }, { timeout: 15_000 });
     expect(on.find('number-check.start-response')).not.toBeNull();
     await close?.();
 
@@ -378,8 +378,9 @@ it('opens the started Run once, and only for somebody still on that crossing', a
     };
     const [row] = metricCheckListRows({ serverId: 'home', accountId: 'viewer' }, [metric], new Map());
     const onOpenLook = vi.fn();
-    const answers: ((result: { kind: 'run'; route: '/workflows/runs/look' }) => void)[] = [];
-    const startResponse = vi.fn(() => new Promise<{ kind: 'run'; route: '/workflows/runs/look' }>(resolve => { answers.push(resolve); }));
+    type Answer = { kind: 'run'; route: '/workflows/runs/look' } | { kind: 'blocked'; reason: string };
+    const answers: ((result: Answer) => void)[] = [];
+    const startResponse = vi.fn(() => new Promise<Answer>(resolve => { answers.push(resolve); }));
     const detail = (crossing: number) => <NumberCheckDetail row={row!}
         looks={{ loaded: true, complete: true, reached: true, reading: false, failed: false, read: async () => {} }} crossing={crossing} onOpenCrossing={() => {}}
         record={null} lifetime={null} change={null} sealed={false} viewTitle={null} looker={null}
@@ -403,4 +404,10 @@ it('opens the started Run once, and only for somebody still on that crossing', a
     await act(async () => move.to!(2));
     await act(async () => answers[1]!({ kind: 'run', route: '/workflows/runs/look' }));
     expect(onOpenLook).toHaveBeenCalledTimes(1);
+
+    // Still no computer: the title says that already, so the line says when it can start.
+    await page.press('number-check.start-response');
+    await act(async () => answers[2]!({ kind: 'blocked', reason: 'noEnabledAssignment' }));
+    expect(page.text('number-check.crossing-refusal')?.match(/No computer to run on/gu)).toHaveLength(1);
+    expect(page.text('number-check.crossing-refusal')).toContain('You can start it when Studio Mac is on.');
 });

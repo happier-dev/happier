@@ -225,7 +225,7 @@ export function NumberCheckDetail(props: Readonly<{
         say(null);
         try {
             const result = await begin();
-            if (result.kind !== 'run') { say(describeStartRefusal(refusal, result)); return; }
+            if (result.kind !== 'run') { say(describeStartRefusal(refusal, result, responseComputer?.name ?? null)); return; }
             setStart(null);
             // Somebody who went on meanwhile stays where they are.
             if (shownCrossing.current === startedAt) props.onOpenLook(result.route);
@@ -346,11 +346,10 @@ export function NumberCheckDetail(props: Readonly<{
             action={{ testID: 'number-check.open-response', label: t('common.open'), onPress: () => props.onOpenLook(props.responseRun!) }} /> : null}
         {crossingRefusal ? <PageNotice testID="number-check.crossing-refusal" tone="warning" iconName="warning-circle"
             title={formatTriggerDispositionTitle(crossingRefusal)}
-            description={startResponse && responseComputer?.on === false
-                ? sayWithComputer(responseComputer.name ?? t('viewChecks.thisComputer'), computer => t('viewChecks.startOnceOn', { computer })) : undefined}
+            announce={refusedStart?.failed ? 'alert' : undefined}
+            description={startResponse && responseComputer?.on === false ? sayStartOnceOn(responseComputer.name) : refusedStart?.failed ?? undefined}
             action={startResponse && responseComputer?.on ? { testID: 'number-check.start-response', label: t('common.start'),
                 loading: refusedStart?.failed === null, onPress: () => void startNow(crossingRefusal, startResponse) } : null} /> : null}
-        {refusedStart?.failed ? <ItemGroup surface="none"><View style={styles.aligned}><SurfaceStateCard testID="number-check.start-failed" kind="error" size="line" title={refusedStart.failed} /></View></ItemGroup> : null}
         {noLook ? <ItemGroup surface="none"><View style={styles.aligned}><SurfaceStateCard testID="number-check.no-look" kind="error" size="line" title={noLook} /></View></ItemGroup> : null}
         {paused || (stopped && !readyToSaveAgain) ? <PageNotice testID={`number-check.${kind}`} tone="neutral" iconName={paused ? 'pause-circle' : 'stop-circle'}
             title={(paused ? pausedUntil : null) ?? word(metric)} description={t(paused ? 'viewChecks.pausedLine' : 'viewChecks.stoppedForGood')}
@@ -448,10 +447,13 @@ const PageNotice = (props: React.ComponentProps<typeof AttentionBanner>) => <Ite
     <AttentionBanner {...props} placement="inline" />
 </View></ItemGroup>;
 
-/** Why the Home still couldn't start it, in the words the crossing's own refusal uses. */
-function describeStartRefusal(refusal: AutomationTriggerDispositionEntryV1, result: Exclude<Awaited<ReturnType<StartMetricCheckResponse>>, { kind: 'run' }>): string {
+const sayStartOnceOn = (name: string | null) => sayWithComputer(name ?? t('viewChecks.thisComputer'), computer => t('viewChecks.startOnceOn', { computer }));
+
+/** Why the Home still couldn't start it. The notice's title already says that there was no computer. */
+function describeStartRefusal(refusal: AutomationTriggerDispositionEntryV1, result: Exclude<Awaited<ReturnType<StartMetricCheckResponse>>, { kind: 'run' }>, computer: string | null): string {
     const reason = result.kind === 'blocked' ? result.reason : 'admission_unavailable';
-    return reason === refusal.reasonCode || reason === 'concurrentRunLimitReached' ? formatTriggerDispositionTitle({ ...refusal, reasonCode: reason })
+    return reason === refusal.reasonCode ? sayStartOnceOn(computer)
+        : reason === 'concurrentRunLimitReached' ? formatTriggerDispositionTitle({ ...refusal, reasonCode: reason })
         : reason === 'hostedEventLimitReached' ? t(`${m}.homeCheck.alertMonthUsed`)
             : resolveWorkflowProblemPresentation(new WorkflowActionError({ message: reason, rawCode: reason })).message;
 }
