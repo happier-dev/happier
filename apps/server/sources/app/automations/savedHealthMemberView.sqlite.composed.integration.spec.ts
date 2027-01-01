@@ -87,8 +87,9 @@ async ({ mode, checkSessionIsolation }) => {
     const { signal } = abort;
     let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
     let restoreLoader: (() => void) | undefined;
+    // The rotated Account's history read requires a persisted App sign-in.
     const token = (id: string) => auth.createToken(id, undefined, { kind: 'account', authority: 'present_user',
-        signIn: { none: 'readiness' } });
+        signIn: encrypted ? 'new' : { none: 'readiness' } });
     const bearer = (value: string) => ({ authorization: `Bearer ${value}`, ...currentAccountStoredContentCompatibilityHeaders });
     try {
         const team = await db.team.create({ data: { name: 'Shared production' } });
