@@ -1,8 +1,5 @@
 import { readHomeClientCertificateFailure, readHomeClientCertificateRefusal, type HomeClientCertificateFailure } from '@/sync/runtime/homeClientCertificates/types';
 import { prepareHomeClientCertificateEndpoint, supportsHomeClientCertificateTransport, type PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
-import { FeaturesResponseSchema, type FeaturesResponse as ServerFeatures } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
-import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import { z } from 'zod/mini';
 import { AsyncTtlCache } from '@happier-dev/protocol/common/asyncTtlCache';
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -29,44 +26,50 @@ import {
     setServerProfileIdentityForUrl,
 } from '@/sync/domains/server/serverProfiles';
 import { readServerFeaturesResponse } from './serverFeaturesParse';
-import type { HomeResponseIncompatibleCause } from './decodeBoundedJsonResponse';
 import { runtimeFetchWithServerReachability } from '@/sync/runtime/connectivity/serverReachabilityRuntimeFetch';
 import { ServerReachabilityOfflineError } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
-import { normalizeBaseUrl } from './probeAuthenticatedServerAuthPingEndpoint';
+import { normalizeBaseUrl } from './normalizeProbeBaseUrl';
+import {
+    authenticatedSnapshotKeys,
+    cache,
+    clearPersistedPublicServerFeaturesSnapshots,
+    etagByCacheKey,
+    getCacheKey,
+    getCachedServerFeaturesSnapshot,
+    persistPublicSnapshot,
+    publicSnapshotServerUrl,
+    restorePublicSnapshot,
+    TTL_ERROR_NETWORK_MS,
+    TTL_READY_MS,
+    type CachedServerFeaturesEtagEntry,
+    type ServerFeaturesSnapshot,
+} from './serverFeaturesSnapshotCache';
 import { isServerFeaturesProbeRetryable } from './serverFeaturesProbeRetryability';
 import { recordAccountStoredContentServerRequirements } from '@/sync/http/accountStoredContentCompatibility';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import type { ResolvedServerScopedTransport } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerScopedTransport';
-import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import { isServerRuntimeTransportPublished, requiresSelectedHomeTransport } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import { isAbortError } from '@/sync/http/abortError';
 import { resolveIndependentHttpsServerOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
 
 export { isServerFeaturesProbeRetryable } from './serverFeaturesProbeRetryability';
+export { getCachedServerFeaturesSnapshot, type ServerFeaturesSnapshot } from './serverFeaturesSnapshotCache';
 
 /**
  * A ready descriptor is the Home's answer for the current connection: deploys restart the server
  * and drop sockets, and the reconnect expires it (`expireServerFeaturesSnapshotForReconnect`).
  * A bit changed without a reconnect shows at the next one; server gates still refuse per request.
  */
-const TTL_READY_MS = Number.POSITIVE_INFINITY;
 const TTL_UNSUPPORTED_ENDPOINT_MISSING_MS = 60 * 60 * 1000;
 const TTL_UNSUPPORTED_INVALID_PAYLOAD_MS = 10 * 60 * 1000;
-const TTL_ERROR_NETWORK_MS = 5 * 1000;
 const TTL_ERROR_TIMEOUT_MS = 5 * 1000;
 const TTL_ERROR_RESPONSE_STATUS_MS = 30 * 1000;
 // A successfully parsed Home descriptor can still describe an active indexing
 // transition. Reuse the existing short retry window for transient feature
 // observations; this protects readiness freshness without a Search-owned poller.
 const TTL_TRANSITIONAL_FEATURE_MS = TTL_ERROR_NETWORK_MS;
-
-export type ServerFeaturesSnapshot =
-    | Readonly<{ status: 'ready'; features: ServerFeatures; serverIdentityId?: string | null }>
-    | Readonly<{ status: 'unsupported'; reason: 'endpoint_missing' }>
-    | Readonly<{ status: 'unsupported'; reason: 'invalid_payload'; cause: HomeResponseIncompatibleCause }>
-    | Readonly<{ status: 'error'; reason: 'network' | 'home_unreachable' | 'timeout' | 'response_status' | 'identity_conflict'; httpStatus?: number; certificateFailure?: HomeClientCertificateFailure }>;
 
 export function isServerFeaturesAccessRefused(snapshot: ServerFeaturesSnapshot | null | undefined): boolean {
     return snapshot?.status === 'error' && snapshot.reason === 'response_status'
@@ -95,13 +98,6 @@ export type VerifiedHomeServerFeaturesObservation = Readonly<{
     source: 'active_snapshot' | 'endpoint_probe';
 }>;
 
-const cache = new AsyncTtlCache<ServerFeaturesSnapshot>({
-    successTtlMs: TTL_READY_MS,
-    errorTtlMs: TTL_ERROR_NETWORK_MS,
-});
-// Authentication extends the same Home view. This metadata distinguishes a public
-// answer that still needs upgrading; full descriptors never enter public storage.
-const authenticatedSnapshotKeys = new Set<string>();
 // Explicit endpoint probes are diagnostic inputs for their caller, not active
 // Home state. Keep their cache and in-flight map separate so a probe cannot
 // notify active feature subscribers or collide with an id-scoped entry.
@@ -113,92 +109,11 @@ const snapshotListeners = new Map<(invalidated: boolean) => void, readonly strin
 let unsubscribeSnapshotActiveHome: (() => void) | undefined;
 const retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const transientRetryAtByHome = new Map<string, number>();
-const PUBLIC_SNAPSHOT_STORAGE_PREFIX = 'server-features-snapshot-v1:';
-const StoredPublicSnapshotSchema = z.object({
-    serverUrl: z.string(),
-    updatedAt: z.number(),
-    expiresAt: z.number(),
-    features: createStoredReadSchema(FeaturesResponseSchema),
-    etag: z.optional(z.string()),
-});
-
-type CachedServerFeaturesEtagEntry = Readonly<{
-    etag: string;
-    endpointPath: '/v1/features' | '/v1/features/authenticated';
-    serverUrl: string;
-    snapshot: Extract<ServerFeaturesSnapshot, { status: 'ready' }>;
-}>;
-
-const etagByCacheKey = new Map<string, CachedServerFeaturesEtagEntry>();
-
 function readFeaturesResponseEtag(response: Response): string | null {
     const raw = response.headers?.get?.('etag');
     if (typeof raw !== 'string') return null;
     const trimmed = raw.trim();
     return trimmed.length > 0 ? trimmed : null;
-}
-
-function publicSnapshotServerUrl(cacheKey: string): string | null {
-    const active = getActiveServerSnapshot();
-    return normalizeBaseUrl(getServerProfileById(cacheKey)?.serverUrl
-        ?? (areServerProfileIdentifiersEquivalent(cacheKey, active.serverId) ? active.serverUrl : ''));
-}
-
-/** Public discovery only. The existing cache keeps last-known facts while refreshing; reload
- * restores that same entry and its original freshness, never an authenticated descriptor. */
-function restorePublicSnapshot(cacheKey: string): void {
-    if (cache.get(cacheKey) || authenticatedSnapshotKeys.has(cacheKey)) return;
-    try {
-        const raw = getPersistenceStorage().getString(`${PUBLIC_SNAPSHOT_STORAGE_PREFIX}${cacheKey}`);
-        if (!raw) return;
-        const parsed = StoredPublicSnapshotSchema.safeParse(JSON.parse(raw));
-        if (!parsed.success || parsed.data.serverUrl !== publicSnapshotServerUrl(cacheKey)) return;
-        const { features, updatedAt, expiresAt, etag } = parsed.data;
-        const restoredSnapshot: Extract<ServerFeaturesSnapshot, { status: 'ready' }> = {
-            status: 'ready',
-            features,
-            serverIdentityId: features.capabilities.serverIdentity.serverIdentityId,
-        };
-        cache.setSuccess(cacheKey, restoredSnapshot,
-            { nowMs: updatedAt, ttlMs: expiresAt - updatedAt });
-        if (typeof etag === 'string' && etag.trim().length > 0 && !etagByCacheKey.has(cacheKey)) {
-            etagByCacheKey.set(cacheKey, {
-                etag: etag.trim(),
-                endpointPath: '/v1/features',
-                serverUrl: parsed.data.serverUrl,
-                snapshot: restoredSnapshot,
-            });
-        }
-    } catch {
-        // Unreadable derived storage is a cold start; network discovery still owns the answer.
-    }
-}
-
-function persistPublicSnapshot(cacheKey: string): void {
-    try {
-        const entry = cache.get(cacheKey);
-        const key = `${PUBLIC_SNAPSHOT_STORAGE_PREFIX}${cacheKey}`;
-        if (authenticatedSnapshotKeys.has(cacheKey) || entry?.kind !== 'success' || entry.value.status !== 'ready') {
-            getPersistenceStorage().delete(key);
-            return;
-        }
-        const serverUrl = publicSnapshotServerUrl(cacheKey);
-        if (!serverUrl) return;
-        const cachedEtag = etagByCacheKey.get(cacheKey);
-        const persistedEtag = cachedEtag && cachedEtag.endpointPath === '/v1/features' && cachedEtag.serverUrl === serverUrl
-            ? cachedEtag.etag
-            : undefined;
-        // A reload is a new connection: a per-connection answer restores as last-known, not fresh.
-        getPersistenceStorage().set(key, JSON.stringify({
-            serverUrl,
-            updatedAt: entry.updatedAt,
-            expiresAt: Number.isFinite(entry.expiresAt) ? entry.expiresAt : entry.updatedAt,
-            features: entry.value.features,
-            ...(persistedEtag ? { etag: persistedEtag } : {}),
-        }));
-    } catch {
-        // Optional derived persistence cannot turn successful discovery into a failure.
-    }
 }
 
 function notifyServerFeaturesSnapshotChanged(invalidated = false): void {
@@ -399,13 +314,6 @@ function getCacheTtlMs(snapshot: ServerFeaturesSnapshot): number {
         default:
             return TTL_ERROR_NETWORK_MS;
     }
-}
-
-function getCacheKey(serverId?: string): string {
-    const snapshot = getActiveServerSnapshot();
-    const requested = String(serverId ?? '').trim();
-    if (!requested || areServerProfileIdentifiersEquivalent(requested, snapshot.serverId)) return snapshot.serverId;
-    return resolveServerProfileScopeIdForIdentifier(requested);
 }
 
 /**
@@ -1263,13 +1171,6 @@ export async function waitForPendingAuthenticatedHomeDescriptor(serverId: string
     }
 }
 
-export function getCachedServerFeaturesSnapshot(params?: { serverId?: string }): ServerFeaturesSnapshot | null {
-    const cacheKey = getCacheKey(params?.serverId);
-    restorePublicSnapshot(cacheKey);
-    const cached = cache.get(cacheKey);
-    return cached?.kind === 'success' ? cached.value : null;
-}
-
 export function getServerFeaturesSnapshotRetryDelayMs(params: {
     serverId?: string;
     snapshot: ServerFeaturesSnapshot;
@@ -1563,9 +1464,7 @@ export function resetServerFeaturesClientForTests(): void {
     endpointCache.clear();
     transientRetryAtByHome.clear();
     pendingReads.clear();
-    for (const key of getPersistenceStorage().getAllKeys()) {
-        if (key.startsWith(PUBLIC_SNAPSHOT_STORAGE_PREFIX)) getPersistenceStorage().delete(key);
-    }
+    clearPersistedPublicServerFeaturesSnapshots();
     notifyServerFeaturesSnapshotChanged();
 }
 

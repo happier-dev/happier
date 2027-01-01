@@ -17,7 +17,7 @@ import {
     getServerProfileById,
     resolveServerProfileScopeIdForIdentifier,
 } from '@/sync/domains/server/serverProfiles';
-import { normalizeBaseUrl } from './probeAuthenticatedServerAuthPingEndpoint';
+import { normalizeBaseUrl } from './normalizeProbeBaseUrl';
 import { runtimeFetchWithServerReachability } from '@/sync/runtime/connectivity/serverReachabilityRuntimeFetch';
 import type { ResolvedServerScopedTransport } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerScopedTransport';
 import { fireAndForget } from '@/utils/system/fireAndForget';

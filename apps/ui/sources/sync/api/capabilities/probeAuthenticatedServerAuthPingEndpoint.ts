@@ -8,6 +8,7 @@ import { createNotAuthenticatedError, isTerminalAuthError } from '@/sync/runtime
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 import { readHomeSignInRejection } from '@/auth/flows/authenticationFailure';
+import { normalizeBaseUrl } from './normalizeProbeBaseUrl';
 
 const authPingProbes = createScopedResolutionSingleFlight<Readonly<{
     result: AuthenticatedServerAuthPingProbeResult;
@@ -24,19 +25,6 @@ export type AuthenticatedServerAuthPingProbeResult =
     | Readonly<{ status: 'auth_failed'; statusCode: 401 | 403; errorMessage: string }>
     | Extract<ReadinessProbeResult, { status: 'retry_later' }>
     | (Extract<ReadinessProbeResult, { status: 'server_unreachable' }> & Readonly<{ transient?: true }>);
-
-export function normalizeBaseUrl(raw: string): string | null {
-    const value = String(raw ?? '').trim();
-    if (!value) return null;
-    try {
-        const url = new URL(value);
-        url.hash = '';
-        url.search = '';
-        return url.toString().replace(/\/+$/, '');
-    } catch {
-        return value.replace(/\/+$/, '');
-    }
-}
 
 function joinBaseAndPath(baseUrl: string, path: string): string {
     const base = String(baseUrl ?? '').replace(/\/+$/, '');

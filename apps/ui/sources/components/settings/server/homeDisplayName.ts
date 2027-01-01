@@ -1,35 +1,21 @@
 import * as React from 'react';
 import { t } from '@/text';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
-import { getCachedServerFeaturesSnapshot, subscribeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { subscribeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import {
-    areServerProfileIdentifiersEquivalent,
-    getActiveServerSnapshot,
-    readServerProfileHomeName,
     resolveLinkOnlyHomeDescriptor,
     resolveUniqueServerProfileByUrl,
-    resolveServerProfileScopeId,
     resolveServerProfileForPortableIdentity,
     subscribeActiveServer,
     subscribeServerProfiles,
-    type ServerProfile,
 } from '@/sync/domains/server/serverProfiles';
 import { resolveHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
 import { resolvePreferredShareableServerUrl } from '@/sync/domains/server/url/shareableServerUrl';
 import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
 import { toServerHostDisplay, toServerUrlDisplay } from '@/sync/domains/server/url/serverUrlDisplay';
+import { resolveHomeDisplayAddress, resolveHomeDisplayLabel, resolveHomeDisplayName, resolveHomeLabel, type HomeDisplayProfile } from './homeDisplayLabel';
 
-export type HomeDisplayProfile = Pick<ServerProfile,
-    'id' | 'name' | 'serverUrl' | 'serverIdentityId' | 'canonicalServerUrl' | 'publicServerUrl' | 'personalHomeBootstrapCompleted'
-    | 'addressSelection'> & Partial<Pick<ServerProfile, 'descriptorProvenance' | 'homeConnectionDescriptor' | 'source'>>;
-
-/**
- * The address this device shows for a Home: the one it connects at, which honours a Keep of the entered
- * address (`resolveHomeConnectionAddress`), so a screen never names an address the person declined.
- */
-export function resolveHomeDisplayAddress(profile: HomeDisplayProfile): string {
-    return toServerUrlDisplay(resolveHomeConnectionAddress(profile));
-}
+export { resolveHomeDisplayAddress, resolveHomeDisplayLabel, resolveHomeDisplayName, type HomeDisplayProfile } from './homeDisplayLabel';
 
 /**
  * The address to hand to other devices: the canonical one, which survives a Keep on this device. A
@@ -113,24 +99,6 @@ export function resolveDirectoryHomeDisplayLabel(entry: Readonly<{
 }
 
 /**
- * How the app names a Home to a person: the name the Home itself publishes (`homePresentation`, set
- * in its Home settings, so every device says the same), else the name this device gave it, else
- * "Personal Home" for this device's Personal Home, else null. It never offers the Home's address as
- * its name; labels for unnamed Homes are resolved by `resolveHomeDisplayLabel`. The published name
- * is read from the Home's last features answer.
- */
-export function resolveHomeDisplayName(profile: HomeDisplayProfile | null | undefined): string | null {
-    if (!profile) return null;
-    const published = getCachedServerFeaturesSnapshot({ serverId: resolveServerProfileScopeId(profile) });
-    const publishedName = published?.status === 'ready' ? published.features.homePresentation?.displayName.trim() : '';
-    if (publishedName) return publishedName;
-    const named = readServerProfileHomeName(profile);
-    if (named) return named;
-    if (profile.personalHomeBootstrapCompleted === true) return t('personalHome.settings.defaultHomeLabel');
-    return null;
-}
-
-/**
  * The display name of the Home a portable server identity belongs to (a machine target's Home), or
  * null when this device has no single named profile for it.
  */
@@ -146,20 +114,6 @@ export function resolveHomeDisplayNameForServerIdentity(serverIdentityId: string
 export function resolveHomeDisplayLabelForServerIdentity(serverIdentityId: string): string {
     const resolution = resolveServerProfileForPortableIdentity(serverIdentityId);
     return resolution.kind === 'resolved' ? resolveHomeDisplayLabel(resolution.profile, serverIdentityId) : t('common.homeProductName');
-}
-
-/**
- * One visible label for every Home surface: prefer its name, call only the current unnamed Home
- * "This Home", and distinguish unnamed peers by their saved address. Consumers with a current-Home
- * snapshot pass its id; others use the active-Home owner. The nullable name resolver stays separate
- * so naming and rename affordances still know when a Home is unnamed.
- */
-export function resolveHomeDisplayLabel(
-    profile: HomeDisplayProfile | null | undefined,
-    fallbackId: string,
-    currentServerId?: string,
-): string {
-    return resolveHomeLabel(profile, fallbackId, currentServerId, 'title');
 }
 
 /** The same Home name for the list heading and its narrow row qualifier. An unnamed peer keeps its saved host and route. */
@@ -178,29 +132,6 @@ export function resolveHomeSentenceLabel(
     currentServerId?: string,
 ): string {
     return resolveHomeLabel(profile, fallbackId, currentServerId, 'sentence');
-}
-
-function resolveHomeLabel(
-    profile: HomeDisplayProfile | null | undefined,
-    fallbackId: string,
-    currentServerId: string | undefined,
-    form: 'title' | 'sentence',
-    addressStyle: 'full' | 'compact' = 'full',
-): string {
-    const name = resolveHomeDisplayName(profile);
-    if (name) return name;
-    const currentId = currentServerId ?? getActiveServerSnapshot().serverId;
-    const homeId = profile ? resolveServerProfileScopeId(profile) : fallbackId;
-    if (profile?.id === currentId || areServerProfileIdentifiersEquivalent(homeId, currentId)) {
-        return form === 'sentence' ? t('settingsAccount.thisHome') : t('settingsAccount.thisHomeTitle');
-    }
-    const link = profile ? resolveLinkOnlyHomeDescriptor(profile) : null;
-    const linked = link?.endpoints.find((endpoint) => endpoint.kind === 'https');
-    // The sign-in service lists a Home with its address, so that address tells it apart even when the Home is reached
-    // directly. A link's own claim never becomes a name.
-    const address = linked ? toServerUrlDisplay(linked.url)
-        : profile && (!link || profile.source === 'account-directory') ? resolveHomeDisplayAddress(profile) : '';
-    return (addressStyle === 'compact' ? address.replace(/^[a-z][a-z0-9+.-]*:\/\//iu, '') : address) || t('common.homeProductName');
 }
 
 /**

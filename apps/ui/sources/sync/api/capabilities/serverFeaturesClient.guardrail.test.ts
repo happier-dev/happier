@@ -26,6 +26,8 @@ describe('capabilities guardrails', () => {
     it('only fetches /v1/features via serverFeaturesClient', () => {
         const allowed = new Set<string>([
             join(SOURCES_ROOT, 'sync', 'api', 'capabilities', 'serverFeaturesClient.ts'),
+            // The snapshot cache identifies persisted responses and never fetches them.
+            join(SOURCES_ROOT, 'sync', 'api', 'capabilities', 'serverFeaturesSnapshotCache.ts'),
             // Canonical HTTP owners classify this path for compatibility and
             // retry behavior; they do not initiate feature probes.
             join(SOURCES_ROOT, 'sync', 'http', 'client.ts'),

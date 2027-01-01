@@ -6,7 +6,7 @@ import { resolveServerProfileScopeIdForSelectionIdentifier } from '@/sync/domain
 import type { UniversalSearchScopeSeed } from './UniversalSearchRuntimeContext';
 import { buildUniversalSearchScopeKey, buildUniversalSearchWorkspaceScopeKey } from './universalSearchResult';
 import { workspaceScopeFromProject } from '@/sync/domains/workspaces/workspaceScope';
-import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayLabel';
 import { ManagedWorkspaceAddressV2Schema } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
 export type UniversalSearchScopeChoice = Readonly<{
