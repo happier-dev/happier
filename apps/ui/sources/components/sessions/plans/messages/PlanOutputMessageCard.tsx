@@ -474,7 +474,7 @@ function useRunPlanCardModel(props: PlanOutputBodyProps): Readonly<{
             editContent: canStart && runs.onEdit ? projectPlanOutputContent(props.payload, true) : undefined,
             onEdit: canStart ? runs.onEdit : undefined,
             onCancelEdit: runs.onCancelEdit,
-            state: cardState, primary: archived ? 'save' : 'start',
+            state: cardState, primary: archived ? 'save' : context.primary,
             startHeld: Boolean(taskSave && planTasksHoldStart(taskSave.state)),
             onStart: canStart && taskSave?.hasWorkToStart !== false ? handleStart : undefined,
             onDecline: canStart && offerKey ? handleDecline : undefined,

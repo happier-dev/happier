@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { z } from 'zod';
+import { buildAskMeApprovalProfileIdV1 } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import { AgentStateSchema } from '@happier-dev/session-core';
 import type { Message } from '@happier-dev/session-core/messages';
 import { normalizeRawMessage } from '@happier-dev/session-core/raw';
@@ -8,6 +9,7 @@ import { Text } from 'react-native';
 import { act } from 'react-test-renderer';
 import { describe, afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { clearPendingNavigationState, usePendingNavigationLanding } from '@/activity/source/pendingNavigationRuntime';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import type { SessionTranscriptActions } from '@/components/sessions/transcript/source/types';
 import { InternalTaskListOutputSchema, InternalTaskReadOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { executeInternalTaskAction } from '@happier-dev/protocol/todos/todoActionOperationsV1';
@@ -56,15 +58,18 @@ const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 /** What the Session's process answers about the planning Run. Without it the App has no live connection to a Home. */
 let runAnswer: unknown;
-installDisconnectedServerSocketBoundary(socket => {
-    if (runAnswer === undefined) return;
-    configureConnectedServerSocketBoundary(socket);
-    socket.timeout = vi.fn<typeof socket.timeout>(() => socket);
-    socket.emitWithAck = vi.fn<typeof socket.emitWithAck>(async (event, payload: unknown) =>
-        event === SOCKET_RPC_EVENTS.CALL && payload && typeof payload === 'object'
-            && 'method' in payload && typeof payload.method === 'string' && payload.method.endsWith(':execution.run.get')
-            ? { ok: true, result: runAnswer } : { v: 1, ok: true, admittedSessionIds: [] });
-});
+function installPlanRunSocketBoundary() {
+    installDisconnectedServerSocketBoundary(socket => {
+        if (runAnswer === undefined) return;
+        configureConnectedServerSocketBoundary(socket);
+        socket.timeout = vi.fn<typeof socket.timeout>(() => socket);
+        socket.emitWithAck = vi.fn<typeof socket.emitWithAck>(async (event, payload: unknown) =>
+            event === SOCKET_RPC_EVENTS.CALL && payload && typeof payload === 'object'
+                && 'method' in payload && typeof payload.method === 'string' && payload.method.endsWith(':execution.run.get')
+                ? { ok: true, result: runAnswer } : { v: 1, ok: true, admittedSessionIds: [] });
+    });
+}
+installPlanRunSocketBoundary();
 const { renderExecutionRunStructuredMeta } = await import('@/components/sessions/runs/renderExecutionRunStructuredMeta');
 const { ToolTimelineRow } = await import('@/components/tools/shell/views/ToolTimelineRow');
 const { resolvePermissionToolCallLocations } = await import('@/utils/sessions/permissions/resolvePermissionToolCallLocations');
@@ -234,7 +239,12 @@ const coldApproval = {
 };
 const coldOwnerAgentState = AgentStateSchema.parse(coldApproval.owner);
 
-beforeEach(async () => { await homes.reset(); await loadSyncSingletonForTests(); });
+beforeEach(async () => {
+    // An offer replaces the default Socket.IO responder. Each case starts with the Run fixture.
+    installPlanRunSocketBoundary();
+    await homes.reset();
+    await loadSyncSingletonForTests();
+});
 afterEach(async () => { await standardCleanup(); await homes.reset(); clearPendingNavigationState(); runAnswer = undefined; });
 
 function readPlainInputText(content: unknown): string {
@@ -673,6 +683,61 @@ async function renderPlan(options: { sessionId?: string; graph?: unknown; retain
 }
 
 const taskWrites = () => homes.requests.filter(request => request.method === 'POST' && request.path === '/v1/kv');
+
+function planActions(screen: Awaited<ReturnType<typeof renderPlan>>['screen']) {
+    return screen.findAllByType(RoundButton)
+        .filter(button => button.props.testID === 'plan-card-start' || button.props.testID === 'plan-card-save')
+        .map(button => [button.props.testID, button.props.display]);
+}
+
+async function setPlanSessionProfile(sessionId: string, approvalProfileId: string) {
+    await act(async () => {
+        const session = storage.getState().sessions[sessionId]!;
+        storage.getState().applySessions([{
+            ...session,
+            metadataVersion: session.metadataVersion + 1,
+            metadata: { ...session.metadata!, approvalProfileId },
+        }]);
+    });
+}
+
+it.each(['native', 'Run', 'offer'] as const)('uses the open %s plan’s Session level for its main action', async surface => {
+    const { screen, sessionId, readTasks, respondToPermission, pending, replies } = await renderPlan({
+        // Profile changes advance Session metadata versions in the shared test store.
+        sessionId: `approval-level-${surface}`,
+        graph: tasks, offer: surface === 'offer', receiveReferences: surface === 'native',
+        ...(surface === 'Run' ? { runTasks: tasks } : {}),
+    });
+    const ask = buildAskMeApprovalProfileIdV1('careful');
+    const startLeads = [['plan-card-save', 'secondary'], ['plan-card-start', 'default']];
+    const saveLeads = [['plan-card-start', 'secondary'], ['plan-card-save', 'default']];
+    await waitForHomeGovernance(() => expect(planActions(screen)).toEqual(startLeads));
+    await setPlanSessionProfile(sessionId, ask);
+    expect(planActions(screen)).toEqual(saveLeads);
+    await setPlanSessionProfile(sessionId, 'careful');
+    expect(planActions(screen)).toEqual(startLeads);
+    await setPlanSessionProfile(sessionId, ask);
+    expect(planActions(screen)).toEqual(saveLeads);
+
+    await screen.pressByTestIdAsync('plan-card-save');
+    await waitForHomeGovernance(() => {
+        expect(readTasks().filter(row => !row.group).map(row => row.title).sort()).toEqual(tasks.map(task => task.title).sort());
+        expect(planActions(screen)).toEqual([['plan-card-start', 'default']]);
+    });
+    expect(respondToPermission).not.toHaveBeenCalled();
+    expect(replies).toHaveLength(0);
+    expect(pending.enqueued.size).toBe(0);
+});
+
+it.each(['native', 'Run', 'offer'] as const)('keeps Start primary on an Ask me %s plan with no Tasks', async surface => {
+    const { screen, sessionId } = await renderPlan({
+        sessionId: `approval-level-no-tasks-${surface}`,
+        offer: surface === 'offer', receiveReferences: surface === 'native',
+        ...(surface === 'Run' ? { runTasks: [] } : {}),
+    });
+    await setPlanSessionProfile(sessionId, buildAskMeApprovalProfileIdV1('careful'));
+    await waitForHomeGovernance(() => expect(planActions(screen)).toEqual([['plan-card-start', 'default']]));
+});
 
 it('closes Start and Save and keeps the words after the active native offer disappears', async () => {
     const { screen, removeOffer, respondToPermission } = await renderPlan({ graph: tasks });

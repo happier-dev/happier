@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { APPROVAL_INVOLVEMENT_PERMISSION_MODES_V1, readSessionApprovalInvolvementV1, type ApprovalInvolvementV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { APPROVAL_INVOLVEMENT_PERMISSION_MODES_V1, type ApprovalInvolvementV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 
 import type { ApprovalInvolvementControl } from '@/components/sessions/agentInput/components/ApprovalInvolvementSection';
 import { isStaleSessionIntent } from '@/components/sessions/work/SessionIntentConflictLine';
@@ -8,6 +8,7 @@ import { useSessionApprovalConsents } from '@/hooks/approvals/useSessionApproval
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { applyPermissionModeSelection } from '@/sync/domains/permissions/permissionModeApply';
 import type { PermissionMode } from '@/sync/domains/permissions/permissionTypes';
+import { readSessionApprovalInvolvement } from '@/sync/domains/session/readSessionApprovalInvolvement';
 import type { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
@@ -36,7 +37,7 @@ export function useSessionApprovalInvolvement(params: Readonly<{
     const [saving, setSaving] = React.useState<ApprovalInvolvementV1 | null>(null);
     const rows = consents.status === 'ready' ? consents.rows : [];
     // The mode may still wait for the next message; the level counts with it.
-    const recorded = metadata ? readSessionApprovalInvolvementV1({ ...metadata, permissionMode }, { rows }) : 'own_rules';
+    const recorded = readSessionApprovalInvolvement(metadata && { ...metadata, permissionMode }, { rows });
     const value = saving ?? recorded;
     // "Choose one here to use it instead": a profile somebody put on this Session goes. Ask me stands on top of it, and a Team's stays.
     const replacesProfile = recorded === 'own_rules' && metadata?.approvalProfileId != null && metadata.approvalProfileTeamOrGroupDerived !== true;

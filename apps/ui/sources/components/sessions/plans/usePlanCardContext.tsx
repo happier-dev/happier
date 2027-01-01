@@ -6,6 +6,7 @@ import { AgentMarkGlyph } from '@/components/sessions/runs/ExecutionRunAgentMark
 import { SessionApprovalProfileSection } from '@/components/sessions/work/SessionApprovalProfileSection';
 import { resolveApprovalProfileMachineDefault, useApprovalProfiles } from '@/hooks/approvals/useApprovalProfiles';
 import { Modal } from '@/modal';
+import { readSessionApprovalInvolvement } from '@/sync/domains/session/readSessionApprovalInvolvement';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { useSession, useSessionSelector } from '@/sync/store/hooks';
 import { getSessionWorkContextParts } from '@/utils/sessions/sessionUtils';
@@ -14,13 +15,16 @@ import { t } from '@/text';
 import type { PlanCardModel, PlanCardOption } from './planCardModel';
 
 export function usePlanCardContext(sessionId: string | null, serverId: string | null | undefined, editable: boolean):
-    Pick<PlanCardModel, 'lead' | 'options'> {
+    Pick<PlanCardModel, 'lead' | 'options' | 'primary'> {
     const context = useSessionSelector(sessionId ?? '', serverId, useShallow(session => {
         if (!session) return null;
         const metadata = readSessionOwnerMetadataView(session);
+        // Ask me is recorded on the Session and takes precedence over consent and permission mode.
+        const primary: PlanCardModel['primary'] = readSessionApprovalInvolvement(metadata) === 'ask' ? 'save' : 'start';
         return {
             ...getSessionWorkContextParts(session, serverId),
             approvalProfileId: metadata?.approvalProfileId,
+            primary,
             path: metadata?.path,
             homeDir: metadata?.homeDir,
             ownMetadata: metadata !== null,
@@ -49,7 +53,7 @@ export function usePlanCardContext(sessionId: string | null, serverId: string | 
             } : undefined,
         });
     }
-    return { lead, options };
+    return { lead, options, primary: context?.primary ?? 'start' };
 }
 
 function PlanSessionApprovalOptions({ sessionId, serverId }: Readonly<{ sessionId: string; serverId: string }>) {

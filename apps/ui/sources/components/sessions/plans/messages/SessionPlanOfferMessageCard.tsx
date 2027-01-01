@@ -205,7 +205,7 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
         renderStepAgentPicker: stepAgents.renderPicker,
         ...context, outsideEntry,
         state,
-        primary: continuing ? 'save' : 'start',
+        primary: continuing ? 'save' : context.primary,
         startHeld: startsTasks && planTasksHoldStart(taskSave.state),
         startLabel: resumeOnly ? t('common.continue') : undefined,
         taskSaveNews: taskSave.state.kind === 'saved',

@@ -440,7 +440,7 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
         offerKey: approval?.offerKey, primaryAnswerRef, completion,
         folded: state.kind === 'started' || state.kind === 'closed',
         model: {
-            ...context, outsideEntry, content, state, renderStepAgentPicker: stepAgents.renderPicker, primary: 'start', startHeld: approval?.startHeld, answersHeld,
+            ...context, outsideEntry, content, state, renderStepAgentPicker: stepAgents.renderPicker, startHeld: approval?.startHeld, answersHeld,
             taskSaveNews: Boolean(taskSave && taskSave.state.kind !== 'unsaved'),
             onStart: hasDecision && taskSave?.hasWorkToStart !== false && (offered === null || offered.start) ? () => handleApprove() : undefined,
             onDecline: hasDecision && (offered === null || offered.decline) ? handleReject : undefined,
