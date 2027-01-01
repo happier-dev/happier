@@ -36,7 +36,8 @@ vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
-const browser = await installBrowserRuntimeForTests({ url: 'https://device.example.test' });
+// A browser lets only an HTTP page reach the plain HTTP Home of these cases.
+const browser = await installBrowserRuntimeForTests({ url: 'http://device.example.test' });
 afterAll(() => browser.restore());
 await initializeAuthRouteRuntimeForTests();
 const { AuthProvider } = await import('@/auth/context/AuthContext');
