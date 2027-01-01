@@ -1,3 +1,4 @@
+import { formatMoment } from '@/utils/datetime/formatMoment';
 import * as React from 'react';
 import { Platform } from 'react-native';
 import { act } from 'react-test-renderer';
@@ -196,7 +197,9 @@ describe('ConnectionStatusControl connection details', () => {
         await act(async () => { storage.setState({ socketStatus: 'disconnected', endpointStatus: 'offline' }); });
         expect(screen.getTextContent()).not.toContain('Synced');
         expect(screen.getTextContent()).toContain('Last sync');
-        expect(screen.getTextContent()).toContain(new Date(syncedAt).toLocaleString());
+        // Short enough to be read whole beside its label.
+        expect(screen.getTextContent()).toContain(formatMoment(syncedAt, Date.now()));
+        expect(screen.getTextContent()).not.toContain(new Date(syncedAt).toLocaleString());
 
         await act(async () => { storage.setState({ socketStatus: 'connected', endpointStatus: 'online' }); });
         expect(screen.getTextContent()).toContain('Synced just now');

@@ -26,6 +26,7 @@ import {
 } from '@/sync/domains/server/selection/serverSelectionProfileScopeIds';
 import { toServerUrlDisplay } from '@/sync/domains/server/url/serverUrlDisplay';
 import { Text } from '@/components/ui/text/Text';
+import { formatMoment } from '@/utils/datetime/formatMoment';
 import { useActiveHomeConnectionHealth } from '@/components/navigation/connectionStatus/useConnectionHealth';
 import { resolveMachineConnectionSummary } from '@/components/navigation/connectionStatus/resolveMachineConnectionSummary';
 import {
@@ -415,7 +416,7 @@ function LastSyncRow(props: Readonly<{ connected: boolean }>) {
             testID="connection-popover-last-sync"
             mode="info"
             title={t('connectionStatus.labels.lastSync')}
-            detail={lastSyncAt ? formatTime(lastSyncAt) : '—'}
+            detail={lastSyncAt ? formatMoment(lastSyncAt, Date.now()) : '—'}
         />
     );
 }
