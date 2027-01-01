@@ -56,6 +56,7 @@ const INVESTIGATION_TRIGGER = AutomationTriggerIdSchema.parse('91397ae4-2e96-42f
 async function open(params: Record<string, string>, investigation?: Readonly<{
     list: (request: unknown) => Promise<readonly ReturnType<typeof createWorkflowRunSummaryFixture>[]>;
     dispositions?: () => readonly AutomationTriggerDispositionEntryV1[];
+    beforePage?: (cursor: string) => Promise<void>;
     startResponse?: (input: unknown) => void;
     readRun?: (request: unknown) => Promise<Awaited<ReturnType<typeof createWorkflowRunListStorageFixture>>>;
 }>) {
@@ -121,7 +122,11 @@ async function open(params: Record<string, string>, investigation?: Readonly<{
                 }
                 const { triggerIds, page } = body as { triggerIds: readonly string[]; page?: { cursor?: string } };
                 const from = Number(page?.cursor ?? 0);
-                if (page) pages.push(page.cursor ?? 'first');
+                if (page) {
+                    const cursor = page.cursor ?? 'first';
+                    pages.push(cursor);
+                    await investigation?.beforePage?.(cursor);
+                }
                 return { status: 200, body: WorkflowRunReadingsResultV1Schema.parse({
                     readingsByTriggerId: Object.fromEntries(triggerIds.map(id => [id, id === TRIGGER ? readings.slice(from, from + PAGE) : [look(A, 3, 5, 'Message of the other check')]])),
                     ...(page ? { page: triggerIds[0] === TRIGGER && from + PAGE < readings.length ? { nextCursor: String(from + PAGE) } : {} } : {}),
@@ -157,6 +162,60 @@ it('opens at the crossing of an older alert, and at the newest one from that one
     const pushed = new URL(String(router.spies.push.mock.lastCall?.[0]), 'https://app.test');
     expect(Object.fromEntries(pushed.searchParams)).toMatchObject({ automation: AUTOMATION, trigger: TRIGGER, crossing: String(B) });
     await newest.screen.unmount();
+}, 90_000);
+
+it('waits for the stored crossing before looking up its refused response', async () => {
+    const evidence = createDeferred<void>();
+    const list = vi.fn(async () => []);
+    const check = await open({ crossing: String(A) }, {
+        list,
+        beforePage: async cursor => {
+            if (cursor === '100') await evidence.promise;
+        },
+        dispositions: () => [{ v: 1, id: 'older-crossing', automationId: INVESTIGATION, triggerId: INVESTIGATION_TRIGGER,
+            observedAt: A, disposition: 'source_unavailable', reasonCode: 'noEnabledAssignment', contentLocked: false }],
+    });
+    try {
+        await waitForHomeGovernance(() => expect(check.pages).toContain('100'));
+        expect(check.screen.findByTestId('number-check.crossing-loading')).not.toBeNull();
+        expect(check.screen.findByTestId('number-check.crossing-refusal')).toBeNull();
+        expect(list).not.toHaveBeenCalled();
+
+        await React.act(async () => { evidence.resolve(); });
+        await waitForHomeGovernance(() => {
+            expect(check.screen.findByTestId('number-check.crossing')).not.toBeNull();
+            expect(check.screen.findByTestId('number-check.crossing-refusal')).not.toBeNull();
+        });
+        expect(list).toHaveBeenCalledTimes(1);
+    } finally { evidence.resolve(); await check.screen.unmount(); }
+}, 90_000);
+
+it('opens the report after paging ends without the old stored reading', async () => {
+    const evidence = createDeferred<void>();
+    const finalPage = String(Math.floor(LOOKS.length / PAGE) * PAGE);
+    const report = createWorkflowRunSummaryFixture({
+        id: 'report-retained', origin: { kind: 'automation', automationId: INVESTIGATION }, state: 'dispatch_failed',
+    });
+    const list = vi.fn(async () => [report]);
+    const check = await open({ crossing: String(DAY) }, {
+        list,
+        beforePage: async cursor => {
+            if (cursor === finalPage) await evidence.promise;
+        },
+    });
+    try {
+        await waitForHomeGovernance(() => expect(check.pages).toContain(finalPage));
+        expect(check.screen.findByTestId('number-check.crossing-loading')).not.toBeNull();
+        expect(list).not.toHaveBeenCalled();
+
+        await React.act(async () => { evidence.resolve(); });
+        await waitForHomeGovernance(() => expect(check.screen.findByTestId('number-check.look')).not.toBeNull());
+        expect(check.screen.findByTestId('number-check.crossing')).toBeNull();
+        expect(check.screen.findByTestId('number-check.crossing-loading')).toBeNull();
+        expect(list).toHaveBeenCalledTimes(1);
+        await check.screen.pressByTestIdAsync('number-check.look');
+        expect(String(router.spies.push.mock.lastCall?.[0])).toContain('report-retained');
+    } finally { evidence.resolve(); await check.screen.unmount(); }
 }, 90_000);
 
 it('opens the report of the second drop when the first reply arrives late after recovery', async () => {

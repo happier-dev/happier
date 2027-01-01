@@ -209,11 +209,11 @@ export function useCheckResponseComputer(serverId: string, machineId: string | n
 
 /** A notice period takes precedence over any current crossing in the history. */
 export function useNumberCheckInvestigation(
-    metric: MetricCheckRow, readings: readonly MetricCheckReading[], crossing: number | null,
-    lifetime: ServerAccountScopeLifetime, opened: boolean,
+    metric: MetricCheckRow, { readings, reached }: Readonly<{ readings: readonly MetricCheckReading[]; reached: boolean }>,
+    crossing: number | null, lifetime: ServerAccountScopeLifetime, opened: boolean,
 ) {
     const reading = React.useMemo(() => crossing === null ? metricCheckCrossing(readings)
         : findLast(readings, reading => readCrossingEnd(reading) === crossing), [readings, crossing]);
-    const at = crossing ?? (reading ? readCrossingEnd(reading) : null);
+    const at = reading ? readCrossingEnd(reading) : reached ? crossing : null;
     return useOpenedMetricCheckInvestigation(metric, at, reading?.runId ?? null, lifetime, opened, true);
 }

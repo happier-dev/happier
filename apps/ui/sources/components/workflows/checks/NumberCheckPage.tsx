@@ -133,7 +133,7 @@ function SavedNumberCheck(props: Readonly<{ metric: MetricCheckRow; lifetime: Se
     const named = React.useMemo(() => ({ ...metric, name, ...(metric.looksInto && ownRuns
         ? { looksInto: { ...metric.looksInto, own: true as const, ...(ownRef === undefined ? {} : { workflowRef: ownRef }) } } : {}) }), [metric, name, ownRuns, ownRef]);
     const read = React.useMemo(() => new Map([[metric.key, looks.readings]]), [metric.key, looks.readings]);
-    const investigation = useNumberCheckInvestigation(named, looks.readings, props.crossing, lifetime, presented);
+    const investigation = useNumberCheckInvestigation(named, looks, props.crossing, lifetime, presented);
     const currentLook = props.crossing === null ? investigation.look : undefined;
     const responseComputer = useCheckResponseComputer(serverId, investigation.startResponse ? startedLook?.machineId ?? null : null);
     const row = React.useMemo(() => metricCheckListRows(lifetime.scope, [named], read,
