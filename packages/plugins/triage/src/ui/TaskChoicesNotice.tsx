@@ -4,13 +4,12 @@ import { HappierTaskChoiceList, HappierTaskChoiceRow } from '@happier-dev/plugin
 import { formatTriageTimestampV1 } from '@happier-dev/triage-protocol/v1';
 
 import type { IssueTaskFacts } from '../internalTasks/source.js';
+import type { TriageTaskChoiceNoticeItemV1 } from '../sessions/entrySessionStartController.js';
 import { TRIAGE_SEVERAL_TASKS_COPY_V1 } from './list/bulkSessionOutcome.js';
 import { useIssueTaskStates } from './useIssueTaskStates.js';
 
 /** The words stand as far from the box as in the plan card (`PlanTaskSave`). */
 const CHOICES = Object.freeze({ gap: 10 });
-
-export type TriageTaskChoiceNoticeItemV1 = Readonly<{ id: string; title: string; facts?: IssueTaskFacts; open(): void }>;
 
 /** Tasks taken from one issue share its title: the state, who worked on it and when tell them apart. */
 export function TriageTaskChoicesNotice({ tasks, question }: Readonly<{

@@ -1,10 +1,5 @@
 import type { CodeEditorCompletionSource } from '@happier-dev/plugin-ui/components';
-
-export type DatabaseCompletionMetadata = Readonly<{
-    schemas?: readonly Readonly<{ name: string }>[];
-    relations?: readonly Readonly<{ name: string; kind: string }>[];
-    columns?: readonly Readonly<{ name: string; nativeType: string }>[];
-}>;
+import type { DatabaseCompletionMetadata } from './models.js';
 
 /** Samples already held metadata; completing SQL never scans a database. */
 export function createDatabaseCompletionSource(read: (offset: number) => DatabaseCompletionMetadata): CodeEditorCompletionSource {

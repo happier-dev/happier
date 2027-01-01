@@ -7,7 +7,8 @@ import { buildTriagePickerView, type TriagePickerRowV1 } from '../../../composer
 import { isInternalTaskReferenceV1 } from '../../../internalTasks/identity.js';
 import { planTriageListContinuationV1 } from '../../list/continuation.js';
 import { TriageSourceMark } from '../../list/sourceMark.js';
-import { TriageTaskChoicesNotice, type TriageTaskChoiceNoticeItemV1 } from '../../TaskChoicesNotice.js';
+import { TriageTaskChoicesNotice } from '../../TaskChoicesNotice.js';
+import type { TriageTaskChoiceNoticeItemV1 } from '../../../sessions/entrySessionStartController.js';
 import { useTriageListWindow } from '../../window/useTriageListWindow.js';
 import { resolveTriageSourceWorkflowSubjectV1 } from '../sourceSurface.js';
 import type { TriageJobWords } from './jobWords.js';

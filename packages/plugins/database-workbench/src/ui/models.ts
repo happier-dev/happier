@@ -29,6 +29,12 @@ import type { HostDatabaseActivityResource, HostDatabaseLastLook } from '@happie
 /** Spread on the existing Action.Control; it contains preparation and settlement, never an executor. */
 export type WorkbenchControlBinding = Readonly<{ action: string; controller: PluginUiActionControlController; signal?: AbortSignal }>;
 
+export type DatabaseCompletionMetadata = Readonly<{
+    schemas?: readonly Readonly<{ name: string }>[];
+    relations?: readonly Readonly<{ name: string; kind: string }>[];
+    columns?: readonly Readonly<{ name: string; nativeType: string }>[];
+}>;
+
 export type WorkbenchStatus = 'loading' | 'ready' | 'empty' | 'offline' | 'stale' | 'unavailable';
 export type WorkbenchLocation = Readonly<{
     targetKey: string;

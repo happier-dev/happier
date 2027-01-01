@@ -31,7 +31,7 @@ import { sameTriageEntryReference } from '../corpus/identity/components.js';
 import { mintTriageOpaqueIdV1 } from '../opaqueId.js';
 import { buildTriageForgeEvidenceAttachmentDraftV1 } from '../composer/mutationPlan.js';
 import { openLinkedSession } from '../sessions/entrySessionOpen.js';
-import type { TriageEntryActionRefusalV1 } from '../ui/header/entryActionControls.js';
+import type { IssueTaskFacts } from '../internalTasks/source.js';
 import { readTriageCreationResumeV1, resolvesTriageUnknownSessionStartV1 } from '../ui/header/sessionStartOutcome.js';
 import {
     canRetryTriageOutsideTakeV1, projectTriageTaskStartResumeV1,
@@ -337,6 +337,20 @@ export type TriageEntrySessionStartPhaseV1 =
      * different things to tell a reader.
      */
     | Readonly<{ kind: 'unavailable'; reason: TriageEntrySessionStartUnavailableReasonV1; failure?: TriageNewSessionFailureV1 }>;
+
+export type TriageTaskChoiceNoticeItemV1 = Readonly<{ id: string; title: string; facts?: IssueTaskFacts; open(): void }>;
+
+/**
+ * Why a press started nothing. The catalog is re-read at the press, so an
+ * action removed elsewhere, or an Account that cannot be reached, is found only
+ * then — and a press that silently does nothing is the failure `core/CORPUS.md`
+ * §4.2 names for Refresh.
+ */
+export type TriageEntryActionRefusalV1 =
+  | Readonly<{ kind: 'missing' }>
+  /** Several open Tasks were made for this entry: the person opens the one to start. */
+  | Readonly<{ kind: 'severalTasks'; tasks: readonly TriageTaskChoiceNoticeItemV1[] }>
+  | Readonly<{ kind: 'unavailable' | 'catalogUnavailable'; failure?: PluginError }>;
 
 export type TriageEntrySessionStartControllerV1 = Readonly<{
     phase: TriageEntrySessionStartPhaseV1;

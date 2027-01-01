@@ -19,7 +19,6 @@ import { isOneTimeConnectionTarget, workbenchTargetKey } from '../targetIdentity
 import { inspectCell } from './cellInspection.js';
 import { createConsoleState } from './consoleState.js';
 import { createConsole, createConsoleSavedState, type WorkbenchConsole } from './console.js';
-import type { DatabaseCompletionMetadata } from './completions.js';
 import { createStagedEdits } from './drafts.js';
 import { projectRelationPage } from './projections.js';
 import { WorkbenchOperationError } from './operationError.js';
@@ -30,7 +29,7 @@ import { createApplyControl, projectStagedApplyInput } from './apply.js';
 import { CONSOLE_RESULT_PAGE_ROWS } from './surface/pageSize.js';
 import { sameRelation, sameWorkbenchRowQuery, mergeWorkbenchLocation, foreignKeyNavigation, incomingForeignKeyNavigation, foreignKeyBack, keyEqualityFilter } from './location.js';
 import type {
-    DatabaseRelations, DatabaseTargets, WorkbenchApplyOutcome, WorkbenchChange, WorkbenchLocation,
+    DatabaseCompletionMetadata, DatabaseRelations, DatabaseTargets, WorkbenchApplyOutcome, WorkbenchChange, WorkbenchLocation,
     WorkbenchOptions, WorkbenchReview, WorkbenchCellState, WorkbenchActivityResource, WorkbenchControlBinding,
     WorkbenchConflictReloadFailure,
 } from './models.js';

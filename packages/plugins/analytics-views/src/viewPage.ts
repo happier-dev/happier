@@ -1,4 +1,4 @@
-import type { PluginTranslate } from '@happier-dev/plugin-ui';
+import type { PluginTranslate } from '@happier-dev/plugin-ui/actionSettlement';
 import { readAlignedTimestamp } from './viewSeries.js';
 
 /** Why the page shows less than the whole View; its words belong to the App that draws the page. */

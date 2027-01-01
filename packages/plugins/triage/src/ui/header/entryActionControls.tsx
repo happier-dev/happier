@@ -1,6 +1,6 @@
 import type { TriageCreatedTaskStart } from '../detail/taskCreatedParticipant.js';
 import * as React from 'react';
-import { readPluginErrorRequestIdV1, type PluginError } from '@happier-dev/plugin-sdk';
+import { readPluginErrorRequestIdV1 } from '@happier-dev/plugin-sdk';
 import type { PluginUiActionBinding, PluginUiActionControlController, PluginUiIconTokenV1 } from '@happier-dev/plugin-sdk/ui';
 import { TRIAGE_SESSION_HANDOFF_ACTION_REF_V1 } from '@happier-dev/triage-sources/runtime';
 import {
@@ -53,7 +53,8 @@ import { isTriageFailedCheckHandedOver, TriageFailedCheckFixButton, TriageFailed
 import { TRIAGE_TASKS_OPEN_CREATE_ACTION_LOCAL_ID_V1, type TriageTaskDraftV1 } from '../../actions/tasksProtocol.js';
 import { TriageMountedUiResultV1Schema } from '../../actions/mountedUiProtocol.js';
 import { ActionFailureDetails } from '../ActionFailureDetails.js';
-import { TriageTaskChoicesNotice, type TriageTaskChoiceNoticeItemV1 } from '../TaskChoicesNotice.js';
+import { TriageTaskChoicesNotice } from '../TaskChoicesNotice.js';
+import type { TriageEntryActionRefusalV1 } from '../../sessions/entrySessionStartController.js';
 import { useReviewEntryWorkV1, useShownReviewFoundNothingV1, type TriageShownReviewV1 } from '../../reviews/decisionPending.js';
 
 /**
@@ -93,18 +94,6 @@ export type TriageEntryActionRequestV1 = Readonly<{
   openingText?: string;
   forgeEvidence?: import('@happier-dev/plugin-sdk/sessions').SessionInputForgeEvidenceV1;
 }>;
-
-/**
- * Why a press started nothing. The catalog is re-read at the press, so an
- * action removed elsewhere, or an Account that cannot be reached, is found only
- * then — and a press that silently does nothing is the failure `core/CORPUS.md`
- * §4.2 names for Refresh.
- */
-export type TriageEntryActionRefusalV1 =
-  | Readonly<{ kind: 'missing' }>
-  /** Several open Tasks were made for this entry: the person opens the one to start. */
-  | Readonly<{ kind: 'severalTasks'; tasks: readonly TriageTaskChoiceNoticeItemV1[] }>
-  | Readonly<{ kind: 'unavailable' | 'catalogUnavailable'; failure?: PluginError }>;
 
 export type TriageReviewPreparationV1 = 'ready' | 'pending' | 'unsupported';
 

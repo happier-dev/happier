@@ -10,7 +10,7 @@
 import {
   ComposerReferenceCandidateIdV1Schema,
 } from '@happier-dev/plugin-sdk';
-import { deriveTriageConfiguredSourceInstanceDigestV1 } from '@happier-dev/triage-sources/runtime';
+import { deriveTriageConfiguredSourceInstanceDigestV1, type TriageEvidenceCandidateV1 } from '@happier-dev/triage-sources/runtime';
 import type {
   TriageConfiguredSourceInstanceV1,
   TriageSourceEntryLocalRefV1,
@@ -19,7 +19,6 @@ import {
   isTriageSourceConnectedAccountInstanceV1,
   TriageSourceInstanceIdV1Schema,
 } from '@happier-dev/triage-protocol/v1';
-import type { TriageEvidenceCandidateV1 } from '@happier-dev/triage-sources/ui';
 
 import type { SentryEventProjectionV1 } from '../privacy/sentryEventProjection.js';
 import {

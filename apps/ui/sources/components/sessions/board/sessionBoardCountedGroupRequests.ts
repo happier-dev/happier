@@ -1,4 +1,3 @@
-import type { HappierCountedGroupRequestState } from '@happier-dev/plugin-ui/presentation';
 import {
     readPluginDeclarativeCountedGroupRequestIdV1,
     readPluginDeclarativeDataRowsV1,
@@ -21,10 +20,10 @@ export function readSessionBoardCountedGroupRequestIds(document: PluginDeclarati
 export function readSessionBoardCountedGroupRequestStates(
     ids: readonly string[],
     agentState: AgentState | null,
-): Readonly<Record<string, HappierCountedGroupRequestState>> {
-    return Object.fromEntries(ids.map((id): [string, HappierCountedGroupRequestState] => {
+) {
+    return Object.fromEntries(ids.map(id => {
         const completed = agentState?.completedRequests?.[id];
-        if (completed?.questionV1) return [id, completed.status === 'approved' ? 'answered' : completed.status];
-        return [id, agentState?.requests?.[id]?.questionV1 ? 'pending' : 'unavailable'];
+        if (completed?.questionV1) return [id, completed.status === 'approved' ? 'answered' : completed.status] as const;
+        return [id, agentState?.requests?.[id]?.questionV1 ? 'pending' : 'unavailable'] as const;
     }));
 }

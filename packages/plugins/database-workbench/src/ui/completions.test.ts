@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
-import { createDatabaseCompletionSource, type DatabaseCompletionMetadata } from './completions.js';
+import { createDatabaseCompletionSource } from './completions.js';
+import type { DatabaseCompletionMetadata } from './models.js';
 
 it('samples current cached names and native column types without owning a metadata reader', async () => {
     let metadata: DatabaseCompletionMetadata = {};
