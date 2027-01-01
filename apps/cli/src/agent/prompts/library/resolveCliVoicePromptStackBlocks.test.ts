@@ -118,13 +118,22 @@ describe('resolveCliVoicePromptStackBlocks', () => {
         ...artifact, body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, ...header, rows }) }),
       } : null);
     });
-    const prepare = () => resolveCliVoicePromptPreparation({
-      credentials, sessionId, sessionMetadata: { work: {} }, accountEntries: [], profileEntries: [], projectEntries: [],
+    const unbound = { work: {} };
+    const linked = { ...unbound, attestedContext: {
+      externalPrincipalId: 'customer', sourceMessageId: 'first-message', conversationReplyActionRef: SEND_CHANNEL_ANSWER_ACTION_REF,
+    } };
+    const prepare = (sessionMetadata: unknown, requester = credentials) => resolveCliVoicePromptPreparation({
+      credentials: requester, sessionId, sessionMetadata, accountEntries: [], profileEntries: [], projectEntries: [],
     });
-    const accepted = await prepare();
+    const unboundPreparation = await prepare(unbound);
+    expect(unboundPreparation.systemAppendBlocks).not.toContain(answerConsentSentence);
+    expect(vi.mocked(axios.get).mock.calls.some(([url]) => new URL(String(url)).pathname === '/v1/artifacts')).toBe(false);
+    const accepted = await prepare(linked);
+    const reopened = await prepare(linked, { ...credentials, token: `${credentials.token}-reopened` });
+    expect(reopened.systemAppendBlocks).toContain(answerConsentSentence);
     rows = setSessionApprovalConsentRowV1(rows, { ...target, mode: 'ask_first' });
     await refreshDemandedSessionApprovalConsents({ credentials });
-    const withdrawn = await prepare();
+    const withdrawn = await prepare(linked);
     expect(accepted.systemAppendBlocks).toContain(answerConsentSentence);
     expect(withdrawn.systemAppendBlocks).not.toContain(answerConsentSentence);
   });
@@ -365,7 +374,13 @@ describe('resolveCliVoicePromptStackBlocks', () => {
           } };
           const id = target ? 'exact-target' : 'history-session';
           expect(parsed.pathname).toBe(`/v2/sessions/${id}`);
-          const metadata = target ? { work: { promptStack: [entry('target-doc')] } } : { ...hidden,
+          const metadata = target ? {
+            work: { promptStack: [entry('target-doc')] },
+            attestedContext: {
+              externalPrincipalId: 'customer', sourceMessageId: 'first-message',
+              conversationReplyActionRef: SEND_CHANNEL_ANSWER_ACTION_REF,
+            },
+          } : { ...hidden,
             voiceConversationBindingV1: { v: 1, adapterId: 'local', controlSessionId: 'voice-global',
               transcriptMode: 'synthetic', targetSessionId: 'exact-target', targetServerId: 'target', updatedAt: 1 } };
           return { status: 200, data: { session: { id, seq: 1, createdAt: 1, updatedAt: 1,
@@ -380,7 +395,7 @@ describe('resolveCliVoicePromptStackBlocks', () => {
           readArtifactHeader: async () => ({ header: { v: 1, kind: 'prompt_doc.v2', title: 'Instructions' } }),
           readArtifact: async ref => doc(ref.artifactId, 'EXACT_TARGET_HOME'),
         }).catch(error => error);
-        expect(outcome).toEqual(['EXACT_TARGET_HOME']);
+        expect(outcome).toEqual(['EXACT_TARGET_HOME', expect.stringContaining(SEND_CHANNEL_ANSWER_ACTION_REF)]);
         expect(targetReads).toEqual(relationship === 'foreign'
           ? ['http://127.0.0.1:43127/v1/account/encryption/currentness', 'http://127.0.0.1:43127/v2/sessions/exact-target']
           : ['https://control.example.test/v2/sessions/exact-target']);

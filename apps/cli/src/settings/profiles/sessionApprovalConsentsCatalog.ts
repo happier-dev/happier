@@ -4,6 +4,7 @@ import {
   type BoundSessionApprovalConsentsV1,
   type SessionApprovalConsentsStoreV1,
 } from '@happier-dev/protocol/actions/sessionApprovalConsentsV1';
+import { readSessionConversationReplyActionRefV1 } from '@happier-dev/protocol/sessions/context/sessionInstructionsV1';
 import { SEND_CHANNEL_ANSWER_ACTION_REF } from '@happier-dev/channels-protocol/v1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { StoredCredentials } from '@/persistence';
@@ -67,12 +68,13 @@ export async function readHeldSessionApprovalConsents(
 
 /** Coding and Voice consume the same held record as Action admission. */
 export async function readSessionChannelAnswerInstruction(
+  metadata: unknown,
   sessionId: string | null | undefined,
   credentials: StoredCredentials | null | undefined,
   signal?: AbortSignal,
   readFreshAt?: string,
 ): Promise<string | null> {
-  if (!sessionId || !credentials) return null;
+  if (!sessionId || !credentials || readSessionConversationReplyActionRefV1(metadata) !== SEND_CHANNEL_ANSWER_ACTION_REF) return null;
   try {
     const { createCredentialedAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
     // The local observer cannot refresh rows for a separate Home or captured requester.

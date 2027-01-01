@@ -307,7 +307,7 @@ async function resolveBlocks(input?: PreparedCliVoicePromptStackInput) {
   const args = preparedInput;
   const admittedRoleEntries = args?.roleContext?.role ? projectRoleInstructionStackV1(args.roleContext.role.instructions) : undefined;
   const answerConsentInstruction = await readSessionChannelAnswerInstruction(
-    args?.sessionId, args?.credentials, args?.signal, args?.operationContext?.serverHttpBaseUrl ?? args?.foreignHomeUrl,
+    args?.sessionMetadata, args?.sessionId, args?.credentials, args?.signal, args?.operationContext?.serverHttpBaseUrl ?? args?.foreignHomeUrl,
   );
   const withSessionContext = (result: Awaited<ReturnType<typeof resolveCliPromptStackSystemAppendBlocks>>) => {
     const role = args?.roleContext ? renderSessionRoleBlockV1({ ...args.roleContext, modality: 'voice' }) : '';

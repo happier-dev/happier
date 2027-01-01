@@ -349,7 +349,7 @@ export function createSessionPromptPlanResolver(params: Readonly<{
       admittedProjectPrompt,
       roleContextPreparation,
       admittedLibrarySources,
-      readSessionChannelAnswerInstruction(params.session.sessionId, accountWithheld ? undefined : operationContext?.credentials ?? params.opts.credentials,
+      readSessionChannelAnswerInstruction(sessionMetadata, params.session.sessionId, accountWithheld ? undefined : operationContext?.credentials ?? params.opts.credentials,
         signal, operationContext?.serverHttpBaseUrl),
     ]);
     // Do not leave an independent source read running after a failed IPC reply.

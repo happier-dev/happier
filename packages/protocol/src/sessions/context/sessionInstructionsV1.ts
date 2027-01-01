@@ -6,13 +6,18 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 
 export const SessionAnswerConsentSentenceV1Schema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
 
-/** Session Instructions retained from the linked conversation's attested birth. */
-export function readSessionConversationReplyDirectionV1(metadata: unknown): string | null {
+/** The reply Action offered by the Session's attested conversation birth. */
+export function readSessionConversationReplyActionRefV1(metadata: unknown) {
     const raw = readRecord(metadata).attestedContext;
     if (raw === undefined) return null;
     const attested = SessionAttestedContextV1Schema.safeParse(raw);
-    const action = attested.success ? attested.data.conversationReplyActionRef : undefined;
-    if (action === undefined) return null;
+    return attested.success ? attested.data.conversationReplyActionRef ?? null : null;
+}
+
+/** Session Instructions retained from the linked conversation's attested birth. */
+export function readSessionConversationReplyDirectionV1(metadata: unknown): string | null {
+    const action = readSessionConversationReplyActionRefV1(metadata);
+    if (action === null) return null;
     return `When ordinary replies stay in this Session, use the Send conversation answer Action (\`${action}\`) to send an answer to the linked conversation.`;
 }
 
