@@ -39,6 +39,7 @@ type TaskShareTechnicalField =
   | 'takeReceipt' | 'labelChange' | 'planWorker' // Replay, change tracking and worker checkout data.
   | 'ownerAccountId' | 'sharedByName' | 'access' | 'canChooseSavedLead' // Grant identity, viewer relationship and permissions.
   | 'labelColors' // Display metadata for labels.
+  | 'start' | 'lifecycle' // The answer to one start, and event times only the owner gets.
   | 'savedLeadSessionId' | 'parentId' | 'completedBy'; // The common recipient projection omits these.
 
 /** What leads the preview; every other field is a fact behind the row that names them all. */
