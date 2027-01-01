@@ -5,6 +5,7 @@ import { installationKeyPairFixture } from '../../../../../../packages/protocol/
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
+import pino from 'pino';
 
 import { ACTION_INVOKE_ACTION_ID_V1, AGENT_MODELS_LIST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import {
@@ -12,9 +13,11 @@ import {
     SHARED_SAVED_SECRET_CREATE_ACTION_ID_V1,
 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionIdsV1';
 import { SharedSavedSecretMutationOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import {
-    BROKER_JOBS_PATH_V1, HOME_BROKER_ENTRIES_PATH_V1, HOME_BROKER_WITHDRAW_ENTRY_PATH_V1,
+    BROKER_ENTRIES_PATH_V1, BROKER_JOBS_PATH_V1, HOME_BROKER_ENTRIES_PATH_V1, HOME_BROKER_WITHDRAW_ENTRY_PATH_V1,
     SignedBrokerPressV1Schema, computeBrokerEntryDigestV1, createBrokerEntrySigningInputV1, readBrokerEntryHeaderV1,
 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { CLAUDE_OAUTH_TOKEN_URL, OPENAI_CODEX_OAUTH_PROFILE, computeConnectedAccountAccessTokenFingerprint } from '@happier-dev/plugin-sdk/connected-accounts';
@@ -51,6 +54,7 @@ import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDeri
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { expect, it, onTestFinished, vi } from 'vitest';
 
+import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
 import { registerAccountProfileRoute } from '@/app/api/routes/account/registerAccountProfileRoute';
 import { registerSavedSecretResourceRoutes } from '@/app/api/routes/account/registerSavedSecretResourceRoutes';
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
@@ -74,10 +78,12 @@ import { createHomeCloudPublisherHost } from '@/app/session/cloud/createHomeClou
 import { startHomeCloudPublisherHost } from '@/app/session/cloud/startHomeCloudPublisherHost';
 import { sendWorkflowHomeOriginInput } from '@/app/workflows/sendWorkflowHomeOriginInput';
 import { registerTeamCredentialResourceRoutes } from '@/app/teams/credentials/registerTeamCredentialResourceRoutes';
+import { acquireAccountSessionOwnerMetadataFenceInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
+import { adoptBrokerSignerChangeInTx, deliverBrokerSignerChange } from '@/app/encryption/brokerSignerChange';
 import { storePlainAccountSettingsDbValue } from '@/app/encryption/accountSettingsStorage';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { db } from '@/storage/db';
-import { inReadSnapshot } from '@/storage/inTx';
+import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { decodeSessionMessageContentFromStorage } from '@/storage/sessionMessageContent';
 import { encrypt } from '../../../../../cli/src/api/encryption';
 import { createMachineTerminalTokenForTests } from '@/testkit/machineTerminal.testkit';
@@ -100,7 +106,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '..
 import { configureConnectedServerSocketBoundary, restoreServerAccountForTest, settleInitialHomeReadsForTest } from '../../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness';
 import { prepareInstalledBrokerEntry, prepareInstalledBrokerPress, prepareInstalledBrokerWithdrawal, signInstalledPrivateBrokerProof, withInstalledBrokerJobSigningSeed } from '../../../../../ui/sources/sync/ops/actions/actionAccountAutomationArming';
 import { prepareInstalledBrokerPermission, withdrawInstalledBrokerComputerPermission } from '../../../../../ui/sources/sync/ops/actions/actionBrokerSchedulePermission';
-import { createBrokerTestDatabase } from './privateBroker.testFixture';
+import { createBrokerTestDatabase, signBrokerSignerChange } from './privateBroker.testFixture';
 import { readBrokerNdjson } from './privateBrokerNdjson';
 import { BROKER_SESSIONS_PATH, privateBrokerSessionAcceptedSchema, privateBrokerSessionEventSchema } from './privateBrokerSessionContract';
 import { connectPrivateBrokerStore } from './privateBrokerStore';
@@ -153,6 +159,11 @@ it.each([false, true])('addresses a Task before the signed Broker Start and retr
 it.each(['plain', 'e2ee'] as const)('uses the enrolled API key for the pinned model request (%s)', mode =>
     exerciseBrokerCloudSession(mode, { apiKeyModels: true }));
 
+const signerCurrentnessScenarios = ['restored', 'held', 'computer', 'overlap', 'refused'] as const;
+
+it.each(signerCurrentnessScenarios)('handles a waiting Broker signer change on currentness reads (%s)', signerCurrentness =>
+    exerciseBrokerCloudSession('e2ee', { signerCurrentness }));
+
 const firstDeliveryScenarios = [
     'lost_admission_press', 'lost_admission_open', 'offered_options', 'before_start',
     'withdrawn_after_admission', 'replaced_after_admission', 'changed_launch',
@@ -167,6 +178,7 @@ it.each(firstDeliveryScenarios)('settles first-message delivery after %s', first
 async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
     apiKeyModels?: true; verifyAllow?: true; renewableAllow?: 'available' | 'leased'; outageOnly?: true; pictures?: true; sessionChoice?: true | 'catalog_unavailable';
     firstDelivery?: typeof firstDeliveryScenarios[number]; taskStart?: true; ownDelivery?: 'codex' | 'claude'; cursorAllow?: 'composer' | 'trigger';
+    signerCurrentness?: typeof signerCurrentnessScenarios[number];
 }, transcriptReplay?: 'full replay' | 'suffix only') {
     const outageOnly = options?.outageOnly === true;
     const uncertainChoiceText = 'Cursor received this message but its receipt was lost';
@@ -511,7 +523,10 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
             const realNow = Date.now;
             let expiredPressOffset = 0;
             const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + expiredPressOffset + (brokerClock.getStore() ?? 0));
-            const app = createAuthenticatedTestApp({ authentication: 'real' });
+            const signerLogs: string[] = [];
+            const app = createAuthenticatedTestApp({ authentication: 'real',
+                ...(options?.signerCurrentness ? { loggerInstance: pino({ level: 'warn' }, { write: line => { signerLogs.push(line); } }) } : {}),
+            });
             const publisher = startHomeCloudPublisherHost(app, createSessionPublisherPresence());
             const priorFetch = globalThis.fetch;
             let address = await broker.app.listen({ host: '127.0.0.1', port: 0 });
@@ -532,9 +547,14 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
             const lostOriginalTurnStart = options?.firstDelivery === 'lost_original_turn_start' || delayStartReceipt;
             let cutOriginalStream = lostOriginalAcceptance || lostOriginalTurnStart || options?.firstDelivery === 'lost_original_observations';
             const originalAcceptance = Promise.withResolvers<string>();
+            let interceptSignerChange: ((forward: () => Promise<Response>) => Promise<Response>) | undefined;
             const relay = vi.spyOn(globalThis, 'fetch').mockImplementation(async (target, init) => {
                 const url = new URL(String(target));
                 expect(url.origin).toBe(origin);
+                if (interceptSignerChange && url.pathname === BROKER_ENTRIES_PATH_V1 && typeof init?.body === 'string'
+                    && 'signerChange' in JSON.parse(init.body)) {
+                    return interceptSignerChange(() => priorFetch(new URL(url.pathname, address), init));
+                }
                 if (brokerConnectionRefused && url.pathname === BROKER_JOBS_PATH_V1) {
                     throw new TypeError('Broker connection refused', {
                         cause: Object.assign(new Error('TCP connection refused'), { code: 'ECONNREFUSED', syscall: 'connect' }),
@@ -653,6 +673,7 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
             try {
                 registerExternalActionRoutes(app, { dispatch: async () => { throw new Error('Cloud must execute from its Home'); } });
                 registerHomeBrokerRoutes(app);
+                if (options?.signerCurrentness) registerAccountEncryptionRoutes(app);
                 if (options?.renewableAllow) {
                     machinesRoutes(app);
                     registerSessionListingRoutes(app);
@@ -1965,6 +1986,124 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
                         await activeHome.close();
                     }
                     return;
+                }
+                if (options?.signerCurrentness) {
+                    const scenario = options.signerCurrentness;
+                    const { fetchAccountEncryptionIdentity } = await import('../../../../../ui/sources/sync/api/account/apiAccountEncryptionMode');
+                    const nextSecret = randomBytes(32);
+                    const oldSeed = deriveAccountSigningSeedV2(secret);
+                    const nextSeed = deriveAccountSigningSeedV2(nextSecret);
+                    const nextKey = await deriveAccountMlDsa65PublicKey(nextSeed);
+                    const sign = async (seed: Uint8Array, bytes: Uint8Array) => encodeBase64(await signAccountMlDsa65(bytes, seed, randomBytes), 'base64url');
+                    const issuedAt = Date.now();
+                    const change = await signBrokerSignerChange({ homeId, brokerId, accountId, signingPublicKey: entry.ownerSigningPublicKey,
+                        nextSigningPublicKey: encodeBase64(nextKey, 'base64url'), issuedAt },
+                    bytes => sign(scenario === 'refused' ? nextSeed : oldSeed, bytes));
+                    const keep = async (request: typeof change, key: Uint8Array) => inTx(async tx => {
+                        await acquireAccountSessionOwnerMetadataFenceInTx(tx, accountId, 'exclusive');
+                        await tx.account.update({ where: { id: accountId }, data: { pqSigningPublicKey: Buffer.from(key) } });
+                        await adoptBrokerSignerChangeInTx(tx, { accountId, change: request.signerChange, follows: true });
+                    });
+                    const waiting = async () => (await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { brokerSignerChange: true } })).brokerSignerChange;
+                    await keep(change, nextKey);
+                    interceptSignerChange = async () => { throw new TypeError('Broker reply cut before delivery'); };
+                    expect((await deliverBrokerSignerChange(accountId, new AbortController().signal))?.delivery).toEqual({ status: 'undelivered' });
+                    expect(await waiting()).toEqual([change.signerChange]);
+                    const newToken = await createAccountTokenForTests(accountId, { kind: 'account', authority: 'present_user', signIn: 'new' });
+                    const newCredentials = { token: newToken, secret: encodeBase64(nextSecret, 'base64url') };
+                    const read = (bearer = newToken, ceiling?: 'account_automation') => app.inject({ method: 'GET', url: ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1,
+                        headers: { authorization: `Bearer ${bearer}`, ...(ceiling && { [AUTHORITY_CEILING_HEADER_V1]: ceiling }) } });
+                    async function readFromApp(signal?: AbortSignal) {
+                        await fetchAccountEncryptionIdentity(newCredentials, { usage: 'identity', signal, async request(path, init) {
+                            const response = await app.inject({ method: 'GET', url: path, headers: Object.fromEntries(new Headers(init.headers)) });
+                            expect(response.statusCode, response.body).toBe(200);
+                            expect(response.json()).toMatchObject({ brokerSignerChangeUndelivered: true });
+                            return Response.json(response.json());
+                        } });
+                    }
+                    const laterKey = await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(randomBytes(32)));
+                    const later = await signBrokerSignerChange({ homeId, brokerId, accountId, signingPublicKey: change.signerChange.statement.nextSigningPublicKey,
+                        nextSigningPublicKey: encodeBase64(laterKey, 'base64url'), issuedAt: issuedAt + 1 }, bytes => sign(nextSeed, bytes));
+                    if (scenario === 'refused') await keep(later, laterKey);
+                    const gates = scenario === 'overlap' ? [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+                        : scenario === 'held' ? [Promise.withResolvers<void>()] : [];
+                    let attempts = 0;
+                    interceptSignerChange = async forward => {
+                        const gate = gates[attempts++];
+                        if (gate) await gate.promise;
+                        return forward();
+                    };
+                    const waitForRefusal = () => vi.waitFor(() => expect(signerLogs.map(line => JSON.parse(line)).filter(log => log.code))
+                        .toEqual([expect.objectContaining({ code: 'broker_signer_unavailable' })]));
+                    try {
+                        if (scenario === 'computer') {
+                            const computerToken = await createAccountTokenForTests(accountId, { kind: 'terminal', authority: 'account_automation' });
+                            const answer = await read(computerToken, 'account_automation');
+                            expect(answer.statusCode, answer.body).toBe(200);
+                            expect(answer.json()).toMatchObject({ brokerSignerChangeUndelivered: true });
+                            // Run a present-person read too, so both delivery opportunities have reached the same transport.
+                            await readFromApp();
+                            await vi.waitFor(async () => expect(await waiting()).toBeNull());
+                            expect(attempts).toBe(1);
+                            return;
+                        }
+                        if (scenario === 'overlap') {
+                            const answers = await Promise.all([read(), read()]);
+                            for (const answer of answers) {
+                                expect(answer.statusCode, answer.body).toBe(200);
+                                expect(answer.json()).toMatchObject({ brokerSignerChangeUndelivered: true });
+                            }
+                            await vi.waitFor(() => expect(attempts).toBe(2));
+                            gates[0]!.resolve();
+                            await vi.waitFor(async () => expect(await waiting()).toBeNull());
+                            await keep(later, laterKey);
+                            // Broker receives the later change while the second transmission of the old one is still held.
+                            const advanced = await priorFetch(new URL(BROKER_ENTRIES_PATH_V1, address), { method: 'POST',
+                                headers: { authorization: `Bearer ${submitToken}`, 'content-type': 'application/json' }, body: JSON.stringify(later) });
+                            expect(advanced.status, await advanced.text()).toBe(200);
+                            gates[1]!.resolve();
+                            await waitForRefusal();
+                            expect(await waiting()).toEqual([later.signerChange]);
+                            return;
+                        }
+                        if (scenario === 'held') {
+                            const reader = new AbortController();
+                            let answered = false;
+                            const reading = readFromApp(reader.signal).then(() => { answered = true; });
+                            try {
+                                await Promise.race([reading, vi.waitFor(() => expect(answered).toBe(true))]);
+                                expect(answered).toBe(true);
+                                reader.abort();
+                                await vi.waitFor(() => expect(attempts).toBe(1));
+                                expect(await waiting()).toEqual([change.signerChange]);
+                            } finally {
+                                gates[0]!.resolve();
+                                await reading;
+                            }
+                            await vi.waitFor(async () => expect(await waiting()).toBeNull());
+                            return;
+                        }
+                        await readFromApp();
+                        if (scenario === 'refused') {
+                            await waitForRefusal();
+                            expect(await waiting()).toBeNull();
+                            expect(attempts).toBe(1);
+                            return;
+                        }
+                        await vi.waitFor(async () => expect(await waiting()).toBeNull());
+                        const job = await prepareInstalledBrokerPress({ ...authority, credentials: newCredentials }, {
+                            brokerId, actionId, sessionId, entries: [selected], proofLifetimeMs, input,
+                        });
+                        if (!job) throw new Error('Expected the App to sign Start with the next key');
+                        const started = await app.inject({ method: 'POST', url: startPath, headers: { authorization: `Bearer ${newToken}` },
+                            payload: { v: 1, requestId: randomUUID(), input, brokerPress: job.press } });
+                        expect(started.json(), started.body).toMatchObject({ execution: { ok: true, result: { sessionId } } });
+                        expect(attempts).toBe(1);
+                        await vi.waitFor(() => expect(posts).toEqual([expect.objectContaining({ prompt: { text: 'Start on the Broker' } })]));
+                        return;
+                    } finally {
+                        for (const gate of gates) gate.resolve();
+                    }
                 }
                 const transcriptPushes = transcriptReplay ? vi.spyOn(eventRouter, 'emitEphemeral') : undefined;
                 if (transcriptPushes) onTestFinished(() => { transcriptPushes.mockRestore(); });

@@ -51,6 +51,7 @@ import { accountEncryptionCurrentnessSelect, projectAccountEncryptionCurrentness
 import { markAccountChanged } from '@/app/changes/markAccountChanged';
 import {
     isPresentUserAuthTokenKind,
+    isVerifiedPresentPersonRequest,
     PRESENT_USER_REQUIRED_ERROR,
     PresentUserRequiredResponseSchema,
     requireFullAppPresentUserSignIn,
@@ -152,6 +153,18 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
                 }, { readOnly: true, singleStatementRead: !readRecipient });
                 if (!user) {
                     return reply.code(500).send({ error: "internal" });
+                }
+                if (user.brokerSignerChange !== null && isVerifiedPresentPersonRequest(request)) {
+                    const { log } = request;
+                    reply.raw.once('finish', () => {
+                        void deliverBrokerSignerChange(actorAccountId, new AbortController().signal).then(result => {
+                            if (result?.delivery.status === 'refused') {
+                                log.warn({ code: result.delivery.reason }, 'Broker signer change refused');
+                            }
+                        }).catch((error: unknown) => {
+                            log.warn({ code: readDatabaseErrorCode(error) ?? 'broker_signer_change_delivery_failed' }, 'Could not deliver Broker signer change');
+                        });
+                    });
                 }
                 if (currentness === null) {
                     const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(user);
