@@ -10,13 +10,14 @@ type PopoverBoundary = Readonly<{ ref: React.RefObject<any>; axis: PopoverBounda
 
 const PopoverBoundaryContext = React.createContext<PopoverBoundary | null>(null);
 
+/** `boundaryRef={null}` lifts the boundary around it: popovers opened inside have the window's room again. */
 export function PopoverBoundaryProvider(props: {
-    boundaryRef: React.RefObject<any>;
+    boundaryRef: React.RefObject<any> | null;
     axis?: PopoverBoundaryAxis;
     children: React.ReactNode;
 }) {
     const axis = props.axis ?? 'both';
-    const value = React.useMemo(() => ({ ref: props.boundaryRef, axis }), [props.boundaryRef, axis]);
+    const value = React.useMemo(() => (props.boundaryRef ? { ref: props.boundaryRef, axis } : null), [props.boundaryRef, axis]);
     return (
         <PopoverBoundaryContext.Provider value={value}>
             {props.children}
