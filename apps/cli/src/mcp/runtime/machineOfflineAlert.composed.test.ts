@@ -55,7 +55,10 @@ import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit'
 const processIdentity = vi.hoisted(() => vi.fn());
 const machineRpc = vi.hoisted(() => vi.fn<(event: string, args: unknown[]) => unknown>());
 // OS process identity is the only substituted authority boundary.
-vi.mock('@/daemon/processIdentity', () => ({ readProcessIdentityByPid: processIdentity }));
+vi.mock(import('@/daemon/processIdentity'), async (importOriginal) => ({
+  ...await importOriginal(),
+  readProcessIdentityByPid: processIdentity,
+}));
 // Socket.IO is the Account change-notification transport, not approval logic.
 vi.mock('socket.io-client', async () => {
   const { createApiSessionSocketStub } = await import('@/testkit/backends/apiSessionSocketHarness');
