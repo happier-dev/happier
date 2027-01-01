@@ -60,7 +60,7 @@ import { WorkflowStepProgress, type WorkflowStepProgressPreview } from './stepPr
 import { WorkflowTargetUnavailableDiagnosticV1Schema, type WorkflowTargetUnavailableDiagnosticV1 } from '@happier-dev/protocol/workflows/workflowTargetUnavailableReasonV1';
 import { validateWorkflowDefinition } from '@happier-dev/protocol/workflows/workflowValidationV1';
 import { listWorkflowActionInputIssueFieldsV1, type WorkflowValidationIssueCode } from '@happier-dev/protocol/workflows/workflowValidationIssueV1';
-import { WorkflowPaidWorkSourceOutputV1Schema, applyWorkflowInvocationFactV1, classifyWorkflowHoldV1, isTerminalWorkflowInvocationLifecycleV1, isWorkflowHoldAnsweredV1, WorkflowAuthoredInputV1Schema, WorkflowCheckpointEnvelopeV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowInvocationFactV1Schema, WorkflowInvocationFactResultV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Schema, WorkflowRunSummaryV1Reader, WorkflowOperationErrorCodeV1Schema, WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1, WORKFLOW_INVOCATION_LIFECYCLES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WorkflowPaidWorkSourceOutputV1Schema, applyWorkflowInvocationFactV1, classifyWorkflowHoldV1, isTerminalWorkflowInvocationLifecycleV1, isWorkflowHoldAnsweredV1, WorkflowAuthoredInputV1Schema, WorkflowCheckpointEnvelopeV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowInvocationFactV1Schema, WorkflowInvocationFactResultV1Reader, WorkflowRunInvocationIndexV1Reader, WorkflowRunSummaryV1Schema, WorkflowRunSummaryV1Reader, WorkflowOperationErrorCodeV1Schema, WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1, WORKFLOW_INVOCATION_LIFECYCLES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WORKFLOW_RUN_BASE_DEFINITION_REVISION_V1, encodeWorkflowRunDefinitionRevisionV1, WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1, WORKFLOW_SESSION_QUOTA_WAIT_REASON } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { sameStrictJsonValue, StrictJsonValueSchema, type JsonObject, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows/workflowIdsV1';
@@ -133,7 +133,7 @@ import { WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnve
 import { confirmWorkflowRunTeamV1, prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1, type WorkflowRunAccountEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { ReviewStartTerminalValueV1Schema } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
-import { isWorkflowLocatorRepairSourceEligible, readMorningDigestAdmissionSpanV1, WorkflowRunListResultV1Schema, WorkflowInvocationListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { isWorkflowLocatorRepairSourceEligible, readMorningDigestAdmissionSpanV1, WorkflowRunListResultV1Reader, WorkflowInvocationListResultV1Reader } from '@happier-dev/protocol/workflows/actionsV1';
 import { listWorkflowAcceptedLeafSelectionsV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import { readWorkflowPullRequestPolicyV1, workflowChildLists, workflowDefinitionInvocationBlocksV1, walkWorkflowBlocks, type WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 import { isWorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
@@ -520,7 +520,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
   static async load(params: ConstructorParameters<typeof DurableWorkflowCoordinatorStore>[0]): Promise<DurableWorkflowCoordinatorStore> {
     const store = new DurableWorkflowCoordinatorStore(params);
     if (params.createdRoot && 'progress' in params.createdRoot) {
-      const index = WorkflowRunInvocationIndexV1Schema.parse(asRecord(params.createdRoot.index));
+      const index = WorkflowRunInvocationIndexV1Reader.parse(asRecord(params.createdRoot.index));
       if (index.id !== params.rootRecordId || index.runId !== params.runId) throw new Error('workflow_storage_response_invalid');
       store.remember(index, params.createdRoot.progress);
       params.revision = Math.max(params.revision, WorkflowRunSummaryV1Schema.shape.revision.parse(params.createdRoot.parentRevision));
@@ -546,7 +546,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         if (!Array.isArray(page.invocations) || page.invocations.length !== 1 || page.nextCursor !== undefined) {
           throw new Error('workflow_storage_response_invalid');
         }
-        const index = WorkflowRunInvocationIndexV1Schema.parse(page.invocations[0]);
+        const index = WorkflowRunInvocationIndexV1Reader.parse(page.invocations[0]);
         if (index.parentRecordId !== null || index.memberOrdinal !== '0') throw new Error('workflow_storage_response_invalid');
         // Exact root detail supplies the sealed body and its ordered destination snapshot.
         await store.loadInvocation(index.id);
@@ -565,7 +565,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       : { invocation: snapshotRow };
     const invocation = asRecord(detailResponse.invocation);
     const detailIndex = asRecord(invocation.index);
-    const index = WorkflowRunInvocationIndexV1Schema.parse(detailIndex);
+    const index = WorkflowRunInvocationIndexV1Reader.parse(detailIndex);
     if (index.id !== invocationId || index.runId !== this.params.runId) throw new Error('workflow_storage_response_invalid');
     const contentEnvelope = invocation.contentEnvelope;
     if (typeof contentEnvelope !== 'string') throw new Error('workflow_storage_response_invalid');
@@ -599,7 +599,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     }));
     if (response.invocation !== null && response.invocation !== undefined) {
       const invocation = asRecord(response.invocation);
-      const index = WorkflowRunInvocationIndexV1Schema.parse(asRecord(invocation.index));
+      const index = WorkflowRunInvocationIndexV1Reader.parse(asRecord(invocation.index));
       if (index.runId !== this.params.runId
         || index.parentRecordId !== parentRecordId
         || index.memberOrdinal !== memberOrdinal) {
@@ -795,7 +795,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
   };
   openInvocationBindingRow = (value: unknown): WorkflowInvocationBindingRow | undefined => {
     const detail = asRecord(value);
-    const index = WorkflowRunInvocationIndexV1Schema.safeParse(detail.index);
+    const index = WorkflowRunInvocationIndexV1Reader.safeParse(detail.index);
     if (!index.success || index.data.runId !== this.params.runId || typeof detail.contentEnvelope !== 'string') return undefined;
     const opened = openWorkflowProgressStoredEnvelopeV1({
       ...openMode(this.params.encryption),
@@ -862,7 +862,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
             parentRecordId, ...(cursor ? { cursor } : {}), ...(openProgress ? { progressEnvelopes: true } : {}),
             pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES }));
           if (!Array.isArray(page.invocations)) throw new Error('workflow_storage_response_invalid');
-          const pageIndices = page.invocations.map(value => WorkflowRunInvocationIndexV1Schema.parse(value));
+          const pageIndices = page.invocations.map(value => WorkflowRunInvocationIndexV1Reader.parse(value));
           if (openProgress) {
             const envelopes = asRecord(page.progressEnvelopesByInvocationId);
             for (const index of pageIndices) {
@@ -1191,7 +1191,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       throw new Error('workflow_admission_ack_uncertain');
     }
     const rows = response.invocations.map((value, index) => {
-      const admitted = WorkflowRunInvocationIndexV1Schema.parse(value);
+      const admitted = WorkflowRunInvocationIndexV1Reader.parse(value);
       const { row } = prepared[index]!;
       if (admitted.id !== row.id || admitted.runId !== this.params.runId || admitted.sequence !== row.sequence
         || admitted.parentRecordId !== row.parentRecordId || admitted.memberOrdinal !== row.memberOrdinal
@@ -1479,7 +1479,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       const onStop = !this.params.canReportWorkflowOnStop || this.cancelCleanup || execution?.kind !== 'action' ? undefined
         : fact.lifecycle === 'admitting' ? workflowActionOnStop(execution.actionId, execution.input)
           : fact.lifecycle === 'completed' && workflowActionClearsOnStop(execution.actionId, fact.result) ? null : undefined;
-      const { parentRevision, frontierCommitted, rootProgressCommitted, ...updated } = WorkflowInvocationFactResultV1Schema.parse(await this.params.storage.execute({
+      const { parentRevision, frontierCommitted, rootProgressCommitted, ...updated } = WorkflowInvocationFactResultV1Reader.parse(await this.params.storage.execute({
         operation: 'invocations.fact', runId: this.params.runId,
         ...(definitionRevision !== undefined ? { firstAdmissionParentRevision: this.params.revision } : {}),
         ...(this.cancelCleanup && fact.lifecycle === 'admitting' ? { cancelCleanup: true } : {}),
@@ -2072,7 +2072,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       }) <= SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 ? withKnown : baseRequest;
       const page = asRecord(await this.params.storage.execute(request));
       const indices = Array.isArray(page.invocations)
-        ? page.invocations.map((value) => WorkflowRunInvocationIndexV1Schema.parse(value)) : [];
+        ? page.invocations.map((value) => WorkflowRunInvocationIndexV1Reader.parse(value)) : [];
       const envelopes = page.progressEnvelopesByInvocationId !== null
         && typeof page.progressEnvelopesByInvocationId === 'object'
         && !Array.isArray(page.progressEnvelopesByInvocationId)
@@ -2221,7 +2221,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     const projectedRootId = snapshot.rootProgress === undefined || snapshot.rootProgress === null
       ? undefined : asRecord(asRecord(snapshot.rootProgress).index).id;
     if (projectedRootId === this.params.rootRecordId) {
-      const projected = WorkflowRunInvocationIndexV1Schema.parse(asRecord(snapshot.rootProgress).index);
+      const projected = WorkflowRunInvocationIndexV1Reader.parse(asRecord(snapshot.rootProgress).index);
       if (projected.runId !== this.params.runId) throw new Error('workflow_storage_response_invalid');
       const cached = this.rootIndex;
       // The control projection carries current lifecycle and revision, without destination rows.
@@ -2266,7 +2266,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         if (!Array.isArray(page.invocations)) throw new Error('workflow_storage_response_invalid');
         const envelopes = asRecord(page.progressEnvelopesByInvocationId);
         for (const value of page.invocations) {
-          const index = WorkflowRunInvocationIndexV1Schema.parse(value);
+          const index = WorkflowRunInvocationIndexV1Reader.parse(value);
           if (strictMissing && !pending.has(index.id)) throw new Error('workflow_storage_response_invalid');
           const contentEnvelope = envelopes[index.id];
           if (typeof contentEnvelope === 'string') {
@@ -2402,7 +2402,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         if (refreshed.index.contentRevision !== index.contentRevision || this.params.revision !== before) continue;
         throw error;
       }
-      const admitted = Array.isArray(response.invocations) ? WorkflowRunInvocationIndexV1Schema.parse(response.invocations[0]) : null;
+      const admitted = Array.isArray(response.invocations) ? WorkflowRunInvocationIndexV1Reader.parse(response.invocations[0]) : null;
       if (!admitted || typeof response.parentRevision !== 'number') throw new Error('workflow_storage_response_invalid');
       this.adoptCheckpoint(response.parentRevision, checkpoint);
       this.remember({
@@ -2843,7 +2843,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         recordId: index.id, sequence: index.sequence, parentRecordId: index.parentRecordId,
         memberOrdinal: index.memberOrdinal, attempt: index.attempt,
       }, refusedProgress);
-      const { parentRevision, ...updated } = WorkflowInvocationFactResultV1Schema.parse(await this.params.storage.execute({
+      const { parentRevision, ...updated } = WorkflowInvocationFactResultV1Reader.parse(await this.params.storage.execute({
         operation: 'invocations.fact', runId: this.params.runId, parentAttempt: this.params.parentAttempt,
         accountCurrentness: this.params.encryption.witness, resolution: 'review_update_refusal',
         invocationId: index.id, invocationAttempt: index.attempt, expectedContentRevision: index.contentRevision,
@@ -2954,7 +2954,7 @@ function createPriorWorkflowHistoryReader({ automationId, triggerId, actionExecu
         ...(cursor ? { cursor } : {}),
       }, context);
       if (!listed.ok) throw createActionExecuteFailureError(listed);
-      const page = WorkflowRunListResultV1Schema.parse(listed.result);
+      const page = WorkflowRunListResultV1Reader.parse(listed.result);
       if (page.runs.length === 0) return;
       for (const priorRun of page.runs) {
         if (priorRun.id === before?.runId || !priorRun.availability.inspectExecution) continue;
@@ -2971,7 +2971,7 @@ function createPriorWorkflowHistoryReader({ automationId, triggerId, actionExecu
             continue;
           }
         }
-        const root = opened.ok ? WorkflowInvocationListResultV1Schema.parse(opened.result).invocationDetails?.find(detail =>
+        const root = opened.ok ? WorkflowInvocationListResultV1Reader.parse(opened.result).invocationDetails?.find(detail =>
           detail.progress.blockKind === 'root') : undefined;
         if (root) yield { kind: 'available' as const, runId: priorRun.id, recordId: root.index.id,
           alertConditionStates: root.progress.alertConditionStates, checkReading: root.progress.checkReading, earlierOccurrence };
@@ -3790,7 +3790,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           }
           if (recorded?.invocation) {
             const invocation = asRecord(recorded.invocation);
-            const row = WorkflowRunInvocationIndexV1Schema.parse(invocation.index);
+            const row = WorkflowRunInvocationIndexV1Reader.parse(invocation.index);
             if (row.id !== invocationId || row.runId !== claim.runId || typeof invocation.contentEnvelope !== 'string')
               return refuse('pull_request_admission', 'content_unavailable');
             let encryption: WorkflowRunEncryptionV1;
@@ -5099,7 +5099,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           if (source.errorCode === 'run_not_found' || source.errorCode === 'history_not_readable') continue;
           throw createActionExecuteFailureError(source);
         }
-        const look = WorkflowInvocationListResultV1Schema.parse(source.result).invocationDetails?.find(detail =>
+        const look = WorkflowInvocationListResultV1Reader.parse(source.result).invocationDetails?.find(detail =>
           detail.index.lifecycle === 'completed' && detail.progress.invocationPath.blockId === blockId
           && detail.progress.execution?.kind === 'action');
         if (look) return look;

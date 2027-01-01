@@ -1,3 +1,4 @@
+import { answerReader, createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { WorkflowTurnPurposeV1Schema } from './workflowTurnPurposeV1.js';
 import { SerializedUsageCostUsdSchema } from '../usage/usageMoney.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
@@ -106,13 +107,14 @@ export const WorkflowRunReportOutcomeV1Schema = lazyZodSchema(() => z.discrimina
   z.strictObject({ status: z.literal('discarded'), reason: z.literal('report_account_encryption_changed') }),
 ]));
 export type WorkflowRunReportOutcomeV1 = z.infer<typeof WorkflowRunReportOutcomeV1Schema>;
+export const WorkflowRunReportOutcomeV1Reader = answerReader(WorkflowRunReportOutcomeV1Schema);
 
 export const WorkflowObservationDigestSchema = lazyZodSchema(() => z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/)));
 
-export const WorkflowRunObservationReservationResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const WorkflowRunObservationReservationResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   reserved: z.boolean(),
   runId: z.string().check(z.minLength(1)),
-}));
+})));
 
 export const WorkflowPaidWorkObservationV1Schema = lazyZodSchema(() => z.strictObject({
   id: z.string().check(z.minLength(1)),
@@ -121,9 +123,9 @@ export const WorkflowPaidWorkObservationV1Schema = lazyZodSchema(() => z.strictO
 }));
 export type WorkflowPaidWorkObservationV1 = z.infer<typeof WorkflowPaidWorkObservationV1Schema>;
 
-export const WorkflowPaidWorkMonthV1Schema = lazyZodSchema(() => z.strictObject({
+export const WorkflowPaidWorkMonthV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   settledUsd: SerializedUsageCostUsdSchema,
-}));
+})));
 
 export const WORKFLOW_RUN_STORAGE_HTTP_PATH = '/v3/automations/runs/workflow-storage';
 
@@ -303,14 +305,14 @@ export const WorkflowRunHomeOriginCancelV1Schema = lazyZodSchema(() => z.strictO
 }));
 export type WorkflowRunHomeOriginCancelV1 = z.infer<typeof WorkflowRunHomeOriginCancelV1Schema>;
 
-export const WorkflowRunHomeOriginResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+export const WorkflowRunHomeOriginResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('machine') }),
   z.strictObject({ kind: z.literal('home'), sessionId: z.string().check(z.minLength(1)) }),
   z.strictObject({ kind: z.literal('cancel'), sessionId: z.string().check(z.minLength(1)),
     result: z.enum(['withdrawn', 'unconfirmed']) }),
   z.strictObject({ kind: z.literal('refused'), code: z.string().check(z.minLength(1)) }),
   z.strictObject({ kind: z.literal('input'), sessionId: z.string().check(z.minLength(1)), result: SessionInputEnqueueResultV1Schema }),
-]));
+])));
 export type WorkflowRunHomeOriginResponseV1 = z.infer<typeof WorkflowRunHomeOriginResponseV1Schema>;
 
 /** Storage operations sent by workflow owners and workers. */

@@ -3,7 +3,7 @@ import { iterateBinaryUploadFrameV1 } from '@happier-dev/transfers';
 import axios from '@/api/client/credentialAxios';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import { bindWorkflowRunFilmHttpPathV1, supportsWorkflowRunFilmV1, supportsWorkflowRunOnStopV1, WORKFLOW_RUN_FILM_CAPABILITY_HTTP_PATH, WORKFLOW_RUN_FILM_CONTENT_TYPE_V1, WorkflowRunFilmUploadV1Schema,
-  type WorkflowRunFilmUploadV1, WorkflowRunReportUploadV1Schema, WorkflowRunReportOutcomeV1Schema, type WorkflowRunReportOutcomeV1,
+  type WorkflowRunFilmUploadV1, WorkflowRunReportUploadV1Schema, WorkflowRunReportOutcomeV1Reader, type WorkflowRunReportOutcomeV1,
   type WorkflowRunReportUploadV1, isWorkflowRunExecutorStorageOperationV1, PRESSED_WORKFLOW_RUN_HEADER_V1, WORKFLOW_RUN_ON_STOP_HTTP_PROJECTION_V1, WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { WorkflowRunHomeOriginResponseV1Schema, type WorkflowRunHomeOriginCancelV1, type WorkflowRunHomeOriginInputV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import type { WorkflowRunStorageOperation } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
@@ -309,7 +309,7 @@ export function createWorkflowRunStorageClient(params: Readonly<{
         const body = WorkflowRunReportUploadV1Schema.parse({
           purpose: 'invocation_report', publisherMachineId, parentAttempt, storedSizeBytes: bytes.byteLength,
         });
-        return WorkflowRunReportOutcomeV1Schema.parse(await writeInvocationFile(target, body, bytes, signal));
+        return WorkflowRunReportOutcomeV1Reader.parse(await writeInvocationFile(target, body, bytes, signal));
       } catch (error) {
         signal?.throwIfAborted();
         const code = readAxiosResponseErrorCode(error) ?? readActionErrorCodeV1(error) ?? 'storage_unavailable';

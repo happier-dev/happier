@@ -4,7 +4,7 @@ import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/prot
 import { readWorkflowActionOutputSchemaV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { readAdmittedReviewWorkflowDocumentV1 } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
 import { validateExecutionRunProfileResult } from '@happier-dev/protocol/execution/runs/resultContract';
-import { WORKFLOW_STEP_STOPPED_BY_PERSON, classifyWorkflowReviewEntryV1, applyWorkflowInvocationFactV1, isTerminalWorkflowInvocationLifecycleV1, WorkflowInvocationFactResultV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Reader, WORKFLOW_SESSION_QUOTA_WAIT_REASON } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WORKFLOW_STEP_STOPPED_BY_PERSON, classifyWorkflowReviewEntryV1, applyWorkflowInvocationFactV1, isTerminalWorkflowInvocationLifecycleV1, WorkflowInvocationFactResultV1Reader, WorkflowRunInvocationIndexV1Reader, WorkflowRunSummaryV1Reader, WORKFLOW_SESSION_QUOTA_WAIT_REASON } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { createWorkflowRunRevisionHistoryV1 } from '@happier-dev/protocol/workflows/workflowRunRevisionV1';
 import { resolveWorkflowRunAdmittedLeafV1, type WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowProgressSnapshotV1, openWorkflowRunRevisionRangeV1, openWorkflowRunSealedTeamIdV1, parseWorkflowStoredContentEnvelopeV1, prepareWorkflowDestinationPublicationV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
@@ -225,7 +225,7 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
         operation: 'invocations.get', runId: params.run.id, invocationId: recordId,
       }, params.signal ? { signal: params.signal } : {}));
       const invocation = record(detailBody?.invocation);
-      const index = WorkflowRunInvocationIndexV1Schema.safeParse(invocation?.index);
+      const index = WorkflowRunInvocationIndexV1Reader.safeParse(invocation?.index);
       if (!index.success || index.data.id !== recordId) return undefined;
       return openInvocationRow(index.data, invocation?.contentEnvelope, invocation?.destinationEnvelopes);
     })();
@@ -519,7 +519,7 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
         contentEnvelope,
         ...(resolution ? { resolution } : {}),
       }, params.signal ? { signal: params.signal } : {});
-      const parsed = WorkflowInvocationFactResultV1Schema.safeParse(result);
+      const parsed = WorkflowInvocationFactResultV1Reader.safeParse(result);
       invocationCache.delete(index.id);
       if (index.parentRecordId === null && isTerminalWorkflowInvocationLifecycleV1(lifecycle)) {
         rootTerminalObserved = true;
@@ -544,7 +544,7 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
       }, params.signal ? { signal: params.signal } : {}));
       const rejoinInvocation = record(rejoinBody?.invocation);
       const rejoinIndex = rejoinInvocation
-        ? WorkflowRunInvocationIndexV1Schema.safeParse(rejoinInvocation.index)
+        ? WorkflowRunInvocationIndexV1Reader.safeParse(rejoinInvocation.index)
         : null;
       return rejoinIndex?.success === true
         && rejoinIndex.data.attempt === index.attempt
@@ -906,7 +906,7 @@ async function recoverInvocationCustody(params: Readonly<{
     }, params.signal ? { signal: params.signal } : {}));
     if (!pageBody || !Array.isArray(pageBody.invocations)) throw new Error('workflow_recovery_response_invalid');
     const envelopes = record(pageBody.progressEnvelopesByInvocationId);
-    const parsedIndexes = pageBody.invocations.map(rawIndex => WorkflowRunInvocationIndexV1Schema.parse(rawIndex))
+    const parsedIndexes = pageBody.invocations.map(rawIndex => WorkflowRunInvocationIndexV1Reader.parse(rawIndex))
       .filter(index => includeRoot || index.parentRecordId !== null);
     const prefetchedInvocations = new Map<string, Awaited<ReturnType<typeof readInvocation>>>();
     const missingReadIds: string[] = [];
@@ -1233,7 +1233,7 @@ async function settleRecoveredRun(params: Readonly<{
       }
       const body = record(await params.storage.execute({ operation: 'invocations.get', runId: params.runId,
         invocationId: transition.id }, params.signal ? { signal: params.signal } : {}));
-      const index = WorkflowRunInvocationIndexV1Schema.safeParse(record(body?.invocation)?.index);
+      const index = WorkflowRunInvocationIndexV1Reader.safeParse(record(body?.invocation)?.index);
       if (!index.success || index.data.lifecycle !== transition.expectedLifecycle) return null;
       return { ...transition, expectedContentRevision: index.data.contentRevision };
     }));
@@ -1399,7 +1399,7 @@ export function createWorkflowRunRecoveryReader(params: Readonly<{
           if (signal?.aborted) return;
           const rowBody = record(await params.storage.execute({ operation: 'invocations.get', runId: run.id,
             invocationId: index.id }, signal ? { signal } : {}));
-          const currentIndex = WorkflowRunInvocationIndexV1Schema.safeParse(record(rowBody?.invocation)?.index);
+          const currentIndex = WorkflowRunInvocationIndexV1Reader.safeParse(record(rowBody?.invocation)?.index);
           if (!currentIndex.success || currentIndex.data.id !== index.id || currentIndex.data.runId !== run.id
             || currentIndex.data.attempt !== index.attempt) return;
           const body = record(await params.storage.execute({ operation: 'get', runId: run.id }, signal ? { signal } : {}));

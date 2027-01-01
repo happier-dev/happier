@@ -5118,9 +5118,9 @@ describe('composed Workflow front door and claimed execution', () => {
     }
   });
 
-  it(
-    'carries a direct RPC-admitted program through one production Run owner and cannot replay a completed invocation',
-    async () => {
+  it.each(['inline', 'saved', 'saved with newer Home answers'] as const)(
+    'carries a direct RPC-admitted %s Workflow through execution and reopens the same durable result',
+    async source => {
       const runId = '11111111-1111-4111-8111-111111111111';
       const directory = await projectDirectory();
       const definition: WorkflowDefinitionV1 = {
@@ -5131,10 +5131,22 @@ describe('composed Workflow front door and claimed execution', () => {
         finalOutput: { kind: 'result', producer: { blockId: 'work', scope: { kind: 'current' } }, path: [] },
       };
       const kit = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' } });
+      const definitionId = 'saved-workflow';
+      const revision = { headerVersion: 1, bodyVersion: 1 };
+      function addAnswerFields(value: unknown): unknown {
+        if (Array.isArray(value)) return value.map(addAnswerFields);
+        if (!value || typeof value !== 'object') return value;
+        return Object.fromEntries([...Object.entries(value).map(([field, nested]) =>
+          [field, ['keyCensus', 'ownerAccountCurrentness', 'pressedTeamPolicy'].includes(field) ? nested : addAnswerFields(nested)]),
+        ['zzNewField', true]]);
+      }
+      const storage = source === 'saved with newer Home answers'
+        ? { ...kit, execute: async (...args: Parameters<typeof kit.execute>) => addAnswerFields(await kit.execute(...args)) }
+        : kit;
       const runOwner = createWorkflowRunActionOwner({
         resolveAccountId: async () => accountId,
-        storage: kit,
-        definitions: { get: vi.fn() },
+        storage,
+        definitions: { get: async () => ({ definitionId, revision, definition, metadata: { title: 'Saved check' } }) },
         resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
         // The exact Machine's inventory is an external boundary, not a
         // replacement for the admission owner's real materialization path.
@@ -5169,8 +5181,8 @@ describe('composed Workflow front door and claimed execution', () => {
       };
 
       await expect(dispatchActionFromRpc({
-        actionId: 'workflow.run.start',
-        input: { runId, source: { kind: 'inline', definition } },
+        actionId: WORKFLOW_RUN_START_ACTION_ID_V1,
+        input: { runId, source: source === 'inline' ? { kind: 'inline', definition } : { kind: 'saved', definitionId, revision } },
         localActionContext: {
           surface: 'rpc', authority: 'account_automation', callerPermissionMode: 'safe-yolo',
           causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'safe-yolo' },
@@ -5183,10 +5195,10 @@ describe('composed Workflow front door and claimed execution', () => {
         mode: 'plain',
         binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
         envelope: parseWorkflowStoredContentEnvelopeV1(acceptedEnvelope!),
-      })).toMatchObject({ kind: 'available', content: { origin: { kind: 'direct' }, source: { kind: 'inline' } } });
+      })).toMatchObject({ kind: 'available', content: { origin: { kind: 'direct' }, source: { kind: source === 'inline' ? 'inline' : 'saved' } } });
 
       const sessionInput = sessionInputBoundary();
-      const coordinate = workflowDaemonProcess({ storage: kit, sessionInput, directory });
+      const coordinate = workflowDaemonProcess({ storage, sessionInput, directory });
       const claimed = {
         protocol: 'v3',
         automation: null,
@@ -5223,6 +5235,11 @@ describe('composed Workflow front door and claimed execution', () => {
       expect(sessionInput.observe).toHaveBeenCalledOnce();
       expect(claimClient.startRun).not.toHaveBeenCalled();
       expect(kit.run()).toMatchObject({ state: 'succeeded', workflowCustodyState: 'settled' });
+      await expect(dispatchActionFromRpc({
+        actionId: WORKFLOW_RUN_GET_ACTION_ID_V1, input: { runId, includeUsage: false },
+        localActionContext: { surface: 'rpc', authority: 'account_automation' },
+        executor: actionExecutor as never,
+      })).resolves.toMatchObject({ ok: true, result: { run: { id: runId, state: 'succeeded' }, result: 'work' } });
     },
   );
 });

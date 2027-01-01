@@ -447,6 +447,7 @@ export const WorkflowRunInvocationIndexV1Schema = lazyZodSchema(() => z.strictOb
   updatedAt: z.string().check(z.iso.datetime()),
 }));
 export type WorkflowRunInvocationIndexV1 = z.infer<typeof WorkflowRunInvocationIndexV1Schema>;
+export const WorkflowRunInvocationIndexV1Reader = answerReader(WorkflowRunInvocationIndexV1Schema);
 
 /** Fact acknowledgement observes the row and parent revision in the same transaction. */
 export const WorkflowInvocationFactResultV1Schema = lazyZodSchema(() => (<T extends zMini.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as zMini.ZodMiniObject<T['shape'], zMini.core.$strict>)(z.extend(WorkflowRunInvocationIndexV1Schema, {
@@ -457,6 +458,8 @@ export const WorkflowInvocationFactResultV1Schema = lazyZodSchema(() => (<T exte
   })),
   rootProgressCommitted: z.optional(WorkflowRunInvocationIndexV1Schema),
 })));
+
+export const WorkflowInvocationFactResultV1Reader = answerReader(WorkflowInvocationFactResultV1Schema);
 
 const WorkflowExecutionCorrespondenceBaseV1Schema = lazyZodSchema(() => z.object({
   localInputId: preservedBoundedNfcString(191, 'Execution input local ids'),

@@ -11,7 +11,7 @@ import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/prot
 import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowV1';
 import { projectWorkflowTriggerConsentSteps } from '@happier-dev/protocol/actions/executor/workflowTriggerConsent';
 import { readWorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
-import { WorkflowRunSummaryV1Reader, WorkflowRunInvocationIndexV1Schema,
+import { WorkflowRunSummaryV1Reader, WorkflowRunInvocationIndexV1Reader,
   type WorkflowProgressEnvelopeV1, type WorkflowRunInvocationIndexV1, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { isWorkflowVersionOfOwnerV1 } from '@happier-dev/protocol/workflows/workflowVersionOwnerV1';
@@ -513,7 +513,7 @@ export function createWorkflowActionAdmissionReader(params: WorkflowActionAdmiss
     };
     const openInvocation = (value: unknown): WorkflowInvocationBindingRowV1 | undefined => {
       const detail = record(value);
-      const index = WorkflowRunInvocationIndexV1Schema.safeParse(detail.index);
+      const index = WorkflowRunInvocationIndexV1Reader.safeParse(detail.index);
       if (!index.success) return undefined;
       return openInvocationWithRow(detail, index.data);
     };
@@ -538,12 +538,12 @@ export function createWorkflowActionAdmissionReader(params: WorkflowActionAdmiss
       if (retained) return retained;
       let detail = record(record(await params.storage.execute({ operation: 'invocations.get', runId,
         invocationId: logicalInvocationId }, options)).invocation);
-      let index = WorkflowRunInvocationIndexV1Schema.safeParse(detail.index);
+      let index = WorkflowRunInvocationIndexV1Reader.safeParse(detail.index);
       // Recovery keeps the logical request while the slot owner selects its physical attempt.
       if (index.success && index.data.attempt !== attempt && index.data.parentRecordId) {
         detail = record(record(await params.storage.execute({ operation: 'invocations.current', runId,
           parentRecordId: index.data.parentRecordId, memberOrdinal: index.data.memberOrdinal }, options)).invocation);
-        index = WorkflowRunInvocationIndexV1Schema.safeParse(detail.index);
+        index = WorkflowRunInvocationIndexV1Reader.safeParse(detail.index);
       }
       if (!index.success || index.data.runId !== runId || index.data.attempt !== attempt
         || (invocationPhase !== 'approval_replay' && index.data.lifecycle !== 'admitting'
@@ -561,7 +561,7 @@ export function createWorkflowActionAdmissionReader(params: WorkflowActionAdmiss
         if (required && !Array.isArray(page.invocations)) throw new Error('workflow_invocations_unavailable');
         const envelopes = record(page.progressEnvelopesByInvocationId);
         for (const value of Array.isArray(page.invocations) ? page.invocations : []) {
-          const index = WorkflowRunInvocationIndexV1Schema.parse(value);
+          const index = WorkflowRunInvocationIndexV1Reader.parse(value);
           // Home leaves out an envelope that no longer fits the page.
           const step = openInvocationWithRow({ contentEnvelope: envelopes[index.id] }, index) ?? await readInvocation(index.id);
           if (step) steps.push(step);
@@ -587,7 +587,7 @@ export function createWorkflowActionAdmissionReader(params: WorkflowActionAdmiss
         if (!row.parentKey || row.memberOrdinal === undefined) throw new Error('workflow_invocation_slot_unavailable');
         const detail = record(await params.storage.execute({ operation: 'invocations.current', runId,
           parentRecordId: row.parentKey, memberOrdinal: row.memberOrdinal }, options));
-        const current = WorkflowRunInvocationIndexV1Schema.parse(record(detail.invocation).index);
+        const current = WorkflowRunInvocationIndexV1Reader.parse(record(detail.invocation).index);
         return current.runId === runId && current.id === row.recordId;
       },
     };

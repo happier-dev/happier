@@ -766,6 +766,8 @@ export function workflowRunSummariesRequireAccountContentV1(input: unknown): boo
   return typeof input === 'object' && input !== null && ('runIds' in input || 'repositoryWorkflows' in input);
 }
 /** What Home answers. A repository Workflow reaches it only as a lookup key; a request that names files is refused here. */
+export const WorkflowRunListResultV1Reader = answerReader(WorkflowRunListResultV1Schema);
+
 export const WorkflowRunSummariesRequestV1Schema = lazyZodSchema(() => z.union([
   WorkflowRunSourceSummariesRequestV1Schema, WorkflowRunAutomationSummariesRequestV1Schema, WorkflowRunCombinedSummariesRequestV1Schema,
   WorkflowRunAddressedSummariesRequestV1Schema,
@@ -1281,6 +1283,8 @@ export const WorkflowInvocationListResultV1Schema: z.ZodMiniObject<{
   invocationDetails: z.optional(z.array(WorkflowInvocationDetailV1Schema)),
   definitionRevisionHistory: z.optional(z.array(WorkflowRunRevisionHistoryEntryV1Schema)),
 }));
+
+export const WorkflowInvocationListResultV1Reader = answerReader(WorkflowInvocationListResultV1Schema);
 
 export const WorkflowInvocationGetRequestV1Schema = lazyZodSchema(() => z.strictObject({ runId: WorkflowRunIdV1Schema, invocationId: WorkflowInvocationRecordIdSchema }));
 export const WorkflowInvocationGetResultV1Schema: z.ZodMiniObject<{

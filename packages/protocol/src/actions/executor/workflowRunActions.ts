@@ -85,8 +85,8 @@ import { WorkflowRunAddressedSummariesResultV1Schema, WorkflowRunRepositorySumma
   type WorkflowSuiteMemberResultV1 } from '../../workflows/actionsV1.js';
 import { AutomationRunPreExecutionFailureV1Schema, isAutomationRunPreExecutionFailureDetailCodeV1, openAutomationRunFailureDetailStoredEnvelopeV1,
   parseAutomationRunFailureDetailStoredEnvelopeV1 } from '../../automations/automationRunFailureDetailStoredContent.js';
-import { createWorkflowRunUsageAccumulatorV1, isWorkflowCodeFailureSettledV1, WORKFLOW_INVOCATION_LIFECYCLES_V1, WorkflowAuthoredInputV1Schema, WorkflowCheckpointEnvelopeV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Schema, WorkflowRunSummaryV1Reader, WorkflowResultRecipientEncryptionRequiredDetailsV1Schema, type WorkflowAuthoredInputV1, type WorkflowInvocationLifecycleV1, type WorkflowProgressEnvelopeV1, type WorkflowTargetUnavailableDetailsV1, type WorkflowUsageV1, type WorkflowInvocationRecoveryAvailabilityV1, type WorkflowRunInvocationIndexV1, type WorkflowRunSummaryV1, classifyWorkflowHoldV1, readWorkflowOperationProblemCopyV1, isWorkflowDraftPublicationLifecycleV1, applyWorkflowInvocationFactV1 } from '../../workflows/workflowProgressV1.js';
-import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowRunWaitSnapshotV1Schema, WorkflowRunListResultV1Schema,
+import { createWorkflowRunUsageAccumulatorV1, isWorkflowCodeFailureSettledV1, WORKFLOW_INVOCATION_LIFECYCLES_V1, WorkflowAuthoredInputV1Schema, WorkflowCheckpointEnvelopeV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowRunInvocationIndexV1Reader, WorkflowRunSummaryV1Schema, WorkflowRunSummaryV1Reader, WorkflowResultRecipientEncryptionRequiredDetailsV1Schema, type WorkflowAuthoredInputV1, type WorkflowInvocationLifecycleV1, type WorkflowProgressEnvelopeV1, type WorkflowTargetUnavailableDetailsV1, type WorkflowUsageV1, type WorkflowInvocationRecoveryAvailabilityV1, type WorkflowRunInvocationIndexV1, type WorkflowRunSummaryV1, classifyWorkflowHoldV1, readWorkflowOperationProblemCopyV1, isWorkflowDraftPublicationLifecycleV1, applyWorkflowInvocationFactV1 } from '../../workflows/workflowProgressV1.js';
+import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowRunWaitSnapshotV1Schema, WorkflowRunListResultV1Schema, WorkflowRunListResultV1Reader, WorkflowInvocationListResultV1Reader,
   WorkflowRunAcceptedContextV1Schema, WorkflowRepositoryRunReviewCustodyV1Schema, WorkflowRunStartRequestV1Schema,
   type WorkflowRepositoryRunReviewCustodyV1, type WorkflowRepositoryTrustSnapshotV1,
   isWorkflowLocatorRepairSourceEligible, readMorningDigestAdmissionSpanV1, readWorkflowSourceDefinitionId, readWorkflowFullReplayRequestV1, readWorkflowRunMaterializationSourceV1, type WorkflowRepositoryDefinitionGetResultV1, type WorkflowRunPrivateMetadataV1, type WorkflowRunAcceptedContextV1, type WorkflowRunStartRequestV1 } from '../../workflows/actionsV1.js';
@@ -178,14 +178,12 @@ import { FollowPolicyV1Schema, type FollowPolicyV1 } from '../../sessions/follow
 import { isWorkflowVersionOfOwnerV1 } from '../../workflows/workflowVersionOwnerV1.js';
 import { readWorkflowCurrentInvocationAncestryV1, readWorkflowInvocationMembersV1 } from '../../workflows/workflowInvocationMembersV1.js';
 
-const readWorkflowInvocationIndex = answerReader(WorkflowRunInvocationIndexV1Schema);
 const readWorkflowAdmissionPreparation = answerReader(lazyZodSchema(() => zodMiniCore0.strictObject({
   ...WorkflowRunAdmissionPreparationResultV1Schema.shape,
   keyCensus: exactAnswerPart(WorkflowRunRecipientCensusResponseV1Schema),
 })));
 const readWorkflowRepositorySummaries = answerReader(WorkflowRunRepositorySummariesResultV1Schema);
 const readWorkflowRunUpdate = answerReader(WorkflowRunUpdateResultV1Schema);
-const readWorkflowMachineControlPage = answerReader(WorkflowRunListResultV1Schema);
 const readWorkflowHomeAction = {
   'workflow.run.summaries': answerReader(WorkflowActionOutputSchemasV1['workflow.run.summaries']),
   'workflow.run.pause': answerReader(WorkflowActionOutputSchemasV1['workflow.run.pause']),
@@ -195,7 +193,7 @@ const readWorkflowHomeAction = {
   'workflow.run.resume': answerReader(WorkflowActionOutputSchemasV1['workflow.run.resume']),
   'workflow.run.wait': answerReader(WorkflowActionOutputSchemasV1['workflow.run.wait']),
   [WORKFLOW_RUN_HANDOVER_ACTION_ID_V1]: answerReader(WorkflowActionOutputSchemasV1[WORKFLOW_RUN_HANDOVER_ACTION_ID_V1]),
-  'workflow.run.invocations.list': answerReader(WorkflowActionOutputSchemasV1['workflow.run.invocations.list']),
+  'workflow.run.invocations.list': WorkflowInvocationListResultV1Reader,
 };
 
 export type WorkflowAccountRunEncryption = WorkflowRunAccountEncryptionV1;
@@ -1525,7 +1523,7 @@ function openHeldStep(
 ): NonNullable<WorkflowRunSummaryV1['heldStep']> | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const fact = record(raw);
-  const parsed = readWorkflowInvocationIndex.safeParse(fact.index);
+  const parsed = WorkflowRunInvocationIndexV1Reader.safeParse(fact.index);
   if (!parsed.success || parsed.data.runId !== runId
     || (parsed.data.lifecycle !== 'waiting_for_review' && parsed.data.lifecycle !== 'waiting_for_approval')) return null;
   const index = parsed.data;
@@ -1792,7 +1790,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       stepProgress: undefined, stepProgressCurrentness: undefined, resultProvenance: undefined, answerRecording: undefined, outsideServiceOrigins: undefined, startWaitReason: undefined, observedAgentTurns: undefined, skippedSummary: undefined, checkReading: undefined,
     };
     const root = record(raw ?? {});
-    const parsed = readWorkflowInvocationIndex.safeParse(root.index);
+    const parsed = WorkflowRunInvocationIndexV1Reader.safeParse(root.index);
     let stepProgress: WorkflowRunSummaryV1['stepProgress'] = null;
     let stepProgressCurrentness: WorkflowRunSummaryV1['stepProgressCurrentness'] = null;
     let resultProvenance: WorkflowProgressEnvelopeV1['resultProvenance'];
@@ -1861,7 +1859,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const rawInvocations = Array.isArray(page.invocations) ? page.invocations : [];
       const envelopes = rawInvocations.length > 0 ? record(page.progressEnvelopesByInvocationId) : {};
       for (const raw of rawInvocations) {
-        const index = readWorkflowInvocationIndex.parse(raw);
+        const index = WorkflowRunInvocationIndexV1Reader.parse(raw);
         const progress = openProgress(args.input.runId, index, envelopes[index.id], { accountId, enc });
         if (progress.execution?.kind === 'session' && progress.execution.sessionId === sessionId) {
           throw workflowError('workflow_wait_self_dependency', { runId: args.input.runId });
@@ -3693,7 +3691,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const children = new Map<string | null, RetainedRow[]>();
       for (const rawRow of rows) {
         const row = record(rawRow);
-        const index = readWorkflowInvocationIndex.parse(row.index);
+        const index = WorkflowRunInvocationIndexV1Reader.parse(row.index);
         if (index.runId !== runId) throw workflowError('content_unavailable');
         const siblings = children.get(index.parentRecordId) ?? [];
         siblings.push({ index, contentEnvelope: row.contentEnvelope });
@@ -3836,7 +3834,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
   type PriorInvocationRow = {
     accountId: string;
     enc: WorkflowRunEncryptionV1;
-    index: ReturnType<typeof readWorkflowInvocationIndex.parse>;
+    index: ReturnType<typeof WorkflowRunInvocationIndexV1Reader.parse>;
     parentRevision: number;
     progress: WorkflowProgressEnvelopeV1;
     filmEnvelope?: unknown;
@@ -3861,7 +3859,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     }
     const body = record(detail);
     const invocation = record(body.invocation);
-    const index = readWorkflowInvocationIndex.parse(invocation.index);
+    const index = WorkflowRunInvocationIndexV1Reader.parse(invocation.index);
     return {
       accountId,
       enc,
@@ -3882,7 +3880,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const body = record(raw);
     const census = WorkflowRunRecipientCensusResponseV1Schema.parse(body.keyCensus);
     const exact = record(body.invocation);
-    const index = readWorkflowInvocationIndex.parse(exact.index);
+    const index = WorkflowRunInvocationIndexV1Reader.parse(exact.index);
     if (census.runId !== runId || index.id !== invocationId || index.runId !== runId || typeof exact.contentEnvelope !== 'string')
       throw workflowError('content_unavailable');
     const key = await resolveRunContentKey(census, await (write ? encryption : readEncryption)(signal), signal, { write });
@@ -3951,7 +3949,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       if (parentRevision !== revision) throw workflowError('currentness_conflict');
       const envelopes = page.invocations.length ? record(page.progressEnvelopesByInvocationId) : {};
       for (const raw of page.invocations) {
-        const index = readWorkflowInvocationIndex.parse(raw);
+        const index = WorkflowRunInvocationIndexV1Reader.parse(raw);
         if (index.runId !== runId || !remaining.delete(index.id)) throw workflowError('content_unavailable');
         rows.set(index.id, { ...encryption, index, parentRevision,
           progress: openProgress(runId, index, envelopes[index.id], encryption) });
@@ -4013,7 +4011,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       if (!Array.isArray(page.invocations)) throw workflowError('content_unavailable');
       const envelopes = page.invocations.length > 0 ? record(page.progressEnvelopesByInvocationId) : {};
       for (const raw of page.invocations) {
-        const index = readWorkflowInvocationIndex.parse(raw);
+        const index = WorkflowRunInvocationIndexV1Reader.parse(raw);
         if (index.runId !== runId) throw workflowError('content_unavailable');
         const prior = graph.get(index.id);
         if (prior) {
@@ -4049,7 +4047,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     do {
       const page = await readRunInvocationProgressPage(runId, cursor, signal, { indexOnly: true });
       if (!Array.isArray(page.invocations)) throw workflowError('content_unavailable');
-      const pageIndexes = page.invocations.map(raw => readWorkflowInvocationIndex.parse(raw));
+      const pageIndexes = page.invocations.map(raw => WorkflowRunInvocationIndexV1Reader.parse(raw));
       indexPages.push(pageIndexes);
       for (const index of pageIndexes) {
         if (index.runId !== runId) throw workflowError('content_unavailable');
@@ -4108,7 +4106,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         const envelopes = record(page.progressEnvelopesByInvocationId);
         const parentRevision = readProgressParentRevision(page.parentRevision);
         for (const raw of page.invocations) {
-          const index = readWorkflowInvocationIndex.parse(raw);
+          const index = WorkflowRunInvocationIndexV1Reader.parse(raw);
           const expected = indexById.get(index.id);
           if (!expected || !remaining.delete(index.id) || index.runId !== runId
             || index.sequence !== expected.sequence || index.parentRecordId !== expected.parentRecordId
@@ -4216,7 +4214,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       }
       const body = record(detail);
       const invocation = record(body.invocation);
-      const index = readWorkflowInvocationIndex.parse(invocation.index);
+      const index = WorkflowRunInvocationIndexV1Reader.parse(invocation.index);
       if (index.runId !== runId || index.id !== id) throw workflowError('content_unavailable');
       return cacheRow(index, readProgressParentRevision(invocation.parentRevision), invocation.contentEnvelope);
     };
@@ -4238,7 +4236,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         const envelopes = page.invocations.length > 0 ? record(page.progressEnvelopesByInvocationId) : {};
         const parentRevision = readProgressParentRevision(page.parentRevision);
         for (const raw of page.invocations) {
-          const index = readWorkflowInvocationIndex.parse(raw);
+          const index = WorkflowRunInvocationIndexV1Reader.parse(raw);
           if (index.runId !== runId) throw workflowError('content_unavailable');
           if (index.parentRecordId !== query.parentRecordId) continue;
           if (query.memberOrdinal !== undefined && index.memberOrdinal !== query.memberOrdinal) continue;
@@ -4613,7 +4611,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         ? sidecar as Readonly<Record<string, unknown>>
         : {};
       for (const raw of Array.isArray(page.invocations) ? page.invocations : []) {
-        const index = readWorkflowInvocationIndex.parse(raw);
+        const index = WorkflowRunInvocationIndexV1Reader.parse(raw);
         const progress = openProgress(runId, index, envelopesById[index.id], resolvedEncryption);
         usageAccumulator.add(progress);
       }
@@ -4760,7 +4758,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             const result = record(response).invocation;
             if (result === null) return [];
             const row = record(result);
-            const index = readWorkflowInvocationIndex.parse(row.index);
+            const index = WorkflowRunInvocationIndexV1Reader.parse(row.index);
             return [{ index, progress: openProgress(runId, index, row.contentEnvelope, encryption) }];
           }))).flat(),
         });
@@ -4777,7 +4775,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             do {
               const page = await readRunInvocationProgressPage(runId, cursor, signal, { parentRecordId: id, indexOnly: true });
               if (!Array.isArray(page.invocations)) throw workflowError('content_unavailable');
-              for (const raw of page.invocations) indices.push(readWorkflowInvocationIndex.parse(raw));
+              for (const raw of page.invocations) indices.push(WorkflowRunInvocationIndexV1Reader.parse(raw));
               cursor = typeof page.nextCursor === 'string' ? page.nextCursor : undefined;
             } while (cursor);
             return indices;
@@ -5196,7 +5194,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const selectedIndex = prepared.findIndex((item) => item.prior.index.id === prior.index.id);
     return WorkflowActionOutputSchemasV1['workflow.run.invocations.retry'].parse({
       run: WorkflowRunSummaryV1Reader.parse(body.run),
-      invocation: readWorkflowInvocationIndex.parse(invocations[selectedIndex] ?? prior.index),
+      invocation: WorkflowRunInvocationIndexV1Reader.parse(invocations[selectedIndex] ?? prior.index),
       disposition,
     });
   };
@@ -5543,7 +5541,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       translateStorageError(error, { unconfirmedWrite: 'workflow_outcome_unresolved' });
     }
     const result = record(stored);
-    return output(WorkflowRunSummaryV1Reader.parse(result.run), readWorkflowInvocationIndex.parse(record(result.invocation).index));
+    return output(WorkflowRunSummaryV1Reader.parse(result.run), WorkflowRunInvocationIndexV1Reader.parse(record(result.invocation).index));
   };
 
   const review = async (args: ReviewArgs, ingressContext?: WorkflowIngressContextV1) => {
@@ -5573,7 +5571,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       }
       const result = record(stored);
       return WorkflowActionOutputSchemasV1[args.actionId].parse({ run: WorkflowRunSummaryV1Reader.parse(result.run),
-        invocation: readWorkflowInvocationIndex.parse(record(result.invocation).index), disposition: result.disposition });
+        invocation: WorkflowRunInvocationIndexV1Reader.parse(record(result.invocation).index), disposition: result.disposition });
     }
     const opened = await openAccepted(input.runId, signal, undefined, undefined, { write: true });
     const prior = await readPriorProgress(input.runId, input.invocation.recordId, opened, signal);
@@ -5763,7 +5761,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     }
     const body = record(stored);
     const invocation = record(body.invocation);
-    const index = readWorkflowInvocationIndex.parse(invocation.index);
+    const index = WorkflowRunInvocationIndexV1Reader.parse(invocation.index);
     if (index.id !== prior.index.id || index.runId !== input.runId || index.attempt !== prior.index.attempt) throw workflowError('content_unavailable');
     const published = openProgress(input.runId, index, invocation.contentEnvelope, opened);
     if (args.actionId === 'workflow.run.invocations.publish_draft') return WorkflowActionOutputSchemasV1[args.actionId].parse({
@@ -6309,7 +6307,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         const projectPage = async (raw: unknown) => {
           const storagePage = record(raw);
           if (storagePage.projection !== args.input.projection) throw workflowError('content_unavailable');
-          if (args.input.projection === 'machine_control') return readWorkflowMachineControlPage.parse(storagePage);
+          if (args.input.projection === 'machine_control') return WorkflowRunListResultV1Reader.parse(storagePage);
           const page = {
             runs: answerReader(WorkflowRunListResultV1Schema.shape.runs).parse(storagePage.runs),
             nextCursor: WorkflowRunListResultV1Schema.shape.nextCursor.parse(storagePage.nextCursor),
@@ -6495,7 +6493,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
                 if ((requested || args.input.includeActiveWaits || args.input.includeAnsweredReviews) && Array.isArray(rawFacts)) {
                   for (const rawFact of rawFacts) {
                     const fact = record(rawFact);
-                    const parsed = readWorkflowInvocationIndex.safeParse(fact.index);
+                    const parsed = WorkflowRunInvocationIndexV1Reader.safeParse(fact.index);
                     if (!parsed.success || parsed.data.runId !== run.id) continue;
                     const index = parsed.data;
                     const isRequested = requested?.invocationRecordIds.includes(index.id);
