@@ -91,6 +91,8 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { createArtifactOwnerRecipientFixture, readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, ConnectedAccountCatalogRowReadResponseV1Schema }
+  from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { bootstrapAccountSettingsContext, resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { createCurrentMachineExecutionOriginContextResolver } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
@@ -524,6 +526,10 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
     if (path === '/v2/account/settings') return { status: 200, data: { content: protectedMoveCredentials ?? guestAsks(options?.headers)
       ? prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials: (protectedMoveCredentials ?? guestCredentials)!, raw: accountSettings, envelopeKind: 'encrypted' })
       : { t: 'plain', v: accountSettings }, version: 1 } };
+    // These Accounts have no Connected Account purpose bindings. Finite processes
+    // verify that absence in the requester's Home before starting the command.
+    if (path === `${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`) return { status: 200,
+      data: ConnectedAccountCatalogRowReadResponseV1Schema.parse({ status: 'absent' }) };
     if (path === '/v2/changes') return { status: 200, data: { changes: [], nextCursor: 0 } };
     if (path === '/v1/account/saved-secrets/resources/materials') return { status: 200,
       data: SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: [] }) };
