@@ -2892,7 +2892,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     // An elevated Run launch or resumed Session may report the elevated mode as its opening mode.
     const launchPermissionIntent = request.configuration?.permissionIntent.value ?? 'default';
     const launchWasElevated = launchPermissionIntent === 'safe-yolo' || launchPermissionIntent === 'yolo';
-    if (launchWasElevated && (executionRunRequest !== null || request.kind !== 'create') && openedModeId !== null
+    const belongsToRun = executionRunRequest !== null || dependencies.attachedRunPermissionMode !== undefined;
+    if (launchWasElevated && (belongsToRun || request.kind !== 'create') && openedModeId !== null
       && (openedModeId === resolvePermissionMode(permissionMapping?.['safe-yolo'], modes)
         || openedModeId === resolvePermissionMode(permissionMapping?.yolo, modes))) return undefined;
     return openedModeId;
