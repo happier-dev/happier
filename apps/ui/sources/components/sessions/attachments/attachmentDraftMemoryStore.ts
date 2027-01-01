@@ -260,6 +260,13 @@ export function areAttachmentDraftsLoadedForKey(key: string): boolean {
     return attachmentDraftMemoryStore.get(key)?.loaded ?? true;
 }
 
+/** True only when storage is settled with zero drafts and no pending load, save, or load failure. */
+export function isAttachmentDraftKeySettledEmpty(key: string): boolean {
+    const entry = attachmentDraftMemoryStore.get(key);
+    if (!entry) return true;
+    return entry.loaded && !entry.loading && !entry.saving && !entry.loadError && entry.drafts.length === 0;
+}
+
 /** Stable readonly snapshot for the mounted manager; public copy readers retain their API. */
 export function getAttachmentDraftsSnapshotForKey(key: string): readonly AttachmentDraft[] {
     return attachmentDraftMemoryStore.get(key)?.drafts ?? EMPTY_DRAFTS;

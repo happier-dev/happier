@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import { useActiveGatedExternalStore, type ActiveSignal } from '@/utils/react/activeGatedExternalStore';
+import type { ActiveSignal } from '@/utils/react/activeGatedExternalStore';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import {
@@ -11,6 +11,65 @@ import {
 
 function subscribeToNothing(): () => void {
     return () => undefined;
+}
+
+/**
+ * Active-gated store subscription whose updates run inside `React.startTransition` so sidebar
+ * draft badges never join a synchronous composer Send commit. Preserves inactive freeze and
+ * referential-equality bailout semantics.
+ */
+function useTransitionActiveGatedStore<T>(
+    gate: ActiveSignal,
+    subscribeSource: (listener: () => void) => () => void,
+    read: () => T,
+): T {
+    const [state, setState] = React.useState<{ read: () => T; value: T }>(() => ({ read, value: read() }));
+    const currentValue = state.read === read ? state.value : read();
+    const committedRef = React.useRef<{ read: () => T; value: T }>({ read, value: currentValue });
+    if (state.read !== read) {
+        setState({ read, value: currentValue });
+    }
+    React.useEffect(() => {
+        committedRef.current = { read, value: currentValue };
+    }, [read, currentValue]);
+    React.useEffect(() => {
+        let active = true;
+        let stopSource: (() => void) | null = null;
+        const syncValue = () => {
+            if (!active || !gate.get()) return;
+            const next = read();
+            if (committedRef.current.read === read && Object.is(committedRef.current.value, next)) return;
+            committedRef.current = { read, value: next };
+            React.startTransition(() => {
+                if (!active) return;
+                setState(previous => (
+                    previous.read === read && Object.is(previous.value, next)
+                        ? previous
+                        : { read, value: next }
+                ));
+            });
+        };
+        const syncSubscription = () => {
+            if (gate.get()) {
+                if (!stopSource) stopSource = subscribeSource(syncValue);
+            } else if (stopSource) {
+                stopSource();
+                stopSource = null;
+            }
+        };
+        syncSubscription();
+        syncValue();
+        const stopGate = gate.subscribe(() => {
+            syncSubscription();
+            syncValue();
+        });
+        return () => {
+            active = false;
+            stopGate();
+            stopSource?.();
+        };
+    }, [gate, read, subscribeSource]);
+    return currentValue;
 }
 
 /**
@@ -79,16 +138,20 @@ export function useSessionListRowExistingDraft(input: Readonly<{
             return last;
         };
     }, [scope, sessionId]);
-    const draft = useActiveGatedExternalStore(gate, subscribe, read);
+    const draft = useTransitionActiveGatedStore(gate, subscribe, read);
+    const getPreview = React.useCallback(
+        () => (scope ? readListedDraft(scope, sessionId)?.preview ?? '' : ''),
+        [scope, sessionId],
+    );
     const preview = React.useMemo<SessionListRowDraftPreviewSource>(() => ({
         gate,
         subscribe,
-        getPreview: () => (scope ? readListedDraft(scope, sessionId)?.preview ?? '' : ''),
-    }), [gate, scope, sessionId, subscribe]);
+        getPreview,
+    }), [gate, getPreview, subscribe]);
     return { draft, preview };
 }
 
 /** The preview text of a row's draft; the only part of the row that renders on a key. */
 export function useSessionListRowDraftPreview(source: SessionListRowDraftPreviewSource): string {
-    return useActiveGatedExternalStore(source.gate, source.subscribe, source.getPreview);
+    return useTransitionActiveGatedStore(source.gate, source.subscribe, source.getPreview);
 }

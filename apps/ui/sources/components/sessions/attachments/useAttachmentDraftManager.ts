@@ -10,7 +10,7 @@ import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { retainShallow } from '@/sync/domains/state/structuralSharing';
 import { nativeReadClipboardImageAttachment } from '@/utils/files/nativeClipboardImageAttachment';
 import { assertAttachmentDraftSourcesAvailable, readAttachmentDraftSourceId, readComposerAttachmentReferenceIds, removeSubmittedAttachmentDrafts, selectComposerAttachmentDrafts, type AttachmentDraft, type ComposerAttachmentReference } from './attachmentDraftModel';
-import { areAttachmentDraftsLoadedForKey, flushAttachmentDraftsForKey, getAttachmentDraftsSnapshotForKey, patchAttachmentDraftForKey, settleAttachmentDraftsForKey,
+import { areAttachmentDraftsLoadedForKey, flushAttachmentDraftsForKey, getAttachmentDraftsSnapshotForKey, isAttachmentDraftKeySettledEmpty, patchAttachmentDraftForKey, settleAttachmentDraftsForKey,
     retainAttachmentDraftsForKey, subscribeAttachmentDraftsForKey, writeAttachmentDraftsForKey } from './attachmentDraftMemoryStore';
 import { admitAttachmentDraftSources, startEagerAttachmentDraftUploads, type AttachmentDraftEagerUploadTarget } from './attachmentDraftAdmission';
 import { projectAttachmentDraftToAgentInputAttachment, resolveAttachmentMediaPresentation } from './attachmentDraftPresentation';
@@ -45,6 +45,7 @@ export function useAttachmentDraftManager(params: Readonly<{
     /** This device's stored files are still being read, so `drafts` may not be complete. */
     draftsLoading: boolean;
     getDraftsSnapshot: () => readonly AttachmentDraft[];
+    hasSettledEmptyDrafts: () => boolean;
     retainDraftsForSubmit: () => () => void;
     /** While a Send uploads, a file's x stops that Send and keeps the file; `signal` ends with `parent` too. */
     beginSendUpload: (parent?: AbortSignal) => Readonly<{ signal: AbortSignal; finish: () => void }>;
@@ -90,6 +91,9 @@ export function useAttachmentDraftManager(params: Readonly<{
 
     const getDraftsSnapshot = React.useCallback(() => activeMemoryKey.current !== memoryKey || !mounted.current
         ? memoryKey ? getAttachmentDraftsSnapshotForKey(memoryKey) : [] : draftsRef.current, [memoryKey]);
+    const hasSettledEmptyDrafts = React.useCallback(() => (
+        memoryKey ? isAttachmentDraftKeySettledEmpty(memoryKey) : draftsRef.current.length === 0
+    ), [memoryKey]);
     const getDraftRevisionSnapshot = React.useCallback(() => draftRevisionRef.current, []);
     const retainDraftsForSubmit = React.useCallback(() => memoryKey ? retainAttachmentDraftsForKey(memoryKey) : () => {}, [memoryKey]);
     const loadDraftsForSubmit = React.useCallback(async () => {
@@ -388,6 +392,7 @@ export function useAttachmentDraftManager(params: Readonly<{
         attachmentDraftIds,
         draftsLoading,
         getDraftsSnapshot,
+        hasSettledEmptyDrafts,
         retainDraftsForSubmit,
         beginSendUpload,
         loadDraftsForSubmit,
@@ -416,6 +421,7 @@ export function useAttachmentDraftManager(params: Readonly<{
         draftsLoading,
         getDraftRevisionSnapshot,
         getDraftsSnapshot,
+        hasSettledEmptyDrafts,
         retainDraftsForSubmit,
         beginSendUpload,
         loadDraftsForSubmit,

@@ -3,8 +3,10 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { renderHook } from '@/dev/testkit';
 import {
+    captureSessionDraftCurrentness,
     configureSessionDraftRepository,
     getExistingSessionDraftProjection,
+    holdSubmittedComposerDraft,
     resetSessionDraftRepositoryForTests,
     writeExistingSessionDraft,
 } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
@@ -117,6 +119,40 @@ describe('useSessionListRowExistingDraft', () => {
 
         expect(hook.getCurrent().draft?.hasPreview).toBe(true);
         expect(hook.getCurrent().preview).toBe('drafted before the row mounted');
+        await hook.unmount();
+    });
+
+    it('clears the row draft cleanly when composer Send holds the submitted draft', async () => {
+        const surface = createSurfaceGate(true);
+        const hook = await renderHook(() => {
+            const row = useSessionListRowExistingDraft({
+                activeScope,
+                serverId: activeScope.serverId,
+                sessionId: 'session-row',
+                gate: surface.signal,
+            });
+            return { draft: row.draft, preview: useSessionListRowDraftPreview(row.preview) };
+        }, { initialProps: {} });
+
+        await act(async () => { type('hello send'); });
+        expect(hook.getCurrent().draft).toEqual({ hasPreview: true });
+        expect(hook.getCurrent().preview).toBe('hello send');
+
+        const currentness = captureSessionDraftCurrentness({
+            scope: activeScope,
+            address: { kind: 'session', sessionId: 'session-row' },
+        });
+        expect(currentness).not.toBeNull();
+        await act(async () => {
+            expect(holdSubmittedComposerDraft({
+                scope: activeScope,
+                address: { kind: 'session', sessionId: 'session-row' },
+                currentness: currentness!,
+                localId: 'local-send-1',
+            })).toBe(true);
+        });
+        expect(hook.getCurrent().draft).toBeNull();
+        expect(hook.getCurrent().preview).toBe('');
         await hook.unmount();
     });
 });

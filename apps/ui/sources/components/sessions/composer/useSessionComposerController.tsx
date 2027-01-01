@@ -284,7 +284,7 @@ import { HappyError } from "@/utils/errors/errors";
 import type { HomeSessionPictureSubmission } from "@/sync/api/homeSessionInputPictures";
 import { getErrorMessage } from "@/utils/errors/getErrorMessage";
 import { readGoalOperationResult } from "@/sync/ops/sessionGoalOperationResult";
-import { resolveNonSteerableSendPlan, type NonSteerableSendPlan } from "@/components/sessions/agentInput/nonSteerableSendPreflight";
+import { resolveNonSteerableSendPlan, resolveNonSteerableSendPlanSync, type NonSteerableSendPlan } from "@/components/sessions/agentInput/nonSteerableSendPreflight";
 import { createSyncBackedSubmitPort } from "@/sync/domains/session/input/syncBackedSubmitPort";
 import { normalizeUsageLimitRecoverySettings } from "@/sync/domains/settings/usageLimitRecoverySettings";
 import { SESSION_PROVIDER_LIMITS_SETTINGS } from "@/components/settings/session/sessionProviderLimitsSettings";
@@ -4721,7 +4721,7 @@ export function useSessionComposerController({
                 : { modelId: mode, providerConnectionId: ref?.providerConnectionId ?? null }),
             applyTiming: session.active === true ? 'next_prompt' : 'immediate',
         });
-    }, [agentId, canSelectModel, composerOptionsInput, sessionId, session.active]);
+    }, [agentId, canSelectModel, cloudSession, composerOptionsInput, sessionId, session.active]);
 
     const requestModelSelection = React.useCallback(async (
         choice: ModelChoice,
@@ -9159,6 +9159,8 @@ export function useSessionComposerController({
                                 : clearSemanticDraftValuesAfterOutboundHandoff(semanticDraftSnapshot, options);
                         const sourceComposerSubmissionSnapshot = readSessionComposerSubmissionSnapshot(composerTextBeforeSend);
                         const submittedAttachmentDrafts = sendIntent?.preserveDraft
+                            || (sourceComposerSubmissionSnapshot.references.length === 0
+                                && attachmentDraftManager.hasSettledEmptyDrafts())
                             ? []
                             : await attachmentDraftManager.prepareDraftsForSubmit(sourceComposerSubmissionSnapshot.references);
                         if (submittedAttachmentDrafts.length > 0 && !attachmentsUploadsAvailable) {
@@ -9545,25 +9547,27 @@ export function useSessionComposerController({
                         // user (apply & steer / steer without applying / queue / interrupt) before any
                         // composer state is touched. Explicit intents and the 'off' setting skip this, and so does a
                         // message to a Run, which this Session's turn never delivers.
+                        const nonSteerablePreflightOpts = {
+                            // The busy-send prompt is decided at press time against the live row.
+                            session: storage.getState().sessions[sessionId] ?? session,
+                            agentId,
+                            text: trimmedText,
+                            configuredMode,
+                            busySteerSendPolicy,
+                            permissionModeApplyTiming,
+                            nonSteerableSendPrompt,
+                            forceImmediate: forceImmediateSend,
+                            explicitPendingIntent: explicitSubmitMode === 'server_pending',
+                            explicitMode: explicitSubmitMode,
+                            structuredInputMetaOverrides: structuredInputMetaOverrides ?? null,
+                            agentTargetKey: providerAgentTargetKey,
+                            currentRunnerProcessIdentity,
+                        };
                         const nonSteerablePlan: NonSteerableSendPlan = nativeFeedback || resetStart || executionRunRecipient || outboundDestination.kind === 'armedAgentContinuation'
                             || outboundDestination.kind === 'armedRouteContinuation'
                             ? { kind: 'proceed' as const }
-                            : await resolveNonSteerableSendPlan({
-                                // The busy-send prompt is decided at press time against the live row.
-                                session: storage.getState().sessions[sessionId] ?? session,
-                                agentId,
-                                text: trimmedText,
-                                configuredMode,
-                                busySteerSendPolicy,
-                                permissionModeApplyTiming,
-                                nonSteerableSendPrompt,
-                                forceImmediate: forceImmediateSend,
-                                explicitPendingIntent: explicitSubmitMode === 'server_pending',
-                                explicitMode: explicitSubmitMode,
-                                structuredInputMetaOverrides: structuredInputMetaOverrides ?? null,
-                                agentTargetKey: providerAgentTargetKey,
-                                currentRunnerProcessIdentity,
-                            });
+                            : (resolveNonSteerableSendPlanSync(nonSteerablePreflightOpts)
+                                ?? await resolveNonSteerableSendPlan(nonSteerablePreflightOpts));
                         if (!outboundAccountLifetime.isCurrent()) return;
                         if (nonSteerablePlan.kind === 'cancelled') {
                             return;
@@ -9869,13 +9873,24 @@ export function useSessionComposerController({
                                 submitted: {
                                     hold: () => {
                                         if (!existingSessionComposerOwner.holdSubmitted(semanticDraftSnapshot.composerCurrentness, sentMessage.localId)) return;
+                                        const canShowImmediatePlainSend = outboundDestination.kind === 'sessionAgent'
+                                            && !hasAttachments && !hasComposerAttachments && !shouldSendReviewComments
+                                            && !resetStart && !awaitedModelChoice
+                                            && !hasBrowserContextComposerAttachments(submittedBrowserContext)
+                                            && sourceComposerSubmissionSnapshot.references.length === 0
+                                            && !semanticDraftSnapshot.values['structuredInput.sessionDiscussionSelectionSourceV1']
+                                            && !sendIntent?.structuredInputMetaOverrides
+                                            && !redirectTargets && !externalSessionRuntime.takeoverRequired
+                                            && !isEmbedWindowContext() && voiceComposerRouting?.kind !== 'adapter_text'
+                                            && !participantRecipient && !executionRunRecipient && !nativeFeedback
+                                            && trimmedText.length > 0;
                                         const managedWake = sessionMachineRecord?.managedInputRuntime?.wakeState;
                                         if (outboundDestination.kind === 'sessionAgent'
                                             && (isSessionActive || isRuntimeFreshActiveTurn || priorAgentSend || managedWake === 'asleep' || managedWake === 'starting')
                                             && !hasAttachments && !hasComposerAttachments && !shouldSendReviewComments
                                             && !resetStart && !awaitedModelChoice
                                             && !hasBrowserContextComposerAttachments(submittedBrowserContext)) {
-                                            if (priorAgentSend) showSentMessage(sentMessage, { text: trimmedText });
+                                            if (priorAgentSend || canShowImmediatePlainSend) showSentMessage(sentMessage, { text: trimmedText });
                                             const requestSettled = new Promise<void>(resolve => { finishHeldSend = resolve; });
                                             // Preserve the order even when this message's preflight ends before the prior send.
                                             const heldSend = {
@@ -9893,6 +9908,8 @@ export function useSessionComposerController({
                                                 setIsComposerSending(false);
                                             }
                                             releaseAdmissionReservation();
+                                        } else if (canShowImmediatePlainSend) {
+                                            showSentMessage(sentMessage, { text: trimmedText });
                                         }
                                         if (sessionAccountScope) {
                                             // Send doesn't wait for this device's storage; a failed save shows in the draft's status.
@@ -10524,7 +10541,24 @@ export function useSessionComposerController({
 
                                 if (!outbound) return { status: 'rejected' };
 
-                                if (!await ensureReadyInSendOrder()) {
+                                const needsAsyncSendReadiness = Boolean(
+                                    awaitedModelChoice
+                                    || priorAgentSend
+                                    || shouldSendReviewComments
+                                    || (!resetStart && (
+                                        isEmbedWindowContext()
+                                        || externalSessionRuntime.takeoverRequired
+                                        || Boolean(externalSessionRuntime.externalSessionLink)
+                                    )),
+                                );
+                                if (needsAsyncSendReadiness) {
+                                    if (!await ensureReadyInSendOrder()) {
+                                        return { status: 'rejected' };
+                                    }
+                                } else if (
+                                    (!resetStart && (callerSignal.aborted || !composerPresentationMountedRef.current))
+                                    || !(releasedAtDraftHandoff ? acceptedOutboundAccountLifetime : outboundAccountLifetime).isCurrent()
+                                ) {
                                     return { status: 'rejected' };
                                 }
 

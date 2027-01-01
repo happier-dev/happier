@@ -1852,43 +1852,46 @@ function LegendListTranscriptRendererInner<TItem>(
         if (isWebScrollbarBandPress(event)) beginWebScrollbarDrag();
         props.platformInteractionProps?.onPointerDown?.(event);
     }, [beginWebScrollbarDrag, isWebScrollbarBandPress, props.platformInteractionProps, recordUserInteraction]);
+    // Only newest-first chronological projection depends on `dataLength`; on standard-order frames
+    // (web), keeping this constant preserves all four Legend callback identities across tail appends.
+    const indexProjectionDataLength = projectChronologicalIndex ? dataLength : 0;
     const legendKeyExtractor = React.useCallback(
         (item: TItem, index: number) => props.keyExtractor(
             item,
-            toSourceIndex(index, dataLength, projectChronologicalIndex),
+            toSourceIndex(index, indexProjectionDataLength, projectChronologicalIndex),
         ),
-        [dataLength, projectChronologicalIndex, props.keyExtractor],
+        [indexProjectionDataLength, projectChronologicalIndex, props.keyExtractor],
     );
     const legendGetItemType = React.useMemo<LegendListProps<TItem>['getItemType']>(() => (
         props.getItemType
             ? (item, index) => {
                 const type = props.getItemType?.(
                     item,
-                    toSourceIndex(index, dataLength, projectChronologicalIndex),
+                    toSourceIndex(index, indexProjectionDataLength, projectChronologicalIndex),
                     props.extraData,
                 );
                 return typeof type === 'number' ? String(type) : type;
             }
             : undefined
-    ), [dataLength, projectChronologicalIndex, props.extraData, props.getItemType]);
+    ), [indexProjectionDataLength, projectChronologicalIndex, props.extraData, props.getItemType]);
     const legendGetEstimatedItemSize = React.useMemo<LegendListProps<TItem>['getEstimatedItemSize']>(() => (
         props.getEstimatedItemSize
             ? (item, index) => props.getEstimatedItemSize?.(
                 item,
-                toSourceIndex(index, dataLength, projectChronologicalIndex),
+                toSourceIndex(index, indexProjectionDataLength, projectChronologicalIndex),
                 props.extraData,
             )
             : undefined
-    ), [dataLength, projectChronologicalIndex, props.extraData, props.getEstimatedItemSize]);
+    ), [indexProjectionDataLength, projectChronologicalIndex, props.extraData, props.getEstimatedItemSize]);
     const legendGetItemSizeVersion = React.useMemo<LegendListProps<TItem>['getItemSizeVersion']>(() => (
         props.getItemSizeVersion
             ? (item, index) => props.getItemSizeVersion?.(
                 item,
-                toSourceIndex(index, dataLength, projectChronologicalIndex),
+                toSourceIndex(index, indexProjectionDataLength, projectChronologicalIndex),
                 props.extraData,
             )
             : undefined
-    ), [dataLength, projectChronologicalIndex, props.extraData, props.getItemSizeVersion]);
+    ), [indexProjectionDataLength, projectChronologicalIndex, props.extraData, props.getItemSizeVersion]);
     const propsOnLoadRef = React.useRef(props.onLoad);
     propsOnLoadRef.current = props.onLoad;
     const legendOnLoad = React.useCallback<NonNullable<LegendListProps<TItem>['onLoad']>>((info) => {

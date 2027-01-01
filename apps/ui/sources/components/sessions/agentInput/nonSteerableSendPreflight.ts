@@ -15,7 +15,7 @@ import {
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 
-import { confirmNonSteerableSend, isNonSteerableSendBlockerReason } from './confirmNonSteerableSend';
+import { confirmNonSteerableSend, isNonSteerableSendBlockerReason, type NonSteerableSendBlockerReason } from './confirmNonSteerableSend';
 
 export type NonSteerableSendPlan =
     | Readonly<{ kind: 'cancelled' }>
@@ -36,14 +36,7 @@ export type NonSteerableSendPlan =
 
 const PROCEED: NonSteerableSendPlan = { kind: 'proceed' };
 
-/**
- * G4 busy-send honesty preflight. When a send cannot steer the active turn (fresh permission-mode
- * change, special command, or provider-refused config delta), asks the user what to do via
- * `confirmNonSteerableSend` and maps the choice onto explicit submit flags. Explicit intents
- * (force-immediate, queue-to-pending) and the `off` setting skip the prompt entirely — the
- * decision layer then handles the payload with its default honest queueing.
- */
-export async function resolveNonSteerableSendPlan(opts: {
+export type NonSteerableSendPreflightOptions = {
     session: Session | null;
     agentId: AgentType | null;
     text: string;
@@ -58,13 +51,22 @@ export async function resolveNonSteerableSendPlan(opts: {
     agentTargetKey?: string | null;
     currentRunnerProcessIdentity?: CurrentSessionRunnerProcessIdentity | null;
     nowMs?: number;
-}): Promise<NonSteerableSendPlan> {
+};
+
+type NonSteerableDialogContext = Readonly<{
+    reason: NonSteerableSendBlockerReason;
+    preflight: ReturnType<typeof decideSessionMessageDelivery>;
+}>;
+
+function evaluateNonSteerableSendPreflight(
+    opts: NonSteerableSendPreflightOptions,
+): Readonly<{ kind: 'resolved'; plan: NonSteerableSendPlan }> | Readonly<{ kind: 'prompt'; context: NonSteerableDialogContext }> {
     if (
         opts.nonSteerableSendPrompt === 'off'
         || opts.forceImmediate === true
         || opts.explicitPendingIntent === true
     ) {
-        return PROCEED;
+        return { kind: 'resolved', plan: PROCEED };
     }
 
     const preflight = decideSessionMessageDelivery({
@@ -86,10 +88,38 @@ export async function resolveNonSteerableSendPlan(opts: {
 
     const reason = preflight.nonSteerablePayloadReason;
     if (!reason || !isNonSteerableSendBlockerReason(reason)) {
-        return PROCEED;
+        return { kind: 'resolved', plan: PROCEED };
     }
     // The person answered this question once, in Settings.
-    if (opts.nonSteerableSendPrompt === 'queue_silently') return { kind: 'proceed', explicitMode: 'server_pending' };
+    if (opts.nonSteerableSendPrompt === 'queue_silently') {
+        return { kind: 'resolved', plan: { kind: 'proceed', explicitMode: 'server_pending' } };
+    }
+    return { kind: 'prompt', context: { reason, preflight } };
+}
+
+/**
+ * Synchronous fast-path for G4 busy-send preflight. Returns the resolved plan immediately
+ * whenever no confirmation dialog is required, or `null` when `resolveNonSteerableSendPlan`
+ * must prompt the person.
+ */
+export function resolveNonSteerableSendPlanSync(opts: NonSteerableSendPreflightOptions): NonSteerableSendPlan | null {
+    const evaluated = evaluateNonSteerableSendPreflight(opts);
+    return evaluated.kind === 'resolved' ? evaluated.plan : null;
+}
+
+/**
+ * G4 busy-send honesty preflight. When a send cannot steer the active turn (fresh permission-mode
+ * change, special command, or provider-refused config delta), asks the user what to do via
+ * `confirmNonSteerableSend` and maps the choice onto explicit submit flags. Explicit intents
+ * (force-immediate, queue-to-pending) and the `off` setting skip the prompt entirely — the
+ * decision layer then handles the payload with its default honest queueing.
+ */
+export async function resolveNonSteerableSendPlan(opts: NonSteerableSendPreflightOptions): Promise<NonSteerableSendPlan> {
+    const evaluated = evaluateNonSteerableSendPreflight(opts);
+    if (evaluated.kind === 'resolved') {
+        return evaluated.plan;
+    }
+    const { reason, preflight } = evaluated.context;
 
     const isModeChangeBlocker = reason === 'mode_change_refused';
     const ownerMetadata = opts.session

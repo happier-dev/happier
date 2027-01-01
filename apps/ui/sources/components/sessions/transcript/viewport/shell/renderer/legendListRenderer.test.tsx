@@ -1026,6 +1026,61 @@ describe('Legend transcript renderer adapter', () => {
         expect(capturedLegendListProps.alignItemsAtEnd).toBe(true);
     });
 
+    it('keeps web standard-orientation Legend callbacks referentially stable when appending a row', async () => {
+        const { legendListRenderer } = await import('./legendListRenderer');
+        const Renderer = legendListRenderer.Component;
+        const frame = resolveMainTranscriptListShellFrame({
+            legendInitialScrollAtEnd: true,
+            nativeID: 'legend-main-stable-callbacks',
+            platformOS: 'web',
+        });
+        const keyExtractor = (item: { id: string }) => item.id;
+        const getItemType = (item: { id: string }) => item.id;
+        const getEstimatedItemSize = () => 64;
+        const getItemSizeVersion = (item: { id: string }) => item.id;
+        const renderItem = ({ item }: { item: { id: string } }) => React.createElement('Row', { id: item.id });
+
+        const screen = await renderScreen(
+            <Renderer
+                webDomObservation={mountedWebDomObservation}
+                data={[{ id: 'row-1' }, { id: 'row-2' }]}
+                dataKey="session-stable"
+                keyExtractor={keyExtractor}
+                getItemType={getItemType}
+                getEstimatedItemSize={getEstimatedItemSize}
+                getItemSizeVersion={getItemSizeVersion}
+                renderItem={renderItem}
+                frame={frame}
+            />,
+        );
+
+        const before = {
+            keyExtractor: capturedLegendListProps.keyExtractor,
+            getItemType: capturedLegendListProps.getItemType,
+            getEstimatedItemSize: capturedLegendListProps.getEstimatedItemSize,
+            getItemSizeVersion: capturedLegendListProps.getItemSizeVersion,
+        };
+
+        await screen.update(
+            <Renderer
+                webDomObservation={mountedWebDomObservation}
+                data={[{ id: 'row-1' }, { id: 'row-2' }, { id: 'row-3' }]}
+                dataKey="session-stable"
+                keyExtractor={keyExtractor}
+                getItemType={getItemType}
+                getEstimatedItemSize={getEstimatedItemSize}
+                getItemSizeVersion={getItemSizeVersion}
+                renderItem={renderItem}
+                frame={frame}
+            />,
+        );
+
+        expect(capturedLegendListProps.keyExtractor).toBe(before.keyExtractor);
+        expect(capturedLegendListProps.getItemType).toBe(before.getItemType);
+        expect(capturedLegendListProps.getEstimatedItemSize).toBe(before.getEstimatedItemSize);
+        expect(capturedLegendListProps.getItemSizeVersion).toBe(before.getItemSizeVersion);
+    });
+
     it('counts end room that is there when the list opens as layout, and keeps room that comes later as scroll space', async () => {
         const { legendListRenderer } = await import('./legendListRenderer');
         const Renderer = legendListRenderer.Component;

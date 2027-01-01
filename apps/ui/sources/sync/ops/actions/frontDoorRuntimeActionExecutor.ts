@@ -36,6 +36,8 @@ export type UiActionOperation = Pick<UiActionExecutorContext,
     confirmed?: true;
   }>;
 
+let cachedCreateDefaultActionExecutor: typeof createDefaultActionExecutor | null = null;
+
 /**
  * The canonical `ActionExecutor.execute` front door, lazily resolved.
  *
@@ -52,16 +54,25 @@ export function createFrontDoorActionExecute(
   // Lazily resolve the default executor on first dispatch so that mounting a surface (which often
   // renders nothing) never eagerly builds the full executor dependency graph.
   let resolved: ActionExecutorLike | null = executor ?? null;
+  const resolveSync = (): ActionExecutorLike | null => {
+    if (resolved) return resolved;
+    if (!cachedCreateDefaultActionExecutor) return null;
+    return (resolved = cachedCreateDefaultActionExecutor(options));
+  };
   const resolve = async (): Promise<ActionExecutorLike> => {
-    const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
-    return resolved ?? (resolved = createDefaultActionExecutor(options));
+    if (!cachedCreateDefaultActionExecutor) {
+      cachedCreateDefaultActionExecutor = (await import('./defaultActionExecutor')).createDefaultActionExecutor;
+    }
+    return resolved ?? (resolved = cachedCreateDefaultActionExecutor(options));
   };
   const execute: ActionExecutorLike['execute'] = async (actionId, input, context) => {
+    const syncTarget = resolveSync();
+    if (syncTarget) return syncTarget.execute(actionId, input, context);
     // Unscoped actions belong to the Account that received the intent, including
     // while its first executable chunk loads. Addressed callers retain their own
     // explicit Account/currentness context at the default executor boundary.
-    const lifetime = !resolved && !context?.serverId ? captureActiveServerAccountScopeLifetime() : null;
-    const target = resolved ?? await resolve();
+    const lifetime = !context?.serverId ? captureActiveServerAccountScopeLifetime() : null;
+    const target = await resolve();
     if (lifetime && !lifetime.isCurrent()) return {
       ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed',
     };
@@ -76,8 +87,13 @@ export function createFrontDoorActionExecute(
       let confirmedInput: unknown;
       try { confirmedInput = projectNativeJsonValueForTransport(input); }
       catch { return { ok: false as const, errorCode: 'invalid_parameters', error: 'invalid_parameters', effectAttempted: false }; }
-      const lifetime = !resolved && !context?.serverId ? captureActiveServerAccountScopeLifetime() : null;
-      const target = resolved ?? await resolve();
+      const syncTarget = resolveSync();
+      if (syncTarget) {
+        if (!syncTarget.executeConfirmed) throw new Error('The injected Action executor does not implement confirmed dispatch');
+        return syncTarget.executeConfirmed(actionId, confirmedInput, context);
+      }
+      const lifetime = !context?.serverId ? captureActiveServerAccountScopeLifetime() : null;
+      const target = await resolve();
       if (lifetime && !lifetime.isCurrent()) return {
         ok: false as const, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed', effectAttempted: false,
       };
@@ -85,9 +101,16 @@ export function createFrontDoorActionExecute(
       return target.executeConfirmed(actionId, confirmedInput, context);
     },
     prepare: async (...args: Parameters<ReturnType<typeof createDefaultActionExecutor>['prepare']>) => {
+      const syncTarget = resolveSync();
+      if (syncTarget) {
+        return syncTarget.prepare ? syncTarget.prepare(...args) : {
+          kind: 'settled' as const,
+          result: { ok: false as const, errorCode: 'action_prepare_unavailable', error: 'action_prepare_unavailable' },
+        };
+      }
       const context = args[2];
-      const lifetime = !resolved && !context?.serverId ? captureActiveServerAccountScopeLifetime() : null;
-      const target = resolved ?? await resolve();
+      const lifetime = !context?.serverId ? captureActiveServerAccountScopeLifetime() : null;
+      const target = await resolve();
       if (lifetime && !lifetime.isCurrent()) return { kind: 'settled' as const, result: {
         ok: false as const, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed',
       } };
