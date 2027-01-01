@@ -4476,6 +4476,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.moreRowsNeedAFix'
     | 'plugins.design.ui.moreSpacious'
     | 'plugins.design.ui.moreVariants'
+    | 'plugins.design.ui.moreWaysToStart'
     | 'plugins.design.ui.moreWorkIsAvailable'
     | 'plugins.design.ui.moveDown'
     | 'plugins.design.ui.moveToAnotherProject'
@@ -5458,7 +5459,9 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.window'
     | 'plugins.design.ui.windowSeen'
     | 'plugins.design.ui.with'
+    | 'plugins.design.ui.withYourFillValues'
     | 'plugins.design.ui.work'
+    | 'plugins.design.ui.worksAndDesignSystemsFrom'
     | 'plugins.design.ui.wrap'
     | 'plugins.design.ui.writeAboutThem'
     | 'plugins.design.ui.you'
@@ -17354,6 +17357,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.moreRowsNeedAFix",
   "plugins.design.ui.moreSpacious",
   "plugins.design.ui.moreVariants",
+  "plugins.design.ui.moreWaysToStart",
   "plugins.design.ui.moreWorkIsAvailable",
   "plugins.design.ui.moveDown",
   "plugins.design.ui.moveToAnotherProject",
@@ -18336,7 +18340,9 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.window",
   "plugins.design.ui.windowSeen",
   "plugins.design.ui.with",
+  "plugins.design.ui.withYourFillValues",
   "plugins.design.ui.work",
+  "plugins.design.ui.worksAndDesignSystemsFrom",
   "plugins.design.ui.wrap",
   "plugins.design.ui.writeAboutThem",
   "plugins.design.ui.you",
