@@ -21,6 +21,12 @@ function actionCall(actionId: string, outcome: unknown): ToolCall {
 }
 
 describe('resolveToolActionFailure', () => {
+    it('says which files can be kept when a guest’s Agent names one outside its folder', () => {
+        const tool = actionCall('artifact.publish', { ok: false, errorCode: 'artifact_source_forbidden', error: 'artifact_source_forbidden' });
+        expect(resolveToolActionFailure(tool)).toMatchObject({ code: 'artifact_source_forbidden',
+            summary: t('sessionWork.cameBack.notKept.outside') });
+    });
+
     it('explains a Home Workflow switch refusal in the Agent’s tool row', () => {
         const tool = actionCall('workflow.run.start', { ok: false, errorCode: 'feature_disabled',
             error: 'Workflows are off on this Home', details: { featureId: 'workflows' } });

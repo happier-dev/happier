@@ -600,6 +600,43 @@ describe('managed workflow Run presentation', () => {
         expect(unnamed.failureCause).toMatchObject({ headline: generic });
     });
 
+    it('shows a guest the sender’s own sentence when their Workflow can’t save a file on this computer', () => {
+        const message = "A guest's Workflow can't save files from this workspace in an Action step. Ask the computer's owner to save the file.";
+        const reason = { code: 'filesystem_identity_custody_unavailable', message };
+        const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
+            blockKind: 'action', attempt: '0', logicalInvocationRecordId: invocation.id,
+            invocationPath: { blockId: 'save', scope: [] }, reason });
+        const run = createWorkflowRunSummaryFixture({ state: 'failed', workflowCustodyState: 'settled' });
+        expect(projectWorkflowInvocationRecovery({ run, invocation, progress, machineHomeDirectory: null }).failureCause)
+            .toMatchObject({ kind: 'reported_failure', headline: message });
+        expect(describeKnownWorkflowRunFailure(reason.code, reason.message)?.message).toBe(message);
+    });
+
+    it.each([
+        { refusal: 'a Session the sender can’t reach', phase: 'session.message.target_lookup', text: 'session.pendingMessages.admissionRejected.targetNotReachable' },
+        { refusal: 'a conversation that isn’t ready', phase: 'session.message.admission', text: 'session.pendingMessages.admissionRejected.targetUnavailable' },
+    ] as const)('says what happened and keeps Retry after $refusal', ({ phase, text }) => {
+        const notRecoverable = { kind: 'unavailable' as const, reason: 'invocation_not_recoverable' as const };
+        const code = 'session_input_target_unavailable';
+        const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });
+        const presentation = projectWorkflowInvocationRecovery({
+            run: createWorkflowRunSummaryFixture({ state: 'failed', workflowCustodyState: 'settled' }), invocation,
+            progress: WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
+                blockKind: 'action', attempt: '0', logicalInvocationRecordId: invocation.id,
+                invocationPath: { blockId: 'send', scope: [] },
+                reason: { code, failureCause: { phase, errorClass: 'Error', errorCode: code, httpStatus: null } } }),
+            recoveryAvailability: {
+                reattach: notRecoverable, retry: { kind: 'available', causalInvocationIds: [] },
+                continueSameConversation: notRecoverable, continueFreshAgent: notRecoverable, restoreWorkspace: notRecoverable,
+            },
+            machineHomeDirectory: null,
+        });
+        expect(presentation.canRetry).toBe(true);
+        const headline = presentation.failureCause?.kind === 'reported_failure' ? presentation.failureCause.headline : null;
+        expect(headline).toBe(t(text));
+    });
+
     it('shows the person why a computer was refused, without the words meant for the Agent', () => {
         const reason = { code: 'machine_reach_denied', message: OTHER_PERSON_MACHINE_REACH_ERROR_V1 };
         const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });

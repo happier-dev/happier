@@ -170,6 +170,9 @@ const OTHER_PERSON_MACHINE_REACH_CAUSE_V1 = 'For everyone but the Session owner,
 /** Why another person's turn reaches no computer beside the Session's own. An Ask made for them is theirs to decide, so the owner has nothing to approve. */
 export const OTHER_PERSON_MACHINE_REACH_ERROR_V1 = `${OTHER_PERSON_MACHINE_REACH_CAUSE_V1} Ask them to send this request.${ASKED_ANEW_V1}`;
 
+/** A guest's Workflow without a Session has no folder of its own on a computer where people have separate users. */
+export const GUEST_WORKFLOW_FILE_SAVE_ERROR_V1 = "A guest's Workflow can't save files from this workspace in an Action step. Ask the computer's owner to save the file.";
+
 const OTHER_PERSON_CAUSES_V1 = new Map<unknown, string>([
   [OTHER_PERSON_ACCOUNT_ERROR_V1, OTHER_PERSON_ACCOUNT_CAUSE_V1],
   [OTHER_PERSON_HOSTING_ACCOUNT_ERROR_V1, OTHER_PERSON_HOSTING_ACCOUNT_CAUSE_V1],
@@ -180,6 +183,8 @@ const OTHER_PERSON_CAUSES_V1 = new Map<unknown, string>([
 
 /** The refusal speaks to the Agent; this is what a view shows a person, usually the owner. Null: the failure is another one. */
 export function readOtherPersonRefusalForViewV1(error: unknown): string | null {
+  // Already written for the person, and it names what to do next.
+  if (error === GUEST_WORKFLOW_FILE_SAVE_ERROR_V1) return GUEST_WORKFLOW_FILE_SAVE_ERROR_V1;
   const cause = OTHER_PERSON_CAUSES_V1.get(error);
   return cause ? `${cause} The Session owner can start this themselves.` : null;
 }

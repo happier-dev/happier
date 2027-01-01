@@ -9743,6 +9743,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                     modelImageInputUnsupported: '此模型不支援圖片輸入。',
                     permissionModeNotGranted: '訊息未傳送。此工作階段正以您在此處無法使用的權限模式執行。如果有其他模式可選，請選擇其他模式，或聯絡工作階段擁有者。',
                     targetUnavailable: '所選代理對話已無法使用。未傳送任何內容。',
+                    targetNotReachable: '無法存取此工作階段。它可能已被刪除、已封存或未與你共用。未傳送任何內容。',
                     targetUpdateRequired: '向代理對話傳送訊息需要更新 Home 與機器。未傳送任何內容。',
                     cancelled: '傳送在被接受前已取消。',
                     untrustedAssertion: '無法驗證這則訊息的來源。',

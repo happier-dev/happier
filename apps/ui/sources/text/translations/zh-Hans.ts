@@ -11144,6 +11144,7 @@ export const zhHans: TranslationStructure = {
           modelImageInputUnsupported: '此模型不支持图片输入。',
           permissionModeNotGranted: '消息未发送。此会话正以您在此处无法使用的权限模式运行。如果有其他模式可选，请选择其他模式，或联系会话所有者。',
           targetUnavailable: '所选代理对话已不可用。未发送任何内容。',
+          targetNotReachable: '无法访问此会话。它可能已被删除、已归档或未与你共享。未发送任何内容。',
           takeoverRequired: '未发送：此对话是在 Happier 之外开始的。请先接管，然后再发送消息。',
           targetUpdateRequired: '向代理对话发送消息需要更新 Home 和机器。未发送任何内容。',
           cancelled: '发送在被接受前已取消。',

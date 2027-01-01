@@ -65,6 +65,11 @@ it('says a Home server failure as one, keeping home_unknown as its code', () => 
     expect(outcome.code).toBe('home_unknown');
 });
 
+it('says which files can be kept when an approved file lies outside the folder', () => {
+    const failure = ActionExecuteFailureSchema.parse({ ok: false, errorCode: 'artifact_source_forbidden', error: 'artifact_source_forbidden' });
+    expect(presentRecordedApprovalFailure(failure)).toEqual({ reason: t('sessionWork.cameBack.notKept.outside'), code: 'artifact_source_forbidden' });
+});
+
 it('says a review comment changed after the request, keeping its code', () => {
     const failure = ActionExecuteFailureSchema.parse({ ok: false, errorCode: 'review_comment_conflict', error: 'review_comment_conflict' });
     expect(presentRecordedApprovalFailure(failure)).toEqual({ reason: t('approvals.conflictFailure'), code: 'review_comment_conflict' });

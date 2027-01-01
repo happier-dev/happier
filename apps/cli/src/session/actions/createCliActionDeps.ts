@@ -1,7 +1,7 @@
 import { requesterCheckoutUnavailable } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import { carriesNonLocalRequesterAuthority, readAdmittedActionRequesterAccountId, withoutSessionOwnerReceipt } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { realpath } from 'node:fs/promises';
-import { isUnapprovedWorkForAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { GUEST_WORKFLOW_FILE_SAVE_ERROR_V1, isUnapprovedWorkForAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { readHostedArtifactPublicationSessionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { resolveConfinedArtifactRunDirectory, type ArtifactWorkspaceCaller, type ResolveWorkspacePublishCaller } from './publishArtifactFromWorkspaceFile';
 import type { PrepareSessionSpawnTarget } from '@/session/creation/prepareSessionSpawnTarget';
@@ -1037,7 +1037,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
         }
         throw createActionExecuteFailureError({ ok: false, ...requesterCheckoutUnavailable(
           context.actionCaller?.kind === 'workflowRun' && caller.sessionId === undefined
-            ? "A guest's Workflow can't save files from this workspace in an Action step. Ask the computer's owner to save the file."
+            ? GUEST_WORKFLOW_FILE_SAVE_ERROR_V1
             : undefined,
         ) });
       } };

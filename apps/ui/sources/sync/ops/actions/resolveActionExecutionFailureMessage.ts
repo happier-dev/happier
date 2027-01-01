@@ -238,6 +238,11 @@ export function isUncausedFailureCode(code: string): boolean {
         || /^(?:(?:SOCKET_|MACHINE_)?RPC_[A-Z_]+|E[A-Z0-9]+|EAI_[A-Z]+|(?:UND_)?ERR_[A-Z0-9_]+|-?\d+)$/u.test(code);
 }
 
+/** The Home answers alike for a deleted, an archived and an unshared Session, so the words hold for all three. */
+function isSessionLookupRefusal(code: unknown, cause: Readonly<{ phase: string; errorCode?: string | null }> | null | undefined): boolean {
+    return code === 'session_input_target_unavailable' && cause?.phase === 'session.message.target_lookup' && cause.errorCode === code;
+}
+
 /** A sleeping Machine that this command can't start: the Home has no way to, or its owner turned that off. */
 export function isMachineStartRequiredFailureCause(cause: unknown): boolean {
     const reason = asRecord(cause)?.nativeErrorReason;
@@ -775,6 +780,8 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === 'account_key_added_in_another_tab') return t('settingsAccount.keyAddedInAnotherTab');
     if (code === 'contributed_action_unavailable') return t('pluginRuntime.actionUnavailable');
     if (code === 'takeover_required') return t('session.pendingMessages.admissionRejected.takeoverRequired');
+    if (isSessionLookupRefusal(code, cause)) return t('session.pendingMessages.admissionRejected.targetNotReachable');
+    if (code === 'artifact_source_forbidden') return t('sessionWork.cameBack.notKept.outside');
     if (code === 'session_input_target_unavailable' || code === 'requester_session_not_current') return t('session.pendingMessages.admissionRejected.targetUnavailable');
     if (code === 'question_answer_mismatch') return t('errors.questionAnswerMismatch');
     if (code === 'permission_exceeds_ceiling') return t('organizationPolicy.permissionModeChangeRefused');
