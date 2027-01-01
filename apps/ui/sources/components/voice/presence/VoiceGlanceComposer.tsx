@@ -1,9 +1,10 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import { useShallow } from 'zustand/react/shallow';
 
 import { AgentInput } from '@/components/sessions/agentInput';
 import type { AgentInputSendOptions } from '@/components/sessions/agentInput/agentInputSendOptions';
-import { getPendingDeliveryBlockedReasonPresentation } from '@/components/sessions/pending/pendingMessageVisualState';
+import { getPendingMessageVisualState } from '@/components/sessions/pending/pendingMessageVisualState';
 import { RowStatusLine } from '@/components/ui/status/RowStatusLine';
 import type { VoiceAttemptControlProjection } from '@/components/voice/attempt/useVoiceAttemptControl';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
@@ -50,17 +51,24 @@ export const VoiceGlanceComposer = React.memo(function VoiceGlanceComposer(props
     const sendingRef = React.useRef(false);
     const pending = typeof feedback === 'object' ? feedback : null;
     const pendingSessionId = pending?.target.sessionId;
-    const blockedMessage = useStorage(state => {
+    const deliveryFeedback = useStorage(useShallow(state => {
         if (!pending || !pending.account.isCurrent()) return null;
         const row = state.sessionPending[pending.target.sessionId]?.messages.find(message =>
-            message.localId === pending.localId && message.pendingDeliveryStatus === 'blocked'
+            message.localId === pending.localId
             && areServerAccountScopesEqual(message.pendingOutboxScope, pending.account.scope));
-        if (!row) return pending.wakeFailureMessage ?? null;
-        const reason = getPendingDeliveryBlockedReasonPresentation(row, false, state.sessions[pending.target.sessionId]);
-        return reason.message ?? t(reason.labelKey);
-    }, pendingSessionId ? { sessionPending: [pendingSessionId], sessions: [pendingSessionId] } : {});
-    const refusal = typeof feedback !== 'string' ? blockedMessage
-        : computerOffline ? t('settingsProviders.errors.machineOfflineTitle') : feedback;
+        if (row) {
+            const visual = getPendingMessageVisualState(row, { session: state.sessions[pending.target.sessionId] });
+            const reason = visual.deliveryBlockedPresentation;
+            if (reason) return { kind: 'refusal' as const, text: reason.message ?? t(reason.labelKey) };
+            if (!pending.wakeFailureMessage && visual.kind === 'send_unconfirmed' && visual.statusLabelKey) {
+                return { kind: 'waiting' as const, text: t(visual.statusLabelKey) };
+            }
+        }
+        return pending.wakeFailureMessage ? { kind: 'refusal' as const, text: pending.wakeFailureMessage } : null;
+    }), pendingSessionId ? { sessionPending: [pendingSessionId], sessions: [pendingSessionId] } : {});
+    const feedbackLine = typeof feedback !== 'string' ? deliveryFeedback : {
+        kind: 'refusal' as const, text: computerOffline ? t('settingsProviders.errors.machineOfflineTitle') : feedback,
+    };
 
     React.useEffect(() => {
         if (props.canSendToCall) setFeedback(current => typeof current === 'string' ? null : current);
@@ -134,8 +142,13 @@ export const VoiceGlanceComposer = React.memo(function VoiceGlanceComposer(props
                 engineControls="none"
                 messageHistory="none"
             />
-            {refusal && <View accessibilityLiveRegion="polite">
-                <RowStatusLine testID={`${props.testID}-refusal`} tone="bad" text={refusal} numberOfLines={0} />
+            {feedbackLine && <View accessibilityLiveRegion="polite">
+                <RowStatusLine
+                    testID={`${props.testID}-${feedbackLine.kind === 'refusal' ? 'refusal' : 'delivery-status'}`}
+                    tone={feedbackLine.kind === 'refusal' ? 'bad' : 'quiet'}
+                    text={feedbackLine.text}
+                    numberOfLines={0}
+                />
             </View>}
         </View>
     );

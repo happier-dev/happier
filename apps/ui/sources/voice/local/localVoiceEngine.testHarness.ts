@@ -561,7 +561,7 @@ export async function publishLocalVoiceAssistantMessage(input: Readonly<{
 /** Model the server's committed user row before the Agent's reply, using the actual admitted payload. */
 export async function publishLocalVoiceSubmittedUserMessage(request: Parameters<typeof localVoicePendingEnqueue>[0]) {
     if (typeof request.body.localId !== 'string' || !request.body.localId) throw new Error('Expected admitted Voice input identity');
-    await publishLocalVoiceTranscriptMessage({ sessionId: request.sessionId, id: `user-${request.body.localId}`,
+    return await publishLocalVoiceTranscriptMessage({ sessionId: request.sessionId, id: `user-${request.body.localId}`,
         localId: request.body.localId, messageRole: 'user', content: request.body.content });
 }
 
