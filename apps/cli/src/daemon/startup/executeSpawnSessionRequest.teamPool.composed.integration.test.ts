@@ -1,3 +1,4 @@
+import { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeRegistry/registry';
 import { plainShareAdmission } from '@/providers/broker/teamCredentialShareAdmission.testkit';
 import { setSessionModel } from '@/session/services/setSessionModel';
 import { createSessionLiveWorkProducer } from '@/daemon/lifecycle/sessionLiveWorkProducer';
@@ -6,7 +7,7 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdtemp, readFile, rename, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -98,6 +99,11 @@ import { PRIVATE_SPAWN_SESSION_RPC_METHODS, SpawnDaemonSessionRequestSchema } fr
 import { partitionProviderSessionArgs } from '@/cli/providerSessionArgPartition';
 import { buildPluginHostSessionRuntimeOptions, buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
+import { persistSessionConnectedServiceBindings } from '../connectedServices/sessionAuthSwitch/bindingPersistence';
+import { switchSessionConnectedServiceAuth } from '../connectedServices/sessionAuthSwitch/switchSessionConnectedServiceAuth';
+import { createConnectedServiceSessionAuthSwitchCore } from '../connectedServices/runtimeAuth/connectedServiceSessionAuthSwitchCore';
+import { createSpawnBindingAccountApi } from '../connectedServices/spawnBindingAccountApi';
+import { resolveRespawnSessionOptionsWithRuntimeSnapshot } from '../sessions/runtimeSnapshot/respawn';
 import { createOnChildExited } from '../sessions/onChildExited';
 import { createStopSession } from '../sessions/stopSession';
 import { SessionAttachPayloadV2Schema } from '@/agent/runtime/sessionAttachPayload';
@@ -169,6 +175,7 @@ function installProcessBoundary(): void {
         ? spawn(process.execPath, [os.entrypoint, ...args[1]], {
           detached: true, stdio: ['pipe', 'ignore', 'pipe', 'ipc'],
           env: {
+            CODEX_HOME: environment.CODEX_HOME,
             HAPPIER_SESSION_ATTACH_FILE: environment.HAPPIER_SESSION_ATTACH_FILE,
             HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: environment.HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON,
           },
@@ -212,6 +219,8 @@ const { machinesRoutes }: typeof import('../../../../server/sources/app/api/rout
 const { db }: typeof import('../../../../server/sources/storage/db') = await import(server + 'storage/db');
 const { registerTeamRoutes }: typeof import('../../../../server/sources/app/teams/registerTeamRoutes') = await import(server + 'app/teams/registerTeamRoutes');
 const { resolveServerFeaturesForGating }: typeof import('../../../../server/sources/app/features/catalog/serverFeatureGate') = await import(server + 'app/features/catalog/serverFeatureGate');
+const { materializeNextPendingMessage }: typeof import('../../../../server/sources/app/session/pending/materializeNextPendingMessage') = await import(server + 'app/session/pending/materializeNextPendingMessage');
+const { resolveAcceptedPendingDelivery }: typeof import('../../../../server/sources/app/session/pending/pendingMessageService') = await import(server + 'app/session/pending/pendingMessageService');
 const { readPeerMediationFeatureEnv }: typeof import('../../../../server/sources/app/features/catalog/readFeatureEnv') = await import(server + 'app/features/catalog/readFeatureEnv');
 const { createSessionPublisherPresence }: typeof import('../../../../server/sources/app/presence/sessionPublisherPresence') = await import(server + 'app/presence/sessionPublisherPresence');
 const { writeSessionTeamCredentialBindingsInTx }: typeof import('../../../../server/sources/app/teams/credentials/sessionBinding') = await import(server + 'app/teams/credentials/sessionBinding');
@@ -269,9 +278,12 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
   const runJourney = async (brokerOnly: boolean, onTestFailed: TestContext['onTestFailed'], resumeOnly = false, uiAuthoring: boolean | 'profile' = false,
     startupOutcomes?: readonly ('exited' | 'acknowledged' | 'misbound')[], pendingRestart = false, preRunnerRefusalOnly = false,
     /** The person chose their pool itself, or a gateway that spends it. */
-    ownPool?: 'direct' | 'gateway' | 'native', bundledAgent?: 'codex' | 'claude' | 'pi', accountMode: 'plain' | 'e2ee' = 'plain', providerPoolChoice = false, coldCliOffers?: 1 | 2) => withTempHappyCliEntrypoint(async entrypoint => {
+    ownPool?: 'direct' | 'gateway' | 'native', bundledAgent?: 'codex' | 'claude' | 'pi', accountMode: 'plain' | 'e2ee' = 'plain', providerPoolChoice = false, coldCliOffers?: 1 | 2, manualPoolExit?: 'profile' | 'native') => withTempHappyCliEntrypoint(async entrypoint => {
     let phase = 'setup';
     let borrowedActive = false;
+    let replacementStarted = false;
+    const manualBrokerOpens: string[] = [];
+    const deliveredInputs: unknown[] = [];
     let beforeSessionWrite: (() => Promise<unknown>) | undefined;
     let runnerFailure: string | null = null;
     const answersObserved: string[] = [];
@@ -316,11 +328,29 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
         const index = process.argv.indexOf('--existing-session');
         const attach = JSON.parse(readFileSync(process.env.HAPPIER_SESSION_ATTACH_FILE, 'utf8'));
         const selections = JSON.parse(process.env.HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON ?? '[]');
+        let accessToken = null;
+        if (${JSON.stringify(Boolean(manualPoolExit))}) {
+          try {
+            accessToken = JSON.parse(readFileSync(process.env.CODEX_HOME + '/auth.json', 'utf8')).tokens?.access_token ?? null;
+          } catch (error) {
+            if (error.code !== 'ENOENT') throw error;
+          }
+        }
         process.send({ sessionId: process.argv[index + 1], mode: attach.encryptionMode,
-          acceptedResourceId: attach.snapshot?.acceptedTeamCredentialBinding?.resourceId ?? null,
+          accessToken, acceptedResourceId: attach.snapshot?.acceptedTeamCredentialBinding?.resourceId ?? null,
           activePoolAccountId: selections.find(selection => selection.kind === 'group' && selection.groupId === 'own-pool')?.activeProfileId ?? null });
+        if (${JSON.stringify(Boolean(manualPoolExit))}) {
+          const deliver = ({ localId }) => process.send({ localId, accessToken });
+          process.on('message', deliver);
+          process.stdin.once('end', () => process.off('message', deliver));
+        }
         process.stdin.resume();
       ` });
+      if (manualPoolExit === 'native') {
+        const codexHome = join(directory, 'native-home', 'codex');
+        await mkdir(codexHome, { recursive: true });
+        await writeFile(join(codexHome, 'auth.json'), JSON.stringify({ tokens: { access_token: 'fictional-agent-sign-in' } }));
+      }
     } else if (startupOutcomes) os.entrypoint = writeExecutableShimSync({ dir: join(directory, 'child', 'src'), fileName: 'index.mjs',
       // Trigger Node's own loader failure, not a manufactured launch-error DTO.
       // Production stderr capture must carry its cause to the strict Action sink.
@@ -437,6 +467,7 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
       ) : {};
       const recipient = await db.account.create({ data: { encryptionMode: accountMode, ...contentBinding } });
       const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
+      const requester = manualPoolExit ? await db.account.create({ data: { encryptionMode: 'plain' } }) : undefined;
       const team = await db.team.create({ data: { name: 'Pool journey' } });
       const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: recipient.id, role: 'member' } });
       await db.teamMembership.create({ data: { teamId: team.id, accountId: custodian.id, role: 'owner' } });
@@ -563,8 +594,9 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
         if (refuseGroupRead && path === groupRead) {
           return reply.code(503).send({ error: 'fixture_group_unavailable' });
         }
-        request.headers['x-test-user-id'] = recipient.id;
-        request.authTokenEpoch = recipient.tokenEpoch;
+        const actor = requester && request.headers['x-test-user-id'] === requester.id ? requester : recipient;
+        request.headers['x-test-user-id'] = actor.id;
+        request.authTokenEpoch = actor.tokenEpoch;
       });
       const resourceCatalogPaths = new Set([
         bindHomeDomainActionHttpRequestV1('teams.credentials.entitled.list', { teamId: team.id }).path,
@@ -795,6 +827,7 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
         for (const surface of (uiAuthoring ? ['ui'] as const : resumeOnly ? ['cli'] as const : ['cli', 'rpc'] as const)) {
         phase = `${surface}:launch`;
         const requestStart = requests.length;
+        const runtimeRegistry = new ConnectedServiceRuntimeRegistry();
         const tracked = new Map<SessionTrackingKey, import('../types').TrackedSession>();
         const sessionChanges = createSessionLiveWorkProducer({
           readSessions: () => [...tracked.values()],
@@ -890,6 +923,50 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
             sharedMetadata: attach.snapshot.metadata, ownerMetadata: attach.snapshot.ownerMetadata,
           }) : attach.snapshot.metadata;
           const acceptedTeamBinding = attach.snapshot.acceptedTeamCredentialBinding;
+          if (manualPoolExit) {
+            await os.childAttach;
+            const presence = createSessionPublisherPresence();
+            const socket = {};
+            const registered = await presence.registerPublisher({ socket,
+              binding: { accountId: recipient.id, machineId: worker.machineId, sessionId },
+              completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+            expect(registered.status).toBe('registered');
+            closePublisher = () => presence.closePublisher({ socket });
+            if (acceptedTeamBinding?.resourceId) {
+              const response = await app.inject({ method: 'POST', url: PROVIDER_BROKER_OPEN_HTTP_PATH_V1,
+                payload: { v: 1, resourceId: acceptedTeamBinding.resourceId,
+                  expectedResourceRevision: acceptedTeamBinding.expectedResourceRevision, initiatorMachineId: worker.machineId,
+                  consumer: { kind: 'session', sessionId }, application: offered.application,
+                  modelId: offered.descriptor.id, sourceRevision: offered.sourceRevision } });
+              expect(ProviderBrokerOpenResponseV1Schema.parse(response.json()), response.body)
+                .toMatchObject({ ok: true, authority: { payload: { resourceId: resource.id } } });
+              manualBrokerOpens.push(response.json().authority.payload.resourceId);
+            }
+            if (replacementStarted && !acceptedTeamBinding?.resourceId) {
+              const child = os.child;
+              if (!child) throw new Error('Missing replacement Agent');
+              for (;;) {
+                const claim = await presence.runAsCurrentPublisher({ socket, operation: publisherAuthority =>
+                  materializeNextPendingMessage({ actorUserId: recipient.id, sessionId, publisherAuthority,
+                    deliveryState: 'provider', foregroundState: 'ready', deliveryTiming: 'after_foreground_ready' }) });
+                if (!claim?.ok) throw new Error(`Could not claim waiting input: ${JSON.stringify(claim)}`);
+                if (!claim.didMaterialize) break;
+                expect(claim.message.inputAdmissionReceipt).toMatchObject({ actorAccountId: requester?.id });
+                const { localId } = claim.message;
+                const delivered = once(child, 'message');
+                child.send({ localId, content: claim.message.content });
+                const [delivery] = await delivered;
+                deliveredInputs.push(delivery);
+                const settled = await presence.runAsCurrentPublisher({ socket, operation: publisherAuthority =>
+                  resolveAcceptedPendingDelivery({ actorUserId: recipient.id, sessionId, localId, publisherAuthority }) });
+                expect(settled).toMatchObject({ ok: true, didResolve: true });
+              }
+            }
+            const acceptWebhook = awaiters.get(keyForPid(os.pid));
+            if (!acceptWebhook) throw new Error('Daemon webhook custody is unavailable');
+            acceptWebhook(startup);
+            return;
+          }
           if (ownPoolChoice) {
             // Whatever pays for it, the person's choice stays the pool.
             const savedRef = metadata.modelSelectionIntentV2?.ref ?? metadata.modelSelectionIntentV1?.selection;
@@ -1168,7 +1245,7 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
               activatePurposeBindings: nativePurposes?.activatePurposeBindings ?? worker.gateway!.purposeBindingOwner.activatePurposeBindings,
               activateSessionPurposeBindings: nativePurposes?.activateSessionPurposeBindings ?? worker.gateway!.purposeBindingOwner.activateSessionPurposeBindings,
               connectedServicesMaterializationBaseDir: join(directory, 'connected-services'), connectedServiceRefreshCoordinator: null,
-              connectedServiceQuotasCoordinator: null, connectedServiceRuntimeRegistry: { registerTarget() {} },
+              connectedServiceQuotasCoordinator: null, connectedServiceRuntimeRegistry: runtimeRegistry,
               trackedSessionsByKey: tracked, spawnAwaiterByKey: awaiters, spawnResultResolverByKey: resolvers, spawnWebhookTimeoutByKey: timeouts,
               spawnResourceCleanupByKey, sessionAttachCleanupByKey,
               resolveCanonicalTrackedSessionId: trackingKey => tracked.get(trackingKey)?.happySessionId ?? '',
@@ -1516,12 +1593,16 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
               expect(result, JSON.stringify({ result, runnerFailure })).toMatchObject({ type: 'success' });
             };
 
-            const reopenPool = async () => {
-              await stopPoolRunner();
+            const readPoolSession = async () => {
               const rawSession = await fetchSessionByIdCompat({ reason: 'session-control', token: credentials.token, sessionId });
               if (!rawSession) throw new Error('Missing committed Session');
               const metadata = tryDecryptSessionOwnerMetadataView({ credentials, rawSession, accountEncryptionMode: accountMode });
               if (!metadata) throw new Error('Missing committed Session metadata');
+              return { rawSession, metadata };
+            };
+            const reopenPool = async () => {
+              await stopPoolRunner();
+              const { rawSession, metadata } = await readPoolSession();
               const resumed = await requestInactiveSessionResume({
                 credentials, sessionId, requestId: crypto.randomUUID(), rawSession, metadata,
                 executionAuthority: 'present_user', spawnSession,
@@ -1535,7 +1616,80 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
             await makeActive('borrowed');
             await launched();
             expect(await savedAccount()).toEqual(borrowed);
+            if (bundledAgent === 'codex' && accountMode === 'e2ee') {
+              expect(runtimeRegistry.getBySessionId(sessionId)?.connectedServicesBindingsRaw).toMatchObject({
+                v: 2, bindingsByServiceId: {
+                  [qualifiedConnectedAccountPreferenceServiceKey(service)]: {
+                    source: 'connected', selection: 'group', groupId: 'own-pool',
+                  },
+                },
+              });
+            }
             if (!bundledAgent) expect(requests).toEqual([{ model: 'gpt-5.6-luna', input: 'TEAM_POOL_NATIVE_PROMPT' }]);
+
+            if (manualPoolExit && requester) {
+              phase = 'own-pool:manual-exit';
+              const originalSessionId = sessionId;
+              expect(manualBrokerOpens).toEqual([resource.id]);
+              const otherSlot = { kind: 'connected_service_purpose' as const, purpose: ownPoolPurpose };
+              expect(await inTx(tx => writeSessionTeamCredentialBindingsInTx(tx, {
+                accountId: recipient.id, sessionId, authentication,
+                intents: [{ v: 1, slot: otherSlot, teamId: team.id, resourceId: resource.id,
+                  expectedResourceRevision: resource.revision, deliveryMode: 'brokered' }],
+              }))).toEqual({ ok: true });
+              const otherBinding = (await savedAccount()).filter(binding => !binding.slotKind.startsWith('provider_model:'));
+              expect(otherBinding).toHaveLength(1);
+              await db.sessionGrant.create({ data: { principalKind: 'account', sessionId, createdByAccountId: recipient.id,
+                accountId: requester.id, accessLevel: 'edit', canApprovePermissions: false } });
+              const inputs = ['waiting-first', 'waiting-second'];
+              for (const localId of inputs) {
+                const sent = await app.inject({ method: 'POST', url: `/v2/sessions/${sessionId}/pending`,
+                  headers: { 'x-test-user-id': requester.id }, payload: {
+                    localId, targetMachineId: worker.machineId, requestedAction: { v: 1, kind: 'send_now' },
+                    content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: localId } } },
+                  } });
+                expect(sent.statusCode, sent.body).toBe(200);
+              }
+              expect(await db.sessionPendingMessage.count({ where: { sessionId } })).toBe(2);
+
+              const switched = await switchSessionConnectedServiceAuth({
+                core: createConnectedServiceSessionAuthSwitchCore(), getChildren: () => [...tracked.values()],
+                api, qualifiedConnectedAccountApi: createSpawnBindingAccountApi({ token: credentials.token }),
+                resolveContinuity: async () => ({ mode: 'restart_rematerialize' }),
+                persistSessionBindings: input => persistSessionConnectedServiceBindings({ ...input, token: credentials.token, credentials }),
+                restartSession: async previous => {
+                  if (!previous.spawnOptions) throw new Error('Missing borrowed runner launch options');
+                  const options = await resolveRespawnSessionOptionsWithRuntimeSnapshot({
+                    sessionId, spawnOptions: previous.spawnOptions, vendorResumeId: previous.vendorResumeId ?? '',
+                    defaultOptions: { directory, agentTarget, existingSessionId: sessionId },
+                    readPersistedSessionMetadata: async () => (await readPoolSession()).metadata,
+                  });
+                  await stopPoolRunner();
+                  replacementStarted = true;
+                  const result = await spawnSession(options);
+                  expect(result, JSON.stringify({ result, runnerFailure })).toMatchObject({ type: 'success', sessionId });
+                  await expect(runner).resolves.toBeUndefined();
+                },
+                hotApply: unavailable, registerHotApplyTargets: unavailable, emitSessionEvent: async () => {},
+                postSwitchVerificationMode: { kind: 'disabled_for_test_only', reason: 'Observe sign-in in the spawned Agent process' },
+                request: { sessionId, agentId: launchAgentId, bindings: { v: 2, bindingsByServiceId: {
+                  [qualifiedConnectedAccountPreferenceServiceKey(service)]: manualPoolExit === 'profile'
+                    ? { source: 'connected', selection: 'profile', profileId: 'own-account' } : { source: 'native' },
+                } } },
+              });
+              expect(switched, JSON.stringify({ switched, runnerFailure })).toMatchObject({ ok: true, action: 'restart_requested' });
+              expect(sessionId).toBe(originalSessionId);
+              expect(manualBrokerOpens, 'replacement must not open the still-valid lender share').toEqual([resource.id]);
+              expect(await savedAccount()).toEqual(otherBinding);
+              const accessToken = manualPoolExit === 'profile' ? 'fictional-owned-access' : 'fictional-agent-sign-in';
+              expect(deliveredInputs).toEqual(inputs.map(localId => ({ localId, accessToken })));
+              await reopenPool();
+              expect(await os.childAttach).toMatchObject({ sessionId, acceptedResourceId: null, accessToken });
+              expect(manualBrokerOpens).toEqual([resource.id]);
+              expect(await savedAccount()).toEqual(otherBinding);
+              expect(deliveredInputs).toHaveLength(inputs.length);
+              return;
+            }
 
             phase = 'own-pool:reopen';
             if (bundledAgent && accountMode === 'plain') {
@@ -1638,6 +1792,17 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
               await reopenPool();
               expect(launchedOn.at(-1)).toBe('borrowed');
               expect(await savedAccount()).toEqual(borrowed);
+              if (bundledAgent === 'codex' && accountMode === 'e2ee') {
+                phase = 'own-pool:active-share-withdrawn';
+                const priorLaunches = launchedOn.length;
+                await db.teamCredentialMemberGrant.deleteMany({ where: { resourceId: resource.id } });
+                const refused = await launchPool();
+                expect(refused, JSON.stringify(refused)).toMatchObject({ type: 'error', errorDetail: { kind: 'session_creation_team_credential_refused', reason: 'access_removed' } });
+                expect(launchedOn).toHaveLength(priorLaunches);
+                expect(await savedAccount()).toEqual(borrowed);
+                expect(await db.connectedServiceAuthGroup.findUniqueOrThrow({ where: { id: ownGroup.id } }))
+                  .toMatchObject({ activeTeamCredentialMemberKey: borrowedMember.id, activeConnectedAccountId: null });
+              }
               return;
             }
             if (ownPool === 'native') return;
@@ -2029,12 +2194,14 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
                 rpcHandlerManager: { registerHandler: (method, handler) => { resumeHandlers.set(method, handler); } },
                 spawnLifecycleHandler: handler,
               });
+              let beforeReplacement: (() => Promise<void>) | undefined;
               const resumeDeps = createCliActionDeps({ token: credentials.token, credentials, sessionId: '', mode: 'plain', ctx: null,
                 serverId: configuration.activeServerId, machineActionDirectTargetTransport: { machineId: worker.machineId,
                   invoke: async (method, request, options) => {
                     expect(method).toBe(PRIVATE_SPAWN_SESSION_RPC_METHODS.providerSafe);
                     const resumeHandler = resumeHandlers.get(method);
                     if (!resumeHandler) throw new Error(`Unregistered resume RPC ${method}`);
+                    await beforeReplacement?.();
                     return await resumeHandler(request, options);
                   } } });
               const resume = () => createActionExecutor(resumeDeps).execute('session.open', {
@@ -2043,9 +2210,20 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
               os.runner = runControlledRunner;
               phase = 'guest-restart:share-withdrawn';
               const previousRunner = runner;
-              await db.teamCredentialResource.update({ where: { id: resource.id }, data: { enabled: false } });
+              const admittedReplacement = Promise.withResolvers<void>();
+              const releaseReplacement = Promise.withResolvers<void>();
+              beforeReplacement = async () => {
+                admittedReplacement.resolve();
+                await releaseReplacement.promise;
+              };
+              const moving = resume();
               try {
-                const withdrawn = await resume();
+                expect(await Promise.race([admittedReplacement.promise.then(() => 'waiting for replacement'), moving]))
+                  .toBe('waiting for replacement');
+                expect(await db.sessionPendingMessage.findUniqueOrThrow({ where: { id: retained.id } })).toEqual(retained);
+                await db.teamCredentialResource.update({ where: { id: resource.id }, data: { enabled: false } });
+                releaseReplacement.resolve();
+                const withdrawn = await moving;
                 expect(withdrawn, JSON.stringify(withdrawn)).toMatchObject({
                   ok: false, errorCode: 'team_credential_access_removed',
                   details: { errorDetail: { kind: 'session_creation_team_credential_refused', reason: 'access_removed' } },
@@ -2058,6 +2236,9 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
                 expect(runner).toBe(previousRunner);
                 expect(await db.sessionPendingMessage.findUniqueOrThrow({ where: { id: retained.id } })).toEqual(retained);
               } finally {
+                releaseReplacement.resolve();
+                await moving.catch(() => undefined);
+                beforeReplacement = undefined;
                 await db.teamCredentialResource.update({ where: { id: resource.id }, data: { enabled: true } });
               }
               phase = 'guest-restart:broker-unavailable';
@@ -2167,6 +2348,11 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
       it(`starts and reopens a ${agent} Session on the shared account in a pool before switching to an owned account for a ${accountMode} Account`,
         ({ onTestFailed }) => runJourney(false, onTestFailed, false, false, undefined, false, false, 'native', agent, accountMode));
     }
+  }
+  for (const manualPoolExit of ['profile', 'native'] as const) {
+    it(`clears an accepted lender binding when manually leaving a native pool for ${manualPoolExit}`,
+      ({ onTestFailed }) => runJourney(false, onTestFailed, false, false, undefined, false, false,
+        'native', 'codex', 'plain', false, undefined, manualPoolExit));
   }
   it('runs a person\'s own gateway on the shared account active in its pool, at a start and at every reopen',
     ({ onTestFailed }) => runJourney(false, onTestFailed, false, false, undefined, false, false, 'gateway'));

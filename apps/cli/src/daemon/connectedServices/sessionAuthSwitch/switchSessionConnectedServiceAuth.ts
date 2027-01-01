@@ -1,6 +1,8 @@
 import { readPersonalConnectedAccountMachineRefusal } from '../connectedAccountMachinePlacement';
 import { readUnavailableBindingTarget } from '../purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { groupHasEnabledMember } from './groupHasEnabledMember';
+import { readActiveConnectedAccountPoolMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { TEAM_CREDENTIAL_ACCESS_REMOVED_CODE_V1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { randomUUID } from 'node:crypto';
@@ -390,8 +392,11 @@ function applicationFailure(
 }
 
 class ConnectedServiceRestartNotCompletedError extends Error {
-  constructor(readonly notSignaledReason?: PlannedRunnerRestartNotSignaledReason) {
-    super(notSignaledReason ?? 'restart_not_completed');
+  constructor(
+    readonly notSignaledReason?: PlannedRunnerRestartNotSignaledReason,
+    readonly refusal?: typeof TEAM_CREDENTIAL_ACCESS_REMOVED_CODE_V1,
+  ) {
+    super(notSignaledReason ?? refusal ?? 'restart_not_completed');
     this.name = 'ConnectedServiceRestartNotCompletedError';
   }
 }
@@ -403,8 +408,10 @@ export function assertConnectedServiceRestartCompleted(
   if (!restart) return;
   if (!restart.signaled) throw new ConnectedServiceRestartNotCompletedError(restart.notSignaledReason);
   if (restart.completion?.ok === false) {
+    const diagnostics = restart.completion.diagnostics;
     throw new ConnectedServiceRestartNotCompletedError(
-      restart.completion.diagnostics?.respawnTerminalReason === 'daemon_shutdown' ? 'shutting_down' : undefined,
+      diagnostics?.respawnTerminalReason === 'daemon_shutdown' ? 'shutting_down' : undefined,
+      diagnostics?.errorCode === TEAM_CREDENTIAL_ACCESS_REMOVED_CODE_V1 ? diagnostics.errorCode : undefined,
     );
   }
 }
@@ -454,7 +461,8 @@ function partialAppliedPendingReconciliation(input: Readonly<{
   restartError?: unknown;
 }>): SessionConnectedServiceAuthSwitchFailure {
   const restartDiagnostics = buildConnectedServiceRestartFailureDiagnostics(input.restartError);
-  return failureResult('partial_applied_pending_reconciliation', {
+  const refusal = input.restartError instanceof ConnectedServiceRestartNotCompletedError ? input.restartError.refusal : undefined;
+  return failureResult(refusal ?? 'partial_applied_pending_reconciliation', {
     failurePhase: 'reconciliation',
     application: applicationFailure(input.reason, input.phase, 'partial_applied_pending_reconciliation'),
     ...(restartDiagnostics.restartRefusalReason ? restartDiagnostics : {}),
@@ -536,10 +544,9 @@ async function settleFailedRestartAttempt(input: Readonly<{
     });
   }
   const failure = restartFailure(input.reason, input.error);
-  return failureResult(
-    failure.restartRefusalReason === 'not_daemon_started' ? 'restart_disallowed_by_execution_policy' : 'restart_failed',
-    { ...failure, diagnosticSource: input.diagnosticSource },
-  );
+  const refusal = input.error instanceof ConnectedServiceRestartNotCompletedError ? input.error.refusal : undefined;
+  const code = failure.restartRefusalReason === 'not_daemon_started' ? 'restart_disallowed_by_execution_policy' : 'restart_failed';
+  return failureResult(refusal ?? code, { ...failure, diagnosticSource: input.diagnosticSource });
 }
 
 /**
@@ -641,6 +648,8 @@ export type SwitchSessionConnectedServiceAuthInput = Readonly<{
   core: ConnectedServiceSessionAuthSwitchCore;
   terminalPoolAccountChanged?: true;
   ownMachine?: boolean;
+  resolveNativeModelPool?(tracked: TrackedSession, bindings: ConnectedServiceBindingsV2):
+    Promise<Readonly<{ serviceId: string; groupId: string }> | null>;
   transitionLockMode?: ConnectedServiceTransitionLockMode;
   confirmSavedChoice?: () => Promise<boolean>;
   onSavedChoiceRefused?: () => void;
@@ -1351,6 +1360,8 @@ async function normalizeRequestedBindings(input: Readonly<{
   previousByServiceId: ReadonlyMap<ConnectedServiceId, EffectiveBinding>;
   retainedBindings?: ConnectedServiceBindingsV2;
   ownMachine: boolean;
+  resolveNativeModelPool?: (bindings: ConnectedServiceBindingsV2) =>
+    Promise<Readonly<{ serviceId: string; groupId: string }> | null>;
   dryRun?: boolean;
 }>): Promise<
   | Readonly<{
@@ -1536,6 +1547,18 @@ async function normalizeRequestedBindings(input: Readonly<{
         const activeProfileId = isProspectiveDryRunGeneration
           ? prospectiveProfileId
           : typeof group.activeConnectedAccountId === 'string' ? group.activeConnectedAccountId.trim() : '';
+        if (!activeProfileId && input.ownMachine &&
+          readActiveConnectedAccountPoolMemberV4(group)?.kind === 'shared') {
+          const nativePool = await input.resolveNativeModelPool?.(parsed.data);
+          if (nativePool?.serviceId === serviceId && nativePool.groupId === binding.groupId) {
+            // The replacement launch borrows the active account through the broker.
+            return {
+              kind: 'ok', serviceId,
+              normalized: { source: 'connected', selection: 'group', groupId: binding.groupId },
+              effective: { source: 'connected', selection: 'group', serviceId, groupId: binding.groupId, profileId: null },
+            };
+          }
+        }
         if (!activeProfileId || !groupHasEnabledMember({ group, profileId: activeProfileId })) {
           return { kind: 'error', failure: { ok: false, errorCode: 'profile_missing', serviceId } };
         }
@@ -1840,6 +1863,10 @@ async function emitFailedSwitchAttemptEvent(input: Readonly<{
   });
 }
 
+function isBrokeredPoolBinding(binding: EffectiveBinding): boolean {
+  return binding.source === 'connected' && binding.selection === 'group' && binding.profileId === null;
+}
+
 async function maybeMaterializeRuntimeAuthSelection(input: Readonly<{
   materializeRuntimeAuthSelection: SwitchSessionConnectedServiceAuthInput['materializeRuntimeAuthSelection'];
   tracked: TrackedSession | null;
@@ -1856,7 +1883,7 @@ async function maybeMaterializeRuntimeAuthSelection(input: Readonly<{
   mode: SessionConnectedServiceRuntimeAuthSelectionMaterializerMode;
   runtimeAuthApplyReason?: ConnectedServiceRuntimeAuthApplyReason;
 }>): Promise<unknown | null> {
-  if (!input.materializeRuntimeAuthSelection || input.next.source === 'native') return null;
+  if (!input.materializeRuntimeAuthSelection || input.next.source === 'native' || isBrokeredPoolBinding(input.next)) return null;
   return await input.materializeRuntimeAuthSelection({
     mode: input.mode,
     ...(input.runtimeAuthApplyReason ? { runtimeAuthApplyReason: input.runtimeAuthApplyReason } : {}),
@@ -2120,6 +2147,7 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
     ...(switchReason === 'automatic_runtime_failure'
       && (input.request.rematerializeServiceId || Object.keys(input.request.expectedGroupGenerationByServiceId ?? {}).length)
       ? { retainedBindings: previousBindings } : {}),
+    resolveNativeModelPool: input.resolveNativeModelPool?.bind(null, tracked),
     request: input.request,
     dryRun: input.dryRun === true,
   });
@@ -2213,6 +2241,7 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
           && previousSelection.generation === nextSelection.generation;
       if (sameSelection && previousSelection?.credentialRevision === nextSelection.credentialRevision) continue;
     }
+    if (isBrokeredPoolBinding(next)) allChangedServicesHotApply = false;
     changedServiceIds.push(serviceId);
     if (runtimeAuthSelection !== null && runtimeAuthSelection !== undefined) {
       runtimeAuthSelectionsByServiceId.set(serviceId, runtimeAuthSelection);
@@ -2590,6 +2619,7 @@ export async function switchSessionConnectedServiceAuth(
           previousByServiceId,
           ownMachine: input.ownMachine ?? true,
           request: input.request,
+          resolveNativeModelPool: input.resolveNativeModelPool?.bind(null, tracked),
         }) : undefined;
         if (admittedSelection && !admittedSelection.ok) {
           if (confirmSavedChoice && turnDeferral.queue.hasRunnerHeldSwitch(sessionId)) return failureResult('switch_cancelled');

@@ -53,7 +53,8 @@ import {
 import type { TeamCredentialLaunchFailureCode, TeamCredentialLaunchFailurePhase } from '@/session/services/sessionTeamCredentialLaunchError';
 import { prepareSessionTeamCredentialLaunch } from './prepareSessionTeamCredentialLaunch';
 import { preparePoolTeamCredentialLaunch, readPoolActiveTeamCredential } from '@/session/services/poolTeamCredentialLaunch';
-import { resolveQualifiedPurposeBindingsForAgentProbe } from '@/daemon/connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
+import { addObservedModelPool } from '@/daemon/connectedServices/trackedSessionConnectedServiceBindings';
+import { readNativeModelAuthSelection } from '@/daemon/connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
 import { isSessionPoolTeamAccountCurrent, writeSessionPoolTeamAccount } from '../sessions/writeSessionPoolTeamAccount';
 import { validateEnvVarRecordStrict } from '@/terminal/runtime/envVarSanitization';
 import { resolveTerminalRequestFromSpawnOptions } from '@/terminal/runtime/terminalConfig';
@@ -1068,20 +1069,30 @@ export async function executeSpawnSessionRequest(
             let teamModelRow: NormalizedSessionTeamCredentialLaunch['teamModelRow'] = null;
             const retainedTeamBinding = sessionAttachPayload?.snapshot?.acceptedTeamCredentialBinding;
             const poolConnectedServices = ConnectedServicesBindingsIngressSchema.safeParse(options.connectedServices).data ?? null;
-            const nativePoolTarget = !scopedSession && catalogAgentId && poolConnectedServices
+            // Only the pool's owner decides which of its accounts pays. A start that names another person as
+            // its requester runs on what the owner's last start recorded and reads nothing of the pool. A
+            // guest's message that wakes the owner's closed Session names nobody: it counts as the owner's start.
+            const requesterOwnsPool = requesterAccountId === credentialAccountId;
+            const nativeModelAuth = !scopedSession && catalogAgentId && poolConnectedServices
                 && (!modelSelection || !isSessionModelRefSourceBound(modelSelection.ref))
-                && !options.teamCredentialBindings?.some(binding => binding.slot.kind === 'provider_model' && binding.resourceId !== null)
+                && !options.teamCredentialBindings?.some(binding => binding.slot.kind === 'provider_model' && binding.resourceId !== null
+                    && !(normalizedExistingSessionId && retainedTeamBinding && retainedTeamBinding.resourceId !== null
+                        && retainedTeamBinding.deliveryMode === 'brokered'
+                        && isSessionPoolTeamAccountCurrent(retainedTeamBinding, binding)))
                 && !(retainedTeamBinding?.resourceId && retainedTeamBinding.deliveryMode === 'vendor-native')
-                ? resolveQualifiedPurposeBindingsForAgentProbe({ agentId: catalogAgentId, bindings: poolConnectedServices,
-                    contributions: appliedPluginRuntimeLease.registry.contributes }).snapshot?.bindings.find(
-                    binding => binding.target.kind === 'group',
-                )?.target
+                ? readNativeModelAuthSelection({ agentId: catalogAgentId, bindings: poolConnectedServices,
+                    contributions: appliedPluginRuntimeLease.registry.contributes, modelId: modelSelection?.ref.modelId })
                 : undefined;
+            const nativePoolTarget = nativeModelAuth?.kind === 'group' ? nativeModelAuth : undefined;
             // A pool-backed start records the account it used. A direct Team model choice keeps its own binding.
             const poolIsModelSource = !scopedSession
                 && (nativePoolTarget !== undefined || (modelSelection !== undefined && isSessionModelRefSourceBound(modelSelection.ref)
                     && !('source' in modelSelection.ref && modelSelection.ref.source === 'team_resource')));
-            if (poolIsModelSource && options.teamCredentialBindings?.some(binding => binding.slot.kind === 'provider_model')) {
+            // An explicit switch to personal Agent credentials also replaces the pool's accepted brokered account.
+            const replacesPoolTeamBinding = poolIsModelSource || (requesterOwnsPool && nativeModelAuth?.kind === 'own_sign_in'
+                && retainedTeamBinding?.slot.kind === 'provider_model' && retainedTeamBinding.resourceId !== null
+                && retainedTeamBinding.deliveryMode === 'brokered');
+            if (replacesPoolTeamBinding && options.teamCredentialBindings?.some(binding => binding.slot.kind === 'provider_model')) {
                 options = { ...options, teamCredentialBindings: options.teamCredentialBindings.filter(binding => binding.slot.kind !== 'provider_model') };
             }
             const hasTeamSelection = (modelSelection?.v === 2 && modelSelection.ref.source === 'team_resource')
@@ -1089,7 +1100,7 @@ export async function executeSpawnSessionRequest(
                     binding.resourceId !== null
                     && (binding.slot.kind === 'provider_model' || binding.deliveryMode === 'brokered')
                 )) || hasTeamResourceConnectedServiceBinding(prepared.connectedServices)
-                || (!poolIsModelSource && retainedTeamBinding?.slot.kind === 'provider_model' && retainedTeamBinding.resourceId !== null);
+                || (!replacesPoolTeamBinding && retainedTeamBinding?.slot.kind === 'provider_model' && retainedTeamBinding.resourceId !== null);
             // A scoped start's Team picks were decided by its credential refusal above, and its direct picks arrive as
             // grants. The list of a Team's models is read as the person who picked one, never as this Machine's owner.
             const picksTeamModel = (modelSelection?.v === 2 && modelSelection.ref.source === 'team_resource')
@@ -1154,10 +1165,6 @@ export async function executeSpawnSessionRequest(
                 options = { ...options, modelSelection, ...(connectedServicesUpdatedAt !== undefined ? { connectedServicesUpdatedAt } : {}) };
                 launchResourceScope.register(preparedProviderRestart.retain());
             }
-            // Only the pool's owner decides which of its accounts pays. A start that names another person as
-            // its requester runs on what the owner's last start recorded and reads nothing of the pool. A
-            // guest's message that wakes the owner's closed Session names nobody: it counts as the owner's start.
-            const requesterOwnsPool = requesterAccountId === credentialAccountId;
             const accountAdmission = preparedProviderRestart?.accountAdmission ?? transitionLaunch?.accountAdmission ?? options.multiProviderPoolLaunchAdmission?.account;
             // Native group admission already selected the owned account that will be materialized below.
             const hasNativeGroupAdmission = nativePoolTarget?.kind === 'group'
@@ -1783,7 +1790,7 @@ export async function executeSpawnSessionRequest(
             }
 
             recordPreparationPhase('session_commit');
-            if (poolIsModelSource && requesterOwnsPool && launchExistingSessionId && launchSessionAttachPayload && modelSelection
+            if (replacesPoolTeamBinding && requesterOwnsPool && launchExistingSessionId && launchSessionAttachPayload && modelSelection
                 && !isSessionPoolTeamAccountCurrent(launchSessionAttachPayload.snapshot?.acceptedTeamCredentialBinding, poolTeamLaunch?.binding ?? null)) {
                 const recorded = await writeSessionPoolTeamAccount({ credentials: params.credentials, sessionId: launchExistingSessionId,
                     choice: modelSelection, binding: poolTeamLaunch?.binding ?? null, attach: launchSessionAttachPayload, signal: params.signal });
@@ -2701,7 +2708,13 @@ export async function executeSpawnSessionRequest(
                 providerBindingLaunchHandoff: spawnEnvironment.providerBindingLaunchHandoff ?? null,
                 unsetEnvKeys: spawnEnvironment.unsetEnvKeys,
                 processEnv: params.processEnv ?? process.env,
-                effectiveConnectedServicesBindings: connectedServiceAuth?.retainedConnectedServices ?? effectiveConnectedServicesBindings,
+                effectiveConnectedServicesBindings: poolTeamLaunch && requesterOwnsPool && nativePoolTarget
+                    ? addObservedModelPool(connectedServiceAuth?.retainedConnectedServices ?? effectiveConnectedServicesBindings, {
+                        serviceId: buildQualifiedPluginContributionKey(nativePoolTarget.service), groupId: nativePoolTarget.groupId,
+                    })
+                    : connectedServiceAuth !== null && !sessionGrantConnectedAccounts
+                        ? connectedServiceAuth?.retainedConnectedServices ?? effectiveConnectedServicesBindings
+                        : undefined,
                 connectedServiceSelectionsEnv: connectedServiceAuth?.env,
                 catalogAgentId,
                 connectedServiceAuthSessionId,

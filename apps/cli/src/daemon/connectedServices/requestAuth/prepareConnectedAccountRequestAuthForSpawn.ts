@@ -22,7 +22,7 @@ import type {
     ConnectedAccountPurposeAuthorizationScope,
 } from '../purposeBindings/ConnectedAccountPurposeBindingOwner';
 
-import { assertLaunchPurposeDeliverySupported, resolveLaunchPurposeDeclarations, mergeLaunchPurposeDeclarationSnapshots } from './agentPurposeDeclarations';
+import { assertLaunchPurposeDeliverySupported, resolveLaunchPurposeDeclarations, mergeLaunchPurposeDeclarationSnapshots, readNativeModelConnectedAccountServiceId } from './agentPurposeDeclarations';
 import type { AgentSpawnPurposeAuthorizationScope, AgentSpawnPurposeContributions, AgentSpawnPurposeCatalogEntry, AgentSpawnQualifiedFileEnvironmentUse, AgentSpawnQualifiedEnvironmentUse } from './agentPurposeDeclarations';
 export { resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn } from './agentPurposeDeclarations';
 export type { AgentSpawnPurposeContributions, AgentSpawnQualifiedPurposeDeclarationSnapshot, AgentSpawnQualifiedFileEnvironmentUse, AgentSpawnQualifiedEnvironmentUse } from './agentPurposeDeclarations';
@@ -169,6 +169,23 @@ export function resolveQualifiedPurposeBindingsForAgentProbe(input: Readonly<{
         Object.entries(input.bindings.bindingsByServiceId).filter(([key]) => serviceKeys.has(key)),
     ) };
     return { bindings, snapshot: projectQualifiedPurposeBindingSnapshot({ ...input, bindings }, declarations) };
+}
+
+export function readNativeModelAuthSelection(input: Parameters<typeof resolveQualifiedPurposeBindingsForAgentProbe>[0]
+    & Readonly<{ modelId?: string }>) {
+    const { bindings, snapshot } = resolveQualifiedPurposeBindingsForAgentProbe(input);
+    const serviceId = readNativeModelConnectedAccountServiceId({
+        modelId: input.modelId,
+        configuredServiceIds: Object.keys(bindings.bindingsByServiceId),
+        authorizedPurposes: snapshot?.authorizedPurposes,
+    });
+    const group = snapshot?.bindings.find(({ target }) => target.kind === 'group'
+        && (!serviceId || buildQualifiedPluginContributionKey(target.service) === serviceId))?.target;
+    if (group?.kind === 'group') return group;
+    const usesOwnSignIn = Object.entries(bindings.bindingsByServiceId).some(([key, binding]) =>
+        (!serviceId || key === serviceId)
+        && (binding.source === 'native' || (binding.source === 'connected' && binding.selection === 'profile')));
+    return usesOwnSignIn ? { kind: 'own_sign_in' } as const : undefined;
 }
 
 export async function activateConnectedAccountRequestAuthForSpawn(input: Readonly<{

@@ -159,7 +159,7 @@ import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider
 
 import type { ActionOperationRpcContext } from '../actionOperations/actionOperationRpcHandlers';
 import type { ConnectedServicePoolSelectionRead } from '@/api/machine/rpcHandlers.connectedAccounts';
-import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { isOwnedQualifiedConnectedAccountGroupMemberV4, readActiveConnectedAccountPoolMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { ConnectedServicePoolSelectionGetResponseV1Schema } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 import { createDaemonManagedMachineActionAdapter, type ManagedMachinePolicyRequest } from './managedMachineActionAdapter';
 import { createManagedGuestLocalStop } from './createManagedGuestLocalStop';
@@ -652,6 +652,7 @@ import {
   ConnectedServiceRuntimeRegistry,
   type ConnectedServiceRuntimeTarget,
 } from '../connectedServices/runtimeRegistry/registry';
+import type { ConnectedServiceRuntimeTargetInput } from '../connectedServices/runtimeRegistry/target';
 import { applyConnectedServiceProjectionCredentialUpdate } from '../connectedServices/refresh/applyConnectedServiceProjectionCredentialUpdate';
 import { computeConnectedServiceAccessTokenFingerprint } from '../connectedServices/refresh/credentialFreshness/tokenFingerprint';
 import { createSessionConnectedServiceRuntimeAuthRefreshHandler } from '../connectedServices/sessionRuntimeAuthRefresh';
@@ -726,6 +727,7 @@ import { ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore } from '../connected
 import { ConnectedServiceAuthGroupGenerationConsumer } from '../connectedServices/accountGroups/generation/ConnectedServiceAuthGroupGenerationConsumer';
 import { readConnectedServiceProviderAdoptedAuthGroupGenerationsFromMetadata } from '../connectedServices/accountGroups/generation/pendingGenerationMetadata';
 import {
+  ConnectedServiceGenerationReconciliationNotAcknowledgeableError,
   hasConnectedServiceAuthGroupGenerationScope,
   matchesMaterializedPoolGeneration,
   readRegisteredMaterializationAdoption,
@@ -737,7 +739,6 @@ import {
 import {
   fetchConnectedServiceProjectionForSession,
   parseConnectedServiceProjectionSnapshot,
-  projectQualifiedConnectedServiceAuthGroup,
   publishObservedConnectedServiceProjectionThenApply,
   type ConnectedServiceProjectionSnapshot,
 } from '../connectedServices/accountGroups/generation/connectedServiceProjectionSnapshot';
@@ -759,6 +760,7 @@ import {
 } from '../connectedServices/requestAuth/capabilityFile';
 import {
   resolveQualifiedPurposeBindingSnapshotForAgentSpawn,
+  readNativeModelAuthSelection,
   resolveQualifiedRequestAuthPurposeBindingsFromSnapshot,
 } from '../connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
 import {
@@ -954,7 +956,7 @@ import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY, readConnectedServiceChild
 import { SessionConnectedServiceAuthSwitchReceiptSchema, type SessionConnectedServiceAuthSwitchReceipt, type SessionConnectedServiceAuthSwitchRpcParams } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
 import { createSessionConnectedServiceAuthOptionsReader } from '../connectedServices/sessionAuthSwitch/readSessionConnectedServiceAuthOptions';
 import { projectQualifiedConnectedAccountGroupSelectorMembersV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
-import { parseConnectedServiceBindingSelections } from '../connectedServices/parseConnectedServicesBindings';
+import { ConnectedServicesBindingsIngressSchema, parseConnectedServiceBindingSelections } from '../connectedServices/parseConnectedServicesBindings';
 import {
   applyConnectedServiceAuthGenerationToTrackedSession,
   hasSavedSessionConnectedServiceChoiceChange,
@@ -983,7 +985,7 @@ import {
   isProviderActivityTurnLifecycleEvent,
 } from '../connectedServices/recovery/providerActivityProofRecorder';
 import { verifyProviderActivityOutcome } from '../connectedServices/recovery/verifyProviderActivityOutcome';
-import { namesNoConnectedAccounts, omitAccountsReplacedAtStart, resolveTrackedConnectedServiceBindingsRaw } from '../connectedServices/trackedSessionConnectedServiceBindings';
+import { addObservedModelPool, namesNoConnectedAccounts, omitAccountsReplacedAtStart, resolveTrackedConnectedServiceBindingsRaw } from '../connectedServices/trackedSessionConnectedServiceBindings';
 
 import { createDaemonRunnerInvocationServices, type OpenRunnerAccountConnectionProviderBrokerAccess } from '@/daemon/agentRuntime/invocationServices';
 import { acquireWorkflowRequesterCredentials } from '@/daemon/workflows/requesterCustody';
@@ -2196,24 +2198,46 @@ export async function startDaemonSessionControlRuntime(
       }
     }
   };
-  // Reattached children are restored as ongoing runtime targets only when their materialized
-  // credential is revision-fenced. Server-observed credential revisions are the canonical
+  const readTrackedNativeModelPool = async (tracked: TrackedSession, bindingsRaw: unknown) => {
+    const launch = tracked.spawnOptions;
+    const agentId = resolveTrackedSessionCatalogAgentId(tracked);
+    if (!launch || !agentId || readSessionRunnerDaemonLaunchRefusalV1(tracked.startedBy)) return null;
+    if (launch.modelSelection && isSessionModelRefSourceBound(launch.modelSelection.ref)) return null;
+    const bindings = ConnectedServicesBindingsIngressSchema.safeParse(bindingsRaw).data;
+    if (!bindings) return null;
+    const lease = await acquireDaemonPluginRuntimeRegistryLease();
+    try {
+      const pool = readNativeModelAuthSelection({
+        agentId, bindings, contributions: lease.registry.contributes, modelId: launch.modelSelection?.ref.modelId,
+      });
+      return pool?.kind === 'group' ? {
+        agentId, serviceId: buildQualifiedPluginContributionKey(pool.service), groupId: pool.groupId,
+      } : null;
+    } finally {
+      await lease.release();
+    }
+  };
+
+  // Reattached children with a local credential need a revision fence before registration.
+  // Server-observed credential revisions are the canonical
   // authority for that fact, so bootstrap must never resolve credential material to learn it:
   // the materialization owner is not ready yet, and a stale-but-fenced revision is precisely the
   // case reattach reconciliation exists to repair.
-  const resolveBootstrapConnectedServiceRuntimeCandidate = (
-    tracked: TrackedSession,
-  ) => {
+  const resolveBootstrapConnectedServiceRuntimeCandidate = async (tracked: TrackedSession) => {
     // The accounts in another person's Session were lent for that start; this Account's updates never reach them.
     if (tracked.scopedSessionRequester) return null;
     const agentId = resolveTrackedSessionCatalogAgentId(tracked);
+    if (!agentId) return null;
+    const bindings = omitAccountsReplacedAtStart(tracked, resolveTrackedConnectedServiceBindingsRaw(tracked));
+    const pool = tracked.reattachedFromDiskMarker && usesBrokeredTeamModel(tracked)
+      ? await readTrackedNativeModelPool(tracked, bindings) : null;
     const materializationIdentity =
       resolveConnectedServiceMaterializationIdentityFromTrackedSession(tracked);
-    if (!agentId || !materializationIdentity) return null;
+    if (!pool && !materializationIdentity) return null;
     const environment = tracked.spawnOptions?.environmentVariables ?? {};
-    const configuredSelections = parseConnectedServiceBindingSelections(
-      omitAccountsReplacedAtStart(tracked, resolveTrackedConnectedServiceBindingsRaw(tracked)),
-    );
+    // The brokered pool has no local revision to fence. All other materialized accounts still do.
+    const configuredSelections = parseConnectedServiceBindingSelections(bindings)
+      .filter(selection => !pool || selection.serviceId !== pool.serviceId);
     const materializedSelections =
       readConnectedServiceChildSelectionsFromEnv(environment);
     const credentialBindings = configuredSelections.flatMap((selection) => {
@@ -2247,7 +2271,7 @@ export async function startDaemonSessionControlRuntime(
         : [];
     });
     if (
-      configuredSelections.length === 0 ||
+      (!pool && configuredSelections.length === 0) ||
       credentialBindings.length !== configuredSelections.length
     )
       return null;
@@ -2257,6 +2281,7 @@ export async function startDaemonSessionControlRuntime(
       materializationIdentity,
       environment,
       credentialBindings,
+      bindings: pool ? addObservedModelPool(bindings, pool) : omitAccountsReplacedAtStart(tracked, tracked.spawnOptions?.connectedServices),
     };
   };
   const registerTrackedConnectedServiceRuntimeTargets = async (
@@ -2264,13 +2289,8 @@ export async function startDaemonSessionControlRuntime(
     observedOwnedProjection?: ConnectedServiceProjectionSnapshot,
   ): Promise<void> => {
     if (signal.aborted) return;
-    const candidates = Array.from(
-      params.trackedSessionsByKey.values(),
-    ).flatMap(
-      (tracked) =>
-        resolveBootstrapConnectedServiceRuntimeCandidate(tracked) ?? [],
-    );
-    if (candidates.length === 0) return;
+    const trackedSessions = Array.from(params.trackedSessionsByKey.values());
+    if (trackedSessions.length === 0) return;
     let ownedProjectionPromise: Promise<
       ConnectedServiceProjectionSnapshot | null
     > | null = null;
@@ -2281,41 +2301,35 @@ export async function startDaemonSessionControlRuntime(
         ? Promise.resolve(observedOwnedProjection)
         : fetchConnectedServiceProjectionSnapshot(signal).catch(() => null));
     const outcomes = await Promise.allSettled(
-      candidates.map(async (candidate) => {
+      trackedSessions.map(async (tracked) => {
         if (signal.aborted) return null;
-        const sessionId = normalizeOptionalString(
-          candidate.tracked.happySessionId,
-        );
-        if (!sessionId || connectedServiceRuntimeRegistry.getBySessionId(sessionId)?.pid === candidate.tracked.pid) {
-          return null;
-        }
+        const sessionId = normalizeOptionalString(tracked.happySessionId);
+        if (!sessionId || connectedServiceRuntimeRegistry.getBySessionId(sessionId)?.pid === tracked.pid) return null;
+        const candidate = await resolveBootstrapConnectedServiceRuntimeCandidate(tracked);
+        if (!candidate || signal.aborted) return null;
         let contextResolved = false;
         try {
           return await withSessionAccountContext(
             sessionId,
-            async (accountContext) => {
+            async (accountContext): Promise<{
+              tracked: TrackedSession;
+              targetInput: ConnectedServiceRuntimeTargetInput;
+            } | null> => {
               contextResolved = true;
               if (signal.aborted) return null;
-              const projection = accountContext
-                ? await fetchConnectedServiceProjectionSnapshot(
-                    signal,
-                    sessionId,
-                  ).catch(() => null)
-                : await readOwnedProjection();
-              if (!projection || signal.aborted) return null;
+              const projection = candidate.credentialBindings.length === 0 ? null
+                : accountContext
+                  ? await fetchConnectedServiceProjectionSnapshot(signal, sessionId).catch(() => null)
+                  : await readOwnedProjection();
+              if ((!projection && candidate.credentialBindings.length > 0) || signal.aborted) return null;
               try {
-                await assertSessionAccountCurrent(
-                  sessionId,
-                  accountContext,
-                  undefined,
-                  signal,
-                );
+                await assertSessionAccountCurrent(sessionId, accountContext, undefined, signal);
               } catch {
                 return null;
               }
               if (signal.aborted) return null;
               const revisionFences = await Promise.all(candidate.credentialBindings.map(async (binding) => {
-                if (projection.resolveCredentialPresence(binding.serviceId, binding.profileId).status === 'present') return true;
+                if (projection?.resolveCredentialPresence(binding.serviceId, binding.profileId).status === 'present') return true;
                 if (!binding.group || params.resolveQualifiedConnectedAccountV4Support?.() !== 'advertised') return false;
                 const service = parseQualifiedPluginContributionKey(binding.serviceId);
                 if (!service) return false;
@@ -2342,11 +2356,11 @@ export async function startDaemonSessionControlRuntime(
                   agentId: candidate.agentId,
                   sessionId: candidate.tracked.happySessionId,
                   sessionDirectory: candidate.tracked.spawnOptions?.directory,
-                  materializationKey: candidate.materializationIdentity.id,
-                  connectedServiceMaterializationIdentityV1:
-                    candidate.materializationIdentity,
-                  connectedServicesBindingsRaw:
-                    omitAccountsReplacedAtStart(candidate.tracked, candidate.tracked.spawnOptions?.connectedServices),
+                  ...(candidate.materializationIdentity ? {
+                    materializationKey: candidate.materializationIdentity.id,
+                    connectedServiceMaterializationIdentityV1: candidate.materializationIdentity,
+                  } : {}),
+                  connectedServicesBindingsRaw: candidate.bindings,
                   connectedServiceSelectionsEnv: candidate.environment,
                   requesterWorkAttributionV1: candidate.tracked.requesterWorkAttributionV1,
                   delivery: candidate.tracked.connectedAccountDelivery,
@@ -2663,7 +2677,10 @@ export async function startDaemonSessionControlRuntime(
     bindings: unknown,
     readMetadata: () => Readonly<Record<string, unknown>> | null | undefined
       | Promise<Readonly<Record<string, unknown>> | null | undefined>,
-  ): Promise<((serviceId: ConnectedAccountServiceKey) => boolean) | undefined> => {
+  ): Promise<Readonly<{
+    serviceId: ConnectedAccountServiceKey;
+    appliesToModel: (candidate: ConnectedAccountServiceKey) => boolean;
+  }> | undefined> => {
     const configuredServices = new Set(parseConnectedServiceBindingSelections(bindings).map(binding => binding.serviceId));
     const agentId = resolveTrackedSessionCatalogAgentId(tracked);
     const backendTarget = tracked.spawnOptions?.backendTarget;
@@ -2687,7 +2704,8 @@ export async function startDaemonSessionControlRuntime(
       });
       if (!serviceId) return;
       const modelOnlyServices = readModelOnlyConnectedAccountServiceIds(authorizedPurposes);
-      return candidate => connectedAccountPoolAppliesToModel({ serviceId: candidate }, { serviceId }, modelOnlyServices);
+      return { serviceId, appliesToModel: candidate =>
+        connectedAccountPoolAppliesToModel({ serviceId: candidate }, { serviceId }, modelOnlyServices) };
     } catch (error) {
       // An unreadable or different Agent's choice gives no basis to omit a pool.
       if (!(error instanceof SessionModelSelectionResolutionError)) throw error;
@@ -2715,7 +2733,7 @@ export async function startDaemonSessionControlRuntime(
           ? [{ serviceId: selection.serviceId, groupId: selection.groupId, profileId: selection.activeProfileId, generation: selection.generation }]
           : []);
     const qualifiedGroups = groups.filter(group => parseQualifiedPluginContributionKey(group.serviceId));
-    const appliesToModel = qualifiedGroups.length > 0
+    const modelPoolScope = qualifiedGroups.length > 0
       ? await readSessionModelPoolScope(
           tracked, target?.connectedServicesBindingsRaw ?? resolveTrackedConnectedServiceBindingsRaw(tracked),
           () => readPersistedConnectedServiceSwitchSessionMetadata(sessionId, signal).catch(() => {
@@ -2724,7 +2742,7 @@ export async function startDaemonSessionControlRuntime(
           }),
         )
       : undefined;
-    const currentness = await Promise.all(qualifiedGroups.filter(group => appliesToModel?.(group.serviceId) !== false)
+    const currentness = await Promise.all(qualifiedGroups.filter(group => modelPoolScope?.appliesToModel(group.serviceId) !== false)
       .map(async (binding) => {
         // Request-time auth selects the current account for each request. Its launch selection is not materialized auth.
         if (await readsPoolForEveryRequest(tracked, binding.serviceId)) return true;
@@ -6815,6 +6833,11 @@ export async function startDaemonSessionControlRuntime(
     });
   };
 
+  const readConnectedServiceGroupRestartSignalDelay = () => resolvePositiveIntEnv(
+    params.processEnv.HAPPIER_CONNECTED_SERVICES_AUTH_GROUP_RESTART_SIGNAL_DELAY_MS,
+    250,
+    { min: 0, max: 5_000 },
+  );
   const requestConnectedServiceRestartWithDeferral = async (
     input: Readonly<{
       sessionId: string;
@@ -7255,12 +7278,7 @@ export async function startDaemonSessionControlRuntime(
                 'same_provider_account_exhaustion_hot_apply_required',
               );
             }
-            const restartSignalDelayMs = resolvePositiveIntEnv(
-              params.processEnv
-                .HAPPIER_CONNECTED_SERVICES_AUTH_GROUP_RESTART_SIGNAL_DELAY_MS,
-              250,
-              { min: 0, max: 5_000 },
-            );
+            const restartSignalDelayMs = readConnectedServiceGroupRestartSignalDelay();
             // The FSM's restart-resume fallback when hot-apply is ineligible is
             // gated through deferral and spawn-time reachability.
             const beforeReplacementLaunch = builderInput.beforeReplacementLaunch;
@@ -13249,6 +13267,7 @@ export async function startDaemonSessionControlRuntime(
     holdCommittedGeneration?: HoldProjectedGeneration,
     selectedProjectionBoundary?: ProjectionSwitchBoundary,
     activatingModelPool?: ConnectedAccountServiceKey,
+    mayRestartForSharedPoolChange = false,
   ): Promise<RuntimeTargetPoolProjection | undefined> => {
     // Execution runs have no proven in-place generation-apply capability. Their exact run-key
     // pre-effect admission fence owns current-generation enforcement, so a retained parent
@@ -13361,10 +13380,12 @@ export async function startDaemonSessionControlRuntime(
             ).map((entry) => entry.providerAdoptedTarget)
           : [];
         const tracked = trackedSessionOnProcess(params.trackedSessionsByKey, target.pid, sessionId);
+        const modelPoolScope = !activatingModelPool && tracked
+          ? await readSessionModelPoolScope(tracked, target.connectedServicesBindingsRaw, () => effectiveSessionMetadata)
+          : undefined;
         const appliesToModel = activatingModelPool
           ? (serviceId: ConnectedAccountServiceKey) => serviceId === activatingModelPool
-          : tracked ? await readSessionModelPoolScope(tracked, target.connectedServicesBindingsRaw, () => effectiveSessionMetadata)
-          : undefined;
+          : modelPoolScope?.appliesToModel;
         const projectsService = (serviceId: ConnectedAccountServiceKey) =>
           hasProjection(serviceId) && appliesToModel?.(serviceId) !== false;
         const generationTarget = runtimeGenerationTarget(target);
@@ -13392,7 +13413,7 @@ export async function startDaemonSessionControlRuntime(
               await credentialRead;
             }
             qualifiedGroupServicesRead.add(serviceId);
-            return group ? projectQualifiedConnectedServiceAuthGroup(group) : null;
+            return group;
           })();
         };
         signal?.throwIfAborted();
@@ -13413,7 +13434,69 @@ export async function startDaemonSessionControlRuntime(
           }),
           holdCommittedGeneration,
           listCurrentGroups: async (serviceId) => projectionSnapshot.groups.filter(group => group.serviceId === serviceId),
-          readCurrentGroup: readQualifiedGroup,
+          readQualifiedGroup,
+          reconcileLaunchAccount: async (group) => {
+            const active = readActiveConnectedAccountPoolMemberV4(group);
+            const serviceId = buildQualifiedPluginContributionKey(group.ref.service);
+            const groupId = group.ref.groupId;
+            const tracked = trackedSessionOnProcess(params.trackedSessionsByKey, target.pid, sessionId);
+            const launch = tracked?.spawnOptions;
+            const agentId = tracked && resolveTrackedSessionCatalogAgentId(tracked);
+            if (!tracked || !launch || !agentId || readSessionRunnerDaemonLaunchRefusalV1(tracked.startedBy)) return false;
+            const applied = launch.teamCredentialBindings?.find(
+              (binding): binding is Extract<SessionTeamCredentialBindingIntentV1, { resourceId: string }> =>
+                binding.slot.kind === 'provider_model' && binding.resourceId !== null,
+            );
+            if (applied && applied.deliveryMode !== 'brokered') return false;
+            if (!applied && (active?.kind !== 'shared' || (!activatingModelPool && !generationTarget.activeBindings.some(binding =>
+              binding.serviceId === serviceId && binding.groupId === groupId)))) return false;
+            const modelServiceId = activatingModelPool ?? modelPoolScope?.serviceId;
+            if (modelServiceId) {
+              // Consume the same model scope that admitted this projection. A separate
+              // use of the service or an old group cannot replace the model's account.
+              const selection = ConnectedServicesBindingsIngressSchema.safeParse(generationTarget.connectedServicesBindingsRaw)
+                .data?.bindingsByServiceId[modelServiceId];
+              if (serviceId !== modelServiceId || selection?.source !== 'connected' ||
+                selection.selection !== 'group' || selection.groupId !== groupId) return false;
+            } else {
+              const modelPool = await readTrackedNativeModelPool(tracked, generationTarget.connectedServicesBindingsRaw);
+              if (modelPool?.groupId !== groupId || modelPool.serviceId !== serviceId) return false;
+            }
+            // The broker still owns refusal for an active share that can no longer be opened.
+            // Passive observations never replace a runner.
+            if (!active) return !activatingModelPool;
+            if (!mayRestartForSharedPoolChange ||
+              (active.kind === 'shared' && active.teamCredential.resourceId === applied?.resourceId
+                && active.teamCredential.teamId === applied?.teamId)) return true;
+            const profileId = active.kind === 'personal' ? active.accountId
+              : projectQualifiedConnectedAccountGroupSelectorMembersV4(group.members).find(member =>
+                member.kind === 'borrowed' && member.member.memberKey === group.activeTeamCredentialMemberKey)?.profileId;
+            if (!profileId) return true;
+            const generation = { serviceId, groupId, profileId, generation: group.generation };
+            if (await holdCommittedGeneration?.(generation, true)) return true;
+            signal?.throwIfAborted();
+            if (!resolveCurrentRuntimeGenerationTarget(target)) return true;
+            const restart = await requestConnectedServiceRestartWithDeferral({
+              sessionId, tracked, source: 'automatic', policy: 'defer_until_turn_boundary',
+              target: normalizeSwitchTarget(generation),
+              signal: selectedProjectionBoundary?.signal ?? signal,
+              // An idle offer ran immediately. Executing it through another queue
+              // request could join a callback that needs the Session lock.
+              selectedProjectionBoundary: selectedProjectionBoundary?.acknowledge ?? (() => {}),
+              onSignaled: selectedProjectionBoundary?.onSignaled,
+              heldRunnerAdmission: selectedProjectionBoundary?.heldRunnerAdmission,
+              restartSignalDelayMs: readConnectedServiceGroupRestartSignalDelay(),
+              restartDiagnostic: { trigger: 'automatic_group_switch', sessionId, agentId, ...generation, reason: null },
+              onSignalFailureLogMessage: '[DAEMON RUN] Failed to restart connected-service auth group session',
+            });
+            if (!restart.signaled || restart.completion?.ok === false) {
+              throw new ConnectedServiceGenerationReconciliationNotAcknowledgeableError(
+                'retryable_not_acknowledged',
+                restart.notSignaledReason ?? (restart.completion?.ok === false ? restart.completion.reasonCode : null) ?? null,
+              );
+            }
+            return true;
+          },
           ...(signal ? { signal } : {}),
           resolveCredentialRevision: (serviceId, profileId) => qualifiedCredentials.has(serviceId)
             ? qualifiedCredentials.get(serviceId)?.get(profileId) ?? null
@@ -13515,6 +13598,7 @@ export async function startDaemonSessionControlRuntime(
       await scheduleRuntimeTargetGenerationReconciliation(target, undefined, false, options.reconcileDirectCredentialProjection);
       return;
     }
+    const selectionSettlements: Promise<unknown>[] = [];
     const settled = await connectedServiceSessionAuthSwitchCore.run({
       sessionId,
       reason: 'automatic_runtime_failure',
@@ -13535,9 +13619,10 @@ export async function startDaemonSessionControlRuntime(
         const holdReattachedInput = options.catchUp &&
           trackedSessionOnProcess(params.trackedSessionsByKey, current.pid, sessionId)?.reattachedFromDiskMarker === true;
         const reportDeferredFailure = options.onDeferredFailure;
-        const holdCommittedGeneration: HoldProjectedGeneration | undefined = reportDeferredFailure && (async (generation) => {
+        const holdCommittedGeneration: HoldProjectedGeneration | undefined = options.projectionBoundary ? undefined : async (generation, requiresRestart) => {
+          if (!requiresRestart && !reportDeferredFailure) return false;
           const tracked = trackedSessionOnProcess(params.trackedSessionsByKey, current.pid, sessionId);
-          if (await readsPoolForEveryRequest(tracked ?? null, generation.serviceId)) return false;
+          if (!requiresRestart && await readsPoolForEveryRequest(tracked ?? null, generation.serviceId)) return false;
 
           // Observe the Run owner before taking any receiving admission or
           // persisting a tentative binding. Keep the wait with the selected switch.
@@ -13554,7 +13639,8 @@ export async function startDaemonSessionControlRuntime(
             : undefined;
           const hasWorkingRun = runBoundary && await running.promise;
           signal.throwIfAborted();
-          if (!hasWorkingRun && !connectedServiceTurnDeferralQueue.isTurnInFlight(sessionId)) return false;
+          if (!requiresRestart && !hasWorkingRun && !connectedServiceTurnDeferralQueue.isTurnInFlight(sessionId)
+            && !connectedServiceTurnDeferralQueue.hasRunnerHeldSwitch(sessionId)) return false;
 
           // Offer the change before the consumer saves tentative bindings. At
           // the boundary the selected callback reconciles under the Session lock.
@@ -13610,13 +13696,18 @@ export async function startDaemonSessionControlRuntime(
             if (signal.aborted || shutdownCancellationDomains.daemonWorkSignal.aborted ||
               (error instanceof ConnectedServiceSwitchDeferralConflictError &&
                 (error.code === 'switch_cancelled' || error.code === 'session_terminated' || error.code === 'daemon_shutdown'))) return;
-            if (selected) reportDeferredFailure(error);
+            if (selected && reportDeferredFailure) reportDeferredFailure(error);
             else throw error;
           };
-          if (selected) void settlement.catch(handleFailure);
-          else await settlement.catch(handleFailure);
+          const observed = settlement.catch(handleFailure);
+          if (!selected || !reportDeferredFailure) {
+            // A passive join on an executing manual request cannot be detached.
+            // That callback still needs this Session lock to apply its choice.
+            void observed.catch(() => undefined);
+            selectionSettlements.push(observed);
+          }
           return true;
-        });
+        };
         const result = await reconcileRuntimeTargetGenerationForTarget(
           current, undefined, false, false,
           options.live || qualifiedPoolChanges?.size ? 'runtime_recovery' : 'passive_projection',
@@ -13626,10 +13717,12 @@ export async function startDaemonSessionControlRuntime(
           holdCommittedGeneration,
           options.projectionBoundary,
           options.activatingModelPool,
+          options.live === true || holdReattachedInput,
         );
         return result ? { target: current, result } : undefined;
       },
     });
+    await Promise.all(selectionSettlements);
     if (!settled) return;
     if (options.reconcileDirectCredentialProjection === false) {
       await finishRuntimeTargetProjection(settled.target, settled.result, false, signal, null);
@@ -19166,6 +19259,7 @@ export async function startDaemonSessionControlRuntime(
                 return current !== 'home_unavailable' && current?.updatedAt === savedChoice.updatedAt;
               }),
               onSavedChoiceRefused: savedChoice?.onRefused,
+              resolveNativeModelPool: readTrackedNativeModelPool,
               turnDeferral: {
                 queue: connectedServiceTurnDeferralQueue,
                 signal,
@@ -20311,7 +20405,11 @@ export async function startDaemonSessionControlRuntime(
                   return { status: 'applied' as const, connectedServices: { v: 2 as const, bindingsByServiceId: {} } };
                 }
               }
-              return connectedServiceRuntimeRegistry.readAppliedSessionBindings(input, tracked);
+              const registered = readRegistered();
+              const observedPool = registered && usesBrokeredTeamModel(tracked)
+                ? await readTrackedNativeModelPool(tracked, registered.connectedServicesBindingsRaw) : null;
+              if (resolveTracked() !== tracked || readRegistered() !== registered) return { status: 'unavailable' as const };
+              return connectedServiceRuntimeRegistry.readAppliedSessionBindings(input, tracked, observedPool?.serviceId);
             });
           });
         } catch {

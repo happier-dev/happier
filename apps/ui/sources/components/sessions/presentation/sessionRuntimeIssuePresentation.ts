@@ -117,6 +117,7 @@ function resolveSessionConnectedServiceAuthSwitchErrorMessageKey(
 }
 
 export function presentSessionAuthSwitchFailure(errorCode: string | undefined): string {
+    if (isSessionSharedModelAccessRemoved(errorCode)) return presentSessionTeamCredentialBindingRejection('access_removed');
     if (errorCode === CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED) {
         return t('session.startFailure.cause.connected_account_own_machine_required');
     }

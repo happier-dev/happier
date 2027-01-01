@@ -10,6 +10,8 @@ import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol';
 import { isPersonMustActStartRefusal } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SessionSpawnLaunchErrorV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
+import { normalizeSpawnSessionErrorDetail, readSpawnSessionRefusalCode } from '@happier-dev/protocol/spawnSession';
+import { TEAM_CREDENTIAL_ACCESS_REMOVED_CODE_V1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { readSessionAutoResumeRefusalV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 
 import {
@@ -123,6 +125,10 @@ function readPermanentSpawnRefusal(result: unknown): Readonly<{
   // so retrying the same automatic launch can only be refused again.
   const admission = readSessionAutoResumeRefusalV1(value.errorDetail);
   if (admission === 'held_by_person' || admission === 'archived') return { reason: 'stop_requested', code: admission };
+  const spawnRefusal = readSpawnSessionRefusalCode(normalizeSpawnSessionErrorDetail(value.errorDetail));
+  if (spawnRefusal === TEAM_CREDENTIAL_ACCESS_REMOVED_CODE_V1) {
+    return { reason: 'startup_dependency_failure', code: spawnRefusal };
+  }
   // These refusals require a person to repair launch prerequisites. Retrying
   // the same replacement cannot sign in, install/enable an Agent, approve a
   // directory, or add resume support. Transport and child failures still retry.

@@ -1,4 +1,4 @@
-import type { ConnectedAccountServiceKey } from '@happier-dev/protocol';
+import type { ConnectedAccountServiceKey, QualifiedConnectedAccountGroupV4 } from '@happier-dev/protocol';
 
 import { parseConnectedServiceBindingSelections } from '../../parseConnectedServicesBindings';
 import {
@@ -11,7 +11,7 @@ import type {
   ConnectedServiceAuthGroupGenerationConsumer,
   ConnectedServiceAuthGroupGenerationConsumptionOutcome,
 } from './ConnectedServiceAuthGroupGenerationConsumer';
-import type { ConnectedServiceProjectedCredentialPresence } from './connectedServiceProjectionSnapshot';
+import { projectQualifiedConnectedServiceAuthGroup, type ConnectedServiceProjectedCredentialPresence } from './connectedServiceProjectionSnapshot';
 
 export type ConnectedServiceGenerationRuntimeTarget = Readonly<{
   sessionId: string | null;
@@ -212,9 +212,10 @@ export async function reconcileConnectedServiceAuthGroupGenerationForRuntimeTarg
   providerAdoptedTargets?: readonly ConnectedServiceProviderAdoptedGenerationTarget[];
   consumer: ConnectedServiceAuthGroupGenerationConsumer;
   holdCommittedGeneration?: (target: Pick<ConnectedServiceProjectedAuthGroup, 'serviceId' | 'groupId' | 'generation'>
-    & Readonly<{ profileId: string }>) => Promise<boolean>;
+    & Readonly<{ profileId: string }>, requiresRestart?: boolean) => Promise<boolean>;
   listCurrentGroups: (serviceId: ConnectedAccountServiceKey) => Promise<readonly ConnectedServiceProjectedAuthGroup[]>;
-  readCurrentGroup?: (serviceId: ConnectedAccountServiceKey, groupId: string) => Promise<ConnectedServiceProjectedAuthGroup | null> | undefined;
+  readQualifiedGroup?: (serviceId: ConnectedAccountServiceKey, groupId: string) => Promise<QualifiedConnectedAccountGroupV4 | null> | undefined;
+  reconcileLaunchAccount?: (group: QualifiedConnectedAccountGroupV4) => Promise<boolean>;
   signal?: AbortSignal;
   resolveCredentialRevision: (serviceId: ConnectedAccountServiceKey, profileId: string) => string | null;
   resolveCredentialPresence: (
@@ -243,8 +244,6 @@ export async function reconcileConnectedServiceAuthGroupGenerationForRuntimeTarg
   }));
   const groupsByService = new Map<ConnectedAccountServiceKey, Promise<Map<string, ConnectedServiceProjectedAuthGroup>>>();
   const loadGroup = async (serviceId: ConnectedAccountServiceKey, groupId: string) => {
-    const qualifiedGroup = params.readCurrentGroup?.(serviceId, groupId);
-    if (qualifiedGroup) return await qualifiedGroup;
     let groups = groupsByService.get(serviceId);
     if (!groups) {
       groups = params.listCurrentGroups(serviceId).then((projectedGroups) => {
@@ -283,10 +282,15 @@ export async function reconcileConnectedServiceAuthGroupGenerationForRuntimeTarg
     params.signal?.throwIfAborted();
     if (params.target.isCurrent?.() === false) break;
     try {
-      const group = await loadGroup(scope.serviceId, scope.groupId);
+      const qualifiedRead = params.readQualifiedGroup?.(scope.serviceId, scope.groupId);
+      const qualifiedGroup = await qualifiedRead;
+      const group = qualifiedRead
+        ? qualifiedGroup && projectQualifiedConnectedServiceAuthGroup(qualifiedGroup)
+        : await loadGroup(scope.serviceId, scope.groupId);
       params.signal?.throwIfAborted();
       if (params.target.isCurrent?.() === false) break;
-      // Team credentials are opened by the launch owner at a start or reopen.
+      if (qualifiedGroup && await params.reconcileLaunchAccount?.(qualifiedGroup)) continue;
+      // Shared credentials are opened only by the launch owner.
       if (group?.activeTeamCredentialMemberKey) continue;
       const activeProfileId = readNonEmptyString(group?.activeProfileId);
       if (!group || !activeProfileId) {

@@ -38,12 +38,16 @@ installSessionActionRpcBoundary(({ method, params }, { serverUrl }) => {
     authSwitchCalls.set(new URL(serverUrl).origin, { method, params });
     if (typeof params === 'object' && params && 'sessionId' in params && typeof params.sessionId === 'string') {
         authSwitchCallsBySession.set(params.sessionId, params);
+        if (params.sessionId === 'withdrawn-worker') {
+            return { ok: false, errorCode: 'team_credential_access_removed',
+                diagnostics: { application: { status: 'partial_applied_pending_reconciliation' } } };
+        }
         if (params.sessionId === 'refused-worker') return { ok: false, errorCode: 'profile_disconnected' };
     }
     return { ok: true, action: 'metadata_updated' };
 });
 
-it('keeps each limited worker’s routing when using the same account, and publishes the refusal for just one worker', async () => {
+it('keeps each limited worker’s routing and distinguishes a refusal from an account change awaiting reconciliation', async () => {
     const serverUrl = 'https://work-account.test';
     const accountId = 'owner';
     const machineId = 'workers-machine';
@@ -51,7 +55,7 @@ it('keeps each limited worker’s routing when using the same account, and publi
         serverIdentityId: 'srv_work_account', currentAccount: true, active: true });
     const selectedServiceId = readBuiltInLegacyConnectedAccountServiceKeyIngress('openai-codex')!;
     const otherServiceId = readBuiltInLegacyConnectedAccountServiceKeyIngress('anthropic')!;
-    const workers = ['changed-worker', 'refused-worker'].map((sessionId, index) => ({
+    const workers = ['changed-worker', 'refused-worker', 'withdrawn-worker'].map((sessionId, index) => ({
         key: `session:${sessionId}`, title: sessionId, agentId: 'codex', address: { sessionId, serverId }, machineId,
         routing: { agentId: 'codex', selectedServiceId,
             bindings: { v: 2 as const, bindingsByServiceId: {
@@ -76,12 +80,14 @@ it('keeps each limited worker’s routing when using the same account, and publi
         const scope = { serverId, accountId };
         const options = workers.map(({ routing, ...worker }) => ({ ...worker, options: [{ routing, label: 'Alternate' }] }));
         const [account] = projectCommonUsageLimitAccountChoices(scope, options);
-        expect(account?.targets).toHaveLength(2);
+        expect(account?.targets).toHaveLength(3);
         expect(projectCommonUsageLimitAccountChoices(scope, [options[0]!, { ...options[1]!, options: [] }])).toEqual([]);
         const results = await changeUsageLimitAccounts({ account: account!, context, executeConfirmed });
         expect(results, JSON.stringify(results)).toMatchObject([
             { outcome: { target: { address: workers[0]!.address }, status: 'done' }, changed: true },
             { outcome: { target: { address: workers[1]!.address }, status: 'refused', code: 'profile_disconnected' }, changed: false },
+            { outcome: { target: { address: workers[2]!.address }, status: 'unconfirmed', code: 'team_credential_access_removed' },
+                changed: null },
         ]);
         for (const worker of workers) expect(authSwitchCallsBySession.get(worker.address.sessionId)).toMatchObject({
             agentId: worker.routing.agentId, bindings: worker.routing.bindings,

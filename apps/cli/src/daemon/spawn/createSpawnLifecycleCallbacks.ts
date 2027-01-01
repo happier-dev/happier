@@ -160,11 +160,13 @@ export function createSpawnLifecycleCallbacks<
       });
       return;
     }
-    // Lent launch auth supplies a private home outside managed credential refresh and quotas.
-    if (!managed && root) {
+    // A brokered pool launch observes the pool without managing its credential.
+    // Lent launch auth can also supply a private home for runtime observations.
+    if (!managed && (root || params.connectedServicesBindingsRaw)) {
       params.registerConnectedServiceRuntimeTarget?.({
         ...runtimeTarget,
-        connectedServiceSelectionsEnv: { [HAPPIER_CONNECTED_SERVICE_TARGET_MATERIALIZED_ROOT_ENV_KEY]: root },
+        ...(params.connectedServicesBindingsRaw ? { connectedServicesBindingsRaw: params.connectedServicesBindingsRaw } : {}),
+        ...(root ? { connectedServiceSelectionsEnv: { [HAPPIER_CONNECTED_SERVICE_TARGET_MATERIALIZED_ROOT_ENV_KEY]: root } } : {}),
         ...(launchMaterials ? { agentLaunchTarget: {
           runtimeHome: launchMaterials.runtimeHome,
           ...(launchMaterials.memberIdentity ? { memberIdentity: launchMaterials.memberIdentity } : {}),

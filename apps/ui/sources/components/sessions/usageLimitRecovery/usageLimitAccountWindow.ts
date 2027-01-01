@@ -123,7 +123,8 @@ function projectChange(target: WorkerIdentity, row: BulkSessionChangeRow): Usage
         const failure = selectedTargetActionFailure(target, result);
         if (receipt.success && !receipt.data.ok) {
             if (receipt.data.errorCode === 'hot_apply_succeeded_but_recovery_failed') return { outcome: failure, changed: true };
-            if (receipt.data.errorCode === 'partial_applied_pending_reconciliation') {
+            if (receipt.data.errorCode === 'partial_applied_pending_reconciliation'
+                || receipt.data.diagnostics?.application?.status === 'partial_applied_pending_reconciliation') {
                 return { outcome: { ...failure, status: 'unconfirmed' }, changed: null };
             }
         }

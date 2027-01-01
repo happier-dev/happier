@@ -1595,3 +1595,8 @@ it('tells a guest to start a new Session to change the connected account, withou
     expect(shown).toBe(t('connectedServices.authSwitch.errors.newSessionRequired'));
     expect(shown).not.toContain('session_connected_account');
 });
+
+it('presents the same recovery message when a Team share is withdrawn during an account switch', () => {
+    expect(presentSessionAuthSwitchFailure('team_credential_access_removed'))
+        .toBe(t('session.startFailure.teamCredentialBinding.access_removed'));
+});

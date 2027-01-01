@@ -261,6 +261,7 @@ export class ConnectedServiceRuntimeRegistry {
 
   public readAppliedSessionBindings(input: Readonly<{ runnerPid: number; sessionId: string; agentId: string }>,
     runtimeIdentity?: Readonly<{ pid: number; sessionRunnerPid?: number; happySessionId?: string }>,
+    observedPoolServiceId?: ConnectedAccountServiceKey,
   ): ConnectedServiceAppliedParentSelection {
     if (runtimeIdentity && (runtimeIdentity.happySessionId !== input.sessionId
       || (input.runnerPid !== runtimeIdentity.pid && input.runnerPid !== runtimeIdentity.sessionRunnerPid))) {
@@ -272,7 +273,10 @@ export class ConnectedServiceRuntimeRegistry {
     if (!target || target.sessionId !== input.sessionId || target.agentId !== input.agentId) {
       return { status: 'unavailable', reason: 'not_registered' };
     }
-    return this.projectAppliedBindings(target.connectedServicesBindingsRaw);
+    const raw = target.connectedServicesBindingsRaw;
+    if (!observedPoolServiceId || !raw.bindingsByServiceId) return this.projectAppliedBindings(raw);
+    const { [observedPoolServiceId]: _observedPool, ...applied } = raw.bindingsByServiceId;
+    return this.projectAppliedBindings({ ...raw, bindingsByServiceId: applied });
   }
 
   public registerRunTarget(

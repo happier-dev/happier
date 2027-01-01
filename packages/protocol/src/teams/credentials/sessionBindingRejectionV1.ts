@@ -42,6 +42,7 @@ export const DIRECT_SHARED_SIGN_IN_WAIT_CODES_V1 = {
 export const DIRECT_SHARED_SIGN_IN_ACCESS_REMOVED_V1 = 'plugin_connected_account_direct_access_removed';
 
 export const TEAM_CREDENTIAL_REFUSAL_CODE_PREFIX_V1 = 'team_credential_';
+export const TEAM_CREDENTIAL_ACCESS_REMOVED_CODE_V1 = `${TEAM_CREDENTIAL_REFUSAL_CODE_PREFIX_V1}access_removed` as const;
 export const TEAM_CREDENTIAL_SHARED_RECONNECT_CODE_V1 =
   `${TEAM_CREDENTIAL_REFUSAL_CODE_PREFIX_V1}${CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired}` as const;
 

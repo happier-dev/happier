@@ -205,6 +205,31 @@ describe('ConnectedServiceRuntimeRegistry', () => {
     expect(registry.readAppliedSessionBindings({ runnerPid: 123, sessionId: 'parent', agentId: 'claude' }))
       .toEqual({ status: 'unavailable', reason: 'not_registered' });
   });
+  it('keeps GitHub CLI in the applied selection when the native model pool is only observed', () => {
+    const registry = new ConnectedServiceRuntimeRegistry();
+    const poolServiceId = 'acme.accounts/session-auth';
+    const githubServiceId = 'happier.scm.forge.github/github-account';
+    const github = { source: 'connected', selection: 'profile', profileId: 'github-account' };
+    const request = { sessionId: 'parent', runnerPid: 123, agentId: 'codex' };
+    const registered = registry.registerTarget({ pid: 123, sessionId: request.sessionId, agentId: request.agentId,
+      connectedServicesBindingsRaw: { v: 2, bindingsByServiceId: {
+        [poolServiceId]: { source: 'connected', selection: 'group', groupId: 'codex-team' },
+        [githubServiceId]: github,
+      } },
+      connectedServiceSelectionsEnvRaw: JSON.stringify([{ kind: 'profile', serviceId: githubServiceId,
+        profileId: 'github-account', credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa' }]),
+    });
+    expect(registered.connectedServicesBindingsRaw.bindingsByServiceId?.[poolServiceId]).toEqual({
+      source: 'connected', selection: 'group', groupId: 'codex-team',
+    });
+    expect(registered.activeBindings).toEqual([
+      expect.objectContaining({ serviceId: githubServiceId, profileId: 'github-account',
+        credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa' }),
+    ]);
+    expect(registry.readAppliedSessionBindings(request, undefined, poolServiceId))
+      .toEqual({ status: 'applied', connectedServices: { v: 2, bindingsByServiceId: { [githubServiceId]: github } } });
+  });
+
   it('keeps an admitted cold requester run out of the custodian view when its tracked attribution is unavailable', () => {
     const registry = new ConnectedServiceRuntimeRegistry();
     const alice = registry.scopeToRequester(() => true, { serverId: 'home-a', accountId: 'alice' });
