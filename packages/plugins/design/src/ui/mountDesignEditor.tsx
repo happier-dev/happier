@@ -3003,6 +3003,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         // A frame created for the first placement carries these observations through its own save receipt.
         if (opened.repoSaveBasis.manifestHash === repo.basis.manifestHash) {
           repo.basis = { ...repo.basis, files: { ...opened.repoSaveBasis.files, ...repo.basis.files } };
+          if (opened.media) installMedia(opened.media);
         }
         return opened.media?.assets;
       });

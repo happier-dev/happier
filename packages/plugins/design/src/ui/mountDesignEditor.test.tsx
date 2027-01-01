@@ -5642,6 +5642,40 @@ describe('Studio tools on a brand-new Work', () => {
         expect(await stored(editedId)).toMatchObject({ text: 'Local checkout' });
     });
 
+    it.each([true, false])('keeps already read checkout uploads in an offline recovery copy (%s)', async openUploads => {
+        const image = createDesignPackageAssetV1('image/png', checkoutPictures[0]!);
+        const { opened, invoke, siblingId, copies } = await checkoutStudioFixture(image);
+        expect(opened.media?.assets.has(image.assetId) ?? false).toBe(false);
+        let offline = false;
+        let onlineUploadReads = 0;
+        const studio = await mountBlank({ opened, executeAction: async (id, value) => {
+            if (id === 'discussion.list') return emptyDiscussions;
+            if (offline && (id === DESIGN_ACTION_IDS.edit || id === DESIGN_ACTION_IDS.read)) {
+                throw new PluginError({ code: 'source_unavailable', message: 'Checkout is offline.' });
+            }
+            if (id === DESIGN_ACTION_IDS.read && (value as { includeAssets?: boolean }).includeAssets === true) onlineUploadReads++;
+            return invoke(id, value);
+        } });
+        if (openUploads) {
+            const panel = await openInsertPanel(studio.host, 'uploads');
+            await vi.waitFor(() => expect(panel.querySelector('img')?.src).toMatch(/^data:image\/png/));
+            expect(onlineUploadReads).toBe(1);
+            await act(async () => panel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+        }
+        offline = true;
+        await typeCheckoutHeading(checkoutLayer(studio.host, siblingId, 'h1[data-sc-layer]'), 'Offline draft');
+        await vi.waitFor(() => expect(studio.button('Save copy to Happier Home')).toBeDefined());
+        await act(async () => studio.button('Save copy to Happier Home').click());
+        await vi.waitFor(() => expect(copies.size).toBe(1));
+        const copy = [...copies.values()][0]!;
+        expect(Object.values(copy.work.frames[siblingId]!.layerTree.nodes)).toContainEqual(
+            expect.objectContaining({ kind: 'text', text: 'Offline draft' }),
+        );
+        expect(copy.work.assets).toEqual(openUploads ? [image.assetId] : []);
+        expect(copy.media?.assets.get(image.assetId)?.bytes).toEqual(openUploads ? image.bytes : undefined);
+        expect(onlineUploadReads).toBe(openUploads ? 1 : 0);
+    });
+
     it.each(['font', 'Reset picture'] as const)('keeps the inserted template’s %s in an offline checkout recovery copy', async choice => {
         const work = createPricingWork();
         const sourceFrame = 'pricing-page';
