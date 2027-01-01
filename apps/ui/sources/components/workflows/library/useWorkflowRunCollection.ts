@@ -31,6 +31,7 @@ import { t, usePreferredLanguage } from '@/text';
 import { resolveWorkStatusTone, type WorkStatusPresentation } from '@/components/work/status/resolveWorkStatusTone';
 import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
 import { describeScheduledRepositoryRunRefusal } from '../presentation/repositoryWorkflowPresentation';
+import { useWorkflowReferenceTitles } from '../presentation/workflowReferenceOptions';
 import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from '../presentation/workflowRunDisplayName';
 import { readWorkflowRunSourceId, useWorkflowRunSourceTitles } from '../presentation/useWorkflowRunSourceTitles';
 import { useWorkflowSourcePeople } from '../useWorkflowSourcePeople';
@@ -338,6 +339,9 @@ export type WorkflowRunNavigationFacet = 'workflows' | 'machineId';
 export function useWorkflowRunCollectionHeader(model: WorkflowRunCollection, testIDPrefix: string, titleScale?: 'page' | 'section') {
     const focusEligible = usePluginSurfaceFocusEligibility();
     const machineNames = model.machineNames;
+    // A link can narrow Runs to a Workflow none of the loaded rows ran, so its name has to come from the Workflow itself.
+    const chosenWorkflows = model.binding.filters.workflows?.include ?? EMPTY_STRING_IDS;
+    const readWorkflowTitle = useWorkflowReferenceTitles(chosenWorkflows, model.focused, model.runs.accountLifetime);
     const bindings = React.useMemo((): CollectionConditionBindings => {
         const workflows = new Map<string, string>();
         const results = new Map<string, string>();
@@ -363,6 +367,10 @@ export function useWorkflowRunCollectionHeader(model: WorkflowRunCollection, tes
                 machines.set(facts.machineId, machineNames[facts.machineId] || unnamedMachine);
             }
         }
+        for (const id of chosenWorkflows) {
+            const title = workflows.has(id) ? null : readWorkflowTitle(id);
+            if (title) workflows.set(id, title);
+        }
         const toOptions = (map: Map<string, string>) => [...map].map(([value, label]) => ({ value, label }));
         return { fields: {
             workflows: { label: t('workflows.destination.display.workflow'), valueOptions: toOptions(workflows) },
@@ -371,7 +379,7 @@ export function useWorkflowRunCollectionHeader(model: WorkflowRunCollection, tes
             projects: { label: t('workflows.destination.display.project'), valueOptions: toOptions(projects) },
             machineId: { label: t('common.machine'), valueOptions: toOptions(machines) },
         } };
-    }, [machineNames, model.rows]);
+    }, [chosenWorkflows, machineNames, model.rows, readWorkflowTitle]);
     const readHeldFacts = React.useCallback(function* () {
         for (const row of model.rows) yield row.facts;
     }, [model.rows]);

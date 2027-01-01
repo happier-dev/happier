@@ -4,11 +4,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import type { WorkflowRunRow } from '@/sync/store/domains/workflowRuns';
 
-import { useWorkflowRunCollection, type WorkflowRunCollectionRow } from './useWorkflowRunCollection';
+import { useWorkflowRunCollection, useWorkflowRunCollectionHeader, type WorkflowRunCollectionRow } from './useWorkflowRunCollection';
 
 const mockState = vi.hoisted(() => ({
     rows: [] as WorkflowRunRow[],
     viewerName: 'Alice',
+    filters: {} as Record<string, unknown>,
+    header: vi.fn(),
     inlineTitles: new Map<string, string | null>(),
 }));
 
@@ -34,13 +36,17 @@ vi.mock('@/components/ui/lists/collection/useCollectionSpaceFilter', () => ({
     createCollectionSpaceDraftStore: () => ({}),
     useCollectionSpaceFilter: () => ({
         bound: true,
-        filters: {},
+        filters: mockState.filters,
         searchQuery: '',
         selectedSpaceId: null,
         update: () => true,
         reset: () => {},
         setFilters: () => {},
     }),
+}));
+
+vi.mock('@/components/ui/lists/collection/useCollectionSpaceHeader', () => ({
+    useCollectionSpaceHeader: mockState.header,
 }));
 
 vi.mock('@/components/ui/lists/collection/useCollectionDisplayOptions', () => ({
@@ -90,6 +96,7 @@ vi.mock('./workflowLibraryProjectGroups', () => ({
 
 afterEach(() => {
     mockState.inlineTitles = new Map();
+    mockState.filters = {};
     standardCleanup();
     vi.clearAllMocks();
 });
@@ -151,6 +158,20 @@ describe('useWorkflowRunCollection workflow group title', () => {
         await renderScreen(<Harness />);
         const [row] = snapshots.at(-1)!;
         expect(row?.workflow).toEqual({ key: '21b9a4fe-2fa1-4f37-b640-f3d761ff5871', title: 'Nightly dependency check' });
+    });
+});
+
+describe('useWorkflowRunCollectionHeader Workflow filter', () => {
+    it('names the Workflow a link chose although it has no Run yet', async () => {
+        mockState.rows = [];
+        mockState.filters = { workflows: { include: ['wf-never-run'], exclude: [] } };
+        function Harness() {
+            useWorkflowRunCollectionHeader(useWorkflowRunCollection(true), 'runs');
+            return null;
+        }
+        await renderScreen(<Harness />);
+        expect(mockState.header.mock.lastCall?.[0].bindings.fields.workflows.valueOptions)
+            .toEqual([{ value: 'wf-never-run', label: 'Saved Workflow' }]);
     });
 });
 
