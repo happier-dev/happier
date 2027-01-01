@@ -244,7 +244,7 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
     () => params.getApiMachineForSessions(),
   );
 
-  function buildExtensionBridgeReverseContext(sessionId?: string): ActionExecutorContext {
+  function buildExtensionBridgeReverseContext(sessionId?: string, signal = shutdownSignal): ActionExecutorContext {
     return {
       surface: 'ui',
       authority: 'account_automation',
@@ -253,7 +253,7 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
         : {}),
       ...(params.serverId ? { serverId: params.serverId } : {}),
       ...(sessionId ? { defaultSessionId: sessionId } : {}),
-      signal: shutdownSignal,
+      signal,
     };
   }
 
@@ -261,8 +261,7 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
     machineId: params.machineId, context: buildExtensionBridgeReverseContext(), dispatch: extensionBridgeClientActionDispatch,
   }));
 
-  async function resolveActiveCaptureTarget(scopeSignal?: AbortSignal): Promise<{ sessionId: string; clientId: string } | undefined> {
-    const signal = scopeSignal ? AbortSignal.any([shutdownSignal, scopeSignal]) : shutdownSignal;
+  async function resolveActiveCaptureTarget(signal: AbortSignal): Promise<{ sessionId: string; clientId: string } | undefined> {
     const client = params.getApiMachineForSessions();
     const principalAccountId = params.extensionBridgeCustodianAccountId;
     if (!client) throw new ExtensionBridgeTransportError('adapter_unavailable', "Happier isn't reachable. Open Happier, then capture again.");
@@ -286,35 +285,31 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
     return target.success && target.data.sessionId ? { sessionId: target.data.sessionId, clientId: response.answeringClientId } : undefined;
   }
 
-  async function resolveOpenSideChatSessionId(): Promise<string | undefined> {
+  const sideChatTargetUnavailable = 'No open Side Chat target is available for capture delivery.';
+
+  async function resolveOpenSideChatSessionId(signal: AbortSignal): Promise<string | undefined | ActionExecuteFailure> {
     if (!params.getApiMachineForSessions()) return undefined;
     const outcome = await extensionBridgeClientActionDispatch({
       actionId: 'ui.side_chat.list',
       input: {},
-      context: buildExtensionBridgeReverseContext(),
+      context: buildExtensionBridgeReverseContext(undefined, signal),
     });
-    if (!outcome.ok || !outcome.result || typeof outcome.result !== 'object' || Array.isArray(outcome.result)) {
+    if (!outcome.ok) return outcome;
+    const list = AppShellActionOutputSchemas['ui.side_chat.list'].safeParse(outcome.result);
+    if (!list.success || list.data.status !== 'ready' || !('chats' in list.data)) {
       return undefined;
     }
-    const listResult = outcome.result as {
-      status?: unknown;
-      chats?: ReadonlyArray<{ target?: { sessionId?: unknown }; focused?: unknown }>;
-    };
-    if (listResult.status !== 'ready' || !Array.isArray(listResult.chats) || listResult.chats.length === 0) {
-      return undefined;
-    }
-    const preferred = listResult.chats.find((chat) => chat?.focused === true) ?? listResult.chats[0];
-    const sessionId = preferred?.target?.sessionId;
-    return typeof sessionId === 'string' && sessionId.trim() ? sessionId.trim() : undefined;
+    const preferred = list.data.chats.find(chat => chat.focused) ?? list.data.chats[0];
+    return preferred?.target.sessionId;
   }
 
   async function openSideChatForCapture(
     target: { sessionId: string; clientId?: string } | { browserContext: BrowserContextMessagePayloadV1 },
+    signal: AbortSignal,
   ): Promise<'applied' | 'unmounted' | ActionExecuteFailure> {
-    const unavailable = 'No open Side Chat target is available for capture delivery.';
     const serverId = params.serverId?.trim();
     if ('sessionId' in target && !serverId) {
-      return { ok: false, errorCode: 'capture_target_unavailable', error: unavailable };
+      return { ok: false, errorCode: 'capture_target_unavailable', error: sideChatTargetUnavailable };
     }
     const outcome = await extensionBridgeClientActionDispatch({
       actionId: 'ui.side_chat.open',
@@ -324,22 +319,22 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
           target: { serverId, sessionId: target.sessionId },
         }
         : { fresh: true, browserContext: target.browserContext },
-      context: buildExtensionBridgeReverseContext('sessionId' in target ? target.sessionId : undefined),
+      context: buildExtensionBridgeReverseContext('sessionId' in target ? target.sessionId : undefined, signal),
     });
     if (!outcome.ok) return outcome;
     const result = AppShellActionOutputSchemas['ui.side_chat.open'].parse(outcome.result);
     if (result.status === 'applied') return 'applied';
     if (result.reason === 'side_chat_unmounted') return 'unmounted';
-    return { ok: false, errorCode: result.reason ?? 'capture_target_unavailable', error: unavailable };
+    return { ok: false, errorCode: result.reason ?? 'capture_target_unavailable', error: sideChatTargetUnavailable };
   }
 
   async function deliverCaptureToSessionDraft(
-    sessionId: string, browserContext: BrowserContextMessagePayloadV1, destinationLabel: string, clientId?: string,
+    sessionId: string, browserContext: BrowserContextMessagePayloadV1, destinationLabel: string, signal: AbortSignal, clientId?: string,
   ): Promise<ActionExecuteFailure | void> {
     const outcome = await extensionBridgeClientActionDispatch({
       actionId: 'session.draft.append',
       input: { sessionId, browserContext, ...(clientId ? { clientId } : {}) },
-      context: buildExtensionBridgeReverseContext(sessionId),
+      context: buildExtensionBridgeReverseContext(sessionId, signal),
     });
     if (!outcome.ok) return outcome;
     const result = AppShellActionOutputSchemas['session.draft.append'].parse(outcome.result);
@@ -376,9 +371,10 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
         await params.onExtensionBridgeCapture(capture, scope);
         return;
       }
+      const signal = scope?.signal ? AbortSignal.any([shutdownSignal, scope.signal]) : shutdownSignal;
       if (capture.destination === 'side_chat' && capture.newSideChat === true && !capture.sessionId?.trim()
         && !params.deliverExtensionBridgeSideChatCapture) {
-        const result = await openSideChatForCapture({ browserContext });
+        const result = await openSideChatForCapture({ browserContext }, signal);
         if (result === 'applied') return;
         if (result !== 'unmounted') return result;
         // A known missing Side Chat host leaves the capture unconsumed. Use the ordinary Session route.
@@ -389,24 +385,25 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
           await params.deliverExtensionBridgeSideChatCapture(capture);
           return;
         }
-        const openSessionId = explicitSessionId ? undefined : await resolveOpenSideChatSessionId();
+        const openSessionId = explicitSessionId ? undefined : await resolveOpenSideChatSessionId(signal);
+        if (typeof openSessionId === 'object') return openSessionId;
         if (openSessionId) {
           await requireExtensionCaptureTarget(openSessionId, scope);
-          return deliverCaptureToSessionDraft(openSessionId, browserContext, 'Side Chat');
+          return deliverCaptureToSessionDraft(openSessionId, browserContext, 'Side Chat', signal);
         }
 
-        const target: { sessionId: string; clientId?: string } | undefined = explicitSessionId ? { sessionId: explicitSessionId } : await resolveActiveCaptureTarget(scope?.signal);
+        const target: { sessionId: string; clientId?: string } | undefined = explicitSessionId ? { sessionId: explicitSessionId } : await resolveActiveCaptureTarget(signal);
         if (!target) {
-          throw new ExtensionBridgeTransportError('capture_target_unavailable', 'No open Side Chat target is available for capture delivery.');
+          throw new ExtensionBridgeTransportError('capture_target_unavailable', sideChatTargetUnavailable);
         }
         if (!explicitSessionId) await requireExtensionCaptureTarget(target.sessionId, scope);
-        const result = await openSideChatForCapture(target);
+        const result = await openSideChatForCapture(target, signal);
         if (result !== 'applied' && result !== 'unmounted') return result;
-        return deliverCaptureToSessionDraft(target.sessionId, browserContext, 'Side Chat', target.clientId);
+        return deliverCaptureToSessionDraft(target.sessionId, browserContext, 'Side Chat', signal, target.clientId);
       }
 
       const explicitSessionId = capture.sessionId?.trim();
-      const target = explicitSessionId ? undefined : await resolveActiveCaptureTarget(scope?.signal);
+      const target = explicitSessionId ? undefined : await resolveActiveCaptureTarget(signal);
       const targetSessionId = explicitSessionId || target?.sessionId;
       if (!targetSessionId) {
         throw new ExtensionBridgeTransportError('capture_target_unavailable', "Open the Session in Happier's main window, close other Session windows, then capture again.");
@@ -416,7 +413,7 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
         await params.deliverExtensionBridgeSessionComposerCapture({ sessionId: targetSessionId, capture });
         return;
       }
-      return deliverCaptureToSessionDraft(targetSessionId, browserContext, 'Active session', target?.clientId);
+      return deliverCaptureToSessionDraft(targetSessionId, browserContext, 'Active session', signal, target?.clientId);
     };
   const extensionBridgeActionHandler = params.extensionBridge
     ? createExtensionBridgeActionHandler({
