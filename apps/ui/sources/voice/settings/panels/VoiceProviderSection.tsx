@@ -14,6 +14,7 @@ import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
 import { Platform } from 'react-native';
 
 
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SettingAnchor, SettingRow } from '@/components/settings/shell/SettingRow';
 import { Switch } from '@/components/ui/forms/Switch';
@@ -1268,8 +1269,9 @@ export function VoiceProviderSection(props: Parameters<typeof useVoiceConversati
   }, [visibleRows, rowModes, serviceTiles, selectedUnavailableProvider, currentMode]);
   // Happier Voice and Your own stack are choosable when one of their rows is, as the readiness model decides it;
   // otherwise the first row's own reason says why (the server's Happier billing switch reads as such).
+  const { onRecoveryAction } = props;
   const modeAvailability = React.useMemo(() => {
-    const availability: Partial<Record<'hosted' | 'local', Readonly<{ selectable: boolean; reason?: string }>>> = {};
+    const availability: Partial<Record<'hosted' | 'local', Readonly<{ selectable: boolean; reason?: string; action?: React.ReactNode }>>> = {};
     for (const mode of ['hosted', 'local'] as const) {
       const modeRows = visibleRows.filter((row) => rowMode(row) === mode);
       if (modeRows.length === 0) continue;
@@ -1277,10 +1279,18 @@ export function VoiceProviderSection(props: Parameters<typeof useVoiceConversati
       availability[mode] = modeRows.some((row) => row.selectable || row.selected) ? { selectable: true } : {
         selectable: false,
         reason: blocked.need ?? translateVoiceReadiness(blocked.readiness.reasonKey, { service: tLoose(blocked.titleKey) }),
+        // A mode that waits for another computer leads to where that computer is chosen.
+        ...(blocked.readiness.recoveryAction === 'select_execution_machine' && onRecoveryAction ? { action: <RoundButton
+          testID={`settings.voice.mode.${mode}.machine-recovery`}
+          size="small"
+          display="secondary"
+          title={t('voice.readiness.actions.select_execution_machine')}
+          onPress={() => onRecoveryAction(blocked.readiness.recoveryAction, blocked.readiness.role)}
+        /> } : {}),
       };
     }
     return availability;
-  }, [visibleRows, rowModes]);
+  }, [visibleRows, rowModes, onRecoveryAction]);
   const externalDetail = (
     <ExternalVoiceServiceField
       services={externalProviders.map((provider) => provider.choice)}

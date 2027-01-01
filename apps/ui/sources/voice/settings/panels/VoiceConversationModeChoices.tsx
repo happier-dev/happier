@@ -79,9 +79,10 @@ export function VoiceConversationModeChoices(
     externalMachineCatalogHint?: string;
     /**
      * Whether a mode can be chosen now, from the readiness model's own row selectability (never re-decided here),
-     * and why not: an unavailable mode stays visible, refuses the press and says the reason in its description.
+     * and why not: an unavailable mode stays visible, refuses the press and says the reason in its description,
+     * beside the button that leads to the remedy when there is one.
      */
-    availability?: Partial<Record<VoiceConversationsMode, Readonly<{ selectable: boolean; reason?: string }>>>;
+    availability?: Partial<Record<VoiceConversationsMode, Readonly<{ selectable: boolean; reason?: string; action?: React.ReactNode }>>>;
   }>,
 ) {
   const { theme } = useUnistyles();
@@ -101,6 +102,10 @@ export function VoiceConversationModeChoices(
     current !== mode && props.availability?.[mode]?.selectable === false
       ? props.availability[mode]?.reason
       : undefined;
+  const remedy = (mode: VoiceConversationsMode) =>
+    current !== mode && props.availability?.[mode]?.selectable === false
+      ? props.availability[mode]?.action
+      : undefined;
   // The chosen mode's row opens its readiness first, then its own settings.
   const withReadiness = (mode: VoiceConversationsMode, detail: React.ReactNode) =>
     current === mode && props.readiness ? <>{props.readiness}{detail}</> : detail;
@@ -119,6 +124,7 @@ export function VoiceConversationModeChoices(
         t('settingsVoice.pages.conversations.hostedModeSubtitle'),
       leading: <VoiceMarkArt pose="ready" size={16} still />,
       disabled: !choosable('hosted'),
+      action: remedy('hosted'),
       detail: withReadiness('hosted', <>{props.hostedDetail}{processing}</>),
       testID: 'settings.voice.mode.hosted',
     },
@@ -130,6 +136,7 @@ export function VoiceConversationModeChoices(
         t('settingsVoice.pages.conversations.localModeSubtitle'),
       leading: glyph('stack'),
       disabled: !choosable('local'),
+      action: remedy('local'),
       detail: withReadiness('local', props.localDetail),
       testID: 'settings.voice.mode.local',
     },
