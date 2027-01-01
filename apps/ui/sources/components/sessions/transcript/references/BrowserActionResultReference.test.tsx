@@ -124,7 +124,7 @@ describe('BrowserActionResultReference', () => {
         expect(boundary.requests).toContainEqual(expect.objectContaining({ serverId: 'server_1', sessionId: 'shared_1' }));
     });
 
-    it.each(['tool call', 'approval receipt'] as const)('offers Watch after an opened page (%s)', async (entry) => {
+    it.each(['tool call', 'approval receipt'] as const)('offers Watch for an opened page once, at the tool call (%s)', async (entry) => {
         const dispatched = {
             "v": 1,
             "commandId": "L47-r3-replace-replacement",
@@ -197,11 +197,14 @@ describe('BrowserActionResultReference', () => {
                 result: { content: [{ type: 'text', text: JSON.stringify(withCleanupFailure) }] },
             })} />
         ));
-        expect(screen.findByTestId(`transcript-browser-action-${actionId}-watch`)).not.toBeNull();
+        const watch = screen.findByTestId(`transcript-browser-action-${actionId}-watch`);
         if (entry === 'tool call') {
+            expect(watch).not.toBeNull();
             expect(screen.getTextContent()).toContain('browserTool.opened:{"page":"127.0.0.1:44147/one.html"}');
             expect(screen.getTextContent()).toContain('browserPresence.replacedTabKept');
         } else {
+            // The row of the call reads the same approval and already offers it.
+            expect(watch).toBeNull();
             expect(screen.findByTestId(`transcript-browser-action-${actionId}-label`)).toBeNull();
         }
     });
