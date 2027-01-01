@@ -11,6 +11,7 @@ import { installImageAnnotationCanvasBoundary } from '@/dev/testkit/mocks/imageA
 import { buildBrowserAdapterCapabilities } from '@/sync/domains/browser/adapters/capabilities';
 import { createBrowserAnnotationCaptureProvider, createBrowserContextState } from '@/sync/domains/browser/context';
 import * as reducer from '@/sync/domains/browser/control/reducer';
+import { initialLiveStreamPlayerState } from '@/sync/domains/machines/peer/mediation/stream/player';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 import type { BrowserStreamedSurfaceRuntime } from './adapters/BrowserStreamedTarget';
@@ -109,11 +110,13 @@ describe('changing a page in the Browser', () => {
         transport.listEnvironments.mockResolvedValue({ ok: true, value: { items: [], nextCursor: null } });
     });
 
-    it('reopens a missing editor page through its original managed open', async () => {
+    it.each(['missing', 'ended'] as const)('reopens a page of the editor through its original managed open (%s)', async (standing) => {
         const refresh = vi.fn();
-        const absent = { machineName: null, playerState: null, terminal: true, missingView: true as const, onRetry: refresh };
+        const navigateInPlace = vi.fn();
+        const absent = standing === 'ended' ? { machineName: null, onRetry: refresh,
+            playerState: { ...initialLiveStreamPlayerState, phase: 'stopped' as const } } : { machineName: null, playerState: null, terminal: true, missingView: true as const, onRetry: refresh };
         const operations: string[] = [];
-        const screen = await browser({ streamedBrowserRuntime: absent });
+        const screen = await browser({ streamedBrowserRuntime: absent, onNavigateInPlace: navigateInPlace });
         try {
             await act(async () => {
                 await openPageEditor({ projectSourceId: 'site', environmentId: 'production', address }, {
@@ -135,6 +138,7 @@ describe('changing a page in the Browser', () => {
             expect(operations).toEqual(['rules', 'open', 'rules', 'open']);
             expect(screen.findByTestId('page-editor.row')).toBeTruthy();
             expect(refresh).toHaveBeenCalledOnce();
+            expect(navigateInPlace).not.toHaveBeenCalled();
         } finally {
             await screen.unmount();
         }

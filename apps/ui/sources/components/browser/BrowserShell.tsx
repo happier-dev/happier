@@ -904,8 +904,11 @@ export function BrowserShell(props: Readonly<{
     // Recovery opens the last page through the current-tab owner, not the stopped daemon view.
     const recoveredPage = React.useMemo(() => resolveBrowserViewPageTarget(activeView), [activeView]);
     const openStreamedPageHere = React.useCallback(() => {
-        if (recoveredPage) props.onNavigateInPlace?.(recoveredPage, { platform: props.platform });
-    }, [props.onNavigateInPlace, props.platform, recoveredPage]);
+        if (!recoveredPage) return;
+        // A page under the page editor comes back through its own open, with its rules and its draft.
+        void (retryEditorPage(() => refreshDiscovery?.())
+            ?? props.onNavigateInPlace?.(recoveredPage, { platform: props.platform }));
+    }, [props.onNavigateInPlace, props.platform, recoveredPage, refreshDiscovery, retryEditorPage]);
 
     // H-UX §5: a phone recomposes the chrome instead of shrinking it — the address is a host capsule
     // at the top, and the page controls move to a bottom bar in thumb reach. The launchpad is its own
