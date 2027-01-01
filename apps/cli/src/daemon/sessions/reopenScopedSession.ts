@@ -232,7 +232,8 @@ async function reopenOnce(host: ScopedReopenHost, stopped: StoppedScopedSession,
   const work = runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => reopen(host, stopped, readRequest))
     .catch(async (error: unknown) => {
       // The signed start is no longer valid, so it can't carry the refusal either. Only the person's App can bring a sign-in again.
-      const refused = error instanceof SignedHomeAuthorizationHttpError && error.authorizationRefusal === 'principal';
+      const refused = error instanceof SignedHomeAuthorizationHttpError
+        && (error.authorizationRefusal === 'principal' || error.authorizationRefusal === 'authorization_token');
       logger.warn(`[DAEMON RUN] Scoped Session could not be reopened; its message ${refused ? 'is refused' : 'keeps waiting'}`, {
         sessionId, error: error instanceof Error ? error.message : String(error),
       });
