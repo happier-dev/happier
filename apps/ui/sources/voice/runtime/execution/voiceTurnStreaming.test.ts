@@ -478,6 +478,7 @@ async function createSharedPictureFixture(imageInput: 'supported' | 'unsupported
         }).controls;
     }
     const screen = await renderScreen(React.createElement(ComputerShare));
+    const setPersonDrawing = (drawing: boolean) => visual.readComputerShare()?.marks.setPersonDrawing(drawing);
     const markHeldPicture = (base64 = 'CQ==', covered = true) => {
         const sharedScreen = visual.readComputerShare();
         if (!sharedScreen) throw new Error('Expected the shared screen');
@@ -512,7 +513,7 @@ async function createSharedPictureFixture(imageInput: 'supported' | 'unsupported
         playbackController, voiceAgentSessions: f.transport, signal: turnSignal,
     });
     return {
-        daemon, share, markHeldPicture, ask, type, say, pending: f.pending!,
+        daemon, share, markHeldPicture, setPersonDrawing, ask, type, say, pending: f.pending!,
         shareQuestions: () => confirm.mock.calls.length,
         readShownPicture: () => visual.readComputerShare()?.marks.read(),
         transport: f.transport, controlSessionId: f.controlSessionId,
@@ -621,7 +622,7 @@ describe('Voice streaming through retained initialization, execution transport a
             );
             await f.say('Work with that Session and check which Sessions are available.');
 
-            const resultsIn = (index: number) => f.daemon.bodies[index]!.input.slice(f.daemon.bodies[index - 1]!.input.length)
+            const resultsIn = (index: number) => f.daemon.bodies[index]!.input
                 .filter(item => item.type === 'function_call_output');
             expect(f.daemon.bodies).toHaveLength(4);
             expect(targetAfterRejection).toBeNull();
@@ -632,7 +633,10 @@ describe('Voice streaming through retained initialization, execution transport a
             expect(JSON.parse(String(resultsIn(1)[0]!.output))).toMatchObject({
                 details: { issues: expect.arrayContaining([expect.objectContaining({ path: ['message'] })]) },
             });
-            expect(resultsIn(2)).toMatchObject([{ call_id: 'bad-name', output: expect.stringContaining('unknown_action') }]);
+            expect(resultsIn(2)).toMatchObject([
+                ...resultsIn(1),
+                { call_id: 'bad-name', output: expect.stringContaining('unknown_action') },
+            ]);
             expect(resultsIn(3)).toMatchObject([
                 { call_id: 'corrected-target', output: expect.stringContaining('"ok":true') },
                 { call_id: 'corrected', output: expect.stringContaining('"sessions"') },
@@ -1461,6 +1465,7 @@ describe('Voice streaming through retained initialization, execution transport a
         try {
             await f.share();
             f.markHeldPicture('CA==', false);
+            f.setPersonDrawing(true);
             const arrow = { id: 'answer-arrow', kind: 'arrow', from: { x: 0, y: 0 }, to: { x: 500, y: 500 }, color: 'blue', size: 'm' };
             let modelArguments: { parameters: object; target: Record<string, unknown> } | undefined;
             const modelCaptures: string[] = [];
@@ -1508,6 +1513,7 @@ describe('Voice streaming through retained initialization, execution transport a
                 { kind: 'mark.update', mark: { ...arrow, to: { x: 750, y: 1000 } } },
             ] }));
             await f.say('Move that arrow.');
+            expect(modelPictures[1]?.note).toContain('circle');
             expect(modelPictures[1]?.note).toContain(arrow.id);
             expect(f.readShownPicture()).toMatchObject({
                 person: { marks: [{ id: 'circle' }] },
@@ -1525,6 +1531,7 @@ describe('Voice streaming through retained initialization, execution transport a
             const firstAfterReset = f.daemon.bodies.at(-1);
             expect(JSON.stringify(firstAfterReset)).toContain('data:image/png;base64,CA==');
             const next = f.daemon.bodies.length;
+            f.setPersonDrawing(false);
             await f.say('One last question.');
             const untouchedTurn = JSON.stringify(f.daemon.bodies[next]);
             expect(untouchedTurn).toContain('One last question.');
