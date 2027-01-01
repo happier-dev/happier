@@ -565,7 +565,7 @@ function createTriagePlugin(): TriagePlugin {
         subtitle: { key: 'plugins.triage.text.keepPersonalWorkInYourHappierAccount', fallback: 'Keep personal work in your Happier Account.' }, keywords: ['tasks', 'personal'], icon: 'settings', defaultRank: 10, renderer: 'internal-task-settings' }],
       views: [{
         id: 'missed-entry-fix', container: 'workflowMissedEntry', target: { kind: 'app' }, renderer: 'list-page',
-        title: { key: 'plugins.triage.surface.actions.fix', fallback: 'Fix' }, icon: 'change-open',
+        title: { key: 'plugins.triage.surface.session.fix', fallback: 'Fix' }, icon: 'change-open',
       }, {
         // The one full-page destination. `View details` in the Composer picker
         // opens exactly this local id, which is why the constant is imported
