@@ -4216,6 +4216,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.gifUnavailable": " · GIF 無法使用",
   "plugins.design.ui.giveAgentsInASense": "讓 {name} 中的代理更有品味",
   "plugins.design.ui.goesOntoThePage": "直接出現在你的頁面上。無需發布。",
+  "plugins.design.ui.goesToAgentInThisSession": "傳送給此工作階段中的 {agent} 以及共用它的所有人。不會要求新設計。",
   "plugins.design.ui.goesToThisSessionAnd": "傳送到此工作階段以及共用它的所有人。不會要求新設計。",
   "plugins.design.ui.goesWithNextRelease": "隨你的下一次發布上線。",
   "plugins.design.ui.googleFontsByName": "依名稱使用 Google Fonts",

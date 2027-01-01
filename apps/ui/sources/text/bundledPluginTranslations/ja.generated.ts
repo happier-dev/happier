@@ -4216,6 +4216,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.gifUnavailable": " · GIF は利用できません",
   "plugins.design.ui.giveAgentsInASense": "{name} のエージェントにセンスを",
   "plugins.design.ui.goesOntoThePage": "あなたのページに反映されます。リリースは不要です。",
+  "plugins.design.ui.goesToAgentInThisSession": "このセッションの {agent} と、共有している全員に送られます。新しいデザインは依頼しません。",
   "plugins.design.ui.goesToThisSessionAnd": "このセッションと、共有している全員に送られます。新しいデザインは依頼しません。",
   "plugins.design.ui.goesWithNextRelease": "次のリリースで公開されます。",
   "plugins.design.ui.googleFontsByName": "名前で Google Fonts を指定",
