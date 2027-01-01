@@ -21,6 +21,8 @@ import { useConnectTriageSource } from './configuration/useConnectTriageSource.j
 import { planTriageConfigureSourceOffersV1, type TriageConfigureSourceOfferV1 } from './shell/configureSources.js';
 import { TriageAddSourceControl } from './shell/addSourceControl.js';
 import { TRIAGE_DISPLAY_NAME } from '../displayName.js';
+import { sameTriageEntryRefV1 } from './state/surface.js';
+import { useTriageSessionPullRequestStatusV1, type TriageSessionPullRequestProjectionSnapshotV1 } from '../sessions/sessionPullRequestStatus.js';
 import { useTriageActions } from './actions/useTriageActions.js';
 import { useTriagePinnedEntries } from './marks/useTriagePinnedEntries.js';
 import { indexTriagePinsByEntry, projectTriageWindowRow } from './marks/pinnedRows.js';
@@ -124,6 +126,24 @@ export function TriageEntryDetail({ launch, resource, publication, resolutionFai
   const { row, completePostMutation, readFailed, exactRead, taskInventory, accessRefusal, exactReadFailure } = useTriagePostMutationRow(
     null, EMPTY_LANES, selection, null, undefined, { observeTaskInventory: true, onReadWake: () => setRefreshGeneration(generation => generation + 1) },
   );
+  // Beside its Session, the page follows the status the Session already receives: a changed pull request is read again.
+  const sessionTargetId = context.target.kind === 'session' ? context.target.sessionId : null;
+  const { value: linkedStatus } = useTriageSessionPullRequestStatusV1(React.useCallback((snapshot: TriageSessionPullRequestProjectionSnapshotV1) => {
+    if (launch === null || snapshot.value?.kind !== 'ready' || snapshot.value.sessionId !== sessionTargetId) return null;
+    const native = snapshot.value.pullRequests.find(linked => linked.entry !== undefined && sameTriageEntryRefV1(linked.entry.entryRef, launch.entryRef))?.nativeStatus;
+    return native === undefined || native.kind === 'unavailable' ? null : native.value;
+  }, [launch, sessionTargetId]), launch !== null && sessionTargetId !== null);
+  const followed = React.useRef<Readonly<{ launch: typeof launch; status: typeof linkedStatus }> | null>(null);
+  const readChangedEntry = React.useEffectEvent(() => {
+    setRefreshGeneration(generation => generation + 1);
+    void completePostMutation();
+  });
+  React.useEffect(() => {
+    if (linkedStatus === null) return;
+    const changed = followed.current?.launch === launch && followed.current.status !== linkedStatus;
+    followed.current = { launch, status: linkedStatus };
+    if (changed) readChangedEntry();
+  }, [launch, linkedStatus]);
   const actions = useTriageActions();
   const pins = useTriagePinnedEntries();
   const identity = launch === null ? null : JSON.stringify(launch.entryRef);
