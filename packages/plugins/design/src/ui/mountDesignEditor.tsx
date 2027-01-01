@@ -5223,6 +5223,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   async function insertImage(
     file: File,
     target?: DesignLayerInsertTarget,
+    onReopened?: () => void,
   ): Promise<DesignImageInsertResult> {
     if (!editable()) return;
     try {
@@ -5230,7 +5231,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (!mime) throw new Error(say('plugins.design.ui.chooseAPngJpegWebp', 'Choose a PNG, JPEG, WebP, GIF, or SVG image.'));
       const bytes = new Uint8Array(await file.arrayBuffer());
       if (!root || input.signal.aborted) return;
-      return await insertMediaSourceItem({ mime, bytes, label: file.name, svgMode: 'editable' }, target, { originalFile: file });
+      return await insertMediaSourceItem({ mime, bytes, label: file.name, svgMode: 'editable' }, target, { originalFile: file, onReopened });
     } catch (error) {
       const message = await refusalText(error, say('plugins.design.ui.theImageCouldNotBe', 'The image could not be inserted.'));
       if (root && !input.signal.aborted) input.onStatus(message);
@@ -5241,7 +5242,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   async function insertMediaSourceItem(
     item: DesignMediaSourceIntakeItem,
     target?: DesignLayerInsertTarget,
-    { originalFile, workAssetId }: { originalFile?: File; workAssetId?: string } = {},
+    { originalFile, workAssetId, onReopened }: { originalFile?: File; workAssetId?: string; onReopened?: () => void } = {},
   ): Promise<DesignImageInsertResult> {
     try {
       // An image swaps for one picture, so SVG art keeps its original bytes there.
@@ -5252,7 +5253,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         } };
       }
       const pickedFile = originalFile && repo && input.hostApi?.version?.().actionFileUploads ? originalFile : undefined;
-      return await insertPreparedMedia([{ prepared: review.prepared, pickedFile }], target, { workAssetId });
+      return await insertPreparedMedia([{ prepared: review.prepared, pickedFile }], target, { workAssetId, onReopened });
     } catch (error) {
       const fallback = originalFile && item.mime === 'image/svg+xml' && !target?.replace
         ? say('plugins.design.ui.theImageCouldNotBe', 'The image could not be inserted.')
@@ -5298,8 +5299,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   async function insertPreparedMedia(
     groups: readonly PreparedMediaGroup[],
     target?: DesignLayerInsertTarget,
-    { workAssetId, onPlaced, keepRetry }: {
-      workAssetId?: string | undefined; onPlaced?: () => void; keepRetry?: (retry: () => Promise<void>) => void;
+    { workAssetId, onPlaced, keepRetry, onReopened }: {
+      workAssetId?: string | undefined;
+      onPlaced?: () => void;
+      keepRetry?: (retry: () => Promise<void>) => void;
+      onReopened?: () => void;
     } = {},
   ): Promise<readonly string[] | undefined> {
     if (!editable() || groups.length === 0) return;
@@ -5329,6 +5333,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
               const latest = committed ?? snapshot;
               recordPlaced(ids, latest);
               await write(latest, retryRefuse, false, keepReopen);
+              // The remaining drop queues its own writes behind this one.
+              if (offset === groups.length) void onReopened?.();
             });
           });
           write.reopenSaved = undefined;

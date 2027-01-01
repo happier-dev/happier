@@ -8868,6 +8868,47 @@ describe('Studio editing commands', () => {
         expect(f.writes()).toHaveLength(2);
     });
 
+    it('adds the remaining canvas drop after a saved picture cannot reopen', async () => {
+        vi.stubGlobal('URL', Object.assign(class extends URL {}, {
+            createObjectURL: () => 'blob:design-test-image',
+            revokeObjectURL: () => {},
+        }));
+        const f = await studio({ observeSaves: 'plain', sameLayersInCheckout: true });
+        const sibling = layerIdByName(f.scene(), 'checkout', 'Headline');
+        const text = (f.scene().frames.checkout!.layerTree.nodes[sibling] as { children: string[] }).children[0]!;
+        await f.saveObservedText(text, 'New sibling text', undefined, 'checkout');
+        f.reopen.mockRejectedValueOnce(new PluginError({ code: 'design_content_unavailable' }));
+        const files = ['first.png', 'second.png'].map(name => {
+            const file = new File([new Uint8Array(png)], name, { type: 'image/png' });
+            Object.defineProperty(file, 'arrayBuffer', { value: async () => new Uint8Array(png).buffer });
+            return file;
+        });
+
+        const canvas = f.host.querySelector<HTMLElement>('.dce-canvas')!;
+        const world = canvas.querySelector<HTMLElement>('.dce-world')!;
+        const frame = world.querySelector(`[data-dce-placement^="${f.frameId}:"]`)!.closest<HTMLElement>('.dce-fr')!;
+        const [, translateX, translateY, scale] = world.style.transform.match(/^translate3d\(([^,]+)px, ([^,]+)px, 0px\) scale\(([^)]+)\)$/)!;
+        const box = canvas.getBoundingClientRect();
+        const drop = new MouseEvent('drop', {
+            bubbles: true, cancelable: true,
+            clientX: Math.round(box.x + Number(translateX) + (parseFloat(frame.style.left) + 40) * Number(scale)),
+            clientY: Math.round(box.y + Number(translateY) + (parseFloat(frame.style.top) + 40) * Number(scale)),
+        });
+        Object.defineProperty(drop, 'dataTransfer', { value: { files } });
+        await act(async () => { canvas.dispatchEvent(drop); });
+
+        const pictures = () => Object.values(f.nodes()).flatMap(node => node.kind === 'element' && node.tag === 'img' ? [node.attributes.alt] : []);
+        expect(f.writes()).toHaveLength(1);
+        expect(pictures()).toEqual(['first.png']);
+        const retry = f.status.mock.lastCall?.[1] as { label: string; run: () => Promise<void> } | undefined;
+        expect(retry?.label).toBe('Retry');
+        await act(async () => retry!.run());
+        await vi.waitFor(() => expect(pictures()).toEqual(['first.png', 'second.png']));
+        expect(f.writes()).toHaveLength(2);
+        await f.reload();
+        expect(pictures()).toEqual(['first.png', 'second.png']);
+    });
+
     it('keeps an offline picture available to Retry before the following layer edit', async () => {
         const f = await studio({ device: true });
         f.conflict(offline());

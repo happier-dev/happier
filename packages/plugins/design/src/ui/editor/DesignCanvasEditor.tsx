@@ -343,7 +343,7 @@ export type DesignCanvasEditorProps = Readonly<{
   onEditError?: (message: string) => void;
   /** Says over the page what just happened. */
   onNotice?: (message: string) => void;
-  onInsertImage?: (file: File, target: DesignLayerInsertTarget) => Promise<DesignImageInsertResult>;
+  onInsertImage?: (file: File, target: DesignLayerInsertTarget, onReopened?: () => void) => Promise<DesignImageInsertResult>;
   onInsertPictureFrames?: (files: readonly File[], parentId: string) => Promise<void>;
   /** What the Insert panel browses beyond the Work itself. */
   insertSources?: DesignInsertSources;
@@ -1348,7 +1348,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     return true;
   };
   const placeImage = (file: File, dropped?: DesignLayerInsertTarget, continueDrop?: () => Promise<void>) =>
-    placeMedia(target => props.onInsertImage!(file, target), { target: dropped, continueDrop });
+    placeMedia(target => continueDrop ? props.onInsertImage!(file, target, continueDrop) : props.onInsertImage!(file, target),
+      { target: dropped, continueDrop });
   /** An all-picture drop beside the frames creates a scene per picture. Other drops use Insert. */
   const dropImages = props.onInsertImage ? async (files: readonly File[], hit: CanvasPress['hit'], start = 0): Promise<void> => {
     const parentId = nodeId ?? framePage;
@@ -1360,7 +1361,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     for (let index = start; index < files.length; index++) {
       const file = files[index]!;
       const target = hit ? { frameId: hit.frameId, parentId: null, at: { x: hit.x + index * 16, y: hit.y + index * 16 } } : undefined;
-      if (!await placeImage(file, target, () => dropImages!(files, hit, index + 1))) return;
+      const continueDrop = index + 1 < files.length ? () => dropImages!(files, hit, index + 1) : undefined;
+      if (!await placeImage(file, target, continueDrop)) return;
     }
   } : undefined;
   const { onInsertMediaSource, insertSources, library } = props;
