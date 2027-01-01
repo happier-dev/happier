@@ -705,7 +705,7 @@ it('saves through the focused and cold addressed browser Homes using their own A
             const action = projection?.actionsById[key];
             expect(action?.execution, `Shipped Action on ${label}`).toMatchObject({ target: 'account' });
             if (!action) throw new Error('Expected the shipped Account Action declaration');
-            expect(action.execution.target === 'account' && action.execution.invokingUi).not.toBe(true);
+            expect(action.execution).toMatchObject({ target: 'account', invokingUi: true });
             if (serverId === homeB) {
                 expect(resolvePluginUiClientActionRegistration({ action, platform: 'web' })).toBeNull();
             }
