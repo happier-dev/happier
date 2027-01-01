@@ -1,4 +1,4 @@
-import { readRetainedProviderSessionIdV1 } from '@happier-dev/protocol/runtime';
+import { readRetainedProviderSessionIdV1 } from '@happier-dev/protocol/runtime/agentSessionConfigurationV1';
 import { signCliMachineInstallationMessage } from '@/api/encryption/native25519';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { signExternalActionMachineRequestV1, signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';

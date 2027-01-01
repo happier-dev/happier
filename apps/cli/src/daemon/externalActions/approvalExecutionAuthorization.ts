@@ -327,7 +327,7 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
         return null;
       }
       const actionsSettings = workflowRequester ? workflowRequester.actionsSettings : authorization.invocationTransportKey ? undefined
-        : readRequesterAccountActionsSettings(authorization)
+        : await readRequesterAccountActionsSettings(authorization)
           ?? prepared.actionsSettings ?? await input.readAdmittedRequesterActionsSettings?.({ ...request, authorization });
       let workflowSessionStartRuntime = request.workflowSessionStartRuntime;
       if (binding.workflowActionOrigin?.sessionStartLeaf && !workflowSessionStartRuntime) {

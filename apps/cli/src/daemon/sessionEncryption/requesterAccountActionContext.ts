@@ -22,7 +22,6 @@ import type { AdmittedRequesterSessionBootstrap } from './requesterSessionCreden
 import type { AccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { createRequesterSettingsUnavailableError, createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createRequesterAccountSettingsPublication } from '@/settings/accountSettings/requesterAccountSettingsPublication';
-import { readWithheldRequesterActionsSettings } from '@/settings/accountSettings/withheldRequesterAccountSettings';
 import { projectExternalActionAccountMaterialV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { AccountEncryptionCurrentnessUnavailableError } from '@/api/client/accountEncryptionCurrentness';
 import type { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
@@ -400,11 +399,13 @@ export function readRequesterAccountActionContext(authorization?: ExternalAction
 }
 
 /** Read the guest's Action choices without opening their private Account Settings. */
-export function readRequesterAccountActionsSettings(authorization: ExternalActionExecutionAuthorizationV1) {
+export async function readRequesterAccountActionsSettings(authorization: ExternalActionExecutionAuthorizationV1) {
   const operation = readRequesterAccountActionContext(authorization)?.savedSecretOperationContext;
-  return operation?.settingsWithheld
-    ? readWithheldRequesterActionsSettings(authorization.binding.accountId)
-    : operation?.readSnapshot()?.settings.actionsSettingsV1;
+  if (operation?.settingsWithheld) {
+    const { readWithheldRequesterActionsSettings } = await import('@/settings/accountSettings/withheldRequesterAccountSettings');
+    return readWithheldRequesterActionsSettings(authorization.binding.accountId);
+  }
+  return operation?.readSnapshot()?.settings.actionsSettingsV1;
 }
 
 /** Signs what admitted work still writes after its caller left: the same requester, under this computer's own lifetime. */
