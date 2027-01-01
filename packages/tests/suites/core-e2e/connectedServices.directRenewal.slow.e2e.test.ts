@@ -5,10 +5,11 @@ import { resolveCliAccountScopedCryptoMaterial } from '../../../../apps/cli/src/
 import { classifyActionCliResult } from '../../../../apps/cli/src/cli/actions/commandPresentation';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { expect, it, onTestFinished } from 'vitest';
 
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
@@ -59,18 +60,27 @@ async function action(person: Person, id: ActionId, input: unknown) {
   return result.result;
 }
 
+const physicalWriterCases = process.platform === 'linux'
+  ? (['normal', 'forced', 'cleanup-refused'] as const).map(writerExit => ({
+    agent: 'codex', mode: 'plain', sharing: 'friend', journey: 'refusal', writerExit,
+  } as const))
+  : [];
+
 it.each([
-  { agent: 'claude', mode: 'e2ee', sharing: 'Team', journey: 'refusal' },
-  { agent: 'codex', mode: 'plain', sharing: 'friend', journey: 'refusal' },
-  { agent: 'claude', mode: 'plain', sharing: 'editor', journey: 'refusal' },
-  { agent: 'claude', mode: 'plain', sharing: 'friend', journey: 'refusal' },
-  { agent: 'claude', mode: 'plain', sharing: 'friend', journey: 'withdrawal' },
-  { agent: 'codex', mode: 'plain', sharing: 'friend', journey: 'withdrawal' },
-] as const)('keeps the conversation through a $mode $sharing Direct $agent sign-in $journey', async ({ agent, mode, sharing, journey }) => {
+  ...physicalWriterCases,
+  { agent: 'claude', mode: 'e2ee', sharing: 'Team', journey: 'refusal', writerExit: undefined },
+  { agent: 'codex', mode: 'plain', sharing: 'friend', journey: 'refusal', writerExit: undefined },
+  { agent: 'claude', mode: 'plain', sharing: 'editor', journey: 'refusal', writerExit: undefined },
+  { agent: 'claude', mode: 'plain', sharing: 'friend', journey: 'refusal', writerExit: undefined },
+  { agent: 'claude', mode: 'plain', sharing: 'friend', journey: 'withdrawal', writerExit: undefined },
+  { agent: 'codex', mode: 'plain', sharing: 'friend', journey: 'withdrawal', writerExit: undefined },
+] as const)('keeps the conversation through a $mode $sharing Direct $agent sign-in $journey (writer exit: $writerExit)', async ({
+  agent, mode, sharing, journey, writerExit,
+}) => {
   const testsStoppedStarts = agent === 'claude' && sharing === 'friend';
   onTestFinished(installPersonFirstUseAnswerBoundary());
   onTestFinished(installPersonTransientConfirmationBoundary());
-  const testDir = run.testDir(`${agent}-${sharing}-${journey}`);
+  const testDir = run.testDir(`${agent}-${sharing}-${journey}${writerExit ? `-${writerExit}` : ''}`);
   const oldToken = `synthetic-old-${randomUUID()}`;
   const renewedToken = `synthetic-new-${randomUUID()}`;
   const queueRenewedToken = `synthetic-queue-renewed-${randomUUID()}`;
@@ -111,6 +121,32 @@ it.each([
   const address = vendor.address();
   if (!address || typeof address === 'string') throw new Error('Missing vendor fixture address');
   const vendorUrl = `http://127.0.0.1:${address.port}/inference`;
+  // Refuse the OS signal for just the fixture's detached writer child.
+  const refusedSignalModule = writerExit === 'cleanup-refused' ? join(testDir, 'refuse-writer-child-signal.mjs') : null;
+  if (refusedSignalModule) {
+    await writeFile(refusedSignalModule, `
+      import { appendFileSync, readFileSync } from 'node:fs';
+      const registry = ${JSON.stringify(join(testDir, 'native.jsonl.writer'))};
+      const kill = process.kill.bind(process);
+      process.kill = (pid, signal) => {
+        if (signal !== 0 && signal !== '0') {
+          let writer;
+          try { writer = JSON.parse(readFileSync(registry, 'utf8')); }
+          catch (error) { if (error.code !== 'ENOENT') throw error; }
+          if (writer && Math.abs(pid) === writer.childPid) {
+            let stat;
+            try { stat = readFileSync('/proc/' + writer.childPid + '/stat', 'utf8'); }
+            catch (error) { if (error.code !== 'ENOENT' && error.code !== 'ESRCH') throw error; }
+            if (stat && stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19] === writer.childBirth) {
+              appendFileSync(registry + '.refused', String(signal));
+              throw Object.assign(new Error('Fixture refuses a signal to the detached writer child'), { code: 'EPERM' });
+            }
+          }
+        }
+        return kill(pid, signal);
+      };
+    `);
+  }
   const vendorEnv = {
     HAPPIER_E2E_FAKE_CODEX_VENDOR_URL: vendorUrl,
     HAPPIER_CONNECTED_SERVICES_CLAUDE_SUBSCRIPTION_OAUTH_TOKEN_URL: new URL('/oauth/token', vendorUrl).href,
@@ -118,6 +154,7 @@ it.each([
     HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
     HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: '0',
     NODE_OPTIONS: [withWorkspaceSourceRuntime(process.env).NODE_OPTIONS,
+      ...(refusedSignalModule ? [`--import=${pathToFileURL(refusedSignalModule).href}`] : []),
       `--import=${new URL('../../src/fixtures/fake-codex-vendor-api.mjs', import.meta.url).href}`,
       ...(agent === 'claude' ? [`--import=${new URL('../../src/fixtures/fake-claude-oauth-profile.mjs', import.meta.url).href}`] : []),
     ].join(' '),
@@ -130,7 +167,8 @@ it.each([
   }) : undefined;
   const nativeLog = editorClaude?.logPath ?? join(testDir, 'native.jsonl');
   const executable = agent === 'claude' ? editorClaude?.executablePath ?? fakeClaudeFixturePath() : await writeFakeCodexAppServerScript({
-    dir: testDir, requestLogPath: nativeLog, refusedAccessTokens: { vendorUrl, readNativeHome: true }, persistThreadRollouts: true, distinctThreadStarts: true,
+    dir: testDir, requestLogPath: nativeLog, refusedAccessTokens: { vendorUrl, readNativeHome: true },
+    persistThreadRollouts: true, distinctThreadStarts: true, writerExit,
   });
   const nativeEnv = agent === 'claude' ? {
     HAPPIER_CLAUDE_PATH: executable, HAPPIER_E2E_FAKE_CLAUDE_LOG: nativeLog,
@@ -150,7 +188,27 @@ it.each([
         HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1', HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain' } : {}),
     },
   });
-  onTestFinished(() => home.stop());
+  onTestFinished(async () => {
+    try {
+      await home.stop();
+    } finally {
+      if (writerExit) {
+        const writer = await readFile(`${nativeLog}.writer`, 'utf8').then(JSON.parse, () => null) as {
+          pid: number; birth: string; childPid: number; childBirth: string;
+        } | null;
+        if (writer) {
+          for (const [pid, birth] of [[writer.pid, writer.birth], [writer.childPid, writer.childBirth]] as const) {
+            const stat = await readFile(`/proc/${pid}/stat`, 'utf8').catch(() => '');
+            if (stat && stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19] === birth) {
+              try { process.kill(pid, 'SIGKILL'); } catch (error) {
+                if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+              }
+            }
+          }
+        }
+      }
+    }
+  });
   const baseUrl = home.server.baseUrl;
   const owner = await home.createAccount('lender', mode === 'plain' ? { encryptionMode: 'plain' } : {});
   const member = await home.createAccount('recipient', mode === 'plain' ? { encryptionMode: 'plain' } : {});
@@ -520,6 +578,28 @@ it.each([
   expect(renewed.credentialRevision).not.toBe(first.credentialRevision);
   expect(vendorCalls).toEqual(beforeReconnect);
   const renewedMessage = 'next message after the lender reconnects';
+  if (writerExit === 'cleanup-refused') {
+    const localId = randomUUID();
+    expect(await action(member, 'session.message.send', { sessionId, message: renewedMessage, localId, reply: 'none' }))
+      .toMatchObject({ status: 'accepted', localId });
+    const readPending = async () => {
+      const result = await listPendingQueueV2({ baseUrl, token: member.credentials.token, sessionId });
+      expect(result.status).toBe(200);
+      return result.data.pending?.find(row => row.localId === localId);
+    };
+    await waitForNative(async () => (await state()).lastRuntimeIssue?.code === 'agent_resume_session_in_use',
+      'the replacement reports the old writer', 85_000);
+    const writer = JSON.parse(await readFile(`${nativeLog}.writer`, 'utf8'));
+    const requests = await readFakeCodexAppServerRequestLog(nativeLog);
+    expect(await readFile(`${nativeLog}.writer.refused`, 'utf8')).not.toBe('');
+    expect(requests.filter(request => request.method === 'thread/start')).toHaveLength(1);
+    expect(JSON.parse((await readFile(`${nativeLog}.opens`, 'utf8')).trim().split('\n')[0])).toMatchObject({
+      threadId: writer.threadId, writerAlive: false, childAlive: true,
+    });
+    expect(await readPending()).toMatchObject({ localId, status: 'queued', content: { t: 'plain', v: expect.objectContaining({ content: expect.objectContaining({ text: renewedMessage }) }) } });
+    expect(vendorCalls).toEqual(beforeReconnect);
+    return;
+  }
   if (editor && editorId) {
     const subject = { kind: 'account', accountId: editorId } as const;
     await action(member, 'session.access.grant.set', { sessionId, subject, accessLevel: 'view', canApprovePermissions: false });
@@ -543,6 +623,25 @@ it.each([
   expect(turns.every(turn => turn.conversation && turn.conversation === turns[0]?.conversation)).toBe(true);
   expect(vendorPrompts.filter(prompt => prompt.includes(renewedMessage))).toHaveLength(1);
   expect(vendorCalls).toEqual([...beforeReconnect, 'renewed']);
+  if (writerExit) {
+    const first = JSON.parse(await readFile(`${nativeLog}.writer`, 'utf8')) as {
+      threadId: string; pid: number; birth: string; childBirth: string;
+    };
+    expect(first.threadId).toBe(turns[0]?.conversation);
+    expect(first.birth).toEqual(expect.any(String));
+    expect(first.childBirth).toEqual(expect.any(String));
+    const openings = (await readFile(`${nativeLog}.opens`, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    expect(openings).toEqual([{ threadId: first.threadId, pid: expect.any(Number), writerAlive: false, childAlive: false }]);
+    expect(openings[0].pid).not.toBe(first.pid);
+    const signalAt = Number(await readFile(`${nativeLog}.term`, 'utf8'));
+    expect(signalAt).toBeGreaterThan(0);
+    if (writerExit === 'forced') {
+      await expect(readFile(`${nativeLog}.exit`, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    } else {
+      expect(Number(await readFile(`${nativeLog}.exit`, 'utf8'))).toBeGreaterThanOrEqual(signalAt);
+    }
+    return;
+  }
   if (agent === 'codex') {
     const personal = await joinSessionStart(owner, ownerMachine.target.serverId, await owner.executeAsPerson('session.spawn_new', {
       executionTarget: ownerMachine.target, directory: { kind: 'path', path: ownerMachine.workspaceDir },
