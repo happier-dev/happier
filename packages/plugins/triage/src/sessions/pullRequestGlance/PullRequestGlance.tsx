@@ -18,6 +18,7 @@ import {
   type MenuItem,
   type TextTone,
 } from '@happier-dev/plugin-ui';
+import { useWaitingMachine } from '@happier-dev/plugin-ui/advanced';
 import type {
   SessionPullRequestVisitorTextV1,
   SessionPullRequestWatchModeV1,
@@ -417,7 +418,8 @@ export type PullRequestGlanceProps = Readonly<{
 export function PullRequestGlance(props: PullRequestGlanceProps): ReactElement {
   const text = usePluginTranslation();
   const model = React.useMemo(() => projectPullRequestGlanceV1(props.binding), [props.binding]);
-  const watch = watchLineText(text, model.watch, props.agent);
+  const offlineMachine = useWaitingMachine(model.watch.kind === 'paused' ? model.watch.machineId : null)?.machineName;
+  const watch = watchLineText(text, model.watch, props.agent, offlineMachine);
   const latest = props.binding.latestUpdate;
   const policy = props.binding.watch.policy;
   const showMenu = model.watch.kind !== 'terminal';

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { TriagePullRequestStatusV1 } from '@happier-dev/triage-protocol/v1';
 
 import { operationOffers } from '../testkit/sessionPullRequestOperations.test-support.js';
-import { checksFact, mergeFact, reviewFact } from './factPresentation.js';
+import { checksFact, mergeFact, reviewFact, watchLineText } from './factPresentation.js';
 import { projectPullRequestStatusFactsV1 } from './glanceModel.js';
 
 /**
@@ -30,6 +30,11 @@ const status = (
   branch: { head: 'fix', base: 'main' },
   facts: [],
   ...patch,
+});
+it('names the computer of a paused watch only while that computer is off', () => {
+  const paused = { kind: 'paused', mode: 'notify', machineId: 'machine-1' } as const;
+  expect(watchLineText(english, paused, null).value).toBe('Paused');
+  expect(watchLineText(english, paused, null, 'MacBook Pro').value).toBe('Paused · MacBook Pro is offline');
 });
 const failing = {
   state: 'complete',

@@ -70,7 +70,7 @@ export type PullRequestGlanceWatchV1 =
   | Readonly<{
       kind: 'paused';
       mode: SessionPullRequestWatchModeV1;
-      machine: string | null;
+      machineId: string | null;
     }>
   | Readonly<{ kind: 'terminal'; terminal: 'merged' | 'closed' | null }>;
 export type PullRequestGlanceFreshnessV1 =
@@ -227,7 +227,7 @@ function projectWatch(
     return {
       kind: 'paused',
       mode,
-      machine: watch.watchingMachine?.label ?? null,
+      machineId: watch.watchingMachine?.machineId ?? null,
     };
   const active = watch.progress?.activeRound;
   if (active?.started === true)

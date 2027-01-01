@@ -20,6 +20,7 @@ export function watchLineText(
   text: Translate,
   watch: PullRequestGlanceWatchV1,
   agent: string | null,
+  offlineMachine?: string,
 ): Readonly<{ value: string; tone: TextTone }> {
   const agentName = capitalizeFirst(
     agent ?? text('plugins.triage.prWatch.theAgent', 'the agent'),
@@ -71,12 +72,12 @@ export function watchLineText(
     case 'paused':
       return {
         value:
-          watch.machine === null
+          offlineMachine === undefined
             ? text('plugins.triage.prGlance.watch.paused', 'Paused')
             : text(
                 'plugins.triage.prGlance.watch.pausedMachine',
                 'Paused · {machine} is offline',
-                { machine: watch.machine },
+                { machine: offlineMachine },
               ),
         tone: 'secondary',
       };
