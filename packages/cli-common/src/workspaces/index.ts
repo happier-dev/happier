@@ -48,6 +48,7 @@ import {
   readBundledPluginPackageResourceRelativePaths,
 } from '../../bundledPluginResources.mjs';
 import { WORKSPACE_PACKAGE_BUILD_INPUT_RECORD } from '../../packageBuildOutputTargets.mjs';
+export { archiveAuthorDeclarations, restoreAuthorDeclarations } from './authorDeclarationArchive.js';
 
 const INTERNAL_PACKAGE_PREFIX = '@happier-dev/';
 

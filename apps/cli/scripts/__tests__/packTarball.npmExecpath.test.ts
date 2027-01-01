@@ -1324,7 +1324,7 @@ describe('packTarball (npmExecpath)', () => {
     expect(spawn).toHaveBeenCalledOnce();
   });
 
-  it('leaves source maps and build records out of the npm package', async () => {
+  it('leaves source maps, build records and declarations nobody reads out of the npm package', async () => {
     const name = '@happier-dev/analytics';
     const { result, spawn } = createArtifactWorkspaceManifestAdmissionAttempt({
       manifests: { [name]: { name, version: '0.0.0', files: ['dist', 'package.json'] } },
@@ -1335,7 +1335,7 @@ describe('packTarball (npmExecpath)', () => {
       publishFromSource: true,
       onPackSnapshot(snapshotRoot) {
         const files = fs.readdirSync(join(snapshotRoot, 'node_modules', name, 'dist'), { recursive: true });
-        expect(files.map(String).sort()).toEqual(['index.d.ts', 'index.js', 'ui']);
+        expect(files.map(String).sort()).toEqual(['index.js', 'ui']);
       },
     });
     await expect(result).resolves.toMatchObject({ tarballName: 'artifact.tgz' });

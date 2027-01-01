@@ -535,6 +535,7 @@ export function readCliBinaryArtifactSupportIdentity({
     'packages/cli-common/src/componentArtifacts/stageCliTargetRuntimeDependencies.ts',
     'packages/cli-common/src/componentArtifacts/finalizeRuntimeArtifactPayload.ts',
     'packages/cli-common/src/componentArtifacts/projectDuplicateRuntimePackages.ts',
+    'packages/cli-common/src/componentArtifacts/selectUnreadDependencyFiles.ts',
     'packages/cli-common/src/componentArtifacts/targets.ts',
     'packages/cli-common/nodePtySpawnHelperPermissions.cjs',
     'packages/cli-common/src/componentArtifacts/stageCliProxyApiManagedRuntime.ts',
@@ -543,6 +544,7 @@ export function readCliBinaryArtifactSupportIdentity({
     'packages/cli-common/src/service/windowsLauncher.ts',
     'packages/cli-common/src/componentArtifacts/cliRuntimeSidecars.ts',
     'packages/cli-common/src/workspaces/index.ts',
+    'packages/cli-common/src/workspaces/authorDeclarationArchive.ts',
     'packages/cli-common/workspaceRuntimeDependencies.mjs',
     'packages/cli-common/componentArtifactTarget.mjs',
   ]) {
