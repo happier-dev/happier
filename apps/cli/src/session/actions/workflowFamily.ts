@@ -1046,7 +1046,7 @@ export function createCliWorkflowFamily(
           ...(readHeldRunCredentials ? { resolveAcceptedRunEncryption: async (runId, signal) =>
             resolveWorkflowRunEncryption(encryptionCaller, signal, approvalRunCredentials ?? await runCredentials(runId)),
           } : {}),
-          observeRecovery: async ({ run, index, progress, signal }) => {
+          observeRecovery: async ({ run, index, progress, readRetainedSessionSelection, signal }) => {
             const { findCommittedWorkflowStartupSession, observeWorkflowInvocationRecoveryEvidence } = await import("@/daemon/workflows/invocationRecoveryObserver");
             const { resolveWorkflowAuthorizedSession } = await import("@/daemon/workflows/authorizedSession");
             const { context } = encryptionCaller;
@@ -1061,7 +1061,8 @@ export function createCliWorkflowFamily(
               return { activity: 'unknown', canReattach: false, canContinueConversation: false };
             }
             return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => observeWorkflowInvocationRecoveryEvidence({
-            runId: run.id, invocationRecordId: index.id, credentials: credentials!, machineId: run.machineId, progress,
+            runId: run.id, invocationRecordId: index.id, credentials: credentials!, machineId: run.machineId, progress, readRetainedSessionSelection,
+            ...(requester ? { operationContext: requester.savedSecretOperationContext } : {}),
             serverIdentityId: context.serverIdentityId ?? params.serverIdentityId,
             findStartupSession: async identity => await findCommittedWorkflowStartupSession({
               ...identity, credentials: credentials!, serverId: params.serverId ?? projectHomeId,

@@ -329,8 +329,7 @@ export function createWorkflowStepReportPublication(params: PublicationAccount &
     if (refusal) return unavailable(refusal);
     if (!directory) return unavailable('requester_account_context_unavailable');
 
-    const stoppedStepCreationKey = credentials.heldWorkflowRun ? `workflow:${runId}:${recordId}` : undefined;
-    const session = await resolveWorkflowAuthorizedSession({ credentials, sessionId, signal, stoppedStepCreationKey });
+    const session = await resolveWorkflowAuthorizedSession({ credentials, sessionId, signal });
     if (!session) return unavailable('requester_account_context_unavailable');
     const { target } = session;
     const projectKey = readSessionProjectKeyProjection(target.rawSession);

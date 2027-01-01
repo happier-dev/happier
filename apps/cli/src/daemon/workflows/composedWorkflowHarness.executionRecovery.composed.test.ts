@@ -5,6 +5,10 @@ import { WorkflowRunRevisionSubmissionV1Schema, type WorkflowRunRevisionAdmitted
 import { createFixtureConversationOpener } from '@/testkit/backends/createFixtureConversationOpener';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { buildSessionTurnsProjectionV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
+import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { randomUUID } from 'node:crypto';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { getActionSpec, ActionIdSchema, WorkflowActionOutputSchemasV1, type WorkflowDefinitionV1, type WorkflowRunInvocationIndexV1, type WorkflowStep } from '@happier-dev/protocol';
@@ -979,6 +983,81 @@ describe('composed fresh-process reconstruction over durable rows', () => {
     if (shape === 'parallel branch') expect(rowFor(kit, 'other')?.lifecycle).toBe('completed');
     expect(rowFor(kit, 'summary')?.lifecycle).toBe('completed');
     expect(kit.run()).toMatchObject({ state: 'succeeded', workflowCustodyState: 'settled' });
+  });
+
+  it('offers the same Session after an item-selected Agent continues the preceding item', async () => {
+    const runId = randomUUID();
+    const directory = await projectDirectory();
+    const engine = { kind: 'item', field: 'value' } as const;
+    const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: { agentTarget }, roles: [
+      { roleId: 'standing', name: 'Standing', runsAs: { kind: 'session' },
+        engine: { agentTargetKey: buildBackendTargetKeyV2(agentTarget) }, instructions: roleInstructionsFromTextV1('Work') },
+      { roleId: 'background', name: 'Background', runsAs: { kind: 'background_run', intent: 'task' },
+        engine: { agentTargetKey: buildBackendTargetKeyV2({ kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }) },
+        instructions: roleInstructionsFromTextV1('Work') },
+    ], blocks: [{ kind: 'loop', id: 'rounds',
+      repetition: { kind: 'items', execution: 'sequential', failurePolicy: 'fail_stop',
+        items: { kind: 'literal', value: [{ role: 'standing' }, { role: 'background' }] } },
+      body: [
+        step('continue', { execution: { conversation: { kind: 'from_step',
+          producer: { blockId: 'produce', scope: { kind: 'previous_iteration', loopBlockId: 'rounds' } } } } }),
+        step('produce', { execution: { engine, conversation: { kind: 'fresh' } } }),
+      ],
+    }] };
+    const acceptedEnvelope = await sealDirectAccepted({ runId, directory, definition });
+    const kit = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
+    const sessionInput = sessionInputBoundary({ interrupted: 'failed' });
+    let continuationCount = 0;
+    sessionInput.enqueue.mockImplementation(async ({ text }) => ({
+      status: 'accepted', localId: leafLabel(text) === 'continue' && ++continuationCount === 2 ? 'interrupted' : leafLabel(text),
+    }));
+    const credentials = { token: 'token', encryption: null };
+    await workflowDaemonProcess({ directory, storage: kit, credentials, sessionInput,
+      sessionStartup: async () => ({ sessionId }),
+    })({ runId, attempt: 0, expectedRevision: 0, accountCurrentness: currentness, acceptedEnvelope });
+    const interrupted = kit.rows().map(({ index }) => ({ index, progress: openRowProgress(kit, index) }))
+      .find(({ progress }) => progress.execution?.kind === 'session' && progress.execution.localInputId === 'interrupted');
+    expect(interrupted, JSON.stringify(kit.rows().map(({ index }) => {
+      const progress = openRowProgress(kit, index);
+      return [progress.invocationPath, index.lifecycle, progress.reason, progress.execution];
+    }))).toMatchObject({ index: { lifecycle: 'failed' }, progress: { execution: { kind: 'session', sessionId } } });
+    if (!interrupted) throw new Error('continued Session input did not reach the daemon');
+
+    vi.mocked(axios.get).mockImplementation(async url => {
+      const path = new URL(String(url), 'http://home.test').pathname;
+      if (path.endsWith('/messages/by-local-id/interrupted')) return { status: 200, data: { message: {
+        id: 'input', localId: 'interrupted', seq: 7, createdAt: 7, updatedAt: 7,
+        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Work' } } },
+      } } };
+      if (path.endsWith('/turns')) return { status: 200, data: buildSessionTurnsProjectionV1({ sessionId, updatedAt: 12, turns: [{
+        turnId: 'turn', status: 'cancelled', startedAt: 7, updatedAt: 12, terminalAt: 12,
+        transcriptAnchors: { startUserMessageSeq: 7, userMessageSeqs: [7], startSeqInclusive: 7, endSeqInclusive: 12, finalAssistantMessageSeq: null },
+      }] }) };
+      if (path.endsWith('/messages')) return { status: 200, data: { hasMore: false, messages: [] } };
+      if (path.endsWith('/pending')) return { status: 200, data: { pending: [], version: 0 } };
+      return readSessionReadiness(String(url));
+    });
+    vi.spyOn(machineRpc, 'callExactMachineRpc').mockResolvedValue({ protocolVersion: 1,
+      projection: { v: 2, generation: 1, agentsById: { claude: { id: 'claude',
+        capabilities: { sessions: { open: ['resume'], delivery: ['newTurn'], cancel: true } } } } } });
+    const offerInspections: unknown[] = [];
+    const owner = createWorkflowRunActionOwner({ resolveAccountId: async () => accountId, storage: kit,
+      definitions: unexpectedWorkflowDefinitions(), resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+      observeRecovery: ({ progress, readRetainedSessionSelection }) => observeWorkflowInvocationRecoveryEvidence({
+        runId, machineId, credentials, progress, readRetainedSessionSelection,
+        getRun: async () => { throw new Error('The previous item produced a Session'); },
+        inspectContinuation: async (_machineId, input) => {
+          offerInspections.push(input);
+          return { status: 'answered', inspection: { type: 'available', protocolVersion: 1, sameSessionTransition: true } };
+        },
+      }),
+    });
+    await expect(owner.execute({ actionId: 'workflow.run.invocations.get',
+      input: { runId, invocationId: interrupted.index.id }, context: { surface: 'ui', authority: 'present_user' },
+    })).resolves.toMatchObject({ invocation: { recoveryAvailability: {
+      continueFreshAgent: { kind: 'available' }, continueSameConversation: { kind: 'available' },
+    } } });
+    expect(offerInspections).toEqual([expect.objectContaining({ sessionId, selection: expect.objectContaining({ agentId: 'claude' }) })]);
   });
 
   it('rebinds a loop source and its durable frontier to persisted producer rows in a replacement process', async () => {

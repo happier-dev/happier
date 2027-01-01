@@ -69,10 +69,10 @@ import { readWorkflowRunDisplayMetadataV1, readWorkflowRunSourceSavedByV1 } from
 import { z as zodMiniCore0 } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 
-import { WorkflowAcceptedSnapshotV1Schema, WorkflowApprovedOperationV1Schema, type WorkflowApprovedOperationV1, type WorkflowRunExecutionSeedV1,
+import { WorkflowAcceptedSnapshotV1Schema, WorkflowApprovedOperationV1Schema, type WorkflowApprovedOperationV1, type WorkflowAcceptedOriginV1, type WorkflowRunExecutionSeedV1,
   type WorkflowAcceptedSnapshotListingV1, type WorkflowAcceptedSnapshotV1, type WorkflowRunAcceptedContentV1, type WorkflowMaterializedLeafV1, type WorkflowDefinitionSavedByV1, type WorkflowRunDisplaySummaryV1, readWorkflowRunRequesterStartV1, workflowRunStepNameKeyV1, workflowResultFollowsRunV1 } from '../../workflows/workflowDefinitionV1.js';
 import { deriveWorkflowDestinationsV1, WorkflowDiscussionOriginV1Schema, type WorkflowDiscussionOriginV1 } from '../../workflows/workflowDestinationsV1.js';
-import { listWorkflowAcceptedLeafSelectionsV1, resolveWorkflowAcceptedStepSelectionV1, resolveWorkflowStepSelectionV1,
+import { listWorkflowAcceptedLeafSelectionsV1, prepareWorkflowAcceptedStepSelectionV1, resolveWorkflowAcceptedStepSelectionV1, resolveWorkflowStepSelectionV1,
   workflowSelectionChoosesEngineV1 } from '../../workflows/workflowStepSelectionV1.js';
 import { workflowBlockOrdinalV1 } from '../../workflows/workflowStepLabel.js';
 import { readWorkflowJudgedGoalRevisionV1 } from '../../workflows/workflowSessionContextV1.js';
@@ -119,7 +119,7 @@ import { computeActionInputApprovalDigestV1 } from '../decisionAuthority.js';
 import { isHostAdmittedReviewedChildPolicyV1, readHostAdmittedReviewedChildHttpProofV1, readHostAdmittedReviewedChildV1,
   readHostAdmittedBackupReceiverSetupApplyV1, readHostAdmittedReviewedChildPlanV1, readHostReviewedChildOperationV1, readHostReviewedChildReceivingAdmissionV1, readHostReviewedChildRootV1 } from './deploymentRoleChild.js';
 import { projectTargetActionApprovalInput } from '../actionApprovalPresentation.js';
-import { workflowInputToFieldHint, type WorkflowBlock, type WorkflowDefinitionV1, type WorkflowIngressContextV1 } from '../../workflows/workflowV1.js';
+import { workflowInputToFieldHint, type WorkflowBlock, type WorkflowDefinitionV1, type WorkflowIngressContextV1, type WorkflowStepExecutionSelection } from '../../workflows/workflowV1.js';
 import type { WorkflowAcceptedWorkspaceTargetPreparation, WorkflowWorkspaceProgressV1, WorkflowProjectTargetV1 } from '../../workflows/workflowWorkspaceV1.js';
 import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, WORKFLOW_CONTINUATION_REVISION_RESULT_V1,
   WorkflowCommittedRevisionV1Schema, prepareWorkflowReplacementWorkspaceV1, withoutUnchosenWorkflowCloneV1 } from '../../workflows/workflowWorkspaceV1.js';
@@ -137,7 +137,7 @@ import { WorkflowRunAdmissionPreparationResultV1Schema, WorkflowRunRecipientCens
 import { confirmWorkflowRunTeamV1, isRetainedWorkflowRunCensusV1, prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1, withWorkflowRunOwnerKeyOpenerV1, type WorkflowRunAccountEncryptionV1, type WorkflowRunEncryptionV1, type WorkflowRunOwnerKeyOpenerV1, type WorkflowRunReadEncryptionV1 } from '../../workflows/workflowRunDataKeyV1.js';
 import { compareWorkflowAuthoredOccurrenceOrderV1, compareWorkflowAuthoredOccurrencesV1, compareWorkflowReplayOccurrenceV1, createWorkflowAuthoredOccurrenceLocatorV1,
   projectWorkflowSeedInvocationBindingV1, resolveWorkflowInvocationStructureV1,
-  readWorkflowRunRemainingPiecesV1, resolveWorkflowRetainedConversationAttemptV1, type WorkflowInvocationBindingRowV1 } from '../../workflows/workflowInvocationStructureV1.js';
+  readWorkflowRunRemainingPiecesV1, resolveWorkflowRetainedConversationAttemptV1, resolveWorkflowRunAdmittedLeafV1, type WorkflowInvocationBindingRowV1 } from '../../workflows/workflowInvocationStructureV1.js';
 import { readWorkflowCodeResultValueError, readWorkflowStepResult, resolveWorkflowCodeResultContract, storeWorkflowCodeResult, storeWorkflowStepResult } from '../../workflows/workflowResultFieldsV1.js';
 import { decodeExecutionRunResultObservation, validateExecutionRunProfileResult, type ExecutionRunProfileResultContract } from '../../execution/runs/resultContract.js';
 import { PluginJsonSchemaV2Schema } from '../../plugins/contributions/jsonSchema.js';
@@ -225,10 +225,18 @@ export type WorkflowInvocationRecoveryEvidence = Readonly<{
   canReattach: boolean;
   canContinueConversation: boolean;
 }>;
+export type WorkflowRetainedSessionRecoverySelection = Readonly<{
+  execution: WorkflowStepExecutionSelection;
+  origin?: WorkflowAcceptedOriginV1;
+  toolFree: boolean;
+  keepSessionAgent: boolean;
+  discussionModel: boolean;
+}>;
 export type WorkflowInvocationRecoveryObservationInput = Readonly<{
   run: WorkflowRunSummaryV1;
   index: WorkflowRunInvocationIndexV1;
   progress: WorkflowProgressEnvelopeV1;
+  readRetainedSessionSelection?: () => Promise<WorkflowRetainedSessionRecoverySelection | undefined>;
   signal?: AbortSignal;
 }>;
 
@@ -4576,11 +4584,37 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     return { kind: 'available', causalInvocationIds: ordered.map((row) => row.index.id) };
   };
 
+  const readRetainedSessionSelection = async (
+    opened: OpenedWorkflowRunContent,
+    prior: PriorInvocationRow,
+    signal?: AbortSignal,
+  ): Promise<WorkflowRetainedSessionRecoverySelection | undefined> => {
+    const revision = Number(readWorkflowInvocationDefinitionPinV1(prior.progress, prior.index.lifecycle) ?? 0);
+    const revisions = await readDefinitionHistory(opened, revision, signal);
+    const resolved = await resolveWorkflowRunAdmittedLeafV1({
+      ...opened.accepted, definition: opened.accepted.authoredDefinition, invocation: prior, revisions, keyOfInvocation: row => row.index.id,
+      readInvocation: id => readPriorProgress(prior.index.runId, id, opened, signal),
+    });
+    if (resolved?.leaf.kind !== 'step' || !resolved.materializedLeaf) return;
+    const selected = prepareWorkflowAcceptedStepSelectionV1({
+      leaf: resolved.materializedLeaf, defaults: resolved.definition.defaults, step: resolved.leaf.execution,
+      frame: resolved.frame, itemValue: resolved.frame.item?.value, inputs: resolved.inputs,
+    }).select('session');
+    if (selected.executionTarget.kind !== 'session') return;
+    return {
+      execution: selected.selection, origin: 'origin' in opened.accepted ? opened.accepted.origin : undefined,
+      toolFree: resolved.leaf.decisionMode !== undefined,
+      keepSessionAgent: selected.selection.conversation?.kind === 'origin_session',
+      discussionModel: selected.participant?.kind === 'model',
+    };
+  };
+
   const recoveryEvidence = async (
     run: WorkflowRunSummaryV1,
     prior: PriorInvocationRow,
     signal?: AbortSignal,
     observeCache?: Map<string, Promise<WorkflowInvocationRecoveryEvidence>>,
+    opened?: OpenedWorkflowRunContent,
   ) => {
     // Structural frames do not own an executable input. Their replacement
     // eligibility is derived from the exact causal leaves below.
@@ -4603,7 +4637,12 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     let pending = observeCache?.get(cacheKey);
     if (!pending) {
       pending = Promise.resolve(
-        deps.observeRecovery?.({ run, index: prior.index, progress: prior.progress, ...(signal ? { signal } : {}) })
+        deps.observeRecovery?.({ run, index: prior.index, progress: prior.progress, ...(signal ? { signal } : {}),
+          ...(prior.progress.blockKind === 'step' ? {
+            readRetainedSessionSelection: async () => readRetainedSessionSelection(
+              opened ?? await readAcceptedContent(run.id, signal), prior, signal),
+          } : {}),
+        })
           // Missing correspondence does not prove that admission never happened.
           // Account-only readers retain unknown activity until the execution owner
           // observes it, or an exact stopped-effects fact is already recorded.
@@ -7291,7 +7330,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const run = snapshot.run;
       const observeCache = new Map<string, Promise<WorkflowInvocationRecoveryEvidence>>();
       const [evidence, restoreWorkspaces] = await Promise.all([
-        recoveryEvidence(run, opened, args.context.signal, observeCache),
+        recoveryEvidence(run, opened, args.context.signal, observeCache, acceptedRun),
         opened.progress.reason?.code === 'workspace_unavailable'
           ? resolveRestoreWorkspaces(acceptedRun, opened, args.context.signal)
           : Promise.resolve<readonly WorkflowWorkspaceProgressV1[]>([]),

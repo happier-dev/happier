@@ -103,7 +103,8 @@ import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInv
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
 import { withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { WorkflowRunEditRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
-import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, ActionIdSchema, isActionSpecReadActionIdV1, isApprovalRequestObservationActionIdV1, isLocalServiceStopActionIdV1, isPersonSignedSessionControlActionIdV1, isReviewScmPreparationEffectV1, isWorkspaceSyncRelationshipWriteActionId, PROJECT_SERVICE_RELOCATE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_MODEL_SET_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1, SESSION_STORED_CONVERSATION_READ_ACTION_IDS_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_EDIT_ACTION_ID_V1, WorkflowActionIdV1Schema } from '@happier-dev/protocol/actions/actionIds';
+import { WorkflowInvocationRetryInputV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, ActionIdSchema, isActionSpecReadActionIdV1, isApprovalRequestObservationActionIdV1, isLocalServiceStopActionIdV1, isPersonSignedSessionControlActionIdV1, isReviewScmPreparationEffectV1, isWorkspaceSyncRelationshipWriteActionId, PROJECT_SERVICE_RELOCATE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_MODEL_SET_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1, SESSION_STORED_CONVERSATION_READ_ACTION_IDS_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_EDIT_ACTION_ID_V1, WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1, WorkflowActionIdV1Schema } from '@happier-dev/protocol/actions/actionIds';
 import { workflowActionAddressesRepositoryV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { readRestrictedWorkflowActionRefusalV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 import { TELEMETRY_COSTS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
@@ -2094,8 +2095,10 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         if (selected) return { context, invocation: createOneShotPatInvocation(selected) };
       }
       let selectedMachineHint = params.machineId;
-      if (originalCliCaller && actionId === WORKFLOW_RUN_EDIT_ACTION_ID_V1 && hasStoredSessionCredentialProvenance(credentials)) {
-        const input = WorkflowRunEditRequestV1Schema.safeParse(admittedInput);
+      const runPlacementInput = actionId === WORKFLOW_RUN_EDIT_ACTION_ID_V1 ? WorkflowRunEditRequestV1Schema
+        : actionId === WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1 ? WorkflowInvocationRetryInputV1Schema : undefined;
+      if (originalCliCaller && runPlacementInput && hasStoredSessionCredentialProvenance(credentials)) {
+        const input = runPlacementInput.safeParse(admittedInput);
         const accountId = readAccountIdFromToken(credentials.token);
         if (!input.success || !accountId) return { context,
           invocation: createOneShotPatInvocation(async () => actionFailure(input.success ? 'admission_unavailable' : 'invalid_parameters')) };

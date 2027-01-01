@@ -662,15 +662,20 @@ function readChosenAccounts(connectedServices: ConnectedServiceBindingsV2) {
     : [readRestrictedSpawnConnectedServiceSelectionV1({ connectedServices: { v: 2, bindingsByServiceId: { [serviceId]: binding } } })?.[0]?.credential ?? null]);
 }
 
-/** The grants of one step's Session, or the reason its account could not be lent. */
-export function selectWorkflowStepSignInGrantsV1(signIns: WorkflowRunSignInsV1 | undefined, connectedServices: ConnectedServiceBindingsV2 | null | undefined):
+/** Refuse an empty selected pool for every runner and require saved grants when that runner needs them. */
+export function selectWorkflowStepSignInGrantsV1(
+  signIns: (Pick<WorkflowRunSignInsV1, 'pools'> & Partial<Pick<WorkflowRunSignInsV1, 'accounts'>>) | undefined,
+  connectedServices: ConnectedServiceBindingsV2 | null | undefined,
+  { requireSealedGrants = true }: Readonly<{ requireSealedGrants?: boolean }> = {},
+):
   Readonly<{ ok: true; selected: RestrictedSpawnSelectedGrantV1[] }> | Readonly<{ ok: false; code: z.infer<typeof refusalSchema> | typeof POOL_WITHOUT_ACCOUNT; label?: string }> {
   const selected: RestrictedSpawnSelectedGrantV1[] = [];
   const [empty] = readBoundWorkflowPools(connectedServices, signIns?.pools?.filter(pool => 'emptyPoolName' in pool) ?? []);
   if (empty) return { ok: false, code: POOL_WITHOUT_ACCOUNT, label: empty.emptyPoolName };
+  if (!requireSealedGrants) return { ok: true, selected };
   for (const credential of connectedServices ? readChosenAccounts(replaceWorkflowRunPoolsV1(connectedServices, signIns?.pools)) : []) {
     if (!credential) return { ok: false, code: 'connected_account_not_lendable' };
-    const content = signIns?.accounts.find(({ account }) => sameQualifiedConnectedAccountRef(account, credential))?.content;
+    const content = signIns?.accounts?.find(({ account }) => sameQualifiedConnectedAccountRef(account, credential))?.content;
     if (!content) return { ok: false, code: 'connected_account_not_lendable' };
     if ('refusal' in content) return { ok: false, code: content.refusal, ...(content.label ? { label: content.label } : {}) };
     selected.push({ credential, open: async () => content });

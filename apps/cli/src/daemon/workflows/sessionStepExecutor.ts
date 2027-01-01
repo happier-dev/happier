@@ -8,7 +8,7 @@ import { readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionEx
 import type { StoredCredentials } from '@/persistence';
 import { logger } from '@/ui/logger';
 import { readRequesterSessionCustodyRefusalCode } from '@/daemon/sessionEncryption/requesterCurrentness';
-import { parsePermissionIntentAlias, resolveAgentExecutionTargetFromSessionMetadata } from '@happier-dev/agents';
+import { parsePermissionIntentAlias } from '@happier-dev/agents';
 import { buildExecutionRunResultContractPrompt } from '@happier-dev/protocol/execution/runs/resultContract';
 import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
 import { ReviewModelOutputV1Schema, ReviewTryItModelOutputV1Schema } from '@happier-dev/protocol/reviews/reviewModelOutputV1';
@@ -19,13 +19,10 @@ import { BROWSER_AUTOMATION_CHECK_ACTION_ID_V1, BROWSER_VIEW_OPEN_ACTION_ID_V1, 
 import { workflowLocatorRepairSearchRunIdV1, workflowLocatorRepairViewIdV1 } from '@happier-dev/protocol/workflows/workflowLocatorRepairV1';
 import { BROWSER_RECORDING_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/recordingActionIds';
 import { REVIEW_CURRENT_FINDINGS_GUIDANCE } from '@/agent/reviews/prompt/buildStandardReviewPrompt';
-import { resolveWorkflowStepResultContractV1, WORKFLOW_SESSION_AUTHORING_SELECTION_FIELD_IDS } from '@happier-dev/protocol/workflows/workflowV1';
-import { EXISTING_SESSION_FIELD_APPLICATIONS } from '@happier-dev/protocol/sessions/authoring/existingSessionFieldApplication';
+import { resolveWorkflowStepResultContractV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { parseSpecialCommand } from '@happier-dev/protocol/sessions/messages/special-commands';
-import { areSessionCapabilitySelectionsEquivalentV1 } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
-import { projectConnectedServiceBindingsForChild } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { formatWorkflowStepSessionTitle } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import type { SessionInputAttention } from '@/session/services/sessionInputAttention';
 import { cancelSessionInput } from '@/session/services/cancelSessionInput';
@@ -70,7 +67,6 @@ import type {
 import { readAuthoredSessionModelSelection } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import type { ResolvedRoleV1, SessionAwarenessOriginV1, SessionOwnerModeCatalogV2, SessionRolesV1 } from '@happier-dev/protocol';
 import { assertNonEscalatingPermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
-import { workflowApprovalProfileReachesStepV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import {
   classifyWorkflowAbort,
   stopsWorkflowOwnedWork,
@@ -97,15 +93,14 @@ import {
   workflowRuntimeFailureKind,
   WORKFLOW_INPUT_NOT_SENT,
 } from './stepExecution';
-import { resolveWorkflowConversationSelection, WorkflowSessionCompositionError, type WorkflowConversationBinding } from './workflowConversation';
-export { WorkflowSessionCompositionError } from './workflowConversation';
+import { projectWorkflowRetryStartSelection, readAdmittedStepApprovalProfileId, resolveRetainedConversation, resolveWorkflowConversationSelection, workflowConversationUnavailable, WorkflowSessionCompositionError, type WorkflowConversationBinding } from './workflowConversation';
+export { workflowConversationUnavailable, WorkflowSessionCompositionError } from './workflowConversation';
 import type { WorkflowProducerBinding } from './workflowScopeBinding';
 import { resolveSessionRuntimeSnapshot, type SessionRuntimeSnapshot } from '@/daemon/sessions/runtimeSnapshot/resolveSessionRuntimeSnapshot';
 import { requestInactiveSessionResume } from '@/session/services/requestInactiveSessionResume';
 import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { consumeVerifiedWorkflowSessionAuthorization, findCommittedWorkflowStartupSession, createWorkflowSessionInputStopTargetResolver } from './invocationRecoveryObserver';
 import { resolveWorkflowAuthorizedSession } from './authorizedSession';
-import { resolveSessionModeOverrideValue } from '@/agent/runtime/permissions/modeFromMetadata';
 import type { SessionSpawnNewSelectionV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewSelectionV2';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { createDiscussionActionDeps } from '@/discussions/discussionActionDeps';
@@ -119,8 +114,6 @@ import { DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protoco
 import type { WorkflowAcceptedOriginV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { readWorkflowOriginRequester } from './workflowOriginRequester';
 import { createWorkflowObservationClock, type WorkflowObservationClock } from './workflowDeadline';
-import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import { SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/selection/v1';
 import { projectSessionAuthoringTerminalForSpawn } from '@/terminal/runtime/terminalConfig';
 import type { createWorkflowHomeOriginInput } from './workflowRunStorageClient';
 import type { WorkflowConversationUnavailableDetailsV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -131,19 +124,6 @@ import {
 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { readWorkflowStepSessionCreationKey } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { SessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-
-/**
- * A step may carry an accepted choice. Ambient Run policy applies only to writes into pre-existing Sessions.
- */
-function readAdmittedStepApprovalProfileId(
-  execution: Pick<WorkflowSessionAuthoringSelection, 'approvalProfileId'>,
-  origin: Pick<WorkflowAcceptedOriginV1, 'actionPolicy'> | undefined,
-  writesIntoExistingSession: boolean,
-): string | null | undefined {
-  if (execution.approvalProfileId !== undefined) return execution.approvalProfileId;
-  return writesIntoExistingSession && workflowApprovalProfileReachesStepV1(origin?.actionPolicy?.approvalProfileSource ?? 'none', true)
-    ? origin?.actionPolicy?.approvalProfileId : undefined;
-}
 
 function workflowSessionResumeOptions(
   selection: WorkflowStepExecutionSelection,
@@ -189,7 +169,7 @@ export type WorkflowSessionConversation = Readonly<{
   sessionModes?: SessionOwnerModeCatalogV2;
   /** Authenticated Session role configuration used by scoped trigger admission. */
   sessionRoles?: SessionRolesV1;
-  runtimeSnapshot?: Pick<SessionRuntimeSnapshot, 'permissionMode' | 'modelSelection' | 'teamModelSelection'>;
+  runtimeSnapshot?: Pick<SessionRuntimeSnapshot, 'permissionMode' | 'modelSelection' | 'teamModelSelection' | 'teamCredentialBindings'>;
   /** Session-owned creation facts, retained across shared inputs and recovery. */
   origin?: SessionAwarenessOriginV1;
   workDepth?: number;
@@ -795,16 +775,6 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
     return { sessionId: created.sessionId, machineId: deps.machineId,
       ...(directory.kind === 'path' ? { directory: directory.path } : {}), origin, workDepth: deps.workDepth + 1 };
   };
-}
-
-/** One refusal/log owner for the compatibility checker and authenticated reuse readers. */
-export function workflowConversationUnavailable(
-  reason: WorkflowConversationUnavailableDetailsV1['reason'],
-  expected: WorkflowConversationUnavailableDetailsV1['expected'] = { kind: 'available' },
-  observed: WorkflowConversationUnavailableDetailsV1['observed'] = { kind: 'unavailable' },
-  code = 'workflow_conversation_unavailable',
-): WorkflowSessionCompositionError {
-  return new WorkflowSessionCompositionError(code, code, { code: 'workflow_conversation_unavailable', reason, expected, observed });
 }
 
 function workflowConversationFailure(...args: Parameters<typeof workflowConversationUnavailable>): Extract<WorkflowStepExecutionResult, { kind: 'failed' }> {
@@ -1770,92 +1740,6 @@ export function isPreparedWorkflowSessionConversation(
     && 'existing' in value;
 }
 
-function workflowSelectionDiagnostic(
-  field: keyof WorkflowSessionAuthoringSelection,
-  selection: WorkflowSessionAuthoringSelection,
-): WorkflowConversationUnavailableDetailsV1['expected'] {
-  const value = selection[field];
-  if (value === undefined) return { kind: 'unset' };
-  if (value === null) return { kind: 'null' };
-  if (field === 'agentTarget' && selection.agentTarget?.kind === 'agent') {
-    return { kind: 'agent', ids: [`${selection.agentTarget.identity.pluginId}/${selection.agentTarget.identity.localId}`] };
-  }
-  // Only these schema-owned identifiers are safe to disclose. In particular, configuration
-  // option values, terminal names and runtime bags can contain arbitrary private content.
-  if ((field === 'profileId' || field === 'acpSessionModeId' || field === 'transcriptStorage'
-    || field === 'windowsRemoteSessionLaunchMode' || field === 'windowsRemoteSessionConsole')
-    && typeof value === 'string') return { kind: 'string', ...(value ? { ids: [value] } : {}) };
-  if (field === 'connectedServices' && selection.connectedServices) {
-    return { kind: 'object', ids: Object.entries(selection.connectedServices.bindingsByServiceId).flatMap(([serviceId, binding]) => [
-      serviceId, binding.source,
-      ...(binding.source === 'connected' ? [binding.selection ?? 'profile',
-        ...(binding.profileId ? [binding.profileId] : []), ...('groupId' in binding ? [binding.groupId] : [])] : []),
-      ...(binding.source === 'team_resource' ? [binding.resourceId, binding.deliveryMode] : []),
-    ]) };
-  }
-  if (field === 'sessionConfigOptionOverrides' && selection.sessionConfigOptionOverrides) {
-    return { kind: 'object', ids: Object.keys(selection.sessionConfigOptionOverrides.overrides) };
-  }
-  if (Array.isArray(value)) return { kind: 'array' };
-  return { kind: typeof value === 'object' ? 'object' : typeof value === 'boolean' ? 'boolean'
-    : typeof value === 'number' ? 'number' : 'string' };
-}
-
-function assertWorkflowSessionReuseCompatible(
-  requested: WorkflowSessionAuthoringSelection,
-  actual: WorkflowSessionConversation,
-  keepSessionAgent = false,
-): void {
-  // Explicit existing targets keep their Agent; the canonical resume snapshot
-  // decides which authored launch controls can apply when the runner is offline.
-  for (const field of WORKFLOW_SESSION_AUTHORING_SELECTION_FIELD_IDS) {
-    if (keepSessionAgent && field !== 'allowedTools' && field !== 'unlistedTools' && field !== 'approvalProfileId') continue;
-    // Session Pending applies message fields. Other application capabilities do not
-    // change Workflow reuse policy: no settings Actions run on retained Sessions.
-    if (EXISTING_SESSION_FIELD_APPLICATIONS[field].via === 'message' || requested[field] === undefined) continue;
-    const retained = field === 'agentTarget' ? actual.agentTarget : actual.runtimeSelection?.[field];
-    let retainedSelection = field === 'agentTarget' ? { agentTarget: actual.agentTarget } : actual.runtimeSelection ?? {};
-    if (field === 'capabilitySelection' && requested.capabilitySelection && actual.runtimeSelection?.capabilitySelection
-      && areSessionCapabilitySelectionsEquivalentV1(requested.capabilitySelection, actual.runtimeSelection.capabilitySelection)) continue;
-    let requestedValue: unknown = requested[field];
-    let retainedValue: unknown = retained;
-    // A Session records only what was chosen, so an unset field matches an authored "nothing chosen".
-    if (requestedValue === null) retainedValue = retained ?? null;
-    // Every Agent reports the runtime it started with; without a chosen one there is nothing to compare.
-    if (field === 'runtimeDescriptorV1' && requestedValue === null) continue;
-    if (field === 'connectedServices') {
-      if (requested.connectedServices) requestedValue = projectConnectedServiceBindingsForChild(requested.connectedServices);
-      if (actual.runtimeSelection?.connectedServices) {
-        retainedValue = projectConnectedServiceBindingsForChild(actual.runtimeSelection.connectedServices);
-      }
-    }
-    if (field === 'unlistedTools') retainedValue = retained ?? 'ask';
-    if (field === 'acpSessionModeId') {
-      requestedValue = resolveSessionModeOverrideValue(requested.acpSessionModeId, actual.sessionModes);
-      // A chosen mode must be the one the Agent runs in. Without one, compare with what was chosen
-      // for the Session: an Agent also reports a mode of its own that nobody chose.
-      const retainedModeId = resolveSessionModeOverrideValue(requestedValue !== '' && actual.sessionModes
-        ? actual.sessionModes.currentModeId : actual.runtimeSelection?.acpSessionModeId, actual.sessionModes);
-      retainedValue = retainedModeId;
-      retainedSelection = retainedModeId ? { acpSessionModeId: retainedModeId } : {};
-    }
-    if (field === 'sessionConfigOptionOverrides') {
-      const requestedConfig = requested.sessionConfigOptionOverrides;
-      const retainedConfig = actual.runtimeSelection?.sessionConfigOptionOverrides;
-      if (requestedConfig && Object.keys(requestedConfig.overrides).some((id) => !retainedConfig?.overrides[id])) {
-        throw workflowConversationUnavailable(field, workflowSelectionDiagnostic(field, requested), workflowSelectionDiagnostic(field, retainedSelection));
-      }
-      requestedValue = requestedConfig && Object.fromEntries(Object.entries(requestedConfig.overrides).map(([id, entry]) => [id, entry.value]));
-      retainedValue = requestedConfig && retainedConfig && Object.fromEntries(Object.keys(requestedConfig.overrides)
-        .map((id) => [id, retainedConfig.overrides[id]?.value]));
-    }
-    if (retainedValue === undefined
-      || createCanonicalJsonSigningInput(requestedValue) !== createCanonicalJsonSigningInput(retainedValue)) {
-      throw workflowConversationUnavailable(field, workflowSelectionDiagnostic(field, requested), workflowSelectionDiagnostic(field, retainedSelection));
-    }
-  }
-}
-
 /** Session identity stays exact; authored continuity is interpreted by the common binder. */
 export function createProductionWorkflowConversationOwner(deps: Readonly<{
   credentials?: StoredCredentials;
@@ -1994,22 +1878,12 @@ export function createProductionWorkflowConversationOwner(deps: Readonly<{
         if (!actual) throw workflowConversationUnavailable('session_unavailable', { kind: 'session', ids: [existing.sessionId] });
         existing = actual;
       }
-      const admittedApprovalProfileId = readAdmittedStepApprovalProfileId(params.execution, params.origin,
-        isOrigin || (existing !== null && (selection?.kind === 'existing_session'
-          || (existing.origin?.kind !== 'run_step' || existing.origin.runId !== params.runId)
-          && !(existing.origin?.kind === 'discussion' && params.participant?.kind === 'model'
-            && existing.origin.discussionParticipant?.discussionId === params.origin?.discussion?.discussion.discussionId))));
-      const baseSelection = admittedApprovalProfileId !== undefined && params.execution.approvalProfileId === undefined
-        ? { ...params.execution, approvalProfileId: admittedApprovalProfileId }
-        : params.execution;
-      const effectiveSelection = ('tools' in params && params.tools !== undefined) || params.step.decisionMode !== undefined
-        ? { ...baseSelection, allowedTools: [] as string[], unlistedTools: 'deny' as const }
-        : baseSelection;
-      if (existing && selection?.kind !== 'existing_session' && !isOrigin) {
-        assertWorkflowSessionReuseCompatible(effectiveSelection, existing);
-      } else if (existing && (selection?.kind === 'existing_session' || isOrigin)) {
-        assertWorkflowSessionReuseCompatible(effectiveSelection, existing, true);
-      }
+      if (existing) resolveRetainedConversation({
+        runId: params.runId, execution: params.execution, origin: params.origin,
+        toolFree: ('tools' in params && params.tools !== undefined) || params.step.decisionMode !== undefined,
+        keepSessionAgent: selection?.kind === 'existing_session' || isOrigin,
+        discussionModel: params.participant?.kind === 'model',
+      }, existing);
       params.signal?.throwIfAborted();
       return {
         kind: 'workflow_session_conversation',
@@ -2111,11 +1985,29 @@ export function createProductionWorkflowConversationOwner(deps: Readonly<{
         return prepared.existing;
       }
       params.signal?.throwIfAborted();
-      if (!params.execution.agentTarget) throw new WorkflowSessionCompositionError('target_unavailable');
+      let startSelection = authoredSelection;
+      const prior = params.recoveryPreviousExecution;
+      const inheritsRuntime = authoredSelection.agentTarget === undefined || authoredSelection.modelSelection === undefined
+        || authoredSelection.connectedServices === undefined;
+      if (inheritsRuntime && params.invocation.recovery?.conversation === 'fresh_agent'
+        && (prior?.kind === 'session' || prior?.kind === 'session_ready')) {
+        const machineId = params.recoveryPreviousWorkspace?.machineId;
+        if (!machineId) throw workflowConversationUnavailable('machine_mismatch', { kind: 'string' }, { kind: 'unset' });
+        const previous = await readExisting({ sessionId: prior.sessionId, machineId,
+          ...(params.signal ? { signal: params.signal } : {}) });
+        if (!previous?.runtimeSelection) throw workflowConversationUnavailable('session_unavailable', { kind: 'session', ids: [prior.sessionId] });
+        const retrySelection = projectWorkflowRetryStartSelection(authoredSelection, {
+          ...previous.runtimeSelection, agentTarget: previous.agentTarget,
+        }, 'current');
+        startSelection = { ...authoredSelection, ...retrySelection,
+          ...(retrySelection.modelSelection === previous.runtimeSelection.modelSelection
+            ? { teamCredentialBindings: previous.runtimeSnapshot?.teamCredentialBindings ?? undefined } : {}) };
+      }
+      if (!startSelection.agentTarget) throw new WorkflowSessionCompositionError('target_unavailable');
       const toolFree = params.tools !== undefined || params.step.decisionMode !== undefined;
       const selection = toolFree
-        ? { ...authoredSelection, allowedTools: [...(params.tools ?? [])], unlistedTools: 'deny' as const }
-        : authoredSelection;
+        ? { ...startSelection, allowedTools: [...(params.tools ?? [])], unlistedTools: 'deny' as const }
+        : startSelection;
       const frozenRole = deps.resolveFrozenRole?.(params);
       const initialTitle = params.stepOrdinal === undefined ? null : formatWorkflowStepSessionTitle({
         step: params.step, stepOrdinal: params.stepOrdinal,

@@ -11,6 +11,7 @@ import { WorkflowLiteralEngineSelectionV1Schema, type WorkflowActionLeafV1, type
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import type { WorkflowMaterializedLeafV1 } from './workflowDefinitionV1.js';
+import type { WorkflowScopeFrameV1 } from './workflowInvocationStructureV1.js';
 import { normalizeAuthoredExecutableParticipantSelectionV1 } from '../discussions/executableParticipants.js';
 import type { WorkflowAcceptedStepExecutionSelectionV1, WorkflowDefaultsV1, WorkflowStepExecutionSelection, WorkflowStepSelectionV1 } from './workflowV1.js';
 import type { WorkflowLeafExecutionTargetV1 } from './workflowExecutionTargetV1.js';
@@ -231,6 +232,30 @@ export function resolveWorkflowAcceptedStepSelectionV1(leaf: WorkflowMaterialize
   return { ...leaf, selection: { ...selected.selection,
     ...(leaf.sessionBindings ? { conversation: leaf.selection.conversation } : {}) }, executionTarget: selected.executionTarget, role: selected.role,
     initialTriggers: selected.initialTriggers, admittedPresetSecretBindingsV1: selected.admittedPresetSecretBindingsV1 };
+}
+
+/** A continuation selects the admitted binding for the class of its retained conversation. */
+export function prepareWorkflowAcceptedStepSelectionV1(input: Readonly<{
+  leaf: WorkflowMaterializedLeafV1;
+  defaults: WorkflowDefaultsV1;
+  step?: WorkflowStepSelectionV1;
+  frame?: WorkflowScopeFrameV1;
+  itemValue?: JsonValue;
+  inputs?: Readonly<Record<string, JsonValue>>;
+}>) {
+  const { leaf } = input;
+  const conversation = leaf.selection.conversation;
+  const previous = leaf.engineBindings && conversation?.kind === 'from_step' && conversation.producer.scope.kind === 'previous_iteration'
+    ? { blockId: conversation.producer.blockId, scope: conversation.producer.scope } : undefined;
+  let loopFrame = previous ? input.frame : undefined;
+  while (loopFrame && loopFrame.loop?.blockId !== previous?.scope.loopBlockId) loopFrame = loopFrame.parent;
+  const engine = previous ? readWorkflowEngineChoiceV1(input.defaults, input.step) : undefined;
+  const inheritedEngineBinding = previous !== undefined && !(engine && 'kind' in engine);
+  const loopItem = inheritedEngineBinding ? loopFrame?.item : undefined;
+  return { previous, loopFrame, select: (target?: WorkflowLeafExecutionTargetV1['kind']) =>
+    resolveWorkflowAcceptedStepSelectionV1(leaf, loopItem ? loopItem.value : input.itemValue, input.inputs,
+      target !== undefined && previous ? { target, inheritedEngineBinding } : undefined),
+  };
 }
 
 // Value-only authoring consumers preserve the flat Session selection type.

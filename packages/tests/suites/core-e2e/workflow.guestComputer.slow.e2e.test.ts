@@ -29,6 +29,7 @@ import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/protoc
 import { projectQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { QualifiedConnectedAccountCredentialMutationSuccessV4Schema, QualifiedConnectedAccountCredentialMutationV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountCredentialMutationV4';
+import { QualifiedConnectedAccountGroupResponseV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { ExecutionRunStartResponseSchema as DetachedRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -1181,10 +1182,20 @@ it('finishes a three-Account Workflow with its accepted Preset after the author 
   }
 });
 
-it.each(modes)("WAITDATE lets a Full guest retry a later interrupted step without reopening an expired wait (%s)", async mode => {
+it.each([
+  { mode: 'plain', recovery: 'fresh_agent', signIn: 'kept' },
+  { mode: 'encrypted', recovery: 'fresh_agent', signIn: 'kept' },
+  { mode: 'plain', recovery: 'same_conversation', signIn: 'own' },
+  { mode: 'encrypted', recovery: 'same_conversation', signIn: 'own' },
+  { mode: 'plain', recovery: 'fresh_agent', signIn: 'pool' },
+  { mode: 'encrypted', recovery: 'fresh_agent', signIn: 'pool' },
+  { mode: 'encrypted', recovery: 'fresh_agent', signIn: 'held-pool' },
+  { mode: 'encrypted', recovery: 'same_conversation', signIn: 'pool' },
+  { mode: 'encrypted', recovery: 'same_conversation', signIn: 'moved-pool' },
+] as const)("WAITDATE lets a Full guest retry a later interrupted step ($mode, $recovery, $signIn)", async ({ mode, recovery, signIn }) => {
   const { owner, guest, stranger } = people[mode];
-  const agent = await createIsolatedFakeClaudeControlShim({ testDir: join(testDir, `guest-exit-${mode}`),
-    captureEnvironmentKeys: [], logFullStdin: true, scenario: 'echo-user-text', keepLaunchConfigDir: true });
+  const agent = await createIsolatedFakeClaudeControlShim({ testDir: join(testDir, `guest-exit-${mode}-${signIn}-${recovery}`),
+    captureEnvironmentKeys: ['ANTHROPIC_API_KEY'], logFullStdin: true, scenario: 'echo-user-text', keepLaunchConfigDir: true });
   const runnerSignIns = Object.fromEntries(Object.keys(process.env).filter(name => /^(?:ANTHROPIC|CLAUDE)/u.test(name)).map(name => [name, undefined]));
   const machine = await fixture.enrollDaemon(owner, { env: { ...runnerSignIns, ...FEATURES, HAPPIER_CLAUDE_PATH: agent.executablePath } });
   expect(await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full',
@@ -1228,26 +1239,79 @@ it.each(modes)("WAITDATE lets a Full guest retry a later interrupted step withou
     })).toMatchObject({
       retry: { kind: 'available' }, continueFreshAgent: { kind: 'available' },
       restoreWorkspace: { kind: 'unavailable', reason: 'workspace_unavailable' },
+      ...(recovery === 'same_conversation' ? { continueSameConversation: { kind: 'available' } } : {}),
     });
   };
+  const modelSelection = { v: 1 as const, updatedAt: Date.now(), ref: {
+    agentTargetKey: buildBackendTargetKeyV2(agentTarget), providerConnectionId: null, modelId: 'claude-haiku-4-5',
+  } };
+  const credential = mode === 'encrypted' || signIn !== 'kept' ? await connectAccount(guest) : undefined;
+  let connectedServices = credential?.choice;
+  const usesPool = signIn === 'pool' || signIn === 'held-pool' || signIn === 'moved-pool';
+  const nextCredential = usesPool ? await connectAccount(guest) : undefined;
+  let movePool: (() => Promise<void>) | undefined;
+  if (usesPool && credential && nextCredential) {
+    const group = { service: SERVICE, groupId: randomUUID() };
+    const poolAction = async (path: string, value: unknown) => {
+      const result = await fetchJson<unknown>(`${fixture.server.baseUrl}/v4/connect/qualified/${path}`, { method: 'POST',
+        headers: { Authorization: `Bearer ${guest.credentials.token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(value) });
+      expect(result.status, JSON.stringify(result.data)).toBe(200);
+      const parsed = QualifiedConnectedAccountGroupResponseV4Schema.parse(result.data);
+      return parsed.group;
+    };
+    const revision = (pool: Awaited<ReturnType<typeof poolAction>>) => ({
+      expectedGeneration: pool.generation, expectedIncarnation: pool.incarnation,
+      expectedRuntimeStateRevision: pool.runtimeStateRevision,
+    });
+    let pool = await poolAction('groups', { service: SERVICE, group: { groupId: group.groupId } });
+    pool = await poolAction('group/members', { group, connectedAccountId: credential.ref.accountId, ...revision(pool) });
+    pool = await poolAction('group/members', { group, connectedAccountId: nextCredential.ref.accountId, ...revision(pool) });
+    pool = await poolAction('group/active-account', { group, connectedAccountId: credential.ref.accountId, ...revision(pool) });
+    movePool = async () => {
+      await poolAction('group/active-account', { group, connectedAccountId: nextCredential.ref.accountId, ...revision(pool) });
+    };
+    connectedServices = onAccount({ source: 'connected', selection: 'group', groupId: group.groupId });
+  }
+  const inheritsSeed = usesPool && recovery === 'fresh_agent';
+  const starter = signIn === 'own' ? await fixture.enrollDaemon(guest) : undefined;
   const word = `guest-exit-${randomUUID()}`;
   const retryWord = `guest-retry-${randomUUID()}`;
   const { exact, pid, sessionId, settledWait } = await guest.withPersonActionClient(async execute => {
-    const connectedServices = mode === 'encrypted' ? (await connectAccount(guest)).choice : undefined;
     const { run } = WorkflowRunStartResultV1Schema.parse(await act(execute, 'workflow.run.start', {
       runId: randomUUID(), executionTarget: { kind: 'session' }, source: { kind: 'inline', definition: {
         version: 1, inputs: [], defaults: { agentTarget, permissionMode: 'read-only' }, blocks: [{
           kind: 'wait', id: 'expired', waitEndsAt: new Date(Date.now() - 60_000).toISOString(), document: document('Prior question'),
-        }, {
+        }, ...(inheritsSeed ? [{
+          kind: 'step', id: 'seed', document: document('Set up the conversation'), input: [],
+          execution: { conversation: { kind: 'fresh' }, modelSelection, connectedServices }, result: { kind: 'text' },
+        }] : []), {
           kind: 'step', id: 'exits', document: document(`${word} lsl 400 20 100 `), input: [],
-          execution: { conversation: { kind: 'fresh' }, ...(connectedServices ? { connectedServices } : {}) }, result: { kind: 'text' },
-        }],
+          execution: inheritsSeed
+            ? { conversation: { kind: 'from_step', producer: { blockId: 'seed', scope: { kind: 'current' } } } }
+            : { conversation: { kind: 'fresh' }, ...(connectedServices ? { connectedServices } : {}) },
+          result: { kind: 'text' },
+        }, ...(signIn === 'held-pool' && nextCredential ? [{
+          kind: 'step', id: 'later', document: document('Use the separately selected account'), input: [],
+          execution: { conversation: { kind: 'fresh' }, modelSelection, connectedServices: nextCredential.choice },
+          result: { kind: 'text' },
+        }] : [])],
       } },
     }));
-    await waitForFakeClaudeUserText(agent.logPath, text => text.includes(word));
+    await waitFor(async () => {
+      const current = await loadRun(execute, run.id);
+      if (['failed', 'needs_attention', 'interrupted'].includes(current.state)) {
+        throw new Error(JSON.stringify((await loadInvocations(execute, run.id))
+          .map(({ progress }) => ({ step: progress.invocationPath.blockId, reason: progress.reason }))));
+      }
+      return (await readFakeClaudeLogEvents(agent.logPath))
+        .some(event => event.type === 'sdk_stdin' && String(event.userText).includes(word));
+    }, { timeoutMs: 65_000, context: 'the later step receives its prompt' });
     const events = await readFakeClaudeLogEvents(agent.logPath);
     const input = events.find(event => event.type === 'sdk_stdin' && typeof event.userText === 'string' && event.userText.includes(word));
-    const pid = events.find(event => event.type === 'invocation' && event.invocationId === input?.invocationId)?.pid;
+    const launched = events.find(event => event.type === 'invocation' && event.invocationId === input?.invocationId);
+    if (usesPool) expect(launched?.environmentAttestation?.ANTHROPIC_API_KEY?.sha256).toBe(sha256(credential!.key));
+    const pid = launched?.pid;
     if (typeof pid !== 'number') throw new Error('Missing fixture Agent process');
     const invocations = await loadInvocations(execute, run.id);
     const settledWait = invocations.find(row => row.progress.invocationPath.blockId === 'expired');
@@ -1289,7 +1353,7 @@ it.each(modes)("WAITDATE lets a Full guest retry a later interrupted step withou
     process.kill(pid, 'SIGTERM');
     await waitFor(async () => (await loadRun(execute, exact.runId)).state === 'interrupted',
       { timeoutMs: 180_000, context: 'the Agent exit interrupts the Run' });
-    if (mode === 'encrypted') {
+    if (mode === 'encrypted' && signIn === 'kept') {
       // The Claude process ended, but its Session host can still be open. Stop it through the same command a person uses.
       if (await hasLiveMarker()) await act(execute, 'session.stop', { sessionId });
       await waitFor(async () => !(await hasLiveMarker()),
@@ -1299,13 +1363,38 @@ it.each(modes)("WAITDATE lets a Full guest retry a later interrupted step withou
       expect((await loadRun(execute, exact.runId)).state).toBe('interrupted');
       expect(await hasLiveMarker()).toBe(false);
     }
+    if (inheritsSeed || signIn === 'moved-pool') await movePool?.();
     await requireComputerRecovery(exact);
     const interrupted = await loadRun(execute, exact.runId);
-    await act(execute, 'workflow.run.invocations.retry', { runId: interrupted.id, expectedRevision: interrupted.revision,
-      invocation: { recordId: exact.invocationId }, causalInvocationIds: [exact.invocationId], conversation: 'fresh_agent',
-      input: { kind: 'replacement', value: { document: document(retryWord), input: [] } } });
-    await waitFor(async () => (await loadRun(execute, exact.runId)).state === 'succeeded',
-      { timeoutMs: 180_000, context: 'the retried Run succeeds' });
+    const input = { runId: interrupted.id, expectedRevision: interrupted.revision,
+      invocation: { recordId: exact.invocationId }, causalInvocationIds: [exact.invocationId], conversation: recovery,
+      input: { kind: 'replacement', value: { document: document(retryWord), input: [] } } };
+    if (starter) {
+      const settled = await runCliJson({ testDir, cliHomeDir: starter.homeDir, label: `guest-retry-${mode}`,
+        serverUrl: fixture.actionServerApiUrl, webappUrl: fixture.server.baseUrl, env: starter.cliEnv,
+        launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true },
+        args: ['workflow', 'run', 'invocations', 'retry', '--input-json', JSON.stringify(input), '--json'], acceptedExitCodes: [1] });
+      expect(settled, JSON.stringify(settled)).toMatchObject({ ok: true });
+    } else {
+      await act(execute, 'workflow.run.invocations.retry', input);
+    }
+    const settled = await act(execute, 'workflow.run.wait', {
+      runId: exact.runId, timeoutSeconds: 180, conditions: ['terminal', 'attention'],
+    });
+    const retryRows = await loadInvocations(execute, exact.runId);
+    if (mode === 'encrypted' && signIn === 'pool' && recovery === 'fresh_agent') {
+      expect(settled).toMatchObject({ observation: 'needs_attention', run: { state: 'interrupted' } });
+      expect(retryRows).toContainEqual(expect.objectContaining({ progress: expect.objectContaining({
+        invocationPath: expect.objectContaining({ blockId: 'exits' }),
+        reason: expect.objectContaining({ code: 'encryption_material_unavailable' }),
+      }) }));
+      expect((await readFakeClaudeLogEvents(agent.logPath)).some(event =>
+        event.type === 'sdk_stdin' && String(event.userText).includes(retryWord))).toBe(false);
+      return;
+    }
+    expect(settled, JSON.stringify(retryRows.map(row => ({
+      blockId: row.progress.invocationPath.blockId, reason: row.progress.reason,
+    })))).toMatchObject({ observation: 'terminal', run: { state: 'succeeded' } });
     const sent = await waitForFakeClaudeUserText(agent.logPath, text => text.includes(retryWord));
     const afterRetry = await loadInvocations(execute, exact.runId);
     const expiredWaits = afterRetry.filter(row => row.progress.invocationPath.blockId === 'expired');
@@ -1313,9 +1402,24 @@ it.each(modes)("WAITDATE lets a Full guest retry a later interrupted step withou
       { index: settledWait.index, progress: settledWait.progress },
     ]);
     expect(JSON.stringify(afterRetry)).toContain(fakeClaudeEchoResponseText(sent));
-    const retryInputs = (await readFakeClaudeLogEvents(agent.logPath)).filter(event =>
+    const retryEvents = await readFakeClaudeLogEvents(agent.logPath);
+    const retryInputs = retryEvents.filter(event =>
       event.type === 'sdk_stdin' && typeof event.userText === 'string' && event.userText.includes(retryWord));
     expect(retryInputs).toHaveLength(1);
+    const retried = afterRetry.find(row => row.progress.invocationPath.blockId === 'exits' && row.index.lifecycle === 'completed');
+    const execution = retried?.progress.execution;
+    if (execution?.kind !== 'session') throw new Error('The retry did not record its Session');
+    if (recovery === 'same_conversation') expect(execution.sessionId).toBe(sessionId);
+    if (inheritsSeed || signIn === 'moved-pool') {
+      const invoke = retryEvents.find(event =>
+        event.type === 'invocation' && event.invocationId === retryInputs[0]?.invocationId);
+      if (inheritsSeed) {
+        expect(execution.sessionId).not.toBe(sessionId);
+        expect(invoke?.argv).toContain(modelSelection.ref.modelId);
+      }
+      const payer = inheritsSeed ? nextCredential! : credential!;
+      expect(invoke?.environmentAttestation?.ANTHROPIC_API_KEY?.sha256).toBe(sha256(payer.key));
+    }
   });
 });
 

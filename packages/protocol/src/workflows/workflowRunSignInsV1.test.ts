@@ -448,6 +448,9 @@ it('lends for a Pool the account it uses when the Run starts, once, and keeps to
   // A Pool without an account to use stops its own step only, by its name.
   const refused = selectWorkflowStepSignInGrantsV1(signIns, empty);
   expect(refused).toEqual({ ok: false, code: 'no_eligible_member', label: 'Night shift' });
+  expect(selectWorkflowStepSignInGrantsV1({ pools: signIns.pools }, empty, { requireSealedGrants: false })).toEqual(refused);
+  expect(selectWorkflowStepSignInGrantsV1({ pools: signIns.pools }, pool, { requireSealedGrants: false }))
+    .toEqual({ ok: true, selected: [] });
   if (!refused.ok) expect(readWorkflowStepRefusedNameV1(describeWorkflowStepSignInRefusalV1(refused))).toBe('Night shift');
   // One that isn't there keeps the reason of an account that can't come along.
   expect(selectWorkflowStepSignInGrantsV1({ ...signIns, pools }, empty)).toEqual({ ok: false, code: 'connected_account_not_lendable' });

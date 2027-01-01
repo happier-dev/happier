@@ -39,6 +39,11 @@ import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/se
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ActionCompletionOperation, ActionCompletionRun } from '@happier-dev/protocol/actions/actionCompletion';
+import { readLegacyConfiguredAcpBackendId } from '@happier-dev/protocol/backends/targets/compat/customAcp';
+import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { resolveAgentRoutingId } from '@happier-dev/agents/runtime/identity/routing';
+import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
+import { readAgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import { readAcpSessionModeIntentFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -73,7 +78,7 @@ import { readWorkflowSessionMachine } from './sessionInputRecoveryTransport';
 import { resolveWorkflowAuthorizedSession, type WorkflowAuthorizedSession, type WorkflowSessionAuthorizationHeaders } from './authorizedSession';
 import { deriveWorkflowSessionCreationTag } from './workflowSessionStartup';
 import { readRetainedWorkflowSessionStartupFailure, readWorkflowSessionStartupError } from './workflowSessionStartupFailure';
-import { WorkflowSessionCompositionError } from './workflowConversation';
+import { resolveRetainedConversation, WorkflowSessionCompositionError } from './workflowConversation';
 import { hasLostWorkflowActionOperation, LOST_ACTION_OPERATION_CODE, readWorkflowActionOperationSnapshot } from './actionOperationObservation';
 
 type WorkflowInvocationRecoveryEvidence = Awaited<ReturnType<NonNullable<WorkflowAccountRunActionDeps['observeRecovery']>>>;
@@ -221,12 +226,21 @@ export async function resolveWorkflowSessionConversation(params: Readonly<{
 }>): Promise<WorkflowSessionConversation | null> {
   const authorized = await resolveWorkflowAuthorizedSession(params);
   if (!authorized) return null;
+  const conversation = projectAuthorizedWorkflowSessionConversation(authorized, params.onUnavailable);
+  if (conversation) verifiedConversationAuthorizations.set(conversation, { credentials: params.credentials, authorized });
+  return conversation;
+}
+
+function projectAuthorizedWorkflowSessionConversation(
+  authorized: WorkflowAuthorizedSession,
+  onUnavailable?: Parameters<typeof resolveWorkflowSessionConversation>[0]['onUnavailable'],
+): WorkflowSessionConversation | null {
   const { target, metadata } = authorized;
   const directory = resolveSessionWorkspaceRootForMachine({
     metadata, machineId: authorized.machineId, candidatePath: typeof metadata.path === 'string' ? metadata.path : '',
   }).machinePath;
   if (!directory.trim()) {
-    params.onUnavailable?.({ code: 'workflow_conversation_unavailable', reason: 'workspace_unavailable',
+    onUnavailable?.({ code: 'workflow_conversation_unavailable', reason: 'workspace_unavailable',
       expected: { kind: 'object' }, observed: { kind: 'unset' } });
     return null;
   }
@@ -271,13 +285,16 @@ export async function resolveWorkflowSessionConversation(params: Readonly<{
   // Pending capability intent is not applied runtime state; its existing owner retains
   // the exact applied selection when a restart is required.
   selection.capabilitySelection = readAppliedSessionCapabilitySelectionFromMetadataV1(metadata);
-  const { permissionMode, modelSelection, teamModelSelection } = resolveSessionRuntimeSnapshot({
+  const { snapshot, spawnOptions } = resolveSessionRuntimeSnapshot({
     incomingOptions: { existingSessionId: target.sessionId, directory },
     persistedMetadata: metadata,
-  }).snapshot;
+  });
+  const { permissionMode, modelSelection, teamModelSelection, connectedServices, teamCredentialBindings } = snapshot;
+  if (spawnOptions.modelSelection) selection.modelSelection = spawnOptions.modelSelection;
+  if (connectedServices) selection.connectedServices = connectedServices;
   const sessionRoles = readSessionRolesV1(metadata);
   const projectKey = readSessionProjectKeyProjection(target.rawSession);
-  const conversation: WorkflowSessionConversation = {
+  return {
     sessionId: target.sessionId, machineId: authorized.machineId, directory,
     ...(projectKey === undefined ? {} : { projectKey }),
     ...(target.rawSession.origin ? { origin: target.rawSession.origin } : {}),
@@ -286,10 +303,8 @@ export async function resolveWorkflowSessionConversation(params: Readonly<{
     runtimeSelection: WorkflowSessionAuthoringSelectionSchema.parse(selection),
     ...(modes && modes.agentId === backend?.backendId ? { sessionModes: modes } : {}),
     ...(sessionRoles ? { sessionRoles } : {}),
-    runtimeSnapshot: { permissionMode, modelSelection, teamModelSelection },
+    runtimeSnapshot: { permissionMode, modelSelection, teamModelSelection, teamCredentialBindings },
   };
-  verifiedConversationAuthorizations.set(conversation, { credentials: params.credentials, authorized });
-  return conversation;
 }
 
 /** Exact native facts; the Protocol owner decides which controls they permit. */
@@ -297,6 +312,8 @@ export async function observeWorkflowInvocationRecoveryEvidence(params: Readonly
   runId: string;
   invocationRecordId?: string;
   credentials: StoredCredentials;
+  operationContext?: SavedSecretOperationContextV1;
+  readRetainedSessionSelection?: Parameters<NonNullable<WorkflowAccountRunActionDeps['observeRecovery']>>[0]['readRetainedSessionSelection'];
   /** Null for a Run that no Machine ran. */
   machineId: string | null;
   progress: WorkflowProgressEnvelopeV1;
@@ -485,11 +502,8 @@ export async function observeWorkflowInvocationRecoveryEvidence(params: Readonly
     }
     const machineId = params.progress.workspace?.descriptor?.machineId;
     if (!machineId) return unavailable;
-    const stoppedStepCreationKey = params.credentials.heldWorkflowRun && params.invocationRecordId
-      ? params.progress.workspace?.sessionCreationKey ?? readWorkflowStepSessionCreationKey(params.runId, params.invocationRecordId) : undefined;
     const authorized = await resolveWorkflowAuthorizedSession({ credentials: params.credentials, machineId,
       sessionId: execution.sessionId,
-      ...(stoppedStepCreationKey === undefined ? {} : { stoppedStepCreationKey }),
       ...(params.signal ? { signal: params.signal } : {}) });
     if (!authorized) return unavailable;
     const observed = await observeWorkflowSessionInputResult({ credentials: params.credentials,
@@ -506,17 +520,44 @@ export async function observeWorkflowInvocationRecoveryEvidence(params: Readonly
     };
     try {
       const { target, metadata } = authorized;
-      if (target.rawSession.archivedAt !== null && target.rawSession.archivedAt !== undefined) return evidence;
-      if (!params.inspectContinuation) return evidence;
-      const { resolveSessionContinuationCurrentAgentId } = await import('@/session/agentTransition/sessionContinuationInspection');
+      if (result.kind === 'pending' || target.rawSession.archivedAt != null) return evidence;
+      if (params.readRetainedSessionSelection) {
+        const requested = await params.readRetainedSessionSelection();
+        const conversation = projectAuthorizedWorkflowSessionConversation(authorized);
+        if (!requested || !conversation) return evidence;
+        resolveRetainedConversation({ ...requested, runId: params.runId }, conversation);
+      }
+      const { inspectSessionContinuations, resolveSessionContinuationCurrentAgentId } = await import('@/session/agentTransition/sessionContinuationInspection');
       const continuationAgentId = resolveSessionContinuationCurrentAgentId(metadata);
       const agentId = resolveAgentIdFromSessionMetadata(metadata);
       if (!agentId || !continuationAgentId) return evidence;
+      const selection = { v: 1 as const, agentId: continuationAgentId };
+      const canContinue = (capabilities: { delivery: readonly string[]; open: readonly string[] } | null | undefined) =>
+        capabilities?.delivery.includes('newTurn') === true && (target.rawSession.active === true
+          || (capabilities.open.includes('resume') && Boolean(buildInactiveSessionResumeSnapshot({
+            sessionId: execution.sessionId, rawSession: target.rawSession, metadata,
+          })?.snapshot.vendorResumeId)));
+      if (params.credentials.heldWorkflowRun && machineId === params.machineId) {
+        // The Run already opened this Session's recorded facts. It has no Account owner key for a second inspection.
+        const catalog = readAgentCatalogSnapshot().agentDefinitionsById;
+        const routingId = resolveAgentRoutingId(agentId, catalog.values());
+        const capabilities = routingId === null ? null : readAgentSessionCapabilities(catalog.get(routingId)?.richDefinition?.definition);
+        if (!canContinue(capabilities)
+          || (!params.operationContext && readLegacyConfiguredAcpBackendId(continuationAgentId))) return evidence;
+        const { inspections } = await inspectSessionContinuations({
+          credentials: params.credentials, sourceMetadata: metadata,
+          request: { v: 1, sourceSessionId: execution.sessionId, selections: [selection] },
+          ...(params.operationContext ? { operationContext: params.operationContext } : {}),
+          ...(params.signal ? { signal: params.signal } : {}),
+        });
+        return { ...evidence, canContinueConversation: inspections[0]?.type === 'available' };
+      }
+      if (!params.inspectContinuation) return evidence;
       const request = { credentials: params.credentials, machineId, requireCurrentMachine: true,
         ...(params.signal ? { signal: params.signal } : {}) };
       const [inspectedRaw, describedRaw] = await Promise.all([
         params.inspectContinuation(machineId, { sessionId: execution.sessionId,
-          selection: { v: 1, agentId: continuationAgentId } }),
+          selection }),
         callExactMachineRpc({ ...request,
           method: RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, request: { machineId, selection: 'agents' },
         }),
@@ -525,12 +566,7 @@ export async function observeWorkflowInvocationRecoveryEvidence(params: Readonly
       if (!inspected.success || inspected.data.status !== 'answered' || inspected.data.inspection.type !== 'available') return evidence;
       const described = DaemonContributionRegistryProjectionDescribeResponseSchema.safeParse(describedRaw);
       const capabilities = described.success ? described.data.projection.agentsById[agentId]?.capabilities?.sessions : undefined;
-      if (!capabilities?.delivery.includes('newTurn')) return evidence;
-      const canContinueConversation = target.rawSession.active === true
-        || (capabilities.open.includes('resume') && Boolean(buildInactiveSessionResumeSnapshot({
-          sessionId: execution.sessionId, rawSession: target.rawSession, metadata,
-        })?.snapshot.vendorResumeId));
-      return { ...evidence, canContinueConversation };
+      return { ...evidence, canContinueConversation: canContinue(capabilities) };
     } catch {
       // Losing capability inspection does not erase exact settled-input proof.
       return evidence;

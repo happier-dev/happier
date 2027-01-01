@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 
+import {
+  HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY,
+  serializeConnectedServiceChildSelectionValues,
+} from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { buildExecutionRunProfileCatalog } from '@/agent/executionRuns/profiles/intentRegistry';
 import type { ExecutionRunHostRuntime, ExecutionRunHostRuntimeEvent } from '@/agent/runtime/bridges/executionRun/executionRunHostRuntime';
 import {
@@ -220,7 +224,20 @@ describe('sendBackendLongLivedRun (resume)', () => {
     });
     const runtime: ExecutionRunHostRuntime = { ...baseRuntime,
       subscribeRuntimeEvents: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; } };
-    const run = createLongLivedResumableRun({ sessionId: null, status: 'running' });
+    const serviceId = 'happier.agent.codex/openai-codex';
+    const group = { source: 'connected', selection: 'group', groupId: 'native-pool' } as const;
+    const connectedServicesBindings = { v: 2 as const, bindingsByServiceId: { [serviceId]: group } };
+    const appliedSelection = serializeConnectedServiceChildSelectionValues([{
+      kind: 'group', serviceId, groupId: group.groupId, activeProfileId: 'payer-A',
+      fallbackProfileId: 'payer-A', generation: 1, policy: { v: 2 },
+    }])!;
+    const run = createLongLivedResumableRun({ sessionId: null, status: 'running',
+      launch: { connectedServicesRegistration: {
+        v: 1, runKey: 'run-1', activationId: 'pool-A', agentId: 'codex', materializationKey: 'pool-A',
+        connectedServicesBindings, connectedServiceSelectionsEnv: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: appliedSelection },
+        sessionDirectory: null, materializedRoot: null,
+      } },
+    });
     const localInputId = `workflow-${inputKind}`;
     const controller: ExecutionRunBackendController = {
       kind: 'backend', controllerOccurrenceId: 'detached-acceptance', backend: runtime, backendSupportsResume: true,
@@ -236,7 +253,9 @@ describe('sendBackendLongLivedRun (resume)', () => {
       createRuntime: () => runtime, maxTurns: null, getNowMs: () => 9_000, finishRun: async () => {},
       sendAcp: async () => {}, parentProvider: 'codex', streamedTranscriptSession: null, writeActivityMarker: async () => {},
     })).resolves.toEqual({ ok: true });
-    expect(observations).toEqual([{ kind: 'input_accepted', runId: run.runId, localInputId, acceptedAtMs: 2_000 }]);
+    expect(observations).toEqual([{ kind: 'input_accepted', runId: run.runId, localInputId, acceptedAtMs: 2_000,
+      appliedConnectedServices: { v: 2, bindingsByServiceId: { [serviceId]: { ...group, appliedProfileId: 'payer-A' } } },
+    }]);
     // A prior turn's listener may still be settling when the next binding appears.
     controller.workflowObservation = { localInputId: 'next-input', sink, usage: createExactTurnUsageAccumulator() };
     for (const listener of listeners) listener({ kind: 'input-accepted', sessionId: 'native', sequence: 2,

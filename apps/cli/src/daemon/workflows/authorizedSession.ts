@@ -19,7 +19,6 @@ export async function resolveWorkflowAuthorizedSession(params: Readonly<{
   sessionCreationTag?: SessionCreationTagV1;
   /** What `sessionCreationTag` was derived from. */
   creationKey?: string;
-  stoppedStepCreationKey?: string;
   /** A signed API-token requester reads through its signed Home requests, never a bearer. */
   resolveAuthorizationHeaders?: WorkflowSessionAuthorizationHeaders;
   onUnavailable?: (details: WorkflowConversationUnavailableDetailsV1) => void;
@@ -57,7 +56,6 @@ export async function resolveWorkflowAuthorizedSession(params: Readonly<{
     credentials: params.credentials,
     sessionId: params.sessionId,
     ...(params.creationKey === undefined ? {} : { creationKey: params.creationKey }),
-    ...(params.stoppedStepCreationKey === undefined ? {} : { stoppedStepCreationKey: params.stoppedStepCreationKey }),
     accountEncryptionMode: target.accountEncryptionCurrentness?.mode ?? target.mode,
     rawSession: target.rawSession,
   }) : target.historyView?.ownerMetadata ?? null;

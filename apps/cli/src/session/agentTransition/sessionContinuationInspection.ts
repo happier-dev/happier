@@ -203,6 +203,13 @@ async function loadSessionContinuationSource(params: Readonly<{
     rawSession: transport.rawSession,
     accountEncryptionMode: transport.accountEncryptionCurrentness.mode,
   });
+  return projectSessionContinuationSource(metadata, params.deps);
+}
+
+function projectSessionContinuationSource(
+  metadata: Record<string, unknown> | null,
+  deps: Pick<SessionContinuationInspectionDeps, 'readAgentCatalogSnapshot'>,
+): SessionContinuationSource {
   if (!metadata) return { type: 'unavailable', reason: 'unsupported_session' };
 
   // Direct/external transcript storage is excluded from in-place continuation:
@@ -219,7 +226,7 @@ async function loadSessionContinuationSource(params: Readonly<{
   const sourceAgentId = resolveSessionContinuationCurrentAgentId(metadata);
   if (sourceAgentId === null) return { type: 'unavailable', reason: 'unsupported_session' };
   return { type: 'available', sourceAgentId: resolveAgentRoutingId(
-    sourceAgentId, params.deps.readAgentCatalogSnapshot().agentDefinitionsById.values(),
+    sourceAgentId, deps.readAgentCatalogSnapshot().agentDefinitionsById.values(),
   ) ?? sourceAgentId };
 }
 
@@ -261,6 +268,8 @@ async function inspectSessionContinuationSelection(params: Readonly<{
 export async function inspectSessionContinuations(params: Readonly<{
   credentials: StoredCredentials;
   request: SessionContinuationInspectionBatchRequestV1;
+  /** Private metadata already opened for this exact Session by the requesting host owner. */
+  sourceMetadata?: Record<string, unknown>;
   operationContext?: SavedSecretOperationContextV1;
   signal?: AbortSignal;
   deps?: Partial<SessionContinuationInspectionDeps>;
@@ -272,11 +281,12 @@ export async function inspectSessionContinuations(params: Readonly<{
     resolveCurrentProviderSpawnDefinitiveRejection,
     ...params.deps,
   };
-  const source = await loadSessionContinuationSource({
-    credentials: params.credentials,
-    sourceSessionId: params.request.sourceSessionId,
-    deps,
-  });
+  const source = params.sourceMetadata ? projectSessionContinuationSource(params.sourceMetadata, deps)
+    : await loadSessionContinuationSource({
+      credentials: params.credentials,
+      sourceSessionId: params.request.sourceSessionId,
+      deps,
+    });
   if (source.type === 'available' && params.operationContext) {
     await prepareContinuationProviderCatalog({
       selections: params.request.selections,

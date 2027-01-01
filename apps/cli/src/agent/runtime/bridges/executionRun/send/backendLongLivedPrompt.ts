@@ -408,7 +408,10 @@ export async function sendBackendLongLivedRun(args: Readonly<{
   const unsubscribeInputObservation = nativeInputId
     ? ctrl2.backend.subscribeRuntimeEvents?.((event) => {
       if (event.kind === 'input-accepted') {
-        if (localInputId && event.inputIds.includes(localInputId)) projectExecutionRunWorkflowInputAcceptance(ctrl2, args.runId, event);
+        if (localInputId && event.inputIds.includes(localInputId)) {
+          projectExecutionRunWorkflowInputAcceptance(ctrl2, args.runId, event,
+            args.runs.get(args.runId)?.launch?.connectedServicesRegistration?.connectedServiceSelectionsEnv);
+        }
       } else if (event.kind === 'turn-start') {
         projectExecutionRunWorkflowTurnStart(ctrl2, args.runId, event);
       } else if ((event.kind === 'input-rejected' || event.kind === 'input-custody-unknown')

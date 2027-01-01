@@ -1,3 +1,5 @@
+import { getAgentResumeConfig } from '@happier-dev/agents/manifest';
+import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { deriveWorkflowStepSessionSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -14,6 +16,7 @@ import type { SessionModelSelection } from '@happier-dev/protocol/providers/sele
 import { openWorkflowStartEnvironmentsV1, readWorkflowStepAccountsV1, selectWorkflowStepProviderV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { readAuthoredSessionModelSelection } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
+import { openHeldWorkflowStepSessionKey } from '@/api/client/openSessionDataEncryptionKey';
 import { readSessionOwnerMetadataViewFromOpenedContent } from '@/session/transport/encryption/sessionEncryptionContext';
 
 import type { refreshWorkflowPoolSignIns } from '../connectedServices/sessionGrants/lendConnectedAccounts';
@@ -99,7 +102,7 @@ export async function refreshHeldWorkflowStepPools(
   scope: Parameters<typeof refreshWorkflowPoolSignIns>[0] & Readonly<{ machineId: string; ownMachine: boolean }>,
   saved: Parameters<typeof refreshWorkflowPoolSignIns>[2] | undefined,
   selection: Parameters<typeof readWorkflowStepAccountsV1>[0],
-  requireSealedPersonalGrants?: Parameters<typeof refreshWorkflowPoolSignIns>[1]['requireSealedPersonalGrants'],
+  personalAccounts?: Parameters<typeof refreshWorkflowPoolSignIns>[1]['personalAccounts'],
 ): Promise<Parameters<typeof refreshWorkflowPoolSignIns>[2] | undefined> {
   const agentTarget = selection.agentTarget;
   const connectedServices = readWorkflowStepAccountsV1(selection, saved);
@@ -108,7 +111,7 @@ export async function refreshHeldWorkflowStepPools(
   return lending.refreshWorkflowPoolSignIns(scope, {
     choices: [connectedServices],
     poolModelChoices: [{ agentTarget, connectedServices, useAgentDefault: false, modelRef: readAuthoredSessionModelSelection(selection)?.ref }],
-    ...(requireSealedPersonalGrants ? { requireSealedPersonalGrants } : {}),
+    ...(personalAccounts ? { personalAccounts } : {}),
   }, saved, scope.machineId, scope.ownMachine);
 }
 
@@ -141,17 +144,27 @@ type HeldWorkflowStepSession = Readonly<{
 async function readStoppedHeldSession(sessionId: string, accountId: string | null): Promise<HeldWorkflowStepSession | null> {
   const kept = await readKeptScopedSession(sessionId);
   if (kept?.scopedSessionRequester.attribution.accountId !== accountId) return null;
-  const { respawn: { directory, permissionMode, permissionModeUpdatedAt, backendTarget, backendTargetV2 }, scopedSessionRequester } = kept;
+  const { respawn, scopedSessionRequester } = kept;
+  const { directory, permissionMode, permissionModeUpdatedAt, backendTarget, backendTargetV2,
+    vendorResumeId, resume, transcriptStorage, modelSelection, teamCredentialBindings } = respawn;
   const target = backendTargetV2 ?? backendTarget;
   const agent = target && resolveConcreteCompatBackendTargetRefs(target)?.backendTargetV2;
+  const metadata: Record<string, unknown> = {
+    machineId: scopedSessionRequester.attribution.machineId,
+    path: directory,
+    ...(agent?.kind === 'backend' ? { flavor: agent.backendId } : {}),
+    ...(respawn.agentTarget ? { agentTarget: respawn.agentTarget } : {}),
+    ...(permissionMode === undefined ? {} : { permissionMode, permissionModeUpdatedAt }),
+    ...(transcriptStorage ? { transcriptStorage } : {}),
+    ...(modelSelection ? modelSelection.v === 2 ? { modelSelectionIntentV2: modelSelection } : { modelSelection } : {}),
+    ...(teamCredentialBindings ? { teamCredentialBindings } : {}),
+    connectedServices: kept.respawn.workflowConnectedServices ?? readKeptScopedSessionConnectedServices(kept),
+  };
+  const agentId = resolveAgentIdFromSessionMetadata(metadata);
+  const resumeField = agentId ? getAgentResumeConfig(agentId)?.vendorResumeIdField : undefined;
+  if (resumeField) metadata[resumeField] = vendorResumeId ?? resume;
   return {
-    metadata: {
-      machineId: scopedSessionRequester.attribution.machineId,
-      path: directory,
-      connectedServices: kept.respawn.workflowConnectedServices ?? readKeptScopedSessionConnectedServices(kept),
-      ...(agent?.kind === 'backend' ? { flavor: agent.backendId } : {}),
-      ...(permissionMode === undefined ? {} : { permissionMode, permissionModeUpdatedAt }),
-    },
+    metadata,
     ...(kept.personStoppedAt === undefined ? { keptForReopen: true as const } : { personStoppedAt: kept.personStoppedAt }),
   };
 }
@@ -163,21 +176,23 @@ async function readStoppedHeldSession(sessionId: string, accountId: string | nul
 export async function readHeldWorkflowStepSession(input: Readonly<{
   credentials: StoredCredentials;
   sessionId: string;
-  /** The step that must have started the Session. Without it, only a caller that opened the Session with a key derived from the Run key may ask. */
+  /** The step that must have started the Session, when discovering a creation. */
   creationKey?: string;
-  /** A step observing its input can use the stopped record if it started this Session. */
-  stoppedStepCreationKey?: string;
+  rawSession: Parameters<typeof openHeldWorkflowStepSessionKey>[1];
 }>): Promise<HeldWorkflowStepSession | null> {
-  const { credentials: { heldWorkflowRun }, sessionId, creationKey, stoppedStepCreationKey } = input;
+  const { credentials: { heldWorkflowRun }, sessionId, creationKey, rawSession } = input;
   if (!heldWorkflowRun) return null;
   if (creationKey !== undefined && !isHeldWorkflowStepSession(heldWorkflowRun, sessionId, creationKey)) return null;
   const accountId = readWorkflowRunRequesterAccountId(input.credentials);
   const marker = (await listSessionMarkers()).find(({ happySessionId, scopedSessionRequester }) => happySessionId === sessionId
     && scopedSessionRequester !== undefined && scopedSessionRequester.attribution.accountId === accountId);
   if (!marker) {
-    const canReadStopped = creationKey !== undefined || isSessionNamedByHeldWorkflowStart(input.credentials, sessionId)
-      || (stoppedStepCreationKey !== undefined && isHeldWorkflowStepSession(heldWorkflowRun, sessionId, stoppedStepCreationKey));
-    return canReadStopped ? await readStoppedHeldSession(sessionId, accountId) : null;
+    // A later step can follow the same Session. Its input's id does not identify the step that created it.
+    if (rawSession?.id !== sessionId) return null;
+    const runSessionKey = openHeldWorkflowStepSessionKey(input.credentials, rawSession);
+    if (!runSessionKey) return null;
+    runSessionKey.fill(0);
+    return await readStoppedHeldSession(sessionId, accountId);
   }
   const metadata: unknown = marker.metadata;
   if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return null;
@@ -194,7 +209,6 @@ export async function readSessionOwnerMetadata(input: Parameters<typeof readSess
   credentials: StoredCredentials;
   sessionId: string;
   creationKey?: string;
-  stoppedStepCreationKey?: string;
 }>): Promise<Record<string, unknown> | null> {
   return input.credentials.heldWorkflowRun
     ? (await readHeldWorkflowStepSession(input))?.metadata ?? null

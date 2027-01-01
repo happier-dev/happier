@@ -296,9 +296,9 @@ export async function readKeptWorkflowSignIns(lender: RunLender,
 /** A new start can use only the requester's current member of each pool it names. */
 export async function refreshWorkflowPoolSignIns(lender: Lender, input: Readonly<{
   choices: readonly ConnectedServiceBindingsV2[]; poolModelChoices: readonly WorkflowPoolModelChoiceV1[];
-  requireSealedPersonalGrants?: true;
+  personalAccounts?: 'sealed' | 'native';
 }>, saved: WorkflowRunSignInsV1, machineId: string, ownMachine: boolean): Promise<WorkflowRunSignInsV1> {
-  const { choices, poolModelChoices, requireSealedPersonalGrants } = input;
+  const { choices, poolModelChoices, personalAccounts } = input;
   const readGroups: Array<QualifiedConnectedAccountGroupRef & { poolName: string }> = [];
   const previousPools = saved.pools ?? [];
   const { pools, personal } = await readRunPoolSignIns(lender, poolModelChoices, saved.defaultsByAgentTargetKey, choices, machineId, async group => {
@@ -319,6 +319,10 @@ export async function refreshWorkflowPoolSignIns(lender: Lender, input: Readonly
 
   const wasRead = (pool: QualifiedConnectedAccountGroupRef) => readGroups.some(group => sameQualifiedConnectedAccountGroupRef(group, pool));
   const otherPools = previousPools.filter(pool => !wasRead(pool));
+  const currentPools = [...otherPools, ...pools];
+  // The native runner opens the selected personal account from the requester's Account.
+  if (personalAccounts === 'native') return { ...saved, pools: currentPools };
+  const requireSealedPersonalGrants = personalAccounts === 'sealed';
   const separatelyNamed = listWorkflowRunLentAccountsV1(choices);
   const accounts = saved.accounts.filter(({ account }) => separatelyNamed.some(ref => sameQualifiedConnectedAccountRef(account, ref))
     || !previousPools.some(pool => 'accountId' in pool && wasRead(pool) && sameQualifiedConnectedAccountRef(account, pool))
@@ -344,7 +348,7 @@ export async function refreshWorkflowPoolSignIns(lender: Lender, input: Readonly
     if (existing === -1) accounts.push(fresh);
     else accounts[existing] = fresh;
   }
-  return { ...saved, pools: [...otherPools, ...pools], accounts };
+  return { ...saved, pools: currentPools, accounts };
 }
 
 /** The accounts a schedule was saved with, for a start that is due now. A token that has ended since says so by its account's name. */

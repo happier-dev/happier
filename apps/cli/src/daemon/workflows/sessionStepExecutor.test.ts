@@ -3505,17 +3505,20 @@ describe('workflow Session step executor', () => {
 
   it('fresh-agent recovery creates a replacement Session while same recovery retains the exact prior target', async () => {
     const workspace = { machineId: 'machine-1', directory: '/repo/dirty', checkoutRootPath: '/repo' };
-    const created: string[] = [];
+    const created: Array<{ directory: string; selection: unknown }> = [];
+    const modelSelection = { v: 1 as const, updatedAt: 123, ref: {
+      agentTargetKey: 'agent:happier.agent.claude:claude', providerConnectionId: null, modelId: 'claude-haiku-4-5',
+    } };
     const conversations = createProductionWorkflowConversationOwner({
       machineId: 'machine-1',
-      createFreshConversation: async ({ workspace: target }) => {
-        created.push(target.directory);
+      createFreshConversation: async ({ workspace: target, selection }) => {
+        created.push({ directory: target.directory, selection });
         return { sessionId: 'replacement', machineId: 'machine-1', directory: target.directory };
       },
       resolveSharedRunConversation: async () => null,
       resolveProducerConversation: async () => null,
       resolveExistingSessionConversation: async ({ sessionId, machineId }) => ({ sessionId, machineId, directory: workspace.directory,
-        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } }),
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, runtimeSelection: { modelSelection } }),
     });
     const base = {
       runId: 'run-1', step: { result: { kind: 'text' } },
@@ -3529,7 +3532,33 @@ describe('workflow Session step executor', () => {
     await expect(conversations.materialize(prepared, fresh as never)).resolves.toMatchObject({ sessionId: 'replacement', directory: '/repo/dirty' });
     const same = { ...base, invocation: { logicalInvocationRecordId: 'same', recovery: { conversation: 'same_conversation' } } };
     await expect(conversations.materialize(await conversations.prepare(same as never), same as never)).resolves.toMatchObject({ sessionId: 'original', directory: '/repo/dirty' });
-    expect(created).toEqual(['/repo/dirty']);
+    expect(created).toMatchObject([{ directory: '/repo/dirty', selection: { modelSelection } }]);
+  });
+
+  it('starts fresh from a complete authored selection after the earlier Session is removed', async () => {
+    const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
+    const selection = { agentTarget, modelSelection: null, connectedServices: null };
+    const createFreshConversation = vi.fn(async () => ({ sessionId: 'replacement', machineId: 'machine-1', directory: '/repo' }));
+    const resolveExistingSessionConversation = vi.fn(async () => null);
+    const conversations = createProductionWorkflowConversationOwner({
+      machineId: 'machine-1', createFreshConversation, resolveExistingSessionConversation,
+      resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null,
+    });
+    const workspace = { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' };
+    const params: Parameters<WorkflowStepExecutor>[0] = {
+      ...conversationPreparation, workspace, execution: selection,
+      input: { text: 'Work', references: [], attachments: [], values: [] },
+      beforeInputAdmission: async () => {},
+      onInputAccepted: async () => {},
+      recoveryPreviousWorkspace: workspace,
+      recoveryPreviousExecution: { kind: 'session', sessionId: 'removed', localInputId: 'old-input' },
+      invocation: { ...conversationPreparation.invocation, recovery: { conversation: 'fresh_agent', input: { kind: 'original' } } },
+    };
+
+    await expect(conversations.materialize(await conversations.prepare(params), params))
+      .resolves.toMatchObject({ sessionId: 'replacement' });
+    expect(createFreshConversation).toHaveBeenCalledWith(expect.objectContaining({ selection: expect.objectContaining(selection) }));
+    expect(resolveExistingSessionConversation).not.toHaveBeenCalled();
   });
 
   it('passes the selected scope and class to the shared pointer reader', async () => {

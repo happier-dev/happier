@@ -6,6 +6,7 @@ import { readRestrictedSpawnConnectedServiceSelectionV1 } from '@happier-dev/pro
 import { ReviewRoundBindingV1Schema } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import type { ApiMachineClient } from '@/api/apiMachine';
 import type { TrackedSession } from '@/daemon/types';
+import type { AdmittedRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { processGenerationMatches, readProcessIdentityByPid } from '@/daemon/processIdentity';
@@ -66,6 +67,12 @@ function readSessionRunOwnAgent(tracked: TrackedSession, accountId: string, defi
   return tracked.lentRunOwnAgents?.find(({ definition }) => definition.id === definitionId);
 }
 
+export function workflowRunRequiresLentConnectedAccounts(
+  requester: Pick<AdmittedRequesterSessionBootstrap, 'allowNativeAccountCredentials'> | undefined,
+): boolean {
+  return requester?.allowNativeAccountCredentials !== true;
+}
+
 /** One identity owner for Session runners and in-daemon detached Runs. */
 export function createExecutionRunConnectedServicesRunnerIdentityCapture(params: Readonly<{
   machineId: string;
@@ -116,7 +123,7 @@ export function createExecutionRunConnectedServicesRunnerIdentityCapture(params:
         return Object.freeze({ identity: params, parentSessionId: null, lentAccountsOwnMachine: !foreign, usageLimitRecoveryPreference,
           requesterAccountId: attribution?.accountId,
           ...(requester?.bootstrap ? { requesterSessionBootstrap: requester.bootstrap } : {}),
-          ...(workflowStart && !requester?.bootstrap?.allowNativeAccountCredentials ? { lentConnectedAccounts: createRunLentConnectedAccountsReader(workflowStart.signIns ?? { defaultsByAgentTargetKey: {}, accounts: [] }) }
+          ...(workflowStart && workflowRunRequiresLentConnectedAccounts(requester?.bootstrap) ? { lentConnectedAccounts: createRunLentConnectedAccountsReader(workflowStart.signIns ?? { defaultsByAgentTargetKey: {}, accounts: [] }) }
             : requester && !requester.workflowRunId && (!requester.bootstrap || requester.bootstrap.settingsWithheld || requester.runSignIns?.teamConnectedAccount)
               ? { lentConnectedAccounts: createRunLentConnectedAccountsReader(requester.runSignIns) } : {}),
           isCurrent: () => params.isCurrent() && (!requester || requester.isCurrent()) && (!resume || resume.isCurrent()) });

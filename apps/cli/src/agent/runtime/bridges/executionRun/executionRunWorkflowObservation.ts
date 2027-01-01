@@ -1,8 +1,10 @@
 import type {
+  ConnectedServiceBindingsV2,
   ExecutionRunResumeHandle,
   WorkflowUsageV1,
 } from '@happier-dev/protocol';
 
+import { readConnectedServiceChildSelectionsFromEnv } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import type { ExactTurnUsageAccumulator } from '@/usage/exactTurnUsage';
 import type { AgentSessionRuntimeEvent, AgentSessionVerifiedImageInput } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
@@ -20,6 +22,7 @@ export type ExecutionRunWorkflowObservation =
       runId: string;
       localInputId: string;
       acceptedAtMs: number;
+      appliedConnectedServices?: ConnectedServiceBindingsV2;
     }>
   | Readonly<{
       kind: 'turn_started';
@@ -74,13 +77,25 @@ export function projectExecutionRunWorkflowInputAcceptance(
   controller: ExecutionRunBackendController,
   runId: string,
   event: Pick<Extract<AgentSessionRuntimeEvent, { kind: 'input-accepted' }>, 'inputIds' | 'emittedAtMs'>,
+  appliedSelectionEnv?: Readonly<Record<string, string>>,
 ): void {
   const binding = controller.workflowObservation;
   if (controller.cancelled || !binding || !event.inputIds.includes(binding.localInputId)) return;
+  const selections = appliedSelectionEnv && readConnectedServiceChildSelectionsFromEnv(appliedSelectionEnv);
+  const appliedConnectedServices: ConnectedServiceBindingsV2 | undefined = selections ? {
+    v: 2,
+    bindingsByServiceId: Object.fromEntries([...selections.values()].map(selection => [
+      selection.serviceId,
+      selection.kind === 'group'
+        ? { source: 'connected', selection: 'group', groupId: selection.groupId, appliedProfileId: selection.activeProfileId }
+        : { source: 'connected', selection: 'profile', profileId: selection.profileId },
+    ])),
+  } : undefined;
   controller.pendingHostBarrier = appendExecutionRunControllerHostBarrier(
     controller,
     () => binding.sink.commit({
       kind: 'input_accepted', runId, localInputId: binding.localInputId, acceptedAtMs: event.emittedAtMs,
+      ...(appliedConnectedServices ? { appliedConnectedServices } : {}),
     }),
   );
 }
