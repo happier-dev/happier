@@ -162,11 +162,11 @@ describe('a server that could not join', () => {
         const failure = { code: 'action_request_input_conflict', phase: 'restore' as const };
         const pending = { steps: [], activation: 'pending' as const, health: 'unknown' as const };
         return { failure, row: projectOpenedDeploymentHistoryEntryV1({
-            deployment: createDeploymentReceiptHeaderV1({ id: 'join', state: 'failed', predecessorDeploymentId: 'serving' }),
+            deployment: { ...base.deployment, id: 'join', state: 'failed', predecessorDeploymentId: 'serving' },
             content: { ...base.content, failure, machines: ['server-a', 'server-b'], machineResults: [
                 { ...pending, machineId: 'server-a', installationId: 'install-a', currentDeploymentId: 'serving' },
                 { ...pending, machineId: 'server-b', installationId: 'install-b', restoration: 'failed' },
-            ], ownServer: { ...base.content.ownServer!, rollbackTarget: { deploymentId: 'serving', revision: { kind: 'repository', sha: servingSha } } } },
+            ], ownServer: { ...base.content.ownServer!, rollbackTarget: { deploymentId: 'serving', revision: { kind: 'repository' as const, sha: servingSha } } } },
         }, 'Site') };
     };
     const names: Record<string, string> = { 'server-a': 'vps-2', 'server-b': 'vps-3' };
@@ -184,11 +184,11 @@ describe('a server that could not join', () => {
 
     it('reads as the server it added once it joined', () => {
         const base = createDeploymentReceiptDetailV1();
-        const row = projectOpenedDeploymentHistoryEntryV1({ deployment: createDeploymentReceiptHeaderV1({ id: 'join', predecessorDeploymentId: 'serving' }),
+        const row = projectOpenedDeploymentHistoryEntryV1({ deployment: { ...base.deployment, id: 'join', predecessorDeploymentId: 'serving' },
             content: { ...base.content, machines: ['server-a', 'server-b'], machineResults: ['server-a', 'server-b'].map(machineId => ({
                 machineId, installationId: `install-${machineId}`, steps: [], activation: 'pending', health: 'healthy', currentDeploymentId: 'serving',
                 ...(machineId === 'server-b' ? { restoration: 'succeeded' as const } : {}) })),
-            ownServer: { ...base.content.ownServer!, rollbackTarget: { deploymentId: 'serving', revision: { kind: 'repository', sha: 'a'.repeat(40) } } } },
+            ownServer: { ...base.content.ownServer!, rollbackTarget: { deploymentId: 'serving', revision: { kind: 'repository' as const, sha: 'a'.repeat(40) } } } },
         }, 'Site');
         expect(deploymentReceiptTitle(row, 'aaaaaaa', id => names[id] ?? null)).toBe(t('projects.deployments.receipt.addedServer', { server: 'vps-3' }));
         expect(deploymentReceiptTitle(row, 'aaaaaaa')).toBe(t('projects.deployments.receipt.addedAServer'));

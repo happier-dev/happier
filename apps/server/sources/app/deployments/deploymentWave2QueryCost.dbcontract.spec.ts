@@ -946,7 +946,7 @@ describe('O-DEPLOY Wave 2 server query-cost contracts (W2-S1..W2-S7)', () => {
                 publicationAccountIds: [owner.id],
             });
             expect(countReads('Automation')).toBe(1);
-            expect(countReads('AutomationRun')).toBe(1);
+            expect(countReads('AutomationRunAssignment')).toBe(1);
         });
     });
 
