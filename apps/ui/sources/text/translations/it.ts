@@ -17561,7 +17561,7 @@ settingsSession: {
           title: "Quando avvii Voice",
           continueTitle: "Continua la mia ultima conversazione",
           continueSubtitle: "Voice riprende da dove avevi lasciato.",
-          newTitle: "Inizia ogni volta una nuova conversazione",
+          newTitle: "Ogni volta una nuova conversazione",
           newSubtitle: "Le conversazioni precedenti restano nella cronologia di Voice.",
         },
         persistence: {
@@ -17921,7 +17921,7 @@ settingsSession: {
           downloadSize: ({ size }: { size: string }) => `Download di ${size}`,
           downloadSizeUnknown: "Dimensione del download sconosciuta",
           inUse: "In uso",
-          withoutHandsFree: "Dettatura, o conversazioni senza vivavoce",
+          withoutHandsFree: "Dettatura, o conversazioni non a mani libere",
           download: "Scarica",
           removeConfirmTitle: "Rimuovi pacchetto modello",
           removeConfirmBody: ({ name }: { name: string }) => `Eliminare i file del modello ${name} dalla tua macchina?`,

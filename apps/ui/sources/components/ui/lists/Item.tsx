@@ -1670,7 +1670,9 @@ function ItemRow(props: ItemProps & Readonly<{
         ? [pageRowStyles ? styles.pageContainer : null, pageRowStyles?.box ?? null, pageSheetInsetStyle]
         : null;
     const stackedContainerStyle = fieldCardBare ? [styles.fieldCardRow, styles.fieldCardBare]
-        : fieldCardField ? styles.fieldCardRow : fieldCardRows ? styles.fieldCardInlineRow
+        : fieldCardField ? styles.fieldCardRow
+        // Buttons too wide to stand beside a card row's words move beneath them there too, never past the card's edge.
+        : fieldCardRows ? [styles.fieldCardInlineRow, stackAccessory ? styles.pageContainerStacked : null]
         : stackAccessory ? styles.pageContainerStacked : null;
     // A form card's rows keep the card's own vertical rhythm (FieldCardRowsContext), whatever the page density.
     const containerPadding = fieldCardBare ? styles.fieldCardBare

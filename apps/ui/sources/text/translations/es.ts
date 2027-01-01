@@ -17333,7 +17333,7 @@ settingsSession: {
           title: "Al iniciar Voice",
           continueTitle: "Continuar mi última conversación",
           continueSubtitle: "Voice retoma donde lo dejaste.",
-          newTitle: "Empezar una conversación nueva cada vez",
+          newTitle: "Una conversación nueva cada vez",
           newSubtitle: "Las conversaciones anteriores quedan en el historial de Voice.",
         },
         persistence: {

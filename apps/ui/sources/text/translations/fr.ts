@@ -17207,7 +17207,7 @@ settingsSession: {
           title: "Quand vous lancez Voice",
           continueTitle: "Reprendre ma dernière conversation",
           continueSubtitle: "Voice reprend là où vous vous étiez arrêté.",
-          newTitle: "Commencer une nouvelle conversation à chaque fois",
+          newTitle: "Nouvelle conversation à chaque fois",
           newSubtitle: "Les conversations précédentes restent dans l’historique de Voice.",
         },
         persistence: {

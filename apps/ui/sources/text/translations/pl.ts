@@ -17162,7 +17162,7 @@ settingsSession: {
           title: "Gdy uruchamiasz Voice",
           continueTitle: "Kontynuuj moją ostatnią rozmowę",
           continueSubtitle: "Voice wraca tam, gdzie skończyłeś.",
-          newTitle: "Za każdym razem zaczynaj nową rozmowę",
+          newTitle: "Za każdym razem nowa rozmowa",
           newSubtitle: "Wcześniejsze rozmowy zostają w historii Voice.",
         },
         persistence: {

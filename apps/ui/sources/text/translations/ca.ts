@@ -16500,7 +16500,7 @@ settingsSession: {
                   title: "Quan comences la Veu",
                   continueTitle: "Continua la darrera conversa",
                   continueSubtitle: "La Veu reprèn on ho vas deixar.",
-                  newTitle: "Comença una conversa nova cada vegada",
+                  newTitle: "Una conversa nova cada vegada",
                   newSubtitle: "Les converses anteriors es queden a l’historial de la Veu.",
                 },
                 persistence: {

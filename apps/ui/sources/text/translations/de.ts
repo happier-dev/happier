@@ -17445,8 +17445,8 @@ settingsSession: {
                     directSubtitle: 'Direkt in die aktive Session sprechen.',
                 },
                 handsFree: {
-                    title: 'Freihändig',
-                    enableTitle: "Freihändig",
+                    title: 'Freisprechen',
+                    enableTitle: "Freisprechen",
                     silenceTitle: "Pause vor der Antwort",
                     minSpeechTitle: "Kürzere Geräusche ignorieren",
                 },
@@ -17458,7 +17458,7 @@ settingsSession: {
                   title: "Wenn du Voice startest",
                   continueTitle: "Mein letztes Gespräch fortsetzen",
                   continueSubtitle: "Voice macht dort weiter, wo du aufgehört hast.",
-                  newTitle: "Jedes Mal ein neues Gespräch beginnen",
+                  newTitle: "Jedes Mal ein neues Gespräch",
                   newSubtitle: "Frühere Gespräche bleiben im Voice-Verlauf.",
                 },
                 persistence: {
