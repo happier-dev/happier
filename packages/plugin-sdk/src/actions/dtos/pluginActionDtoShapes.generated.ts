@@ -12899,20 +12899,6 @@ export type ActionDtoShape_2f9da75f410fb5bf = [
         publishedDigest?: string | undefined;
     }
 ][0];
-export type ActionDtoShape_2f9e8c9cc0e2f2b2 = [
-    {
-        source: ActionDtoShape_989331eff3708ac8;
-        sourceAudienceAccountIds: string[];
-        sourceContentReady: boolean;
-        discussionAudienceAccountIds: string[];
-        missingDiscussionSourceAccountIds: string[];
-        discussionDisclosure: ActionDtoShape_9689f20288f575e8;
-        canGrantSource: boolean;
-        reviewers: ActionDtoShape_ea22ffff101e06d9[];
-        additionalDiscussionAccountIds?: string[] | undefined;
-        publisher?: ActionDtoShape_63cf1a6803442872;
-    }
-][0];
 export type ActionDtoShape_2fa055af17826676 = [
     {
         style?: 'aroundPeriod' | 'daylight' | 'daysOnSurface' | 'heatmap' | 'ninetyPlanets' | 'ringedStreaks' | 'sky' | 'streakThread' | 'weekTide' | 'weekdayHour' | 'weeksSkyline' | undefined;
@@ -63702,6 +63688,22 @@ export type ActionDtoShape_eb0fd67b864f6f1b = [
 export type ActionDtoShape_eb0fef3bd2c9efd4 = [
     undefined | ActionDtoShape_9193c7eb2516c634[]
 ][0];
+export type ActionDtoShape_eb177915059d6f39 = [
+    {
+        v: 1;
+        kind: 'oidc';
+        issuer: string;
+        clientId: string;
+        scopes: string;
+        httpTimeoutSeconds: number;
+        claims: ActionDtoShape_65b0cfe24956e380;
+        allow: ActionDtoShape_82fb9529c74d8afd;
+        fetchUserInfo: boolean;
+        storeRefreshToken: boolean;
+        ui: ActionDtoShape_ee4f9ee55954924c;
+        clientAuthenticationMethod?: 'client_secret_basic' | 'client_secret_post' | undefined;
+    }
+][0];
 export type ActionDtoShape_eb20e47f961fed47 = [
     {
         action: 'install';
@@ -67175,6 +67177,21 @@ export type ActionDtoShape_f782dfc999159372 = [
         requiredFact: 'machine_online';
         remedy: 'reconnect_machine';
         machineId?: string | undefined;
+    }
+][0];
+export type ActionDtoShape_f7867eaec0a444b8 = [
+    {
+        source: ActionDtoShape_989331eff3708ac8;
+        sourceAudienceAccountIds: string[];
+        sourceContentReady: boolean;
+        discussionAudienceAccountIds: string[];
+        missingDiscussionSourceAccountIds: string[];
+        discussionDisclosure: ActionDtoShape_9689f20288f575e8;
+        canGrantSource: boolean;
+        reviewers: ActionDtoShape_ea22ffff101e06d9[];
+        additionalDiscussionAccountIds?: string[] | undefined;
+        requesterAppStartsReviewers?: true | undefined;
+        publisher?: ActionDtoShape_63cf1a6803442872;
     }
 ][0];
 export type ActionDtoShape_f78d788a9cb2c8ec = [
