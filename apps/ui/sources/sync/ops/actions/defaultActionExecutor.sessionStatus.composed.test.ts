@@ -341,6 +341,11 @@ it('WF44 reaches exact managed-subtree proof through the default Action executor
       ...(demand.includeTurns !== false ? { turns: { status: 200, body: { v: 1, sessionId: target.id, updatedAt: 1, turns: [] } } } : {}),
     }] }) };
   } });
+  // Status fetches the helpers-out snapshot after the exact subtree proof.
+  const snapshotPath = `/v2/sessions/${session.id}`;
+  homes.answer(serverId, `GET ${snapshotPath}`, { body: createPlainSessionByIdResponseFixture(session) });
+  const snapshots = () => homes.requests.filter(request => request.method === 'GET'
+    && new URL(request.path, request.serverUrl).pathname === snapshotPath);
   const executor = createDefaultActionExecutor();
   const result = await executor.execute('session.status.get', { sessionId: session.id }, context);
   expect(result, JSON.stringify(result))
@@ -351,6 +356,8 @@ it('WF44 reaches exact managed-subtree proof through the default Action executor
     includeSnapshot: true, includeTurns: false, includeMessages: false };
   // The exact subtree observation admits this invocation once.
   expect(proofs).toEqual([expectedProof]);
+  expect(snapshots().map(request => new URL(request.path, request.serverUrl).searchParams.get('includeHelpersOut')))
+    .toEqual(['1']);
   homes.answer(serverId, '/v2/sessions/read-batch', { select: input => {
     const demand = SessionReadBatchRequestV1Schema.parse(input);
     return { body: { results: [demand.sessionIds[0] === callerSession.id
@@ -362,6 +369,7 @@ it('WF44 reaches exact managed-subtree proof through the default Action executor
   expect(homes.requests.filter(request => request.path === '/v2/sessions/read-batch')
     .map(request => SessionReadBatchRequestV1Schema.parse(request.input)).filter(demand => demand.underSessionId !== undefined))
     .toEqual([expectedProof, expectedProof]);
+  expect(snapshots()).toHaveLength(1);
   expect(homes.requests.some(request => request.path === '/v2/sessions/query')).toBe(false);
 });
 

@@ -961,6 +961,11 @@ describe('Doc passage thread demand', () => {
             const url = new URL(request.url);
             const after = url.searchParams.get('afterSeq');
             const before = url.searchParams.get('beforeSeq');
+            const messageId = url.searchParams.get('messageId');
+            if (messageId !== null) {
+                const messages = network.messages.filter(row => row.id === messageId);
+                return { body: { messages, hasMoreOlder: false, messageSeq: network.messages.length } };
+            }
             const messages = after !== null ? network.messages.filter(row => row.seq > Number(after)).slice(0, 2)
                 : network.messages.filter(row => before === null || row.seq < Number(before)).slice(rootOutsideTail ? -2 : 0);
             return { body: { messages, hasMoreOlder: (messages[0]?.seq ?? 1) > 1, messageSeq: network.messages.length } };
