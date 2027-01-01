@@ -38,7 +38,7 @@ import { projectExternalActionRequesterHttpAuthorization } from '../../../../cli
 import { projectRequesterAccountActionAuthorization } from '../../../../cli/src/daemon/sessionEncryption/requesterAccountActionProjection';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
-import { openExternalActionRequestV2, projectExternalActionEncryptionBindingV2, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { openExternalActionApprovalKeyEvidenceV2, projectExternalActionEncryptionBindingV2, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { createDaemonApprovalExecutionAuthorizationPreparer } from '../../../../cli/src/daemon/externalActions/approvalExecutionAuthorization';
 import { createInstalledAccountActionCustody, projectInstalledAccountEncryption } from '../../../../cli/src/daemon/externalActions/installedAccountEncryption';
 import { verifyExternalActionExecutionAuthorizationCurrent } from '../../../../cli/src/api/externalActionExecutionAuthorization';
@@ -475,9 +475,8 @@ describe('Prepare deployment wording', () => {
                             expect(proof).toBeUndefined();
                         } else {
                             if (!proof || !keys) throw new Error('Expected the installed Account proof of the prepared reference');
-                            expect(openExternalActionRequestV2({ envelope: proof, material: keys.material,
+                            expect(openExternalActionApprovalKeyEvidenceV2({ envelope: proof, material: keys.material,
                                 binding: projectExternalActionEncryptionBindingV2(minted.binding),
-                                projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                             })?.input).toEqual({ requestEnvelopeDigest: minted.binding.requestEnvelopeDigest, environmentId: selected.id, content: revision });
                         }
                         installationBoundary.current = { version: 1, installationId, createdAt: 1,
