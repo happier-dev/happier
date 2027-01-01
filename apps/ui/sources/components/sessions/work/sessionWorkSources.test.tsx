@@ -459,13 +459,20 @@ describe('the Session Work operation source', () => {
             viewer: createSessionViewerFixture({ attention: { needsAttention: true, reasons: ['failed'], primary: 'failed', presentation: 'full' } }),
             lastRuntimeIssue: {
                 v: 1, scope: 'primary_session', status: 'failed', source: 'team_credential', occurredAt: now,
-                agentTurnId: index === 3 ? 'superseded' : id, code: 'team_credential',
+                agentTurnId: 'native-' + id, code: 'team_credential',
                 teamCredential: { v: 1, reasonCode: 'source_unavailable', resourceId: index === 2 ? 'other-key' : 'shared-key' },
             },
         }));
+        const sources = reports.map((report, index) => {
+            if (index % 2 === 0) return toWorkReportSessionSource(report, now);
+            const record = buildSessionListRenderableFromSession(report, undefined, []);
+            const baseSession = report.id === 'stale' ? {
+                ...report, latestTurnId: 'newer-home-turn', latestTurnStatusObservedAt: now + 1, lastRuntimeIssue: null,
+            } : undefined;
+            return toWorkReportSessionSource({ record, baseSession, serverId: report.serverId }, now + 1);
+        });
         const projection = projectWork({
-            sessionId: 'lead', reportSessions: reports.map((report, index) => toWorkReportSessionSource(index % 2 === 0 ? report
-                : { record: buildSessionListRenderableFromSession(report, undefined, []), serverId: report.serverId }, now)),
+            sessionId: 'lead', reportSessions: sources,
             agentEntries: [], managedRuns: [], workflowHeadlineRuns: [], ownTriggerRunIds: new Set(),
             describeAgentStatus: entry => entry.status, describeProgress: () => '',
             pieceSources: reports.map(({ id }) => ({

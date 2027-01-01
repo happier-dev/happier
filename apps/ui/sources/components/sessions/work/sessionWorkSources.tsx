@@ -233,17 +233,18 @@ function readReportFailure(
     runtime: Pick<SessionPresentationRecord, 'latestTurnStatus' | 'latestTurnId' | 'lastRuntimeIssue'>,
     status: WorkReportSessionSource['statusFacts'],
     allowTranscript: boolean,
+    published: typeof runtime = runtime,
 ): Pick<WorkReportSessionSource, 'failureIssue' | 'failureDiagnosticLocalId'> {
     const { primary } = status.awareness.operational;
-    const issue = runtime.lastRuntimeIssue;
-    if (primary !== 'failed' || runtime.latestTurnStatus !== 'failed' || !issue) return {};
-    if (allowTranscript && runtime.latestTurnId && issue.failureCause?.phase === 'turn'
+    const { latestTurnId, latestTurnStatus } = runtime;
+    const issue = published.lastRuntimeIssue;
+    // Home publishes its Turn ID and issue together. The issue's Agent Turn ID belongs to the provider.
+    if (primary !== 'failed' || latestTurnStatus !== 'failed' || !issue
+        || published.latestTurnStatus !== latestTurnStatus || (published.latestTurnId ?? null) !== (latestTurnId ?? null)) return {};
+    if (allowTranscript && latestTurnId && issue.failureCause?.phase === 'turn'
         && issue.failureCause.failureReason === 'unclassified_provider_error') {
-        // Home publishes the latest turn and issue together. The transcript uses that turn's
-        // ID even when the provider assigned its own ID.
-        return { failureIssue: issue, failureDiagnosticLocalId: runtimeFailureDiagnosticLocalId(runtime.latestTurnId) };
+        return { failureIssue: issue, failureDiagnosticLocalId: runtimeFailureDiagnosticLocalId(latestTurnId) };
     }
-    if (issue.agentTurnId && runtime.latestTurnId && issue.agentTurnId !== runtime.latestTurnId) return {};
     return { failureIssue: issue };
 }
 
@@ -268,7 +269,7 @@ export function toWorkReportSessionSource(
     const runtime = presentationSource ? readSessionListPresentationRuntime(presentationSource) : session;
     const title = sessionDisplayTitle(display);
     const update = context.workerUpdate;
-    const failure = readReportFailure(runtime, statusFacts, true);
+    const failure = readReportFailure(runtime, statusFacts, true, presentationSource?.row);
     // A failed helper stands at the moment it failed: what reached its chat since is no work of its own.
     const atMs = failure.failureIssue?.occurredAt
         ?? resolveSessionListRenderableMeaningfulActivityAt({ ...(presentationSource?.lifecycle ?? session), createdAt: session.createdAt });
@@ -330,7 +331,7 @@ function toGuestWorkReportSessionSource(
     const row = { ...viewerRow, managedSessions: null, workDisplay: null, workflowHeadline: null, openApprovalObservedAt: null };
     const source = createSessionListPresentationSource(row, { serverId });
     const statusFacts = withReadFailure(readSessionWorkStatusFacts(row, nowMs, source));
-    const failure = readReportFailure(readSessionListPresentationRuntime(source), statusFacts, false);
+    const failure = readReportFailure(source.row, statusFacts, false);
     const display = readSessionListPresentationDisplay(source);
     return {
         sessionId: row.id,
