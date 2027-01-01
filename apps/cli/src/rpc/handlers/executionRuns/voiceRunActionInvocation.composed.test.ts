@@ -18,6 +18,7 @@ it('retains only the exact signed Voice root when fresh Ensure-or-Start creates 
   await withAdmittedSessionRun({ directOwner: true, run: async fixture => {
     if (!fixture.bridge) throw new Error('Missing real Run host');
     const manager = fixture.bridge;
+    const homeServerIdentityId = 'srv_admitted_home';
     const { accountId, machineId, installationId } = fixture.requesterWorkAttributionV1;
     // The authored external Agent SDK is the process boundary. All Run,
     // configuration, invocation admission and lifecycle owners remain real.
@@ -44,6 +45,7 @@ it('retains only the exact signed Voice root when fresh Ensure-or-Start creates 
     const deps = createExecutionRunRpcActionDeps({ manager,
       context: { sessionId: fixture.session.sessionId, cwd: fixture.directory,
         ...fixture.requesterWorkAttributionV1, runtimeAccountId: accountId,
+        readHomeServerIdentityId: () => homeServerIdentityId,
         getServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({ features: { voice: { enabled: true } } }) }) },
       policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
       isExecutionRunsEnabled: () => true,
@@ -60,7 +62,7 @@ it('retains only the exact signed Voice root when fresh Ensure-or-Start creates 
       // public Run field. The production socket opener verifies its signature.
       const context: NonNullable<Parameters<NonNullable<typeof deps.executionRunEnsureOrStart>>[2]> = { surface: 'voice', authority: 'present_user', runtimeAccountId: accountId, actionCaller: { kind: 'host' },
         ...(proof === 'unsigned' ? {} : { externalActionExecutionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({
-          v: 1, token: 'verified-private-rpc-fixture', binding: { serverIdentityId: 'home', accountId, custodianAccountId: accountId,
+          v: 1, token: 'verified-private-rpc-fixture', binding: { serverIdentityId: homeServerIdentityId, accountId, custodianAccountId: accountId,
             authentication: { kind: 'account', tokenEpoch: 0 }, installationId, machineId,
             actionId: proof === 'matching-root' ? 'execution.run.ensure_or_start' : 'execution.run.start',
             requestId: `voice-${proof}`, requestEnvelopeDigest: 'A'.repeat(43), target: { kind: 'machine', machineId } },
@@ -74,7 +76,7 @@ it('retains only the exact signed Voice root when fresh Ensure-or-Start creates 
           role: 'manage', encryptionMode: 'plain' },
         verifyMachineAdmissionCurrent: async () => true };
       const result = await deps.executionRunEnsureOrStart!(fixture.session.sessionId, { start }, { ...context, runtimeAccountContext: caller });
-      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, created: true, runId: expect.any(String) });
+      expect(result, proof).toMatchObject({ ok: true, created: true, runId: expect.any(String) });
       if (!('runId' in result) || typeof result.runId !== 'string') throw new Error('Missing created Run');
       if (proof === 'matching-root') {
         expect(result).toHaveProperty('actionInvocation', invocation);
