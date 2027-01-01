@@ -361,6 +361,10 @@ const DETAIL_TASK_AIR_STYLE_V1 = Object.freeze({ paddingTop: 12 });
 const DETAIL_TASK_SCROLL_STYLE_V1 = Object.freeze({ ...DETAIL_FILL_STYLE_V1, marginLeft: -10 });
 const DETAIL_TASK_SCROLL_CONTENT_STYLE_V1 = Object.freeze({ paddingLeft: 10 });
 const DETAIL_TASK_SCROLL_FOOTED_CONTENT_STYLE_V1 = Object.freeze({ ...DETAIL_TASK_SCROLL_CONTENT_STYLE_V1, ...TRIAGE_FOOT_ROOM_STYLE_V1 });
+/** The editor's clip stands in both gutters: an open row's frame and its fields reach past the page's edges. */
+const DETAIL_TASK_EDITOR_STYLE_V1 = Object.freeze({ ...DETAIL_FILL_STYLE_V1, marginHorizontal: -16 });
+const DETAIL_TASK_EDITOR_CONTENT_STYLE_V1 = Object.freeze({ paddingHorizontal: 16 });
+const DETAIL_TASK_EDITOR_FOOTED_CONTENT_STYLE_V1 = Object.freeze({ ...DETAIL_TASK_EDITOR_CONTENT_STYLE_V1, ...TRIAGE_FOOT_ROOM_STYLE_V1 });
 /** A body that scrolls itself (the Session's chat) keeps its room outside, above the foot's line. */
 const DETAIL_ABOVE_FOOT_STYLE_V1 = Object.freeze({ ...DETAIL_FILL_STYLE_V1, ...TRIAGE_FOOT_ROOM_STYLE_V1 });
 const DETAIL_TITLE_STYLE_V1 = Object.freeze({ flex: 1, minWidth: 0 });
@@ -2769,7 +2773,8 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
         </TriageDetailPageLeadProvider>
       </Stack>
       {openTask === null ? null : (
-        <ScrollArea style={DETAIL_FILL_STYLE_V1} contentContainerStyle={pinned && !publishTask ? TRIAGE_FOOT_ROOM_STYLE_V1 : undefined}
+        <ScrollArea style={DETAIL_TASK_EDITOR_STYLE_V1}
+          contentContainerStyle={pinned && !publishTask ? DETAIL_TASK_EDITOR_FOOTED_CONTENT_STYLE_V1 : DETAIL_TASK_EDITOR_CONTENT_STYLE_V1}
           testID={TRIAGE_DETAIL_TASK_EDITOR_TEST_ID_V1}>
           <Stack gap="medium">{headerInTask ? headerLead : null}{openTask}</Stack>
         </ScrollArea>
