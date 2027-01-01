@@ -129,6 +129,19 @@ it('doesn’t offer helpers at the same time on a Bot, and still shows a number 
     expect(stored.getTextContent(stored.findByTestId(`more-${atOnceId}`)!)).toContain('6');
 });
 
+it('sorts what a Bot can add by what it counts for: its Agent, then the whole job', async () => {
+    const screen = await renderScreen(<AuthoredLeveledSettings testID="more" title="Settings" settings={{}} onChange={() => {}} bot={{
+        ...bot(), involvement: { value: 'imp', write: { saving: false, failure: null, retry: async () => {} }, onChange: () => {} },
+    }} />);
+    const menu = menuOf(screen, 'more-add').props;
+    expect((menu.items as readonly DropdownMenuItem[]).map(item => [menu.categoryTitles?.[item.category!], item.id])).toEqual([
+        ['For the agent', 'coordinationHelperQuietReport'], ['For the agent', 'approvalInvolvement'], ['For the agent', collectId],
+        ['For the whole job', 'coordinationBigWork'], ['For the whole job', 'coordinationSaveAsTasks'],
+        ['For the whole job', 'coordinationAutonomousCheckIn'], ['For the whole job', 'automaticFixRounds'],
+        ['For the whole job', 'usageLimitRecoveryPreference'],
+    ]);
+});
+
 it('shows a number of minutes that isn’t in the list as it is', async () => {
     const { screen } = await renderSettings({ [collectId]: { afterMinutes: 7 } });
     expect(screen.getTextContent()).toContain('For 7 minutes');

@@ -16,6 +16,7 @@ import { createSessionModeActionChip } from '../definitions/createSessionModeAct
 import type { ShakeInstance } from '@/components/ui/feedback/Shaker';
 import type { IconName } from '@/components/ui/icons/Icon';
 import type { AgentInputChoiceMark } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
+import type { AgentInputChosenForStart } from '../definitions/agentInputChipInk';
 
 type ChipStyle = (pressed: boolean) => any;
 
@@ -28,7 +29,8 @@ export function buildCoreAgentInputControlNodes(params: Readonly<{
     showPermissionChip: boolean;
     permissionChipAnchorRef: React.RefObject<View | null>;
     permissionChipLabel: string | null;
-    permissionChipChosen?: boolean;
+    /** What stands in ink because the person chose it. */
+    chosen?: Partial<AgentInputChosenForStart> & Readonly<{ mode?: boolean }>;
     permissionChipAccessibilityLabel?: string | null;
     onPermissionPress: () => void;
     hasActionMenuPopoverSections: boolean;
@@ -97,7 +99,7 @@ export function buildCoreAgentInputControlNodes(params: Readonly<{
         tint: params.tint,
         showLabel: params.showChipLabels && !params.permissionIconOnly,
         label: params.permissionChipLabel,
-        chosen: params.permissionChipChosen,
+        chosen: params.chosen?.permission,
         accessibilityLabel: params.permissionChipAccessibilityLabel,
         chipStyle: params.chipStyle,
         textStyle: params.textStyle,
@@ -118,6 +120,7 @@ export function buildCoreAgentInputControlNodes(params: Readonly<{
         tint: params.tint,
         showLabel: params.showChipLabels,
         label: params.sessionModeChipPresentation?.label ?? params.sessionModeChipControl.label,
+        chosen: params.chosen?.mode,
         labelTestID: `agent-input-session-mode-chip-label:${params.sessionModeChipControl.selectedId}`,
         accessibilityLabel: params.sessionModeAccessibilityLabel,
         chipStyle: params.chipStyle,
@@ -132,6 +135,7 @@ export function buildCoreAgentInputControlNodes(params: Readonly<{
         profileIconColor: params.profileIconColor,
         accessibilityLabel: params.profileAccessibilityLabel,
         profileLabel: params.profileLabel,
+        chosen: params.chosen?.startAs,
         tint: params.tint,
         showLabel: params.showChipLabels,
         chipStyle: params.chipStyle,
@@ -158,6 +162,7 @@ export function buildCoreAgentInputControlNodes(params: Readonly<{
         tint: params.tint,
         showLabel: params.showChipLabels,
         label: params.engineLabel,
+        chosen: params.chosen?.agent,
         chipStyle: params.chipStyle,
         textStyle: params.textStyle,
         onPress: params.onAgentPress,
@@ -166,6 +171,7 @@ export function buildCoreAgentInputControlNodes(params: Readonly<{
     const machineChip = pinnedIds.has('machine') && params.onMachinePress ? createMachineActionChip({
         anchorRef: params.machineChipAnchorRef,
         machineName: params.machineName,
+        chosen: params.chosen?.machine,
         tint: params.tint,
         showLabel: params.showChipLabels && !params.machineIconOnly,
         chipStyle: params.chipStyle,

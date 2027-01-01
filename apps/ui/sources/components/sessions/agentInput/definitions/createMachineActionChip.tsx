@@ -18,6 +18,8 @@ export function createMachineActionChip(params: Readonly<{
     machineName?: string | null;
     tint: string;
     showLabel: boolean;
+    /** The person chose it for this start: it stands in ink. */
+    chosen?: boolean;
     chipStyle: (pressed: boolean) => any;
     textStyle: any;
     onPress: () => void;
@@ -27,6 +29,7 @@ export function createMachineActionChip(params: Readonly<{
     // `null`: no machine yet, so the chip asks where to run (58d AF1); its picker offers creating or adding one.
     // Nothing starts without one: the open choice stands in ink beside the settled, quieter ones.
     const asks = params.machineName === null;
+    const ink = asks || params.chosen === true;
     const label = asks
         ? t('agentInput.runOn')
         : (typeof params.machineName === 'string'
@@ -44,11 +47,11 @@ export function createMachineActionChip(params: Readonly<{
             accessibilityState={{ disabled: params.disabled === true }}
             style={(pressed) => [params.chipStyle(pressed), styles.chip]}
         >
-            {normalizeNodeForView(<AgentInputChipInkIcon name="desktop" ink={asks} tint={params.tint} />)}
+            {normalizeNodeForView(<AgentInputChipInkIcon name="desktop" ink={ink} tint={params.tint} />)}
             {/* Optional origin/Home context precedes the exact Machine, so width pressure
                 removes that context before truncating the execution destination. */}
             {params.showLabel ? (
-                <Text numberOfLines={1} ellipsizeMode="head" style={[params.textStyle, styles.label, asks ? agentInputChipInkStyles.label : null]}>
+                <Text numberOfLines={1} ellipsizeMode="head" style={[params.textStyle, styles.label, ink ? agentInputChipInkStyles.label : null]}>
                     {label}
                 </Text>
             ) : null}

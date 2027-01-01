@@ -4234,6 +4234,33 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         } finally { await hook.unmount(); }
     });
 
+    it('tells the composer what the person chose for this start, not what its defaults say', async () => {
+        loadNewSessionDraftMock.mockImplementation(() => null);
+        onTestFinished(() => { loadNewSessionDraftMock.mockImplementation(() => JSON.parse(JSON.stringify(persistedDraft))); });
+        const { SESSION_PRESET_BODY_VERSION } = await import('@happier-dev/protocol/profiles/v2/schema');
+        settingsState.profiles = [{ v: SESSION_PRESET_BODY_VERSION, id: 'reviews', name: 'Reviews', createdAt: 1, updatedAt: 1 }];
+        const hook = await renderNewSessionScreenModel(() => {});
+        try {
+            const composer = () => {
+                const model = hook.getCurrent();
+                if (model.variant !== 'simple') throw new Error('Expected the simple composer');
+                return model.simpleProps;
+            };
+            expect(composer().chosenForStart).toMatchObject({ startAs: false, agent: false, permission: false });
+            await act(async () => { composer().handlePermissionModeChange('read-only'); });
+            expect(composer().chosenForStart).toMatchObject({ startAs: false, agent: false, permission: true });
+            const startAs = () => {
+                const content = composer().profilePopover?.renderContent;
+                const list = typeof content === 'function' ? content({ requestClose: () => {}, maxHeight: 600 }) : content;
+                if (!React.isValidElement<{ profilesListProps: { customProfiles: readonly { id: string }[]; onPressProfile: (profile: { id: string }) => void } }>(list)) throw new Error('Expected Start as');
+                return list.props.profilesListProps;
+            };
+            await waitForModelAssertion(() => { expect(startAs().customProfiles.map(({ id }) => id)).toContain('reviews'); });
+            await act(async () => { startAs().onPressProfile(startAs().customProfiles.find(({ id }) => id === 'reviews')!); });
+            expect(composer().chosenForStart).toMatchObject({ startAs: true });
+        } finally { await hook.unmount(); }
+    });
+
     it('skips a recent Computer with Sessions off on a fresh New Session', async () => {
         loadNewSessionDraftMock.mockImplementation(() => null);
         onTestFinished(() => {

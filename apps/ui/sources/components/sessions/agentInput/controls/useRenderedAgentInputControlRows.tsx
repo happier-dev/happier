@@ -36,7 +36,7 @@ export function useRenderedAgentInputControlRows(params: Readonly<{
     showPermissionChip: boolean;
     permissionChipAnchorRef: React.RefObject<View | null>;
     permissionChipLabel: string | null;
-    permissionChipChosen?: boolean;
+    chosen?: Parameters<typeof buildCoreAgentInputControlNodes>[0]['chosen'];
     permissionChipAccessibilityLabel?: string | null;
     onPermissionPress: () => void;
     hasActionMenuPopoverSections: boolean;
@@ -131,7 +131,7 @@ export function useRenderedAgentInputControlRows(params: Readonly<{
             showPermissionChip: params.showPermissionChip,
             permissionChipAnchorRef: params.permissionChipAnchorRef,
             permissionChipLabel: params.permissionChipLabel,
-            permissionChipChosen: params.permissionChipChosen,
+            chosen: params.chosen,
             permissionChipAccessibilityLabel: params.permissionChipAccessibilityLabel,
             onPermissionPress: params.onPermissionPress,
             hasActionMenuPopoverSections: params.hasActionMenuPopoverSections,
@@ -255,7 +255,7 @@ export function useRenderedAgentInputControlRows(params: Readonly<{
         params.overlayAnchorRef,
         params.permissionChipAnchorRef,
         params.permissionChipLabel,
-        params.permissionChipChosen,
+        params.chosen,
         params.permissionChipAccessibilityLabel,
         params.profileChipAnchorRef,
         params.profileIcon,

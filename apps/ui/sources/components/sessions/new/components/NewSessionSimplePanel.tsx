@@ -42,6 +42,7 @@ import type { NewSessionLaunchAttempt } from '@/components/sessions/new/modules/
 import type { NewSessionPromptStore } from '@/components/sessions/new/hooks/screenModel/newSessionPromptStore';
 import { NewSessionComposerCard } from '@/components/sessions/new/components/NewSessionComposerCard';
 import type { NewSessionComposerDocument } from '@/components/sessions/new/hooks/screenModel/useNewSessionComposerDocument';
+import type { AgentInputChosenForStart } from '@/components/sessions/agentInput/definitions/agentInputChipInk';
 import type { SessionModelPicker } from '@/components/sessions/modelPicker/SessionModelPicker';
 import type { NewSessionManagedMachineDraftModel } from '../hooks/newSessionScreenModelTypes';
 import { DOCKED_BAND_RAMP_HEIGHT } from './dockedBandGeometry';
@@ -117,6 +118,7 @@ export type NewSessionSimplePanelProps = Readonly<{
     /** The source word for an inherited permission mode, shown on the picker's selected row only. */
     permissionModeAttribution?: string | null;
     approvalInvolvement?: ApprovalInvolvementControl;
+    chosenForStart?: AgentInputChosenForStart;
     allowedPermissionModes?: React.ComponentProps<typeof AgentInput>['allowedPermissionModes'];
     handlePermissionModeChange: React.ComponentProps<typeof AgentInput>['onPermissionModeChange'];
     modelMode: React.ComponentProps<typeof AgentInput>['modelMode'];

@@ -7,6 +7,7 @@ import { Text } from '@/components/ui/text/Text';
 import { ICON_LABEL_OPTICAL_NUDGE_STYLE } from '@/components/ui/icons/iconOpticalAlignment';
 import { AgentInputRailChip } from '@/components/sessions/agentInput/definitions/agentInputChipRowReach';
 import { AGENT_INPUT_CHIP_ICON_SIZE_PX } from '@/components/sessions/agentInput/definitions/agentInputChipIconMetrics';
+import { agentInputChipInkStyles } from '@/components/sessions/agentInput/definitions/agentInputChipInk';
 
 // The mark takes the row's glyph slot, so it centres and sits on the label like the chips' glyphs beside it.
 const AGENT_CHIP_LOGO_SLOT_STYLE = {
@@ -29,6 +30,8 @@ export function createAgentSelectionActionChip(params: Readonly<{
     tint: string;
     showLabel: boolean;
     label: string;
+    /** The person chose it: its name stands in ink, like the mark the composer draws. */
+    chosen?: boolean;
     chipStyle: (pressed: boolean) => any;
     textStyle: any;
     onPress: () => void;
@@ -60,7 +63,7 @@ export function createAgentSelectionActionChip(params: Readonly<{
                 />
             )}
             {params.showLabel ? (
-                <Text numberOfLines={1} style={[params.textStyle, styles.label]}>{params.label}</Text>
+                <Text numberOfLines={1} style={[params.textStyle, styles.label, params.chosen ? agentInputChipInkStyles.label : null]}>{params.label}</Text>
             ) : null}
         </AgentInputRailChip>
     );

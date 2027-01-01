@@ -1,5 +1,6 @@
 import type { SessionStartProvenanceV1 } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
 
+import type { AgentInputChosenForStart } from '@/components/sessions/agentInput/definitions/agentInputChipInk';
 import { t } from '@/text';
 
 import type { SessionStartAccount } from './sessionStartAccount';
@@ -8,6 +9,19 @@ import type { StartAsFact } from './startAsPickerTypes';
 /** A choice made for this start, not a default or a source with a name. */
 function isChosenForThisStart(source: SessionStartProvenanceV1['target'] | undefined): boolean {
     return source === 'composer' || source === 'request' || source === 'explicit';
+}
+
+/** What stands in ink in the composer of a start, by the same rule as the details of Start as. */
+export function readChosenForThisStart(
+    startAsChosen: boolean,
+    provenance: SessionStartProvenanceV1 | null,
+): AgentInputChosenForStart {
+    return {
+        startAs: startAsChosen,
+        agent: isChosenForThisStart(provenance?.target),
+        permission: isChosenForThisStart(provenance?.permission),
+        machine: isChosenForThisStart(provenance?.placement),
+    };
 }
 
 /** Where a start value comes from, in words. Null when nobody decided it or nothing recorded it. */

@@ -354,6 +354,7 @@ export function NewSessionComposerCard(input: Readonly<{
                         onPermissionModeChange={props.permissionModeLock ? undefined : props.handlePermissionModeChange}
                         permissionModeAttribution={props.permissionModeAttribution}
                         approvalInvolvement={props.approvalInvolvement}
+                        chosenForStart={props.chosenForStart}
                         modelMode={props.modelMode}
                         modelPickerPresentation={props.modelPickerPresentation}
                         onModelModeChange={props.setModelMode}

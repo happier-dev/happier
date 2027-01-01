@@ -16,7 +16,8 @@ import { hapticsLight } from '@/components/ui/theme/haptics';
 import { t } from '@/text';
 import { presentSessionGoalLabelV1 } from '@/utils/sessions/sessionUtils';
 import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
-import { AGENT_INPUT_CHIP_ICON_SIZE_PX, AGENT_INPUT_CHIP_ICON_STYLE, AGENT_INPUT_MENU_ICON_SIZE_PX } from './agentInputChipIconMetrics';
+import { AGENT_INPUT_MENU_ICON_SIZE_PX } from './agentInputChipIconMetrics';
+import { AgentInputChipInkIcon } from './agentInputChipInk';
 import { AgentInputRailChip } from '@/components/sessions/agentInput/definitions/agentInputChipRowReach';
 
 const PRIMER_GOAL_ICON_PATHS = [
@@ -95,7 +96,7 @@ export function createGoalActionChip(params: Readonly<{
                 }}
                 style={chipStyle}
             >
-                {normalizeNodeForView(<Icon name="target" color={iconColor} size={AGENT_INPUT_CHIP_ICON_SIZE_PX} style={AGENT_INPUT_CHIP_ICON_STYLE} />)}
+                {normalizeNodeForView(<AgentInputChipInkIcon name="target" ink={hasGoal} tint={iconColor} />)}
             </AgentInputRailChip>
         ),
     };

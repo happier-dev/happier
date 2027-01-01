@@ -3,14 +3,16 @@ import { type View } from 'react-native';
 import { AgentInputRailChip } from './agentInputChipRowReach';
 
 import { Text } from '@/components/ui/text/Text';
-import { ICON_SIZE, Icon, type IconName } from '@/components/ui/icons/Icon';
-import { AGENT_INPUT_CHIP_ICON_SIZE_PX, AGENT_INPUT_CHIP_ICON_STYLE } from './agentInputChipIconMetrics';
+import type { IconName } from '@/components/ui/icons/Icon';
+import { AgentInputChipInkIcon, agentInputChipInkStyles } from './agentInputChipInk';
 
 export function createSessionModeActionChip(params: Readonly<{
     anchorRef: React.RefObject<View | null>;
     tint: string;
     showLabel: boolean;
     label: string;
+    /** A mode other than the Agent's usual one stands in ink. */
+    chosen?: boolean;
     labelTestID?: string;
     accessibilityLabel: string;
     chipStyle: (pressed: boolean) => any;
@@ -30,9 +32,9 @@ export function createSessionModeActionChip(params: Readonly<{
             accessibilityRole="button"
             accessibilityLabel={params.accessibilityLabel}
         >
-            <Icon name={params.iconName ?? 'list'} size={AGENT_INPUT_CHIP_ICON_SIZE_PX} color={params.tint} style={AGENT_INPUT_CHIP_ICON_STYLE} />
+            <AgentInputChipInkIcon name={params.iconName ?? 'list'} ink={params.chosen === true} tint={params.tint} />
             {params.showLabel ? (
-                <Text testID={params.labelTestID} style={params.textStyle}>{params.label}</Text>
+                <Text testID={params.labelTestID} style={[params.textStyle, params.chosen ? agentInputChipInkStyles.label : null]}>{params.label}</Text>
             ) : null}
         </AgentInputRailChip>
     );

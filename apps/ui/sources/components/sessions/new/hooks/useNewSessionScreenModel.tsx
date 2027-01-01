@@ -244,6 +244,7 @@ import { readSharedConnectionName } from '@/components/sessions/modelPicker/buil
 import { buildNewSessionTeamModelBlockLine, canRetainNewSessionModelSelection, useNewSessionTeamCredentialModelState, useRetireNewSessionTeamCredentialModel } from '@/components/sessions/new/hooks/screenModel/useNewSessionTeamCredentialModelState';
 import { useNewSessionApprovalInvolvement } from '@/components/sessions/new/hooks/screenModel/useNewSessionApprovalInvolvement';
 import { approvalInvolvementTitle } from '@/components/settings/levels/approvalInvolvementWords';
+import { readChosenForThisStart } from '@/components/sessions/new/startAs/sessionStartFacts';
 import { readApprovalInvolvementChoiceV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { useNewSessionPermissionModeState } from '@/components/sessions/new/hooks/screenModel/useNewSessionPermissionModeState';
 import { useNewSessionPromptAutomationState } from '@/components/sessions/new/hooks/screenModel/useNewSessionPromptAutomationState';
@@ -6499,7 +6500,13 @@ export function useNewSessionScreenModel(input?: Readonly<{
     };
     const savedProviderProjection = providerModelProjection.data?.combinedProjection?.savedConnections;
     const useWayRequest = React.useCallback((request: string) => setSessionPrompt((typed) => putWayRequest(typed, request)), [setSessionPrompt]);
-    // Only the open Start as picker calls this. The start's own owner names each source; only what was chosen here is the composer's.
+    // The start's own owner names each source; only what was chosen here is the composer's.
+    // Plain Code: the sources it submits, so the Session says the same afterwards.
+    const startProvenance = React.useMemo(() => resolvedStart?.ok ? { ...resolvedStart.provenance, ...sessionStartComposerSources } : null,
+        [resolvedStart, sessionStartComposerSources]);
+    const startAsChosen = selectedCrewId !== null || selectedRoleId !== null || authoredSelectedProfileId !== null;
+    const chosenForStart = React.useMemo(() => readChosenForThisStart(startAsChosen, startProvenance), [startAsChosen, startProvenance]);
+    // Only the open Start as picker calls this.
     const readStartSetup = React.useCallback(() => {
         return {
             // A pool chooses the Agent and its model when it starts.
@@ -6508,12 +6515,11 @@ export function useNewSessionScreenModel(input?: Readonly<{
             // The Agent's own mode is said where it isn't the usual one, or where it is what counts.
             permission: permissionMode === 'default' && approvalInvolvement.value !== 'own_rules' ? null : getPermissionModeLabelForAgentType(selectedUiAgentType, permissionMode),
             account: poolMaySupplyLaunchRoute || hostBoundMachineId !== null ? null : startAccount,
-            // Plain Code: the sources it submits, so the Session says the same afterwards.
-            provenance: resolvedStart?.ok ? { ...resolvedStart.provenance, ...sessionStartComposerSources } : null,
+            provenance: startProvenance,
             involvement: { value: approvalInvolvement.value, source: approvalInvolvement.source },
         };
     }, [agentLabel, approvalInvolvement.source, approvalInvolvement.value, hostBoundMachineId, modelMode, modelOptions, permissionMode, poolMaySupplyLaunchRoute,
-        resolvedStart, selectedUiAgentType, sessionStartComposerSources, startAccount]);
+        selectedUiAgentType, startAccount, startProvenance]);
 
     const startAsFolder = React.useMemo(() => directoryKind === 'path' && selectedPath.trim()
         ? { path: selectedPath, homeDir: displayedMachineHomeDir ?? undefined, machineId: selectedMachineId } : null,
@@ -6806,6 +6812,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             allowedPermissionModes,
             permissionModeAttribution,
             approvalInvolvement: approvalInvolvement.control,
+            chosenForStart,
             handlePermissionModeChange,
             modelMode,
             setModelMode: setDraftModelMode,

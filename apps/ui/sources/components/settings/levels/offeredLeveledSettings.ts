@@ -134,7 +134,12 @@ export const PRESET_LEVELED_SETTINGS: { readonly [Id in PresetLeveledSettingId]:
     },
     ...OFFERED_LEVELED_SETTINGS,
 };
-export const PRESET_LEVELED_SETTING_IDS: readonly PresetLeveledSettingId[] = [OFFERED_LEVELED_SETTING_IDS[0]!, 'approvalInvolvement', ...OFFERED_LEVELED_SETTING_IDS.slice(1)];
+/** Their order where somebody adds one: what counts for the Agent, then what counts for the whole job, which ends with what happens at a limit. */
+export const PRESET_LEVELED_SETTING_IDS: readonly PresetLeveledSettingId[] = (() => {
+    const [first, ...others] = OFFERED_LEVELED_SETTING_IDS;
+    const all: readonly PresetLeveledSettingId[] = [first!, 'approvalInvolvement', ...others.filter(id => id !== 'usageLimitRecoveryPreference'), 'usageLimitRecoveryPreference'];
+    return [...all.filter(id => DESCRIPTORS[id].scope === 'agent'), ...all.filter(id => DESCRIPTORS[id].scope === 'job')];
+})();
 /** Their order in the list of what somebody set for a start. */
 export const START_LEVELED_SETTING_IDS: readonly PresetLeveledSettingId[] = OFFERED_LEVELED_SETTING_IDS.flatMap(id =>
     id === 'usageLimitRecoveryPreference' ? [id, 'approvalInvolvement' as const] : [id]);

@@ -265,6 +265,7 @@ import {
     AGENT_INPUT_QUIET_ICON_SIZE_PX,
 } from './components/agentInputChromeStyles';
 import { resolveComposerCardContentInsetX } from './composerContentInset';
+import type { AgentInputChosenForStart } from './definitions/agentInputChipInk';
 import { AgentInputChipRowReach, resolveAgentInputChipRailHitReach } from './definitions/agentInputChipRowReach';
 import { AgentInputReadOnlyChipRow } from './components/AgentInputReadOnlyChipRow';
 import type { PermissionToolCallMessageLocation } from '@/utils/sessions/permissions/permissionToolCallLocationTypes';
@@ -839,6 +840,8 @@ interface AgentInputProps {
     profileId?: string | null;
     profileServerId?: string | null;
     profileSelectionLabel?: string;
+    /** A start: which of its values the person chose here. Absent in a Session, whose own values say what isn't the usual. */
+    chosenForStart?: AgentInputChosenForStart;
     onProfileClick?: () => void;
     profilePopover?: AgentInputContentPopoverConfig;
     envVarsCount?: number;
@@ -1878,7 +1881,16 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const involvementLeads = approvalInvolvement !== undefined && (approvalInvolvement.value === 'ask' || approvalInvolvement.value === 'own');
     const permissionChipLabel = permissionModeMixed ? props.permissionModeUnselectedLabel!
         : involvementLeads ? involvementTitle : authoringPermissionChipLabel;
-    const permissionChipChosen = involvementLeads && !permissionModeMixed;
+    const permissionChipChosen = !permissionModeMixed
+        && (involvementLeads || (permissionModeSelection !== 'default' && props.chosenForStart?.permission !== false));
+    const agentChipChosen = props.chosenForStart?.agent === true || armedComposerTarget !== null;
+    const sessionModeChosen = sessionModeChipControl !== null
+        && sessionModeChipControl.selectedId !== (sessionModePickerOptions.some((option) => option.id === '') ? '' : 'default');
+    const chosenStartAs = props.chosenForStart?.startAs === true;
+    const chosenMachine = props.chosenForStart?.machine === true;
+    const chosenControls = React.useMemo(() => ({
+        permission: permissionChipChosen, agent: agentChipChosen, mode: sessionModeChosen, startAs: chosenStartAs, machine: chosenMachine,
+    }), [agentChipChosen, chosenMachine, chosenStartAs, permissionChipChosen, sessionModeChosen]);
     // Both stand behind this one control, so both are heard.
     const permissionChipAccessibilityLabel = involvementTitle === null ? permissionFromNextMessageNote
         : [involvementTitle, permissionFromNextMessageNote ?? authoringPermissionChipLabel].filter(Boolean).join(', ');
@@ -3667,14 +3679,15 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
      * because permission modes, model options and session modes are facts about
      * what is running — only this one control is about what runs next.
      */
+    const engineChipMarkColor = agentChipChosen ? theme.colors.text.primary : theme.colors.composer.chipTint;
     const engineChipIdentityIcon = React.useMemo(() => {
         // A named engine with no one Agent behind it (bulk compose's "Mixed") wears the control's own glyph,
         // never a default Agent's mark.
         if ((fixedEngine && !fixedEngineAgentId && !props.agentType) || props.engineUnselected === true) {
-            return <Icon name="sparkle" size={AGENT_INPUT_CHIP_ICON_SIZE_PX} color={theme.colors.composer.chipTint} testID="agent-input-agent-chip-logo" />;
+            return <Icon name="sparkle" size={AGENT_INPUT_CHIP_ICON_SIZE_PX} color={engineChipMarkColor} testID="agent-input-agent-chip-logo" />;
         }
         if (engineChipMarkAgentId === null) {
-            return <AgentIcon agentId={null} size={AGENT_INPUT_CHIP_ICON_SIZE_PX} color={theme.colors.composer.chipTint} testID="agent-input-agent-chip-logo" />;
+            return <AgentIcon agentId={null} size={AGENT_INPUT_CHIP_ICON_SIZE_PX} color={engineChipMarkColor} testID="agent-input-agent-chip-logo" />;
         }
         const identity = props.agentCatalogIdentity;
         if (identity) {
@@ -3685,7 +3698,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                     <AgentCatalogIdentityIcon
                         {...identity}
                         size={resolveBrandMarkGlyphSlotPx(AGENT_INPUT_CHIP_ICON_SIZE_PX)}
-                        color={theme.colors.composer.chipTint}
+                        color={engineChipMarkColor}
                         testID="agent-input-agent-chip-logo"
                     />
                 );
@@ -3696,7 +3709,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         );
         // A view row (Favorites) is where the popover opens, not what runs: the chip keeps the chosen Agent's mark.
         if (selectedOption?.view) {
-            return <AgentGlyphSlotMark agentId={engineChipMarkAgentId} slotPx={AGENT_INPUT_CHIP_ICON_SIZE_PX} color={theme.colors.composer.chipTint} besideLabel testID="agent-input-agent-chip-logo" />;
+            return <AgentGlyphSlotMark agentId={engineChipMarkAgentId} slotPx={AGENT_INPUT_CHIP_ICON_SIZE_PX} color={engineChipMarkColor} besideLabel testID="agent-input-agent-chip-logo" />;
         }
         if (armedComposerTarget && (
             !armedComposerTarget.backendTargetKey
@@ -3706,6 +3719,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             // A picker row's mark redrawn in the chip's glyph slot: `slotPx` for an Agent's own mark, `size` for a
             // catalog identity mark, both through the one brand-mark sizing rule.
             ? React.cloneElement(selectedOption.icon, {
+                color: engineChipMarkColor,
                 slotPx: AGENT_INPUT_CHIP_ICON_SIZE_PX,
                 size: resolveBrandMarkGlyphSlotPx(AGENT_INPUT_CHIP_ICON_SIZE_PX),
                 testID: 'agent-input-agent-chip-logo',
@@ -3721,7 +3735,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         props.agentType,
         props.agentCatalogIdentity,
         props.engineUnselected,
-        theme.colors.composer.chipTint,
+        engineChipMarkColor,
     ]);
     const armedContinuationIdentityMark = React.useMemo(() => {
         if (!armedComposerTarget) return undefined;
@@ -4483,7 +4497,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         onToggleExtraChipCollapsedPopover: handleToggleExtraChipCollapsedPopover,
         themeTint: chipTint,
         showChipLabels: pageOwnedControls || readOnly || showChipLabels,
-        // On a phone a changed level is told by the ink alone; its name is heard and stands in the menu.
+        // On a phone a changed level or mode is told by the ink alone; its name is heard and stands in the menu.
         permissionIconOnly: pageOwnedControls || (permissionChipChosen && isMobileLayoutWidth(screenWidth)),
         machineIconOnly: narrowPageOwnedControls && !pageHeadedControls,
         showAutoHideChipLabels: readOnly || showAutoHideChipLabels,
@@ -4496,7 +4510,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         showPermissionChip,
         permissionChipAnchorRef,
         permissionChipLabel,
-        permissionChipChosen,
+        chosen: chosenControls,
         permissionChipAccessibilityLabel,
         onPermissionPress: handlePermissionPress,
         hasActionMenuPopoverSections,

@@ -17,7 +17,7 @@ import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 
 import { AuthoredLeveledSettingLeftovers } from './LeveledSettingLeftovers';
 import { LeveledSettingRow } from './LeveledSettingRow';
-import { OFFERED_LEVELED_SETTING_IDS, leveledSettingMark, offeredLeveledSetting, PRESET_LEVELED_SETTING_IDS, SETTINGS_NOT_ADDED_ON_BOT, type AuthoredLeveledSetting, type DeclaredSettingsOfOwner, type PresetLeveledSettingId } from './offeredLeveledSettings';
+import { leveledSettingMark, offeredLeveledSetting, PRESET_LEVELED_SETTING_IDS, SETTINGS_NOT_ADDED_ON_BOT, type AuthoredLeveledSetting, type DeclaredSettingsOfOwner, type PresetLeveledSettingId } from './offeredLeveledSettings';
 
 /** A Bot's settings count at once, wherever it works, so each row says whose value counts and stores its own change. */
 export type LeveledSettingsOfBot = Readonly<
@@ -70,7 +70,7 @@ export const AuthoredLeveledSettings = React.memo(function AuthoredLeveledSettin
     const level = bot?.involvement;
     const offers = props.others?.offers ?? NO_OFFERS;
     const [adding, setAdding] = React.useState(false);
-    const ids: readonly PresetLeveledSettingId[] = bot && !level ? OFFERED_LEVELED_SETTING_IDS : PRESET_LEVELED_SETTING_IDS;
+    const ids: readonly PresetLeveledSettingId[] = bot && !level ? PRESET_LEVELED_SETTING_IDS.filter(id => id !== 'approvalInvolvement') : PRESET_LEVELED_SETTING_IDS;
     // Rows somebody added here. Until an answer is chosen nothing is stored, so they are gone when the page opens again.
     const [added, setAdded] = React.useState<readonly string[]>([]);
     const takeOut = React.useCallback((id: string) => setAdded(current => current.filter(other => other !== id)), []);
@@ -90,10 +90,16 @@ export const AuthoredLeveledSettings = React.memo(function AuthoredLeveledSettin
     const rows = ids.filter(stands);
     const agentRows = owners.flatMap(owner => owner.settings.filter(({ id }) => stands(id)));
     const open = [
-        ...ids.filter(id => !stands(id) && !(bot && SETTINGS_NOT_ADDED_ON_BOT.includes(id))).map(id => ({ ...offeredLeveledSetting(id), mark: bot ? leveledSettingMark(id) : undefined, category: undefined })),
+        ...ids.filter(id => !stands(id) && !(bot && SETTINGS_NOT_ADDED_ON_BOT.includes(id))).map(id => {
+            const setting = offeredLeveledSetting(id);
+            return { ...setting, ...(bot ? { mark: leveledSettingMark(id), category: setting.descriptor.scope } : { mark: undefined, category: undefined }) };
+        }),
         ...owners.flatMap(({ owner, settings: own }) => own.filter(({ id }) => !stands(id)).map(setting => ({ ...setting, mark: undefined, category: owner.key }))),
     ];
-    const categoryTitles = owners.length > 0 ? Object.fromEntries(owners.map(({ owner }) => [owner.key, t(`leveledSettings.owner.${owner.kind}`, { name: owner.name })])) : undefined;
+    const categoryTitles = bot || owners.length > 0 ? {
+        ...(bot ? { agent: t('leveledSettings.bot.forAgent'), job: t('leveledSettings.bot.forJob') } : {}),
+        ...Object.fromEntries(owners.map(({ owner }) => [owner.key, t(`leveledSettings.owner.${owner.kind}`, { name: owner.name })])),
+    } : undefined;
     const others = declared ? 0 : Object.keys(settings).length - rows.filter(isSet).length;
     const filled = rows.length + agentRows.length + others > 0;
     const row = { settings, bot, onChange: change, onTakeOut: takeOut, popoverBoundaryRef: props.popoverBoundaryRef };

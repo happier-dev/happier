@@ -83,6 +83,26 @@ describe('AgentInput (chip ordering)', () => {
         expect(chip?.findByType(Icon).props.name).toBe('code');
     }, 90_000);
 
+    it('stands in ink only where the person chose something for this start', async () => {
+        const { AgentInput } = await import('./AgentInput');
+        const { Icon } = await import('@/components/ui/icons/Icon');
+        const iconColors = async (chosen: boolean) => {
+            const screen = await renderScreen(<AgentInput value="" placeholder="Message"
+                onChangeText={() => {}} onSend={() => {}} autocompleteKinds={[]} autocompleteSuggestions={async () => []}
+                profileSelectionLabel="Code" onProfileClick={() => {}} machineName="Mac" onMachineClick={() => {}}
+                agentType="opencode" permissionMode="read-only" onPermissionClick={() => {}} onPermissionModeChange={() => {}}
+                onAcpSessionModeChange={() => {}} acpSessionModeSelectedIdOverride={chosen ? 'plan' : null}
+                acpSessionModeOptionsOverride={[{ id: 'build', name: 'Build' }, { id: 'plan', name: 'Plan' }]}
+                chosenForStart={{ startAs: chosen, agent: chosen, permission: chosen, machine: chosen }} />);
+            return Object.fromEntries(['profile', 'permission', 'session-mode', 'machine'].map(id =>
+                [id, screen.findByTestId(`agent-input-${id}-chip`)?.findByType(Icon).props.color]));
+        };
+        const { lightTheme } = await import('@/theme');
+        const all = (color: string) => ({ profile: color, permission: color, 'session-mode': color, machine: color });
+        expect(await iconColors(false)).toEqual(all(lightTheme.colors.composer.chipTint));
+        expect(await iconColors(true)).toEqual(all(lightTheme.colors.text.primary));
+    }, 90_000);
+
     it('keeps machine on the secondary wrap row before path/resume, with the trailing cluster read last', async () => {
         const { AgentInput } = await import('./AgentInput');
 
