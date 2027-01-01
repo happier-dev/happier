@@ -3053,6 +3053,21 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
     }
   });
 
+  it('says a Session ended before it reported when its host crashes during the start', { timeout: 120_000 }, async () => {
+    const harness = await createHarness();
+    harness.setExitObserver(observeHostedStartupExit(harness));
+    const target = await startUnacknowledgedHostedSession(harness, 'host-crash-during-start');
+    // The Agent's Session open is still pending, so the exit owner keeps the crash as the start's failure.
+    target.record.agentRuntimeDaemonServiceAuthorityFilePath = join(testHome, 'authority.json');
+
+    await crashLatestHost(harness);
+
+    await expect(target.pending).resolves.toMatchObject({ type: 'error',
+      errorCode: SPAWN_SESSION_ERROR_CODES.CHILD_EXITED_BEFORE_WEBHOOK,
+      errorDetail: { kind: 'launch_error', childExit: expect.anything() } });
+    expect(harness.tracked.has(target.record.trackingKey)).toBe(false);
+  });
+
   it('observes a host crash as each Session\'s unexpected exit and respawns them into ONE new host, adopting held Agents', { timeout: 120_000 }, async () => {
     const harness = await createHarness();
     const a = await harness.spawnSession('session-a');

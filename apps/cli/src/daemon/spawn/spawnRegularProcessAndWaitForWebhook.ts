@@ -291,7 +291,9 @@ export async function spawnRegularProcessAndWaitForWebhook(params: Readonly<{
   const cancelStartupLaunch: CancelStartupLaunch = async (intent) => {
     if (started.hosted) {
       const hosted = started.hosted;
-      if (!hosted.hasReportedCommandEnd()) {
+      // A crashed host reports no command end. Its observed exit ended this Session too.
+      const hasEnded = () => hosted.hasReportedCommandEnd() || terminalObservation !== null;
+      if (!hasEnded()) {
         let issuedRequest: typeof hostedStartupEndRequest;
         const request = () => {
           if (!hostedStartupEndRequest) {
@@ -308,7 +310,7 @@ export async function spawnRegularProcessAndWaitForWebhook(params: Readonly<{
           const outcome = await (intent === 'requested_stop' ? requestHostedStop(trackedSession, request) : request());
           if (outcome.status !== 'termination_requested') {
             releaseRequest();
-            if (!hosted.hasReportedCommandEnd()) return { status: 'incomplete', reason: 'process_still_running' };
+            if (!hasEnded()) return { status: 'incomplete', reason: 'process_still_running' };
           } else if (!await hosted.waitForCommandEnd(issuedRequest?.signal)) {
             releaseRequest();
             return { status: 'incomplete',
@@ -321,7 +323,7 @@ export async function spawnRegularProcessAndWaitForWebhook(params: Readonly<{
       }
       // The exact exit observer owns the hosted Session's launch resources.
       await hostedEndObserved;
-      return hosted.hasReportedCommandEnd() && !isCurrentTrackedSession(params.trackedSessionsByKey, trackedSession)
+      return hasEnded() && !isCurrentTrackedSession(params.trackedSessionsByKey, trackedSession)
         ? { status: 'stopped' }
         : { status: 'incomplete', reason: 'exit_cleanup_incomplete' };
     }
