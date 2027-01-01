@@ -30,7 +30,7 @@ vi.mock('expo-updates', async () => (await import('../../../../ui/sources/dev/te
 vi.mock('react-native-unistyles', async () => (await import('../../../../ui/sources/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@shopify/react-native-skia', async () => (await import('../../../../ui/sources/dev/testkit/mocks/reactNativeSkia')).createReactNativeSkiaMock());
 
-it.each(['Look', 'experiment', 'chosen Workflow'] as const)('keeps another trigger and admits exactly one %s Run after saving a newer View revision', async kind => {
+it.each(['Look', 'experiment', 'chosen Workflow'] as const)('keeps another trigger and admits exactly one %s Run after saving a newer View revision or explicitly starting a refused crossing', async kind => {
     const sqlite = await createLightSqliteHarness({ tempDirPrefix: 'happier-look-view-revision-', initAuth: false, initEncrypt: true,
         env: { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
     const appAccount = createProviderSettingsAccountHarness();
@@ -205,10 +205,11 @@ it.each(['Look', 'experiment', 'chosen Workflow'] as const)('keeps another trigg
                     select: { id: true, state: true } })).resolves.toEqual([{ id: first.id, state: 'running' }]);
                 const companionTrigger = await db.automationTrigger.findUniqueOrThrow({ where: { id: first.triggerId! } });
                 const companionTriggerId = AutomationTriggerIdSchema.parse(companionTrigger.id);
-                const readCrossing = async (at: number) => {
-                    const { occurrenceKey } = buildHomeViewCheckReachedOccurrenceV1({ at, source: {
+                const keyAt = (at: number) => buildHomeViewCheckReachedOccurrenceV1({ at, source: {
                         ...check, viewId: view.viewArtifactId, viewRevision: 2,
-                    }, triggerId: companionTriggerId, sourceSelectorId: companionTrigger.sourceSelectorId! });
+                    }, triggerId: companionTriggerId, sourceSelectorId: companionTrigger.sourceSelectorId! }).occurrenceKey;
+                const readCrossing = async (at: number) => {
+                    const occurrenceKey = keyAt(at);
                     const input = WorkflowRunListRequestV1Schema.parse({ limit: 1, automationId: first.automationId,
                         triggerId: companionTriggerId, occurrenceKey, includeTriggerDispositions: true });
                     return listWorkflowRuns({ accountId, authentication, automationId: input.automationId,
@@ -219,6 +220,33 @@ it.each(['Look', 'experiment', 'chosen Workflow'] as const)('keeps another trigg
                     triggerDispositions: [{ disposition: 'source_unavailable', reasonCode: 'noEnabledAssignment' }] });
                 await expect(readCrossing(occurredAt)).resolves.toMatchObject({ runs: [expect.objectContaining({ id: first.id, state: 'running' })],
                     triggerDispositions: [] });
+                const startResponse = (at: number, as = accountId) => app.inject({
+                    method: 'POST', url: `/v3/automations/${first.automationId}/triggers/${companionTriggerId}/start-check-response`,
+                    headers: { 'x-test-user-id': as },
+                    payload: { at, occurrenceKey: keyAt(at) },
+                });
+                const stranger = await db.account.create({ data: { encryptionMode: 'plain' } });
+                expect((await startResponse(occurredAt, stranger.id)).statusCode).toBe(404);
+                await db.automationRun.update({ where: { id: first.id }, data: { state: 'succeeded' } });
+                await db.automationAssignment.updateMany({ where: { automationId: first.automationId }, data: { enabled: true } });
+                await expect(readCrossing(nextAt)).resolves.toMatchObject({ runs: [] });
+                expect((await startResponse(nextAt + 1)).statusCode).toBe(404);
+                expect((await startResponse(nextAt, stranger.id)).statusCode).toBe(404);
+                const { startHomeViewCheckResponsePathV1 } = await import('@happier-dev/protocol/dataViews/homeViewCheckV1');
+                const { startHomeViewCheckResponse } = await import('../../../../ui/sources/sync/api/automations/apiAutomations');
+                const { captureActionAccountTransport } = await import('../../../../ui/sources/sync/ops/actions/actionAccountContext');
+                const companion = { automationId: first.automationId, triggerId: companionTriggerId };
+                answer('POST', startHomeViewCheckResponsePathV1(companion));
+                const transport = await captureActionAccountTransport(accountLifetime.scope);
+                const startedBody = await startHomeViewCheckResponse(transport.credentials, companion,
+                    { at: nextAt, occurrenceKey: keyAt(nextAt) }, { ...transport, serverId }).finally(() => transport.dispose());
+                if (startedBody.kind !== 'run') throw new Error(JSON.stringify(startedBody));
+                expect(startedBody).toMatchObject({ kind: 'run', runId: expect.any(String) });
+                expect(startedBody.runId).not.toBe(first.id);
+                await expect(readCrossing(nextAt)).resolves.toMatchObject({ runs: [{ id: startedBody.runId }] });
+                await db.automationRun.update({ where: { id: startedBody.runId }, data: { state: 'outcome_uncertain' } });
+                expect((await startResponse(nextAt)).json()).toEqual(startedBody);
+                expect((await startResponse(occurredAt)).json()).toEqual({ kind: 'run', runId: first.id });
             }
             const sets = await list();
             const editingSet = sets.find(candidate => candidate.automationId === second.set.automationId);

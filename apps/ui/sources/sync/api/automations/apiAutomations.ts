@@ -1,3 +1,7 @@
+import {
+    startHomeViewCheckResponsePathV1, StartHomeViewCheckResponseInputV1Schema, StartHomeViewCheckResponseResultV1Schema,
+    type StartHomeViewCheckResponseInputV1, type StartHomeViewCheckResponseResultV1,
+} from '@happier-dev/protocol/dataViews/homeViewCheckV1';
 import type { z } from 'zod/v4';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { AUTOMATION_SHARED_CHART_CHECKS_PATH_V1, AutomationSharedChartChecksResponseV1Schema,
@@ -434,6 +438,20 @@ export async function readSharedChartCheckConsent(
     } catch (error) {
         return readSharedChartCheckConsentRefusal(error);
     }
+}
+
+export async function startHomeViewCheckResponse(
+    credentials: AuthCredentials,
+    trigger: AutomationTriggerReferenceV1,
+    input: StartHomeViewCheckResponseInputV1,
+    context: AutomationRequestContext,
+): Promise<StartHomeViewCheckResponseResultV1> {
+    context.assertCurrent?.();
+    return readAutomationMutationReceipt(requestAutomation(credentials, context, startHomeViewCheckResponsePathV1(trigger), {
+        method: 'POST',
+        headers: getAutomationAuthHeaders(credentials, { includeJsonContentType: true }),
+        body: JSON.stringify(StartHomeViewCheckResponseInputV1Schema.parse(input)),
+    }), raw => StartHomeViewCheckResponseResultV1Schema.parse(raw));
 }
 
 export async function updateSharedChartCheckConsent(

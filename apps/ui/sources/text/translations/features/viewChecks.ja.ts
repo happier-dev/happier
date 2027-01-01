@@ -84,6 +84,7 @@ export const viewChecks = createViewCheckTranslations({
     lookPrompt: ({ name, value }) => `${name}が上限または下限を超えました。値は${value}でした。原因を調べ、そのころ何が変わったかを伝えてください。何も変更しないでください。`,
     lookPromptHome: ({ name }) => `${name}が上限または下限を超えました。原因を調べ、そのころ何が変わったかを伝えてください。何も変更しないでください。`,
     startsWhenOn: ({ computer }) => `${computer}が起動しているときに始まります`,
+    startOnceOn: ({ computer }) => `${computer}が起動しているときに開始できます。`,
     needsAgent: '調べるエージェントを選んでください',
     noNumber: '数値が届かないとき',
     noNumberLine: 'それも知らせる',

@@ -34,6 +34,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { useWorkflowReferenceTitles } from '@/components/workflows/presentation/workflowReferenceOptions';
 import { formatTriggerDispositionTitle } from '@/components/workflows/triggers/WorkflowTriggerRunHistory';
+import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { formatTriggerSummary } from '@/components/workflows/triggers/formatTriggerSummary';
 import { resolveTriggerEditorHref } from '@/components/workflows/triggers/triggerEditorDestination';
 import { useNotifyMeChannelOptions } from '@/components/workflows/triggers/useTriggerThenOptions';
@@ -41,6 +42,7 @@ import { useWorkflowTriggerSets } from '@/components/workflows/triggers/useWorkf
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { readListedHostedDataViewDelivery } from '@/sync/domains/workflows/hostedDataViewDeliveryBroker';
+import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { readInstalledBrokerClient } from '@/sync/runtime/installedBrokerClient';
 import { useActiveServerAccountScopeLifetime, useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { t } from '@/text';
@@ -56,7 +58,7 @@ import { CheckImproveOffer } from './CheckImproveOffer';
 import { CheckMessageCurve } from './CheckLimitChart';
 import { CheckSendTo } from './CheckSendTo';
 import { CheckLooksChart, CheckToldChart } from './CheckToldChart';
-import { formatCheckNumber } from './checkFormat';
+import { formatCheckNumber, sayWithComputer } from './checkFormat';
 import { CheckTells } from './CheckTells';
 import { CheckTellsOthers } from './CheckTellsOthers';
 import { SharedChecksOfChart } from './SharedCheckRows';
@@ -65,7 +67,7 @@ import { findMonitoringMetricCheck, monitoringMetricCheckActions, useMonitoringM
 import { readCrossingEnd, readNumberCheckDays, readNumberCheckFacts } from './numberCheckFacts';
 import { buildNumberCheckHref, readNumberCheckCrossing } from './numberCheckRoute';
 import { checkMessageOf, readHomeSendTo, withHomeChannel } from './useCheckEdit';
-import { useNumberCheckInvestigation } from './useMetricCheckLooks';
+import { useCheckResponseComputer, useNumberCheckInvestigation, type StartMetricCheckResponse } from './useMetricCheckLooks';
 import { useOpenedHomeCheck } from './useHomeCheck';
 import { useHomeCheckLook } from './homeCheckLook';
 import { NUMBER_CHECK_LOOKS, useNumberCheckLooks } from './useNumberCheckLooks';
@@ -133,6 +135,7 @@ function SavedNumberCheck(props: Readonly<{ metric: MetricCheckRow; lifetime: Se
     const read = React.useMemo(() => new Map([[metric.key, looks.readings]]), [metric.key, looks.readings]);
     const investigation = useNumberCheckInvestigation(named, looks.readings, props.crossing, lifetime, presented);
     const currentLook = props.crossing === null ? investigation.look : undefined;
+    const responseComputer = useCheckResponseComputer(serverId, investigation.startResponse ? startedLook?.machineId ?? null : null);
     const row = React.useMemo(() => metricCheckListRows(lifetime.scope, [named], read,
         currentLook ? new Map([[metric.key, currentLook]]) : undefined)[0]!, [lifetime, named, read, metric.key, currentLook]);
     const byComputer = record?.kind === 'window' && record.looker === 'computer' ? record : null;
@@ -150,6 +153,7 @@ function SavedNumberCheck(props: Readonly<{ metric: MetricCheckRow; lifetime: Se
     return <MetricCheckActionsContext.Provider value={actions}>
         <NumberCheckDetail row={row} looks={looks} crossing={props.crossing}
             crossingLook={props.crossing === null ? undefined : investigation.look} crossingRefusal={investigation.refusal}
+            startResponse={investigation.startResponse} responseRun={investigation.responseRun} responseComputer={responseComputer}
             onOpenCrossing={crossing => router.push(buildNumberCheckHref({ automationId, triggerId, serverId, crossing }))}
             record={record} sealed={sealed} viewTitle={viewId ? viewTitle ?? metricCheckTitle(named) : null} looker={machine}
             channelOptions={channels.result?.kind === 'ready' ? channels.result.options : []}
@@ -187,6 +191,11 @@ export function NumberCheckDetail(props: Readonly<{
     /** The Agent's own work on the crossing. */
     crossingLook?: MetricCheckLook;
     crossingRefusal?: AutomationTriggerDispositionEntryV1;
+    /** Starts what the crossing should have started, had its computer been on. */
+    startResponse?: StartMetricCheckResponse;
+    /** The Run of the crossing, also before it says anything of its own. */
+    responseRun?: MetricCheckLook['route'];
+    responseComputer?: ReturnType<typeof useCheckResponseComputer>;
     onOpenLook: (route: MetricCheckLook['route']) => void;
     nowMs?: number;
 }>) {
@@ -202,6 +211,28 @@ export function NumberCheckDetail(props: Readonly<{
     const phone = useDeviceType() === 'phone';
     const { theme } = useUnistyles();
     const [noLook, setNoLook] = React.useState<string | null>(null);
+    const { crossingRefusal, startResponse, responseComputer } = props;
+    const [start, setStart] = React.useState<Readonly<{ refusalId: string; failed: string | null }> | null>(null);
+    const refusedStart = start !== null && start.refusalId === crossingRefusal?.id ? start : null;
+    const shownCrossing = React.useRef<number | null | undefined>(undefined);
+    React.useEffect(() => {
+        shownCrossing.current = props.crossing;
+        return () => { shownCrossing.current = undefined; };
+    }, [props.crossing]);
+    const startNow = async (refusal: AutomationTriggerDispositionEntryV1, begin: StartMetricCheckResponse) => {
+        const startedAt = shownCrossing.current;
+        const say = (failed: string | null) => setStart({ refusalId: refusal.id, failed });
+        say(null);
+        try {
+            const result = await begin();
+            if (result.kind !== 'run') { say(describeStartRefusal(refusal, result)); return; }
+            setStart(null);
+            // Somebody who went on meanwhile stays where they are.
+            if (shownCrossing.current === startedAt) props.onOpenLook(result.route);
+        } catch (error) {
+            say(resolveWorkflowProblemPresentation(error).message);
+        }
+    };
     const now = useMetricCheckNow(metric);
     const rowActions = useMetricCheckRowActions(row, setNoLook);
     const [shown, setShown] = React.useState(RESULTS_FIRST);
@@ -310,8 +341,16 @@ export function NumberCheckDetail(props: Readonly<{
             title={crossingLook.words} description={crossingLook.own?.returned ?? undefined} action={{ testID: 'number-check.look',
                 label: metricCheckLookAction(crossingLook),
                 onPress: () => props.onOpenLook(crossingLook.route) }} /> : null}
-        {props.crossingRefusal ? <PageNotice testID="number-check.crossing-refusal" tone="warning" iconName="warning-circle"
-            title={formatTriggerDispositionTitle(props.crossingRefusal)} /> : null}
+        {!crossingLook && props.crossing !== null && props.responseRun ? <PageNotice testID="number-check.response" tone="neutral" iconName="play"
+            title={t('automations.detail.runMeta.dispatchState.started')}
+            action={{ testID: 'number-check.open-response', label: t('common.open'), onPress: () => props.onOpenLook(props.responseRun!) }} /> : null}
+        {crossingRefusal ? <PageNotice testID="number-check.crossing-refusal" tone="warning" iconName="warning-circle"
+            title={formatTriggerDispositionTitle(crossingRefusal)}
+            description={startResponse && responseComputer?.on === false
+                ? sayWithComputer(responseComputer.name ?? t('viewChecks.thisComputer'), computer => t('viewChecks.startOnceOn', { computer })) : undefined}
+            action={startResponse && responseComputer?.on ? { testID: 'number-check.start-response', label: t('common.start'),
+                loading: refusedStart?.failed === null, onPress: () => void startNow(crossingRefusal, startResponse) } : null} /> : null}
+        {refusedStart?.failed ? <ItemGroup surface="none"><View style={styles.aligned}><SurfaceStateCard testID="number-check.start-failed" kind="error" size="line" title={refusedStart.failed} /></View></ItemGroup> : null}
         {noLook ? <ItemGroup surface="none"><View style={styles.aligned}><SurfaceStateCard testID="number-check.no-look" kind="error" size="line" title={noLook} /></View></ItemGroup> : null}
         {paused || (stopped && !readyToSaveAgain) ? <PageNotice testID={`number-check.${kind}`} tone="neutral" iconName={paused ? 'pause-circle' : 'stop-circle'}
             title={(paused ? pausedUntil : null) ?? word(metric)} description={t(paused ? 'viewChecks.pausedLine' : 'viewChecks.stoppedForGood')}
@@ -408,6 +447,14 @@ export function NumberCheckDetail(props: Readonly<{
 const PageNotice = (props: React.ComponentProps<typeof AttentionBanner>) => <ItemGroup surface="none"><View style={stylesheet.aligned}>
     <AttentionBanner {...props} placement="inline" />
 </View></ItemGroup>;
+
+/** Why the Home still couldn't start it, in the words the crossing's own refusal uses. */
+function describeStartRefusal(refusal: AutomationTriggerDispositionEntryV1, result: Exclude<Awaited<ReturnType<StartMetricCheckResponse>>, { kind: 'run' }>): string {
+    const reason = result.kind === 'blocked' ? result.reason : 'admission_unavailable';
+    return reason === refusal.reasonCode || reason === 'concurrentRunLimitReached' ? formatTriggerDispositionTitle({ ...refusal, reasonCode: reason })
+        : reason === 'hostedEventLimitReached' ? t(`${m}.homeCheck.alertMonthUsed`)
+            : resolveWorkflowProblemPresentation(new WorkflowActionError({ message: reason, rawCode: reason })).message;
+}
 
 /** What the window knows of the check beyond its limit. */
 function readRule(saved: ViewCheckRecord | null, unit: CheckUnit) {

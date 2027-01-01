@@ -90,6 +90,7 @@ export const viewChecks = createViewCheckTranslations({
     lookPrompt: ({ name, value }) => `${name} went past its limit. It was ${value}. Find out why, and say what changed at that time. Change nothing.`,
     lookPromptHome: ({ name }) => `${name} went past its limit. Find out why, and say what changed at that time. Change nothing.`,
     startsWhenOn: ({ computer }) => `Starts when ${computer} is on`,
+    startOnceOn: ({ computer }) => `You can start it when ${computer} is on.`,
     needsAgent: 'Choose the Agent that looks into it',
     noNumber: 'When no number comes',
     noNumberLine: 'Tell me that, too',

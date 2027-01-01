@@ -87,6 +87,7 @@ export const viewChecks = createViewCheckTranslations({
     lookPrompt: ({ name, value }) => `${name}: предел пройден. Значение: ${value}. Выясни почему и скажи, что изменилось в это время. Ничего не меняй.`,
     lookPromptHome: ({ name }) => `${name}: предел пройден. Выясни почему и скажи, что изменилось в это время. Ничего не меняй.`,
     startsWhenOn: ({ computer }) => `Начнёт, когда ${computer} включён`,
+    startOnceOn: ({ computer }) => `Это можно запустить, когда ${computer} включён.`,
     needsAgent: 'Выберите агента, который это выяснит',
     noNumber: 'Когда число не приходит',
     noNumberLine: 'Сообщить и об этом',

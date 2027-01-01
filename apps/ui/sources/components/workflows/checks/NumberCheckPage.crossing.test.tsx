@@ -4,7 +4,7 @@ import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/aut
 import type { AutomationTriggerDispositionEntryV1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
 import { AutomationIdV1Schema } from '@happier-dev/protocol/automations/automationIdV1';
 import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
-import { HOME_VIEW_CHECK_REACHED_EVENT_REF_V1, HomeViewCheckLocatorV1Schema } from '@happier-dev/protocol/dataViews/homeViewCheckV1';
+import { HOME_VIEW_CHECK_REACHED_EVENT_REF_V1, HomeViewCheckLocatorV1Schema, startHomeViewCheckResponsePathV1 } from '@happier-dev/protocol/dataViews/homeViewCheckV1';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import type { WorkflowCheckReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import { WorkflowRunReadingsResultV1Schema } from '@happier-dev/protocol/workflows/workflowRunReadingsV1';
@@ -13,7 +13,8 @@ import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '@happier-dev/protoco
 import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 
-import { renderScreen } from '@/dev/testkit';
+import { renderHook, renderScreen } from '@/dev/testkit';
+import { createAnsweredMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createWorkflowDefinitionFixture, createWorkflowRunListStorageFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -55,6 +56,7 @@ const INVESTIGATION_TRIGGER = AutomationTriggerIdSchema.parse('91397ae4-2e96-42f
 async function open(params: Record<string, string>, investigation?: Readonly<{
     list: (request: unknown) => Promise<readonly ReturnType<typeof createWorkflowRunSummaryFixture>[]>;
     dispositions?: () => readonly AutomationTriggerDispositionEntryV1[];
+    startResponse?: (input: unknown) => void;
     readRun?: (request: unknown) => Promise<Awaited<ReturnType<typeof createWorkflowRunListStorageFixture>>>;
 }>) {
     const home = createWorkflowAutomationHttpBoundary();
@@ -91,6 +93,13 @@ async function open(params: Record<string, string>, investigation?: Readonly<{
                 if (!response) throw new Error('Expected the Home Automation census');
                 return { status: response.status, body: await response.json() };
             } },
+            [`POST ${startHomeViewCheckResponsePathV1({ automationId: INVESTIGATION, triggerId: INVESTIGATION_TRIGGER })}`]: {
+                select: async input => {
+                    if (!investigation?.startResponse) throw new Error('Unexpected response start');
+                    investigation.startResponse(input);
+                    return { status: 200, body: { kind: 'run', runId: 'response-second' } };
+                },
+            },
             'POST /v1/artifacts/read': { select: async body => ({ status: 200, body: { items: (body as { artifactIds: readonly string[] }).artifactIds
                 .map(artifactId => ({ artifactId, ok: false, status: 404, error: 'artifact_not_found', retryable: false })) } }) },
             [`POST ${WORKFLOW_RUN_STORAGE_HTTP_PATH}`]: { select: async body => {
@@ -259,9 +268,11 @@ it('shows the refusal for the second crossing without replacing the first runnin
     });
     let second = false;
     let refused = false;
-    const list = vi.fn(async () => second ? [] : [run]);
+    const list = vi.fn(async (_request: unknown) => second ? [] : [run]);
+    const startResponse = vi.fn();
+    const { NumberCheckDetail } = await import('./NumberCheckPage');
     const check = await open({ crossing: String(A) }, {
-        list,
+        list, startResponse,
         dispositions: () => refused && second ? [{ v: 1, id: 'second-crossing', automationId: INVESTIGATION, triggerId: INVESTIGATION_TRIGGER,
             observedAt: B, disposition: 'source_unavailable', reasonCode: 'noEnabledAssignment', contentLocked: false }] : [],
     });
@@ -285,12 +296,21 @@ it('shows the refusal for the second crossing without replacing the first runnin
         const { t } = await import('@/text');
         expect(check.screen.getTextContent(refusal)).toContain(t('workflows.triggers.activity.history.noComputer'));
         expect(check.screen.findByTestId('number-check.look')).toBeNull();
+        expect(startResponse).not.toHaveBeenCalled();
+        const props = check.screen.root.findByType(NumberCheckDetail).props;
+        expect(props.responseRun).toBeUndefined();
+        expect(await props.startResponse()).toMatchObject({ kind: 'run' });
+        expect(startResponse).toHaveBeenCalledWith({ at: B, occurrenceKey: expect.any(String) });
+        expect(list.mock.lastCall?.[0]).toMatchObject({ occurrenceKey: startResponse.mock.lastCall?.[0].occurrenceKey });
         second = false;
         route.params = { ...route.params, crossing: String(A) };
         await check.refresh();
         await waitForHomeGovernance(() => expect(check.screen.findByTestId('number-check.look')).not.toBeNull());
         await check.screen.pressByTestIdAsync('number-check.look');
         expect(String(router.spies.push.mock.lastCall?.[0])).toContain(run.id);
+        const returned = check.screen.root.findByType(NumberCheckDetail).props;
+        expect(returned.responseRun).toBeDefined();
+        expect(returned.startResponse).toBeUndefined();
     } finally { await check.screen.unmount(); }
 }, 90_000);
 
@@ -303,4 +323,25 @@ it.each([['from Monitoring', {}], ['at a crossing it no longer keeps', { crossin
         });
         expect(screen.findByTestId('number-check.crossing')).toBeNull();
     } finally { await screen.unmount(); }
+}, 90_000);
+
+it('knows by name whether the computer of a refused response is on', async () => {
+    const check = await open({ crossing: String(B) });
+    const { useCheckResponseComputer } = await import('./useMetricCheckLooks');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { serverId } = captureActiveServerAccountScopeLifetime()!.scope;
+    const publish = (active: boolean) => React.act(async () => storage.getState().applyMachines([createAnsweredMachineFixture({
+        id: 'studio', active, activeAt: active ? Date.now() : 1,
+        metadata: { displayName: 'Studio Mac', host: 'studio.local', platform: 'darwin', happyCliVersion: '0.0.0-test', happyHomeDir: '/home/.happy', homeDir: '/home' },
+    })], true, { sourceServerId: serverId }));
+    await publish(false);
+    const computer = await renderHook(() => useCheckResponseComputer(serverId, 'studio'));
+    const nowhere = await renderHook(() => useCheckResponseComputer(serverId, 'gone'));
+    try {
+        expect(computer.getCurrent()).toEqual({ name: 'Studio Mac', on: false });
+        expect(nowhere.getCurrent()).toBeNull();
+        await publish(true);
+        expect(computer.getCurrent()).toEqual({ name: 'Studio Mac', on: true });
+    } finally { await computer.unmount(); await nowhere.unmount(); await check.screen.unmount(); }
 }, 90_000);

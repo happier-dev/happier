@@ -1,6 +1,7 @@
 import {
     HOME_VIEW_CHECK_REACHED_EVENT_REF_V1,
     isHomeViewCheckReachedEventV1, type HomeViewCheckLocatorV1,
+    type StartHomeViewCheckResponseInputV1, type StartHomeViewCheckResponseResultV1,
 } from '@happier-dev/protocol/dataViews/homeViewCheckV1';
 import { homeViewCheckSubjectKey, homeViewCheckSubjectKind, readStoredHomeViewCheckTrigger } from './homeViewCheckTrigger';
 import type { BrokerEventWorkflowTriggerV1, BrokerRentalEventProofV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
@@ -19,6 +20,7 @@ import type { AutomationRunPluginEventTriggerEvidenceV1 } from '@happier-dev/pro
 import { projectPluginAutomationSubjectsV1 } from '@happier-dev/protocol/automations/automationPluginSubjectV1';
 import { automationSubjectMatchesV1, projectAdmittedEventWorkflowSubjectV1, projectAutomationDatabaseFindingSubjectV1, type WorkflowRunTriageSubjectIndexV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { readAdmittedAutomationMissedIssueEvidenceV1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
+import type { AutomationTriggerReferenceV1 } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { AutomationTriggerIdSchema, type AutomationTriggerId } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import type { AutomationOverlapPolicyV1 } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1, DeploymentReceiptChangedEventV1Schema, isDeploymentReceiptEventSourceV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
@@ -222,12 +224,14 @@ export async function admitHomeViewCheckCrossingInTx(params: {
     tx: Tx; accountId: string; accountFence: ReadyAccountEncryptionTransitionFence;
     source: HomeViewCheckLocatorV1; now: Date;
     at: number;
+    response?: AutomationTriggerReferenceV1 & Pick<StartHomeViewCheckResponseInputV1, 'occurrenceKey'>;
 }) {
-    const { tx, accountId, accountFence, source, now, at } = params;
+    const { tx, accountId, accountFence, source, now, at, response } = params;
     const eventRef = HOME_VIEW_CHECK_REACHED_EVENT_REF_V1;
     const candidates = await readHomeViewCheckTriggerCandidatesInTx(tx, accountId, source);
     if (!candidates.length) return;
     const triggers = candidates.filter(trigger => {
+        if (response && (trigger.id !== response.triggerId || trigger.automationId !== response.automationId)) return false;
         const stored = readStoredHomeViewCheckTrigger(trigger.definitionEnvelope);
         return stored?.homeViewCheck.automationId === source.automationId && stored.homeViewCheck.triggerId === source.triggerId
             && stored.homeViewCheck.viewId === source.viewId && stored.homeViewCheck.viewRevision === source.viewRevision;
@@ -251,7 +255,8 @@ export async function admitHomeViewCheckCrossingInTx(params: {
                 triggerKind: 'pluginEvent' as const, occurrenceKey, occurredAt: at,
                 evidence: { eventRef, sourceSelectorId: evidence.sourceSelectorId } },
         } };
-    });
+    }).filter(start => !response || start.occurrenceKey === response.occurrenceKey);
+    if (!starts.length) return;
     const results = await admitAutomationRunsTx({ tx, accountId, accountFence,
         admissions: starts.map(start => start.admission),
         preloadedTriggers: new Map(triggers.map(trigger => [trigger.id, toPreloadedAdmissionTrigger(trigger)])),
@@ -262,6 +267,43 @@ export async function admitHomeViewCheckCrossingInTx(params: {
         if (result) collectTriggerRunDisposition(entries, trigger, result, { key: occurrenceKey });
     }
     await appendAutomationTriggerDispositionsInTx(tx, { accountId, observedAt: now, entries });
+    return results[0];
+}
+
+/** Reopen the Run, or admit the exact crossing Home could not place on a Computer. */
+export async function startHomeViewCheckResponse(params: Readonly<{
+    accountId: string; trigger: AutomationTriggerReferenceV1; input: StartHomeViewCheckResponseInputV1;
+}>): Promise<StartHomeViewCheckResponseResultV1 | null> {
+    const { accountId, trigger: { automationId, triggerId }, input: { at, occurrenceKey } } = params;
+    return rejoinAutomationOccurrenceInsertRace(() => inTx(async tx => {
+        await acquireWorkflowPublicationLocksInTx(tx, { accountId, automationIds: [automationId] }, { intent: 'exclusive' });
+        const eventRef = HOME_VIEW_CHECK_REACHED_EVENT_REF_V1;
+        const trigger = await tx.automationTrigger.findFirst({
+            where: { id: triggerId, automationId, kind: 'pluginEvent',
+                eventPluginId: eventRef.pluginId, eventLocalId: eventRef.localId, automation: { accountId } },
+            select: { definitionEnvelope: true },
+        });
+        if (!trigger) return null;
+        const run = await tx.automationRun.findFirst({
+            where: { accountId, automationId, triggerId, occurrenceKey, causeOccurredAt: new Date(at) }, select: { id: true },
+        });
+        if (run) return { kind: 'run', runId: run.id };
+        const refused = await tx.automationTriggerDisposition.findFirst({
+            where: { id: eventOccurrenceDispositionId({ triggerId, occurrenceKey }, 'noEnabledAssignment'),
+                automationId, triggerId, runId: null, reasonCode: 'noEnabledAssignment' },
+            select: { id: true },
+        });
+        const stored = readStoredHomeViewCheckTrigger(trigger.definitionEnvelope);
+        if (!refused || !stored) return null;
+        const accountFence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, 'exclusive');
+        if (accountFence.status !== 'ready') return { kind: 'unavailable' };
+        const result = await admitHomeViewCheckCrossingInTx({
+            tx, accountId, accountFence, source: stored.homeViewCheck, now: new Date(), at,
+            response: { automationId, triggerId, occurrenceKey },
+        });
+        if (!result) return null;
+        return result.kind === 'ineligible' ? { kind: 'blocked', reason: result.reason } : { kind: 'run', runId: result.run.id };
+    }, { transactionClass: 'automation-event-admit' }));
 }
 
 /** Enter the same durable Event admission owner with Home-authored status metadata. Only a failure starts a Run.

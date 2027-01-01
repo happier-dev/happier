@@ -2,6 +2,7 @@ import * as React from 'react';
 import { buildHomeViewCheckReachedOccurrenceV1, type AutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import type { AutomationTriggerDispositionEntryV1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
 import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '@happier-dev/protocol/workflows/workflowStarterOriginV1';
+import type { StartHomeViewCheckResponseResultV1 } from '@happier-dev/protocol/dataViews/homeViewCheckV1';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
@@ -11,13 +12,17 @@ import { isTerminalWorkflowRunState } from '@/components/work/status/resolveWork
 import { clampPreviewLines, normalizeWorkflowRunResultPreview } from '@/components/workflows/presentation/resultPreview';
 import { useWorkflowReferenceTitles } from '@/components/workflows/presentation/workflowReferenceOptions';
 import { useWorkflowInlineRunInvocations } from '@/components/workflows/run/useWorkflowInlineRunControls';
+import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
+import { startHomeViewCheckResponse } from '@/sync/api/automations/apiAutomations';
+import { captureActionAccountTransport } from '@/sync/ops/actions/actionAccountContext';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { subscribeVisibleWorkflowRunListInvalidation } from '@/sync/domains/workflows/workflowRunListInvalidation';
 import { listWorkflowRuns } from '@/sync/domains/workflows/workflowRunListActions';
 import { createWorkflowInvocationRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
-import { useWorkflowRun } from '@/sync/store/hooks';
+import { useServerScopedMachine, useServerScopedMachineLabel, useWorkflowRun } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { findLast } from '@/utils/findLast';
+import { isMachineOnline } from '@/utils/sessions/machineUtils';
 
 import { readCrossingEnd } from './numberCheckFacts';
 import type { MetricCheckHistory, MetricCheckReading, MetricCheckRow } from './monitoringMetricChecks';
@@ -114,10 +119,18 @@ export function useOpenedMetricCheckLook(
     return useOpenedMetricCheckInvestigation(metric, at, localRunId, lifetime, opened, false).look;
 }
 
+type CheckResponseRoute = ReturnType<typeof createWorkflowRunRoute>;
+export type StartMetricCheckResponse = () => Promise<
+    Exclude<StartHomeViewCheckResponseResultV1, { kind: 'run' }> | Readonly<{ kind: 'run'; route: CheckResponseRoute }>
+>;
+
 function useOpenedMetricCheckInvestigation(
     metric: MetricCheckRow | undefined, at: number | null, localRunId: string | null,
     lifetime: ServerAccountScopeLifetime | null, opened: boolean, includeRefusal: boolean,
-): Readonly<{ look?: MetricCheckLook; refusal?: AutomationTriggerDispositionEntryV1 }> {
+): Readonly<{
+    look?: MetricCheckLook; refusal?: AutomationTriggerDispositionEntryV1;
+    responseRun?: CheckResponseRoute; startResponse?: StartMetricCheckResponse;
+}> {
     const { automationId, homeOccurrence } = metric?.looksInto ?? {};
     const triggerId = includeRefusal ? homeOccurrence?.triggerId : undefined;
     const occurrenceKey = React.useMemo(() => opened && homeOccurrence && at !== null
@@ -162,7 +175,36 @@ function useOpenedMetricCheckInvestigation(
         return localRunId === null ? [] : [{ metric, runId: localRunId }];
     }, [metric, automationId, run, localRunId]);
     const looks = useCrossingLooks(crossings, lifetime, opened);
-    return { look: metric && looks.get(metric.key), refusal: matched?.refusal };
+    const refusal = matched?.refusal;
+    const responseRun = run && automationId && lifetime
+        ? createWorkflowRunRoute({ kind: 'occurrence', automationId, runId: run.id }, lifetime.scope.serverId) : undefined;
+    const startResponse: StartMetricCheckResponse | undefined = refusal?.disposition === 'source_unavailable'
+        && refusal.reasonCode === 'noEnabledAssignment' && metric?.canChange && lifetime && at !== null
+        && triggerId && automationId && occurrenceKey
+        ? async () => {
+            if (!lifetime.isCurrent()) return { kind: 'unavailable' };
+            const account = await captureActionAccountTransport(lifetime.scope);
+            try {
+                const result = await startHomeViewCheckResponse(account.credentials, { automationId, triggerId },
+                    { at, occurrenceKey }, { ...account, serverId: lifetime.scope.serverId });
+                if (!lifetime.isCurrent()) return { kind: 'unavailable' };
+                return result.kind === 'run' ? { kind: 'run', route: createWorkflowRunRoute({
+                    kind: 'occurrence', automationId, runId: result.runId,
+                }, lifetime.scope.serverId) } : result;
+            } finally {
+                account.dispose();
+            }
+        } : undefined;
+    return { look: metric && looks.get(metric.key), refusal, responseRun, startResponse };
+}
+
+/** The computer a refused response waits for, by name, and whether it is on now. Null while that isn't known. */
+export function useCheckResponseComputer(serverId: string, machineId: string | null): Readonly<{ name: string | null; on: boolean }> | null {
+    const machine = useServerScopedMachine(serverId, machineId);
+    const name = useServerScopedMachineLabel(serverId, machineId);
+    const nowMs = useMachinePresenceNowMs(React.useMemo(() => machine ? [machine] : [], [machine]));
+    const on = machine ? isMachineOnline(machine, nowMs) : null;
+    return React.useMemo(() => on === null ? null : { name, on }, [name, on]);
 }
 
 /** A notice period takes precedence over any current crossing in the history. */

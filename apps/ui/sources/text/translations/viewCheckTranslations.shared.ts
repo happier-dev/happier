@@ -110,6 +110,8 @@ export type ViewCheckCopy = Readonly<{
     lookPrompt: (params: Named & Readonly<{ value: string }>) => string;
     lookPromptHome: (params: Named) => string;
     startsWhenOn: (params: Readonly<{ computer: string }>) => string;
+    /** Under a crossing whose work had no computer: the person starts it, it doesn't start by itself. */
+    startOnceOn: (params: Readonly<{ computer: string }>) => string;
     needsAgent: string;
     /** The setting's row, with its line below. */
     noNumber: string;

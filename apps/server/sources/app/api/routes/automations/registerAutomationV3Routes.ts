@@ -1,3 +1,8 @@
+import { AutomationTriggerReferenceV1Schema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import {
+    START_HOME_VIEW_CHECK_RESPONSE_HTTP_PATH_V1, StartHomeViewCheckResponseInputV1Schema, StartHomeViewCheckResponseResultV1Schema,
+} from '@happier-dev/protocol/dataViews/homeViewCheckV1';
+import { startHomeViewCheckResponse } from '@/app/automations/automationEventAdmissionService';
 import { registerSharedChartCheckConsentRoutes } from './registerSharedChartCheckConsentRoutes';
 import { HOSTED_TERMS_OPT_IN_CONTEXTS_HEADER } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 } from '@happier-dev/protocol/automations/event-setup-result';
@@ -810,6 +815,16 @@ export function registerAutomationV3Routes(
     });
 
     registerSharedChartCheckConsentRoutes(app);
+
+    app.post(START_HOME_VIEW_CHECK_RESPONSE_HTTP_PATH_V1, {
+        preHandler: [app.authenticate, requireNonMachinePresentUserSignIn],
+        schema: { params: AutomationTriggerReferenceV1Schema, body: StartHomeViewCheckResponseInputV1Schema,
+            response: { 200: StartHomeViewCheckResponseResultV1Schema } },
+    }, async (request, reply) => {
+        if (request.authOtherComputer) return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
+        const result = await startHomeViewCheckResponse({ accountId: request.userId, trigger: request.params, input: request.body });
+        return result === null ? reply.code(404).send({ error: 'check_response_not_found' }) : reply.code(200).send(result);
+    });
 
     app.post("/v3/automations/:id/triggers", {
         preHandler: [app.authenticate, requirePresentUser],

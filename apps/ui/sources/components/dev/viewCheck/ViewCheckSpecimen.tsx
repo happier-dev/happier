@@ -274,6 +274,15 @@ const NO_LOOK: Readonly<Record<string, string>> = { 'page-now-offline': 'machine
 const isSealed = (scene: string) => scene === 'page-sealed' || scene === 'page-crossing-sealed';
 /** Opened at the first of two crossings; at the newest one; or at one that is still looked for, or couldn't be read. */
 const CROSSING_LOOKS: Readonly<Record<string, Partial<typeof LOOKS>>> = { 'page-crossing-loading': { reached: false, reading: true }, 'page-crossing-failed': { reached: false, failed: true } };
+/** What the second crossing should have started had no computer: its computer is on again, still off, or the Home refuses once more. */
+const NOT_STARTED = { v: 1, id: 'not-started', automationId: 'specimen', triggerId: AutomationTriggerIdSchema.parse('91397ae4-2e96-42f2-a4ef-6dca3f384142'), observedAt: 0,
+    disposition: 'source_unavailable', reasonCode: 'noEnabledAssignment', contentLocked: false } as const;
+const notStarted = (scene: string) => scene === 'page-crossing-started' ? { responseRun: '/workflows/runs/specimen' } : !scene.startsWith('page-crossing-not-started') ? {} : {
+    crossingRefusal: NOT_STARTED, responseComputer: { name: 'Studio Mac', on: !scene.endsWith('-off') },
+    startResponse: async () => {
+        await new Promise<void>(resolve => { setTimeout(resolve, 1_500); });
+        return scene.endsWith('-refused') ? { kind: 'blocked' as const, reason: 'concurrentRunLimitReached' } : { kind: 'run' as const, route: '/workflows/runs/specimen' as const };
+    } };
 const NEVER_RETIRES = { scope: { serverId: 'specimen', accountId: 'specimen' }, isCurrent: () => true, onRetire: () => ({ dispose: () => {} }) };
 
 function NumberCheckSpecimen({ scene, name }: Readonly<{ scene: string; name: string }>) {
@@ -294,7 +303,7 @@ function NumberCheckSpecimen({ scene, name }: Readonly<{ scene: string; name: st
     const record = scene === 'page-stopped-rearm' ? RETIRED_HOME_CHECK : scene === 'page-elsewhere' || isSealed(scene) ? null : HOME_CHECK;
     return <MetricCheckActionsContext.Provider value={React.useMemo(() => ({ openDetails: nothing, open: nothing, pause: nothing, resume: nothing, stop: async () => ({ kind: 'stopped' as const }), checkNow: { accountLifetime: NEVER_RETIRES,
         canAsk: (check: MetricCheckRow) => check.looker === 'computer' || scene === 'page-now-home-signer', look } }), [scene])}>
-        <NumberCheckDetail row={row} record={record} looks={{ ...LOOKS, ...CROSSING_LOOKS[scene] }} crossing={crossing} crossingLook={scene === 'page-crossing-own' ? ownLook('looked') : undefined} onOpenCrossing={setPressed} sealed={isSealed(scene)} viewTitle={name} looker={scene.startsWith('page-now') ? 'Studio Mac' : null} channelOptions={null} nowMs={nowMs}
+        <NumberCheckDetail row={row} record={record} looks={{ ...LOOKS, ...CROSSING_LOOKS[scene] }} crossing={crossing} crossingLook={scene === 'page-crossing-own' ? ownLook('looked') : undefined} {...notStarted(scene)} onOpenCrossing={setPressed} sealed={isSealed(scene)} viewTitle={name} looker={scene.startsWith('page-now') ? 'Studio Mac' : null} channelOptions={null} nowMs={nowMs}
             lifetime={lifetime ?? NEVER_RETIRES} change={{ artifactId: 'specimen', lifetime, canApprove: scene !== 'page-browser' }} onOpenView={() => {}} onOpenLook={() => {}} onOpenWorkflow={() => {}} />
     </MetricCheckActionsContext.Provider>;
 }

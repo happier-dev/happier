@@ -342,3 +342,65 @@ it('offers no look of a stopped check', async () => {
     onAComputer();
     expect((await openPage('page-stopped')).find('number-check.check-now')).toBeNull();
 });
+
+it('starts what had no computer once that computer is on, and says why when the Home still can’t', async () => {
+    const off = await openPage('page-crossing-not-started-off');
+    expect(off.text('number-check.crossing-refusal')).toContain('You can start it when Studio Mac is on.');
+    expect(off.find('number-check.start-response')).toBeNull();
+    await close?.();
+
+    const on = await openPage('page-crossing-not-started-refused');
+    expect(on.text('number-check.crossing-refusal')).not.toContain('Studio Mac');
+    expect(on.text('number-check.start-response')).toContain('Start');
+    await on.press('number-check.start-response');
+    expect(on.find('number-check.start-failed')).toBeNull();
+    await on.shown('number-check.start-failed');
+    expect(on.text('number-check.start-failed')).toContain('already running as many Workflows');
+    expect(on.find('number-check.start-response')).not.toBeNull();
+    await close?.();
+
+    // One that exists already is opened, never started again.
+    const started = await openPage('page-crossing-started');
+    expect(started.find('number-check.open-response')).not.toBeNull();
+    expect(started.find('number-check.start-response')).toBeNull();
+});
+
+it('opens the started Run once, and only for somebody still on that crossing', async () => {
+    const { metricCheckListRows } = await import('@/components/projects/deployments/metricCheckRows');
+    const { NumberCheckDetail } = await import('@/components/workflows/checks/NumberCheckPage');
+    const unavailable = { kind: 'unavailable' } as const;
+    const metric: MetricCheckRow = {
+        key: 'orders', automationId: 'orders-check', triggerId: 'daily', name: 'Orders', projectId: null,
+        sourceKind: 'workflow_metric', looker: 'home', destination: { kind: 'workflow_trigger' },
+        lastValue: unavailable, unit: unavailable, limits: unavailable,
+        lastReadingAt: null, state: unavailable, canChange: true, setUpBy: null,
+        trigger: { kind: 'schedule', schedule: { kind: 'once', scheduledAt: 1 } },
+    };
+    const [row] = metricCheckListRows({ serverId: 'home', accountId: 'viewer' }, [metric], new Map());
+    const onOpenLook = vi.fn();
+    const answers: ((result: { kind: 'run'; route: '/workflows/runs/look' }) => void)[] = [];
+    const startResponse = vi.fn(() => new Promise<{ kind: 'run'; route: '/workflows/runs/look' }>(resolve => { answers.push(resolve); }));
+    const detail = (crossing: number) => <NumberCheckDetail row={row!}
+        looks={{ loaded: true, complete: true, reached: true, reading: false, failed: false, read: async () => {} }} crossing={crossing} onOpenCrossing={() => {}}
+        record={null} lifetime={null} change={null} sealed={false} viewTitle={null} looker={null}
+        crossingRefusal={{ v: 1, id: `refused-${crossing}`, automationId: 'orders-look', triggerId: 'look', observedAt: 1, disposition: 'source_unavailable', reasonCode: 'noEnabledAssignment', contentLocked: false }}
+        startResponse={startResponse} responseComputer={{ name: 'Studio Mac', on: true }}
+        channelOptions={null} onOpenView={null} onOpenLook={onOpenLook} onOpenWorkflow={() => {}} />;
+    const move: { to?: (crossing: number) => void } = {};
+    function Page() {
+        const [crossing, setCrossing] = React.useState(1);
+        move.to = setCrossing;
+        return detail(crossing);
+    }
+    const page = await renderPage(<Page />);
+    await page.press('number-check.start-response');
+    await page.press('number-check.start-response');
+    expect(startResponse).toHaveBeenCalledTimes(1);
+    await act(async () => answers[0]!({ kind: 'run', route: '/workflows/runs/look' }));
+    expect(onOpenLook.mock.calls).toEqual([['/workflows/runs/look']]);
+
+    await page.press('number-check.start-response');
+    await act(async () => move.to!(2));
+    await act(async () => answers[1]!({ kind: 'run', route: '/workflows/runs/look' }));
+    expect(onOpenLook).toHaveBeenCalledTimes(1);
+});

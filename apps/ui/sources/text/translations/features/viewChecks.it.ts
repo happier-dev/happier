@@ -85,6 +85,7 @@ export const viewChecks = createViewCheckTranslations({
     lookPrompt: ({ name, value }) => `${name} ha superato il limite. Il valore era ${value}. Scopri perché e di’ che cosa è cambiato in quel momento. Non modificare nulla.`,
     lookPromptHome: ({ name }) => `${name} ha superato il limite. Scopri perché e di’ che cosa è cambiato in quel momento. Non modificare nulla.`,
     startsWhenOn: ({ computer }) => `Inizia quando ${computer} è acceso`,
+    startOnceOn: ({ computer }) => `Puoi avviarlo quando ${computer} è acceso.`,
     needsAgent: 'Scegli l’agente che scopre perché',
     noNumber: 'Quando non arriva nessun numero',
     noNumberLine: 'Avvisami anche di questo',
