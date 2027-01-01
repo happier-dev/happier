@@ -1,16 +1,14 @@
 import { PluginUiLaunchInputV1Schema } from './semanticCommands.js';
-import { lazyDefinition, lazyZodSchema } from '../../lazyZodSchema.js';
+import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
 import { PluginUiResourceContentV1Schema } from './resourceContent.js';
 import { PluginUiArtifactDigestV1Schema } from './artifactIntegrity.js';
 import { PluginUiJsonValueV1Schema } from '../contributions/ui/json.js';
-import { ActionOperationSnapshotV1Schema } from '../../actions/operations/v1.js';
-import { projectZodProtocolSchema } from '../actions/internalProtocolZodAdapter.js';
 import { QualifiedConnectedAccountPurposeV1Schema } from '../../connect/connectedAccountPurposeIdentity.js';
 import { PluginUiMachineServiceReadReferenceV1Schema } from '../../daemon/machineServiceLogsResource.js';
-import { ManagedListInputV1Schema } from '../../machines/managed/actionsV1.js';
-import { DeploymentEnvironmentListInputV1Schema } from '../../deployments/deploymentActionsV1.js';
+import { ManagedHomeIdV1Schema } from '../../machines/managed/managedHomeIdV1.js';
+import { DeploymentEnvironmentListInputV1Schema } from '../../deployments/deploymentEnvironmentListInputV1.js';
 import { ReviewGetRequestV1Schema } from '../../reviews/reviewListV1.js';
 import { ReviewRoundBindingV1Schema } from '../../reviews/reviewRoundAddressV1.js';
 import { ArtifactActionInputSchemasV1 } from '../../artifacts/artifactActionsV1.js';
@@ -68,7 +66,7 @@ export const PluginUiHostReadReferenceV1Schema = lazyZodSchema(() => z.union([z.
 }), z.strictObject({
   hostRead: z.literal('machines.managed.list'),
   // This observation borrows the canonical active inventory, not a second query/selector owner.
-  input: z.strictObject({ homeId: ManagedListInputV1Schema.shape.homeId }),
+  input: z.strictObject({ homeId: ManagedHomeIdV1Schema }),
 }), z.strictObject({
   hostRead: z.literal('workflow.run.invocations.list'),
   input: z.strictObject({ runId: WorkflowRunIdV1Schema, includeContent: z.literal(true) }),
@@ -89,14 +87,11 @@ export function resolvePluginUiHostReadActionIdV1(hostRead: PluginUiHostReadRefe
   }
 }
 
-/** Existing qualified operation and transport evidence, without reclassifying acceptance or settlement. */
-export const PluginUiActionOperationHostReadResultV1Schema = lazyZodSchema(() => z.strictObject({
-  operation: z.nullable(ActionOperationSnapshotV1Schema),
-  observation: z.enum(['available', 'reconnecting', 'unavailable']),
-}));
-export type PluginUiActionOperationHostReadResultV1 = z.infer<typeof PluginUiActionOperationHostReadResultV1Schema>;
-export const PluginUiActionOperationHostReadResultV1ProtocolSchema = lazyDefinition(() =>
-  projectZodProtocolSchema(PluginUiActionOperationHostReadResultV1Schema));
+export {
+  PluginUiActionOperationHostReadResultV1Schema,
+  PluginUiActionOperationHostReadResultV1ProtocolSchema,
+  type PluginUiActionOperationHostReadResultV1,
+} from './actionOperationHostRead.js';
 
 /**
  * The subject a subscription observes: a **resource contribution** reference,

@@ -180,7 +180,7 @@ async function collectHostedStaticFiles(
                     '@react-native/assets-registry/registry': 'react-native-web/asset-registry',
                 },
                 resolveExtensions: ['.web.tsx', '.web.ts', '.web.jsx', '.web.js', '.tsx', '.ts', '.jsx', '.js', '.css', '.json'],
-                conditions: exportConditions ? [...exportConditions] : undefined,
+                conditions: ['happier-hosted-web', ...(exportConditions ?? [])],
                 plugins: [{
                     name: 'hosted-ui-browser-resolution',
                     setup(builder) {

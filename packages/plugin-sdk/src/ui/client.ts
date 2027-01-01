@@ -5,7 +5,7 @@ import {
     PLUGIN_UI_HOST_API_HOSTED_BASELINE_RANGE_V1,
     PLUGIN_UI_HOST_API_PAGE_OWNED_NEW_SESSION_RANGE_V1,
     PLUGIN_UI_HOST_API_NEW_SESSION_RECORD_RANGE_V1,
-} from '@happier-dev/protocol/plugins/ui/client';
+} from '@happier-dev/protocol/plugins/ui/hostApiVersions';
 import { PLUGIN_UI_MOUNTED_RENDER_TRANSPORT_KEY } from '@happier-dev/protocol/plugins/ui/mountedRenderBridgeKindV1';
 import { createPluginUiHostApiClientFromTransport, PluginUiHostApiClientError } from './clientTransport.js';
 import {

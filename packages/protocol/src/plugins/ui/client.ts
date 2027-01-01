@@ -111,13 +111,15 @@ export {
   PluginUiHostReadReferenceV1Schema,
   PluginUiReadAuthorityReferenceV1Schema,
   type PluginUiReadAuthorityReferenceV1,
-  PluginUiActionOperationHostReadResultV1Schema,
-  PluginUiActionOperationHostReadResultV1ProtocolSchema,
-  type PluginUiActionOperationHostReadResultV1,
   type PluginUiHostReadReferenceV1,
   type PluginUiDisposeHostResourceRequestV1,
   type PluginUiResourceSubscriptionEventV1,
 } from './subscriptions.js';
+export {
+  PluginUiActionOperationHostReadResultV1Schema,
+  PluginUiActionOperationHostReadResultV1ProtocolSchema,
+  type PluginUiActionOperationHostReadResultV1,
+} from './actionOperationHostRead.js';
 /**
  * Composer values are decoded by a mounted guest at the negotiated Host API
  * boundary. They stay on this browser-safe entry for the same reason as

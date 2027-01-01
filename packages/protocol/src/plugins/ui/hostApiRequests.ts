@@ -18,7 +18,7 @@ import { ConnectedServiceBindingsV2IngressSchema } from '../../connect/connected
 import { ActionExecuteFailureSchema } from '../../actions/actionExecutionResult.js';
 import { ActionInvokeInputSchema, type ActionInvokeInput } from '../../actions/actionInvokeInput.js';
 import { PluginActionHandlerInvocationV1Schema } from '../actions/failureResponse.js';
-import { ExternalActionTargetV1Schema } from '../../actions/externalActionApi.js';
+import { ExternalActionTargetV1Schema } from '../../actions/externalActionTargetV1.js';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '../../actions/actionIds.js';
 import { WorkflowProjectTargetV1Schema } from '../../workflows/workflowWorkspaceV1.js';
 import { ARTIFACT_CREATE_ACTION_ID_V1 } from '../../artifacts/artifactActionIdsV1.js';

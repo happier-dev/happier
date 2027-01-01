@@ -86,6 +86,7 @@ export { isMachineSetupPlanRpcChildV1,
 
 export { isManagedRetainedControlInvocation } from './actionIdsV1.js';
 
+import { ManagedHomeIdV1Schema } from './managedHomeIdV1.js';
 const id = () => mini.string().check(mini.trim(), mini.minLength(1));
 const revision = () => mini.int().check(mini.gte(0));
 const actionOperationSchema = lazyZodSchema(() => actionOperations.ActionOperationGetV1RequestSchema);
@@ -723,7 +724,7 @@ export const ManagedAcceptedV1Schema = lazyZodSchema(() => z.strictObject({
   operation: z.optional(actionOperationSchema),
   home: z.optional(ManagedGuestPlatformV1Schema.shape.home),
 }));
-export const ManagedListInputV1Schema = lazyZodSchema(() => z.strictObject({ homeId: id(), archived: mini.optional(z.union([mini.boolean(), z.literal('all')])),
+export const ManagedListInputV1Schema = lazyZodSchema(() => z.strictObject({ homeId: ManagedHomeIdV1Schema, archived: mini.optional(z.union([mini.boolean(), z.literal('all')])),
   presetId: mini.optional(id()), enrolledMachineId: mini.optional(id()),
   sandboxController: mini.optional(ManagedControllerV1Schema),
 }));

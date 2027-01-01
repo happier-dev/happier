@@ -22,7 +22,7 @@ import { DeploymentEnvironmentRefV1Schema } from '../../deployments/deploymentEn
 import { DeploymentIdentifierV1Schema } from '../../deployments/deploymentIdentifiersV1.js';
 import { WorkspaceRefV1WriteSchema } from '../../workspaces/workspaceRefV1.js';
 import { ScmHostingRepositoryIdentityV1Schema } from '../../scm/hostingRepositoryIdentity.js';
-import { WidgetSurfaceRefV1Schema } from '../../widgets/widgetInstanceV1.js';
+import { WidgetSurfaceRefV1Schema } from '../../widgets/widgetSurfaceRefV1.js';
 import {
   PluginUiSurfacePlacementV1Schema,
   type PluginUiSurfacePlacementV1,

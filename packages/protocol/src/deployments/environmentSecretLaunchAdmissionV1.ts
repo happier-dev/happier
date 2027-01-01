@@ -4,8 +4,11 @@ import { DeploymentDomainPlacementV1Schema } from './deploymentDomainV1.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { EnvironmentDomainCredentialBindingV1Schema } from './storedAppInputV1.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
-import { MachineInstallationProofV1Schema, MachineInstallationMlDsa65PublicKeySchema } from '../machines/identity/installationIdentity.js';
-import { MachineInstallationXWingPublicKeySchema } from '../machines/identity/installationKeySchemas.js';
+import {
+    MachineInstallationProofV1Schema,
+    MachineInstallationMlDsa65PublicKeySchema,
+    MachineInstallationXWingPublicKeySchema,
+} from '../machines/identity/installationKeySchemas.js';
 import { DeploymentIdentifierV1Schema as id, DeploymentRevisionV1Schema as revision } from './deploymentIdentifiersV1.js';
 import { MachineConnectorSecretGrantSubjectV1Schema, MachineSecretGrantV1Schema, MachineSecretGrantStoredReadV1Schema } from './machineSecretGrantV1.js';
 

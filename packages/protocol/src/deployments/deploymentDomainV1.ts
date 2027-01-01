@@ -26,7 +26,8 @@ export { deploymentDomainFailureFactsV1, DeploymentDomainNativeRequiredFactV1Sch
     type DeploymentDomainFailureDetailsV1 } from './deploymentDomainFailureV1.js';
 export { DeploymentDomainCertificateRenewalObservationV1Schema,
     type DeploymentDomainCertificateRenewalObservationV1 } from './deploymentDomainCertificateRenewalV1.js';
-import { MachineInstallationProofV1Schema, type MachineInstallationProofPayloadV1 } from '../machines/identity/installationIdentity.js';
+import { MachineInstallationProofV1Schema } from '../machines/identity/installationKeySchemas.js';
+import type { MachineInstallationProofPayloadV1 } from '../machines/identity/installationIdentity.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { MachinePrivateNetworkObservationV1Schema } from '../plugins/contributions/accessProviders.js';

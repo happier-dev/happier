@@ -3,7 +3,7 @@ import { z } from '../../zodRuntimePolicy.js';
 
 /** Browser delivery hint only; the host realm carry remains the identity/admission authority. */
 export const ENTITY_DRAG_DELIVERY_MIME_V1 = 'application/x-happier-entity-carry';
-import { BoardItemRefV1Schema } from '../../boards/workBoardV1.js';
+import { BoardItemRefV1Schema } from '../../boards/boardItemRefV1.js';
 
 import { VoiceTrackedSessionAddressV1Schema } from '../../sessions/follow/voiceTrackedSessionAddressV1.js';
 import { SessionCompanionPresentationItemRefV1Schema } from '../../sessions/presentation/currentSessionPresentationV1.js';
@@ -13,7 +13,7 @@ import { PluginContributionIdentityV1Schema, parseQualifiedPluginContributionKey
 import { asProtocolZod } from '../actions/internalProtocolZodAdapter.js';
 import { PluginUiJsonValueV1Schema } from '../contributions/ui/json.js';
 import { CollectionEntityKindV1Schema } from '../../collections/spaces/collectionSpacesV1.js';
-import { WidgetInstanceRefV1Schema } from '../../widgets/widgetInstanceV1.js';
+import { WidgetInstanceRefV1Schema } from '../../widgets/widgetSurfaceRefV1.js';
 import { supportsWidgetGroupsV1 } from '../../widgets/widgetPresentationV1.js';
 
 const Id = z.string().check(z.trim(), z.minLength(1));

@@ -26,8 +26,16 @@ import { containsPrivateConnectedAccountSelection, getWidgetSharedInputIssuesV1 
  * Named `WorkBoard` to stay apart from the per-session widget Board (`sessions/board/**`).
  */
 
-export const WORK_BOARD_ITEM_KINDS_V1 = ['session', 'workflow_run', 'workflow', 'machine', 'task'] as const;
-export type WorkBoardItemKindV1 = typeof WORK_BOARD_ITEM_KINDS_V1[number];
+import {
+    BoardItemRefV1Schema,
+    type BoardItemRefV1,
+} from './boardItemRefV1.js';
+export {
+    BoardItemRefV1Schema,
+    WORK_BOARD_ITEM_KINDS_V1,
+    type BoardItemRefV1,
+    type WorkBoardItemKindV1,
+} from './boardItemRefV1.js';
 
 /** Smart sections: mixed-kind memberships read from existing owners (Inbox, active runs, machines). */
 export const WORK_BOARD_SECTIONS_V1 = ['needs_you', 'running', 'my_machines'] as const;
@@ -38,26 +46,7 @@ export type WorkBoardModeV1 = typeof WORK_BOARD_MODES_V1[number];
 
 const IdentifierSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
 
-/** A typed reference to one item on a Home. The same id on two Homes is two items. */
-const BoardQualifiedIdV1Schema = lazyZodSchema(() => z.strictObject({
-        /** The Home's portable identity (its server identity id, or its profile id when it has none). */
-        serverId: IdentifierSchema,
-        id: IdentifierSchema,
-}));
-export const BoardItemRefV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-    z.strictObject({ kind: z.enum(['session', 'workflow_run', 'workflow', 'machine']), qualifiedId: BoardQualifiedIdV1Schema }),
-    // The plugin owns item identity and all live facts. A page is routing, never identity.
-    z.strictObject({ kind: z.literal('task'), qualifiedId: BoardQualifiedIdV1Schema, pluginId: IdentifierSchema }),
-]));
 const StoredBoardItemRefV1Schema = createStoredReadSchema(BoardItemRefV1Schema);
-export type BoardItemRefV1 = Readonly<{
-    kind: Exclude<WorkBoardItemKindV1, 'task'>;
-    qualifiedId: Readonly<{ serverId: string; id: string }>;
-}> | Readonly<{
-    kind: 'task';
-    qualifiedId: Readonly<{ serverId: string; id: string }>;
-    pluginId: string;
-}>;
 
 /** The one identity of a board item: dedupe key and `positionsByItemRef` key. */
 export function buildWorkBoardItemKeyV1(ref: BoardItemRefV1): string {

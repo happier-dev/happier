@@ -33,7 +33,7 @@ import { SessionInitialAccessDraftV1Schema } from '../access/sessionInitialAcces
 import { SessionRecordAssociationKeyV1Schema } from '../listing/recordHistory.js';
 import { SessionSpawnManagerV1Schema } from '../follow/sessionManagerV1.js';
 import { refineSessionDirectoryIntentCheckoutV1, ManagedSessionDirectoryIntentV1Schema, SessionDirectoryIntentV1Schema } from './sessionDirectoryIntentV1.js';
-import { SessionInitialTriggerV1Schema } from '../../workflows/triggers/workflowTriggerActionsV1.js';
+import { SessionInitialTriggerV1Schema } from '../../workflows/triggers/sessionInitialTriggerV1.js';
 import { SessionIdentityAdditionsV1Schema } from '../identity/sessionBotV1.js';
 import { readFirstMessageTitle } from '../metadata/sessionTitle.js';
 import { SessionPromptStackV1Schema } from '../context/sessionContextV1.js';
@@ -49,7 +49,8 @@ import { SessionInitialTriggerAdmissionV1Schema } from './sessionInitialTriggerA
 import { SessionSectionPlacementV1Schema } from './sessionSpawnNewResultV1.js';
 import { PluginUiNewSessionSeedOriginV1Schema } from '../../plugins/ui/newSessionSeedOrigin.js';
 import { SideChatCurrentUiRouteV1Schema } from '../../plugins/ui/currentUiContextRoute.js';
-import { MachineSetupPlanInputV1Schema } from '../../machines/managed/actionsV1.js';
+import { ManagedHomeIdV1Schema } from '../../machines/managed/managedHomeIdV1.js';
+import { MachineSetupExclusionsV1Schema, MachineSetupSourceApplyV1Schema } from '../../machines/setup/machineSetupSourcesV1.js';
 import { AgentInstallJobConsentSchema } from '../../daemon/agentInstallJobs.js';
 import { SessionManagedTargetPlacementV1Schema, SessionSpawnPlacementV1Schema } from './sessionPlacementSelectionV1.js';
 import type { SessionExecutionTargetV1 } from './sessionExecutionTargetV1.js';
@@ -89,10 +90,12 @@ export type SessionSpawnNewInitialInputV1 = z.infer<typeof SessionSpawnNewInitia
 export { SessionManagedTargetPlacementV1Schema, type SessionManagedTargetPlacementV1 } from './sessionPlacementSelectionV1.js';
 
 /** Ordinary spawn installs software; removal, app execution and updates have separate reviews. */
-export const SessionSpawnMachineSetupInputV1Schema = lazyZodSchema(() => {
-  const { homeId, machineId, sources, exclusions } = MachineSetupPlanInputV1Schema.shape;
-  return z.strictObject({ homeId, machineId, sources, exclusions });
-});
+export const SessionSpawnMachineSetupInputV1Schema = lazyZodSchema(() => z.strictObject({
+  homeId: ManagedHomeIdV1Schema,
+  machineId: ManagedHomeIdV1Schema,
+  sources: z.optional(MachineSetupSourceApplyV1Schema),
+  exclusions: z.optional(MachineSetupExclusionsV1Schema),
+}));
 
 /**
  * The sole public request for an ordinary authored hosted Session. Legacy flat

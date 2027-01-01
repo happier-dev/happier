@@ -8,6 +8,12 @@ import { webcrypto } from 'node:crypto';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
+import {
+    createPluginUiArtifactArchiveV1,
+    encodePluginUiArtifactArchiveBodyV1,
+    openPluginUiArtifactArchiveV1,
+} from '@happier-dev/protocol/plugins/ui/artifactArchive';
+
 import { buildUniversalPluginUiArtifacts } from './buildUniversalUiArtifacts.js';
 
 const roots: string[] = [];
@@ -358,6 +364,40 @@ describe('buildUniversalPluginUiArtifacts hosted static staging', () => {
         const workerCode = await readFile(join(result.artifactsRoot, worker!.relativePath), 'utf8');
         expect(workerCode).toContain(wasmFile!.relativePath.split('/').at(-1));
         await expect(readFile(join(result.artifactsRoot, wasmFile!.relativePath))).resolves.toEqual(wasm);
+    });
+
+    it('keeps a referenced empty runtime asset staged and readable in the hosted archive', async () => {
+        const root = await hostedFixture();
+        const source = join(root, '.happier-plugin/ui/hosted-web/panel');
+        await mkdir(join(root, 'vendor'), { recursive: true });
+        await writeFile(join(root, 'vendor/empty.txt'), '');
+        await writeFile(join(source, 'entry.ts'), 'globalThis.emptyAsset = new URL("../../../../vendor/empty.txt", import.meta.url);');
+
+        const result = await buildUniversalPluginUiArtifacts(root);
+        const graph = result.manifest.entries[0]!;
+        const empty = graph.files.find((file) => file.byteSize === 0);
+        const app = await readFile(join(result.artifactsRoot, 'hosted-web/panel/assets/app.js'), 'utf8');
+        expect(empty).toBeDefined();
+        expect(app).toContain(`./${empty!.relativePath.split('/').at(-1)}`);
+        await expect(readFile(join(result.artifactsRoot, empty!.relativePath))).resolves.toHaveLength(0);
+
+        const pluginId = 'fixture';
+        const archive = createPluginUiArtifactArchiveV1({
+            pluginId,
+            artifactGraph: graph,
+            files: await Promise.all(graph.files.map(async ({ relativePath }) => ({
+                relativePath,
+                bytes: await readFile(join(result.artifactsRoot, relativePath)),
+            }))),
+        });
+        expect(archive).not.toBeNull();
+        const opened = openPluginUiArtifactArchiveV1({
+            pluginId,
+            expectedArtifactDigest: graph.digest,
+            header: archive!.header,
+            body: encodePluginUiArtifactArchiveBodyV1(archive!.body),
+        });
+        expect(opened?.files.get(empty!.relativePath)).toHaveLength(0);
     });
 
     it('runs a hosted entry that reads the Node-style global, as React Native Web does', async () => {

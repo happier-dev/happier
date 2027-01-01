@@ -7,6 +7,10 @@
     "#protocol-json-schema-engine": {
       "browser": "./dist/plugins/actions/jsonSchemaEngine.browser.js",
       "default": "./dist/plugins/actions/jsonSchemaEngine.js"
+    },
+    "#protocol-workflow-action-spec-lookup": {
+      "happier-hosted-web": "./dist/workflows/workflowActionSpecLookup.hostedWeb.js",
+      "default": "./dist/workflows/workflowActionSpecLookup.js"
     }
   },
   "sideEffects": [
@@ -631,6 +635,8 @@
       "types": "./dist/workflows/index.d.ts",
       "default": "./dist/workflows/index.js"
     },
+    "./workflows/workflowActionSpecLookup": null,
+    "./workflows/workflowActionSpecLookup.hostedWeb": null,
     "./workspaces": {
       "happier-source": "./src/workspaces/index.ts",
       "types": "./dist/workspaces/index.d.ts",

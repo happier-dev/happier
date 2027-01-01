@@ -7,6 +7,10 @@
     "#protocol-json-schema-engine": {
       "browser": "./plugins/actions/jsonSchemaEngine.browser.ts",
       "default": "./plugins/actions/jsonSchemaEngine.ts"
+    },
+    "#protocol-workflow-action-spec-lookup": {
+      "happier-hosted-web": "./workflows/workflowActionSpecLookup.hostedWeb.ts",
+      "default": "./workflows/workflowActionSpecLookup.ts"
     }
   }
 }
