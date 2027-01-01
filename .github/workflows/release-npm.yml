@@ -551,9 +551,12 @@ jobs:
       - name: Restore Session holder executable modes
         if: inputs.publish_cli
         run: chmod 755 packages/iroh-native/native/happier-session-holder.* packages/iroh-native/native/targets/happier-session-holder.*
+      # Compiling the whole CLI takes about 21 GB (run 53128918922) on this 16 GB machine.
       - name: Add swap headroom for the native compiler peak
         if: inputs.publish_cli || inputs.publish_plugin_sdk || inputs.publish_sdk
         uses: ./.github/actions/add-swap
+        with:
+          size: 20G
       - name: npm pack (pipeline)
         id: pack
         if: inputs.publish_cli || inputs.publish_stack || inputs.publish_server || inputs.publish_plugin_sdk || inputs.publish_sdk || inputs.publish_channels_protocol

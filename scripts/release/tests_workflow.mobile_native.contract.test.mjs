@@ -175,9 +175,9 @@ test('every build that comes close to the runner memory adds swap before it star
   assert.match(action.runs.steps[0].run, /swapon/);
   for (const [workflow, job, build, size] of [
     ['build-ui-mobile-local', 'build_android', 'EAS build (local runner) (pipeline)'],
-    ['release-npm', 'release', 'npm pack (pipeline)'],
     ['build-tauri', 'prepare_web', 'Prepare desktop web export'],
-    // The compiler alone takes about 21 GB there.
+    // The compiler of the whole CLI alone takes about 21 GB in these two.
+    ['release-npm', 'release', 'npm pack (pipeline)', '20G'],
     ['cli-smoke-test', null, 'CLI smoke (pipeline)', '20G'],
   ]) {
     const { jobs } = read(`.github/workflows/${workflow}.yml`);
