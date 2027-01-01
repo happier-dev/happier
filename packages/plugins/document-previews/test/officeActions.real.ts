@@ -22,13 +22,13 @@ const cli = promisify(execFile);
 function enginePorts(onLaunch?: () => void) {
     return {
         managedServices: { dependencies: { async ensure() {
-            if (!process.env.PRICE_TEST_BETTEROFFICE) throw new Error('Set PRICE_TEST_BETTEROFFICE to the exact BetterOffice CLI 0.2.0 bin with agents 0.6.0.');
+            if (!process.env.HAPPIER_TEST_WORD_CLI) throw new Error('Set HAPPIER_TEST_WORD_CLI to the exact BetterOffice CLI 0.2.0 bin with agents 0.6.0.');
             return { state: 'ready', id: 'betteroffice', version: '0.2.0', sourceId: 'dependency.betteroffice',
                 executable: { kind: 'managedDependency', id: 'betteroffice' } };
         } } },
         exec: { async run(request: Parameters<PluginServices['exec']['run']>[0]) {
             onLaunch?.();
-            const entry = process.env.PRICE_TEST_BETTEROFFICE!;
+            const entry = process.env.HAPPIER_TEST_WORD_CLI!;
             let result;
             let exitCode = 0;
             try {

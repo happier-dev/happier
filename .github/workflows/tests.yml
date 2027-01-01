@@ -2356,6 +2356,12 @@ jobs:
           HAPPIER_WORKSPACE_BUILD_MODE: source-dev
         run: pnpm run test:plugin-workspaces
 
+      - name: Run the Office edits with the real engine
+        if: ${{ !cancelled() }}
+        env:
+          HAPPIER_WORKSPACE_BUILD_MODE: source-dev
+        run: pnpm --dir packages/plugins/document-previews exec vitest run --config vitest.office.config.ts
+
       - name: Run every plugin workspace typecheck
         if: ${{ !cancelled() }}
         run: pnpm run typecheck:plugin-workspaces

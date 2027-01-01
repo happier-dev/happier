@@ -12,7 +12,7 @@ import type { BetterOffice } from '../../src/office/betterOffice.js';
 import { runBetterOfficeCli } from './betterOfficeCli.js';
 
 const title = { format: 'pptx', slide: 0, shapeId: 'slide:0:256:shape:0' } as const;
-const runReal = test.skipIf(!process.env.PRICE_TEST_BETTEROFFICE);
+const runReal = test.skipIf(!process.env.HAPPIER_TEST_WORD_CLI);
 const run: BetterOffice = async (args, edits) => {
     const result = await runBetterOfficeCli(args, edits === undefined ? undefined : new TextEncoder().encode(JSON.stringify(edits)));
     if (result.termination.observed.exitCode === 0) return result.stdout.toString('utf8');

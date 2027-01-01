@@ -116,7 +116,7 @@ async function workspaceDeck(onCleanup: (callback: () => Promise<void>) => void,
         putBack: () => { opened = original; } };
 }
 
-test.skipIf(!process.env.PRICE_TEST_BETTEROFFICE)('publishes real text and picture editing in one guarded Action write', async ({ onTestFinished }) => {
+test.skipIf(!process.env.HAPPIER_TEST_WORD_CLI)('publishes real text and picture editing in one guarded Action write', async ({ onTestFinished }) => {
     const { kit, agent, person, original, address, directory, opened, writes } = await workspaceDeck(onTestFinished);
     const title = { ...picture, shapeId: 'slide:0:256:shape:0' };
     const inspected = await kit.invokeAction(OFFICE_ACTION_IDS.inspect, { address: { ...address(), place: title } }, agent) as { operationPlace: { slideNumber: number; text: string } };
@@ -360,7 +360,7 @@ test.for(['a.pptx', 'b.pptx'])('edits and restores kept Artifact editions of %s 
     const before = { kind: 'picture_before', contentType: old.image.contentType, base64: Buffer.from(old.image.bytes).toString('base64') };
     expect(await inspect({ changeId, pictureBefore: picture })).toEqual(before);
     const title = { ...picture, shapeId: 'slide:0:256:shape:0' };
-    const textEdits = process.env.PRICE_TEST_BETTEROFFICE
+    const textEdits = process.env.HAPPIER_TEST_WORD_CLI
         ? [{ kind: 'replaceText', place: { ...title, text: (await inspectPptx(original, title) as { text: string }).text }, text: 'Updated outline' }] : [];
     expect(await edit({ address: address(), joins: changeId, operations: [
         ...textEdits,
