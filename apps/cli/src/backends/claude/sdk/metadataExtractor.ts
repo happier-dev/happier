@@ -3,25 +3,21 @@
  * Captures available tools and slash commands from Claude SDK initialization
  */
 
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { query } from './query'
 import type { SDKSystemMessage } from './types'
-import {
-    isCacheableMetadata,
-    readCachedSDKMetadata,
-    resolveSDKMetadataCacheKey,
-    type SDKMetadata,
-    writeCachedSDKMetadata,
-} from './metadataCache'
 import { getDefaultClaudeCodePath } from './utils'
 import { ensureClaudeJsRuntimeExecutable } from '@/backends/claude/utils/ensureClaudeJsRuntimeExecutable'
 import { logger } from '@/ui/logger'
 import { resolveClaudeSessionEnvOverlay } from '../spawn/resolveClaudeSessionEnvOverlay'
 
-export type { SDKMetadata } from './metadataCache'
+export interface SDKMetadata {
+    tools?: string[]
+    slashCommands?: string[]
+}
 
 /**
  * Extract SDK metadata by running a minimal query and capturing the init message
@@ -38,14 +34,7 @@ export async function extractSDKMetadata(options?: Readonly<{ claudeCodeIncludeI
         const runtimeExecutable = await ensureClaudeJsRuntimeExecutable()
         const claudePath = getDefaultClaudeCodePath()
         const env = resolveClaudeSessionEnvOverlay(options ?? {})
-        const cacheKey = resolveSDKMetadataCacheKey({ claudePath, runtimeExecutable, entrypoint: env.CLAUDE_CODE_ENTRYPOINT })
-        const cached = cacheKey ? readCachedSDKMetadata(cacheKey) : null
-        if (cached) {
-            logger.debug('[metadataExtractor] Using cached SDK metadata:', cached)
-            return cached
-        }
-
-        settingsDir = mkdtempSync(join(tmpdir(), 'happier-claude-metadata-'))
+        settingsDir = await mkdtemp(join(tmpdir(), 'happier-claude-metadata-'))
         // Run SDK with minimal tools allowed
         const sdkQuery = query({
             prompt: 'hello',
@@ -73,10 +62,6 @@ export async function extractSDKMetadata(options?: Readonly<{ claudeCodeIncludeI
                 // Abort the query since we got what we need
                 abortController.abort()
 
-                if (cacheKey && isCacheableMetadata(metadata)) {
-                    await writeCachedSDKMetadata(cacheKey, metadata)
-                }
-
                 return metadata
             }
         }
@@ -93,7 +78,7 @@ export async function extractSDKMetadata(options?: Readonly<{ claudeCodeIncludeI
         logger.debug('[metadataExtractor] Error extracting SDK metadata:', error)
         return metadata
     } finally {
-        if (settingsDir) rmSync(settingsDir, { recursive: true, force: true })
+        if (settingsDir) await rm(settingsDir, { recursive: true, force: true })
     }
 }
 

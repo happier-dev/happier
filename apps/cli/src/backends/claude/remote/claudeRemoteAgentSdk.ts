@@ -169,6 +169,12 @@ function isLiveOwnedRootAssistantToolUseMessage(
     return content.some((block) => isRecordObject(block) && block.type === 'tool_use');
 }
 
+export type ClaudeSdkCapabilities = {
+    slashCommands?: string[];
+    slashCommandDetails?: Array<{ command: string; description?: string }>;
+    models?: unknown[];
+};
+
 export async function claudeRemoteAgentSdk(opts: {
             // Fixed parameters
             sessionId: string | null;
@@ -240,7 +246,7 @@ export async function claudeRemoteAgentSdk(opts: {
     /** Shares the launcher's canonical metadata updates with the current streaming query. */
     setPermissionModeApplier?: ((apply: ((permissionMode: EnhancedMode['permissionMode']) => Promise<void>) | null) => void | Promise<void>) | null;
     onCheckpointCaptured?: (checkpointId: string) => void;
-    onCapabilities?: (caps: { slashCommands?: string[]; slashCommandDetails?: Array<{ command: string; description?: string }>; models?: unknown[] }) => void;
+    onCapabilities?: (caps: ClaudeSdkCapabilities) => void;
     onWorkStateSnapshot?: (snapshot: SessionWorkStateV1) => void | Promise<void>;
     onRateLimitEvent?: (
         details: NormalizedProviderUsageLimitDetailsV1,

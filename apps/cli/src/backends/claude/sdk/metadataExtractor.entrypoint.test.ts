@@ -1,6 +1,6 @@
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { ChildProcess } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -12,7 +12,7 @@ afterEach(async () => {
   if (root) await rm(root, { recursive: true, force: true });
 });
 
-it('applies Happier attribution to metadata probes and isolates cached catalogs by attribution', async () => {
+it('applies Happier attribution to metadata probes without writing native history', async () => {
   root = await mkdtemp(join(tmpdir(), 'happier-claude-metadata-entrypoint-'));
   const configDir = join(root, 'claude');
   const claudePath = join(root, 'claude.cjs');
@@ -45,6 +45,40 @@ it('applies Happier attribution to metadata probes and isolates cached catalogs 
   expect(await import('node:fs/promises').then(fs => fs.readdir(configDir))).not.toContain('probe.jsonl');
 });
 
+it('reads fresh plugin commands from Claude without running a separate version probe', async () => {
+  root = await mkdtemp(join(tmpdir(), 'happier-claude-metadata-plugins-'));
+  const configDir = join(root, 'claude');
+  const pluginsDir = join(configDir, 'plugins');
+  const source = join(pluginsDir, 'marketplaces', 'demo', 'commands.json');
+  const claudePath = join(root, 'claude.cjs');
+  const versionProbe = join(root, 'version-probe');
+  await mkdir(dirname(source), { recursive: true });
+  await mkdir(join(pluginsDir, '.trash'), { recursive: true });
+  await writeFile(join(pluginsDir, '.trash', 'discarded-plugin'), Buffer.alloc(3 * 1024 * 1024));
+  await writeFile(join(pluginsDir, 'installed_plugins.json'), JSON.stringify({ version: 2, plugins: {} }));
+  await writeFile(source, JSON.stringify(['demo:before']));
+  await writeFile(claudePath, `
+    const fs = require('node:fs');
+    if (process.argv.includes('--version')) {
+      fs.writeFileSync(${JSON.stringify(versionProbe)}, 'called');
+      process.stdout.write('claude fixture-plugins\\n');
+    } else {
+      process.stdout.write(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'plugins-fixture',
+        slash_commands: JSON.parse(fs.readFileSync(${JSON.stringify(source)}, 'utf8')) }) + '\\n');
+    }
+  `);
+  vi.stubEnv('HAPPIER_HOME_DIR', join(root, 'happier'));
+  vi.stubEnv('HAPPIER_JS_RUNTIME_PATH', process.execPath);
+  vi.stubEnv('CLAUDE_CONFIG_DIR', configDir);
+  vi.stubEnv('HAPPIER_CLAUDE_PATH', claudePath);
+  vi.resetModules();
+  const { extractSDKMetadata } = await import('./metadataExtractor');
+  expect((await extractSDKMetadata()).slashCommands).toEqual(['demo:before']);
+  await writeFile(source, JSON.stringify(['demo:before', 'demo:added']));
+  expect((await extractSDKMetadata()).slashCommands).toEqual(['demo:before', 'demo:added']);
+  expect(existsSync(versionProbe)).toBe(false);
+});
+
 it.each([true, false])('retains only captured metadata when the owned probe fails (init received: %s)', async (emitInit) => {
   root = await mkdtemp(join(tmpdir(), 'happier-claude-metadata-cleanup-'));
   const configDir = join(root, 'claude');
@@ -71,7 +105,6 @@ it.each([true, false])('retains only captured metadata when the owned probe fail
   vi.stubEnv('HAPPIER_JS_RUNTIME_PATH', process.execPath);
   vi.stubEnv('CLAUDE_CONFIG_DIR', configDir);
   vi.stubEnv('HAPPIER_CLAUDE_PATH', claudePath);
-  vi.stubEnv('HAPPIER_CLAUDE_SDK_METADATA_CACHE_INVALIDATE', '0');
   const originalCwd = process.cwd();
   process.chdir(projectDir);
   vi.resetModules();
