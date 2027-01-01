@@ -755,6 +755,7 @@
   "plugins.database.actions.connections.unshare": "Deixa de compartir la connexió amb l'equip",
   "plugins.database.actions.queries.read": "Mostra una consulta desada de la base de dades",
   "plugins.database.actions.queries.list": "Llista les consultes desades de la base de dades",
+  "plugins.database.actions.queries.connection-placement": "Mostra en quin ordinador hi ha la connexió d’una consulta desada",
   "plugins.database.actions.queries.save": "Desa l'esborrany d'una revisió de consulta",
   "plugins.database.actions.queries.share": "Comparteix la consulta desada en mode de només lectura",
   "plugins.database.actions.queries.delete": "Suprimeix la consulta desada",

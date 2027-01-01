@@ -755,6 +755,7 @@
   "plugins.database.actions.connections.unshare": "Interrompi la condivisione della connessione con il team",
   "plugins.database.actions.queries.read": "Consulta una query salvata",
   "plugins.database.actions.queries.list": "Elenca le query salvate",
+  "plugins.database.actions.queries.connection-placement": "Consulta su quale computer si trova la connessione di una query salvata",
   "plugins.database.actions.queries.save": "Salva una versione di bozza della query",
   "plugins.database.actions.queries.share": "Condividi la query salvata in sola lettura",
   "plugins.database.actions.queries.delete": "Elimina query salvata",

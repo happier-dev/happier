@@ -755,6 +755,7 @@
   "plugins.database.actions.connections.unshare": "Arrêter de partager la connexion avec l’équipe",
   "plugins.database.actions.queries.read": "Consulter une requête enregistrée",
   "plugins.database.actions.queries.list": "Lister les requêtes enregistrées",
+  "plugins.database.actions.queries.connection-placement": "Consulter l’ordinateur où se trouve la connexion d’une requête enregistrée",
   "plugins.database.actions.queries.save": "Enregistrer une version brouillon de la requête",
   "plugins.database.actions.queries.share": "Partager la requête enregistrée en lecture seule",
   "plugins.database.actions.queries.delete": "Supprimer la requête enregistrée",

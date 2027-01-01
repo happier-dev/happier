@@ -755,6 +755,7 @@
   "plugins.database.actions.connections.unshare": "Freigabe der Verbindung für das Team aufheben",
   "plugins.database.actions.queries.read": "Gespeicherte Datenbankabfrage abrufen",
   "plugins.database.actions.queries.list": "Gespeicherte Datenbankabfragen auflisten",
+  "plugins.database.actions.queries.connection-placement": "Computer der Verbindung einer gespeicherten Abfrage abrufen",
   "plugins.database.actions.queries.save": "Entwurf einer Abfrageversion speichern",
   "plugins.database.actions.queries.share": "Gespeicherte Abfrage zur Ansicht freigeben",
   "plugins.database.actions.queries.delete": "Gespeicherte Abfrage löschen",

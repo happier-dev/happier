@@ -755,6 +755,7 @@
   "plugins.database.actions.connections.unshare": "チームへの接続共有を停止",
   "plugins.database.actions.queries.read": "保存済みのデータベースクエリを表示",
   "plugins.database.actions.queries.list": "保存済みのデータベースクエリ一覧を表示",
+  "plugins.database.actions.queries.connection-placement": "保存済みクエリの接続があるコンピューターを表示",
   "plugins.database.actions.queries.save": "クエリの改訂版を下書きとして保存",
   "plugins.database.actions.queries.share": "保存済みクエリを閲覧用に共有",
   "plugins.database.actions.queries.delete": "保存済みクエリを削除",

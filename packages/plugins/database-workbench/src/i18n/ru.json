@@ -755,6 +755,7 @@
   "plugins.database.actions.connections.unshare": "Закрыть команде доступ к подключению",
   "plugins.database.actions.queries.read": "Прочитать сохранённый запрос к базе данных",
   "plugins.database.actions.queries.list": "Показать сохранённые запросы к базе данных",
+  "plugins.database.actions.queries.connection-placement": "Прочитать, на каком компьютере находится подключение сохранённого запроса",
   "plugins.database.actions.queries.save": "Сохранить черновую версию запроса",
   "plugins.database.actions.queries.share": "Поделиться сохранённым запросом для просмотра",
   "plugins.database.actions.queries.delete": "Удалить сохранённый запрос",

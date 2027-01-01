@@ -755,6 +755,7 @@
   "plugins.database.actions.connections.unshare": "Cofnij zespołowi dostęp do połączenia",
   "plugins.database.actions.queries.read": "Odczytaj zapisane zapytanie do bazy danych",
   "plugins.database.actions.queries.list": "Wyświetl zapisane zapytania do baz danych",
+  "plugins.database.actions.queries.connection-placement": "Odczytaj, na którym komputerze jest połączenie zapisanego zapytania",
   "plugins.database.actions.queries.save": "Zapisz wersję roboczą zapytania",
   "plugins.database.actions.queries.share": "Udostępnij zapisane zapytanie do wglądu",
   "plugins.database.actions.queries.delete": "Usuń zapisane zapytanie",

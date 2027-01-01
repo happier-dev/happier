@@ -755,6 +755,7 @@
   "plugins.database.actions.connections.unshare": "Dejar de compartir la conexión con el equipo",
   "plugins.database.actions.queries.read": "Ver una consulta guardada de la base de datos",
   "plugins.database.actions.queries.list": "Listar consultas guardadas de la base de datos",
+  "plugins.database.actions.queries.connection-placement": "Ver en qué ordenador está la conexión de una consulta guardada",
   "plugins.database.actions.queries.save": "Guardar borrador de una revisión de consulta",
   "plugins.database.actions.queries.share": "Compartir consulta guardada en modo de solo lectura",
   "plugins.database.actions.queries.delete": "Eliminar consulta guardada",

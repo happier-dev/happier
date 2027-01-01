@@ -755,6 +755,7 @@
   "plugins.database.actions.connections.unshare": "停止向团队共享连接",
   "plugins.database.actions.queries.read": "查看已保存的数据库查询",
   "plugins.database.actions.queries.list": "列出已保存的数据库查询",
+  "plugins.database.actions.queries.connection-placement": "查看已保存查询的连接所在的计算机",
   "plugins.database.actions.queries.save": "保存查询修订草稿",
   "plugins.database.actions.queries.share": "分享已保存的查询供查看",
   "plugins.database.actions.queries.delete": "删除已保存的查询",

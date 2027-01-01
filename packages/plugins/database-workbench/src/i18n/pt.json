@@ -755,6 +755,7 @@
   "plugins.database.actions.connections.unshare": "Parar de compartilhar conexão com a equipe",
   "plugins.database.actions.queries.read": "Ler consulta salva do banco de dados",
   "plugins.database.actions.queries.list": "Listar consultas salvas do banco de dados",
+  "plugins.database.actions.queries.connection-placement": "Ler em qual computador está a conexão de uma consulta salva",
   "plugins.database.actions.queries.save": "Salvar rascunho de revisão da consulta",
   "plugins.database.actions.queries.share": "Compartilhar consulta salva para visualização",
   "plugins.database.actions.queries.delete": "Excluir consulta salva",

@@ -778,6 +778,7 @@
   "plugins.database.actions.connections.unshare": "Stop sharing connection with Team",
   "plugins.database.actions.queries.read": "Read saved database query",
   "plugins.database.actions.queries.list": "List saved database queries",
+  "plugins.database.actions.queries.connection-placement": "Read saved query connection placement",
   "plugins.database.actions.queries.save": "Save a draft query revision",
   "plugins.database.actions.queries.share": "Share saved query for viewing",
   "plugins.database.actions.queries.delete": "Delete saved query",

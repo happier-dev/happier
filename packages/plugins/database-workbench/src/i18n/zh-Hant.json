@@ -755,6 +755,7 @@
   "plugins.database.actions.connections.unshare": "停止向團隊共用連線",
   "plugins.database.actions.queries.read": "查看已儲存的資料庫查詢",
   "plugins.database.actions.queries.list": "列出已儲存的資料庫查詢",
+  "plugins.database.actions.queries.connection-placement": "查看已儲存查詢的連線所在的電腦",
   "plugins.database.actions.queries.save": "儲存查詢修訂草稿",
   "plugins.database.actions.queries.share": "分享已儲存的查詢供查看",
   "plugins.database.actions.queries.delete": "刪除已儲存的查詢",
