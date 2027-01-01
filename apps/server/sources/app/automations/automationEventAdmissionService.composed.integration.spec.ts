@@ -1590,7 +1590,7 @@ describe("Automation Event admission", () => {
                         path,
                     }),
                 },
-                payload: body,
+                payload: JSON.stringify(body),
             });
             const adoptedSet = params.sources.createAdoptedDefinitionSet({
                 credentials,
@@ -4854,6 +4854,7 @@ describe("Automation Event admission", () => {
         { source: "Sentry", kind: "issue-transition", mode: "plain", incumbent: "running first Run" },
         { source: "Sentry", kind: "issue-transition", mode: "e2ee", incumbent: "running first Run" },
         { source: "GitHub", kind: "pullRequestMerged", mode: "plain", incumbent: "busy Session" },
+        { source: "GitHub", kind: "pullRequestLifecycle", mode: "plain", incumbent: "busy Session" },
         { source: "GitHub", kind: "issueOpened", mode: "plain", incumbent: "busy Session" },
         { source: "GitHub", kind: "issueLabeled", mode: "plain", incumbent: "busy Session" },
         { source: "generic", kind: "subjectless", mode: "plain", incumbent: "busy Session" },
@@ -4903,9 +4904,12 @@ describe("Automation Event admission", () => {
                     payload: { action: "opened" },
                 };
                 const item = { id: 100 + number, number, title: "Review change" };
-                const body = kind === "pullRequestMerged"
-                    ? { action: "closed", repository, pull_request: {
-                        ...item, merged: true, merged_at: occurredAt, merge_commit_sha: "b".repeat(40),
+                const pullRequest = kind === "pullRequestMerged" || kind === "pullRequestLifecycle";
+                const body = pullRequest
+                    ? { action: kind === "pullRequestMerged" ? "closed" : "opened", repository, pull_request: {
+                        ...item, created_at: occurredAt,
+                        ...(kind === "pullRequestMerged"
+                            ? { merged: true, merged_at: occurredAt, merge_commit_sha: "b".repeat(40) } : {}),
                         head: { sha: "a".repeat(40), ref: "change", repo: repository },
                         base: { ref: "main", repo: repository },
                         user: { id: 99, login: "octocat", type: "User" },
@@ -4913,12 +4917,13 @@ describe("Automation Event admission", () => {
                     : { action: kind === "issueOpened" ? "opened" : "labeled", repository,
                         issue: { ...item, created_at: occurredAt, updated_at: occurredAt },
                         label: { name: "triage" } };
-                const { automationEvent } = normalizeGithubWebhookDelivery({
+                const { automationEvents } = normalizeGithubWebhookDelivery({
                     rawBody: new TextEncoder().encode(JSON.stringify(body)),
-                    eventType: kind === "pullRequestMerged" ? "pull_request" : "issues",
+                    eventType: pullRequest ? "pull_request" : "issues",
                     providerDeliveryId,
                     receivedAtMs,
                 });
+                const automationEvent = automationEvents.find(event => event.eventRef.localId === catalog?.localId) ?? null;
                 if (automationEvent === null || automationEvent.eventRef.localId !== catalog?.localId) {
                     throw new Error("Expected the subscribed GitHub Event");
                 }
@@ -5009,6 +5014,14 @@ describe("Automation Event admission", () => {
             await db.automation.update({ where: { id: AUTOMATION_ID }, data: {
                 templateCiphertext: recipe.serialized, targetType: null,
             } });
+            if (kind === "pullRequestLifecycle" && !e2ee) {
+                const trigger = await db.automationTrigger.update({ where: { id: TRIGGER_ID }, data: { enabled: false } });
+                await admit(13, "attempt-to-enable");
+                expect(await db.automationRun.count({ where: { automationId: AUTOMATION_ID } })).toBe(0);
+                expect(await db.automationTrigger.findUniqueOrThrow({ where: { id: TRIGGER_ID } }))
+                    .toMatchObject({ enabled: false, revision: trigger.revision });
+                await db.automationTrigger.update({ where: { id: TRIGGER_ID }, data: { enabled: true } });
+            }
             const session = await db.session.create({ data: {
                 accountId: ACCOUNT_ID, tag: randomUUID(), encryptionMode: mode, metadata: "{}",
             } });

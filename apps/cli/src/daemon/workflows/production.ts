@@ -233,7 +233,7 @@ import { exchangeAfterHomeReconnect, type HomeReadConnection } from '@/api/clien
 import { materializeAuthorizedWorkflowSessionReview } from './reviewSessionStep';
 import { readWorkflowReviewEndOutcome, settleWorkflowReviewRound } from './reviewRoundSettlement';
 import { createCoordinatorWorkspaceResolver, prepareWorkflowAcceptedWorkspaceTarget, selectManagedWorkflowWorkspaceSource } from './resolveWorkflowWorkspace';
-import { bindAutomationWorkflowInputs, isWorkflowJsonObject, readBoundPluginEventTrigger, resolveAutomationWorkflowOccurrenceSeed, WorkflowInputResolutionError } from './input';
+import { bindAutomationWorkflowInputsWithProvenance, isWorkflowJsonObject, readBoundPluginEventTrigger, resolveAutomationWorkflowOccurrenceInputSources, WorkflowInputResolutionError } from './input';
 import { resolveDeploymentTriggerOccurrence, admitDeploymentTriggerOccurrence } from './deploymentTrigger';
 import { shouldPublishWorkflowSharedConversation, type WorkflowConversationBinding } from './workflowConversation';
 import type { WorkflowProducerBinding, WorkflowInvocationBindingRow } from './workflowScopeBinding';
@@ -3848,6 +3848,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       const project = repositoryProject && { machineId: repositoryProject.machineId, directory: repositoryProject.directory,
         workspaceRefId: repositoryProject.workspaceRefId };
       const ownerSchedule = params.machineOwnRuntime && cause.kind === 'trigger' && cause.triggerKind === 'schedule';
+      let ownerPullRequest = false;
       const repositorySources = new Map<string, Promise<WorkflowResolvedRepositoryDefinitionV1 & { savedBy?: WorkflowDefinitionSavedByV1 }>>();
       const readRepository = (workflow: string) => {
         let opened = repositorySources.get(workflow);
@@ -3857,12 +3858,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             const file = await readRepositoryWorkflow({ workflow, commit: repositoryBaseCommit, project, signal: claim.signal });
             if (file.consent !== 'trusted') throw Object.assign(new Error('approval_required'), { code: 'approval_required' });
             const resolved = projectWorkflowRepositoryDefinitionV1(repositoryBaseBranch === undefined ? file : { ...file, branch: repositoryBaseBranch });
-            if (!ownerSchedule) return resolved;
-            return {
-              ...resolved,
-              acceptedSource: { ...resolved.acceptedSource, versionApproval: { kind: 'schedule' as const, accountId: params.accountId } },
-              savedBy: { kind: 'person' as const, accountId: params.accountId },
-            };
+            return ownerSchedule || ownerPullRequest ? { ...resolved, savedBy: { kind: 'person' as const, accountId: params.accountId } } : resolved;
           })();
           repositorySources.set(workflow, opened);
         }
@@ -4084,6 +4080,11 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             }
           }
           if (cause.evidence.eventRef.pluginId === GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId) {
+            // At this point any fork review has released this exact occurrence and head.
+            ownerPullRequest = params.machineOwnRuntime === true && repositoryBaseCommit !== undefined
+              && (id === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle
+                || id === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestOpened)
+              && !mergeCommitSha;
             const preferredAccount = await readTriggerPublicationAccount(openedPluginTrigger);
             admittedPullRequest = {
               repository: admissionFacts.data.repository, number: admissionFacts.data.number, headSha: expectedHeadSha,
@@ -4291,9 +4292,10 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       })() : undefined;
       claim.signal?.throwIfAborted();
       const diffFingerprint = fingerprint?.kind === 'available' ? fingerprint.fingerprint : undefined;
-      let inputs: ReturnType<typeof bindAutomationWorkflowInputs>;
+      let inputs: ReturnType<typeof bindAutomationWorkflowInputsWithProvenance>['inputs'];
+      let evidenceInputNames: ReturnType<typeof bindAutomationWorkflowInputsWithProvenance>['evidenceInputNames'];
       try {
-        const occurrenceSeed = WorkflowResolvedInputsV1Schema.parse({ ...resolveAutomationWorkflowOccurrenceSeed({
+        const { occurrenceEvidence, hostFacts } = resolveAutomationWorkflowOccurrenceInputSources({
           automationId: claim.automationId, cause: claim.automationCause, openedEvidence: evidenceContent,
           ...(diffFingerprint === undefined ? {} : { diffFingerprint }),
           ...(matchedOccurrence ? {
@@ -4301,16 +4303,19 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             admittedPluginTrigger: openedPluginTrigger,
             roleOverrides: storedDefinition.data.roleOverrides,
           } : {}),
-        }), ...(deploymentOccurrence.kind === 'available' ? {
+        });
+        const projectedHostFacts = { ...hostFacts, ...(deploymentOccurrence.kind === 'available' ? {
           sha: deploymentOccurrence.occurrence.sha, requestKey: deploymentOccurrence.occurrence.requestKey,
-        } : {}), ...(expectedHeadSha === undefined ? {} : { expectedHeadSha }) });
+        } : {}), ...(expectedHeadSha === undefined ? {} : { expectedHeadSha }) };
+        const occurrenceSeed = WorkflowResolvedInputsV1Schema.parse({ ...occurrenceEvidence, ...projectedHostFacts });
         const calendarInputTime = readAutomationCalendarInputTime(cause);
-        inputs = bindAutomationWorkflowInputs({ definition: source.definition, evidence: occurrenceSeed,
+        ({ inputs, evidenceInputNames } = bindAutomationWorkflowInputsWithProvenance({
+          definition: source.definition, evidence: occurrenceSeed, hostFacts: projectedHostFacts,
           constants: storedDefinition.data.inputs,
           ...(calendarInputTime !== undefined && claim.admittedScheduleTimezone !== undefined
             ? { admittedSchedule: { at: calendarInputTime, timeZone: claim.admittedScheduleTimezone } }
             : {}),
-        });
+        }));
         if (source.definition.starterOrigin === IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN
           && (homeViewCrossing?.success || cause.kind === 'trigger' && cause.triggerKind === 'schedule')) {
           inputs = resolveWorkflowRunStartInputsV1(source.definition, inputs, 'trigger');
@@ -4364,6 +4369,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       let triggerDefaultApprovalProfileId: string | null | undefined;
       let triggerDefContent = savedTriggerPayload;
       const approvalCause = claim.automationCause;
+      const triggerAsks = approvalCause.kind === 'manual' && Boolean(storedDefinition.data.actionAsks?.length)
+        || approvalCause.kind === 'trigger' && storedDefinition.data.actionAsks?.includes(approvalCause.triggerId);
+      const repositoryApprovalKind = ownerSchedule ? 'schedule' : ownerPullRequest && !triggerAsks ? 'pullRequest' : undefined;
       // The Home keeps its check definition. Other encrypted events need the saved private definition.
       if (accountWitness.mode === 'e2ee' && triggerDefContent === null && !claim.inlineAutomationAction
         && approvalCause.kind === 'trigger' && approvalCause.triggerKind === 'pluginEvent' && !isHomeEvent) {
@@ -4400,10 +4408,12 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           if (parsedProfileId.success) triggerDefaultApprovalProfileId = parsedProfileId.data;
         }
       }
-      let approvalSelection = resolveWorkflowApprovalProfileSelectionV1({
+      const savedApprovalSelection = resolveWorkflowApprovalProfileSelectionV1({
         triggerSet: storedDefinition.data, trigger: triggerDefaultApprovalProfileId,
       });
-      const chosenProfile = approvalSelection.from === 'trigger' ? parseApprovalProfileIdV1(approvalSelection.profileId).profileId : undefined;
+      let approvalSelection = savedApprovalSelection;
+      const chosenProfile = savedApprovalSelection.from === 'trigger'
+        ? parseApprovalProfileIdV1(savedApprovalSelection.profileId).profileId : undefined;
       if (chosenProfile !== null && !getBuiltInApprovalProfileV1(chosenProfile)
         && approvalCause.kind === 'trigger' && approvalCause.triggerKind === 'pluginEvent' && !isHomeEvent
         && (await params.mayStrangersWriteEvent?.(approvalCause.evidence.eventRef) ?? true)) {
@@ -4468,7 +4478,10 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           admission: { kind: 'trigger', workDepth: claim.causeWorkDepth, admitLeaf: host.admitLeaf,
             ...(storedDefinition.data.reportOnly ? { reportOnly: true as const } : {}),
             ...(selectedSessionId === undefined ? {} : { selectedSessionId }),
-            ...(eventOccurrence ? { eventOccurrence } : {}) },
+            ...(eventOccurrence ? { eventOccurrence } : {}),
+            ...(repositoryApprovalKind === 'pullRequest' && chosenProfile === undefined && approvalSelection.from === 'outside_start'
+              ? { approvalProfileWithoutEventValues: savedApprovalSelection }
+              : {}) },
           context: {
             ...(testSelection ? { testSelection } : {}),
             actionCaller: { kind: 'automationRun', runId: claim.runId, automationId: claim.automationId, cause: claim.automationCause },
@@ -4479,7 +4492,10 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
               ? { ...workspace.workspaceTarget, expectedHeadSha }
               : workspace.workspaceTarget,
             authorization: { principal: { kind: 'host' } },
-            source: source.kind === 'repo' ? source.acceptedSource
+            source: source.kind === 'repo' ? { ...source.acceptedSource,
+              ...(repositoryApprovalKind ? { versionApproval: { kind: repositoryApprovalKind, accountId: params.accountId,
+                ...(repositoryApprovalKind === 'pullRequest' && evidenceInputNames.length ? { eventInputNames: evidenceInputNames } : {}),
+              } } : {}) }
               : source.kind === 'catalog' ? { kind: 'catalog', ref: source.ref, version: source.version }
               : { kind: 'automation', automationId: claim.automationId,
                 ...(source.kind === 'saved' ? { definitionId: source.definitionId, revision: source.revision,
@@ -4496,9 +4512,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
               ...(originSessionId ? { originSessionId } : {}),
               // A trigger set to Ask is about what its steps do, and nobody named one here, so any such choice keeps the question.
               ...(claim.invokedByOwner && !storedDefinition.data.actionAsks?.length ? { invokedByOwner: true as const } : {}),
-              ...(approvalCause.kind === 'manual' && storedDefinition.data.actionAsks?.length
-                || approvalCause.kind === 'trigger' && storedDefinition.data.actionAsks?.includes(approvalCause.triggerId)
-                ? { triggerAsks: true as const } : {}),
+              ...(triggerAsks ? { triggerAsks: true as const } : {}),
               ...(approvalSelection.profileId === undefined ? {} : { actionPolicy: {
                 authority: 'account_automation', approvalProfileId: approvalSelection.profileId,
                 ...(approvalSelection.from === 'none' ? {} : { approvalProfileSource: approvalSelection.from }),

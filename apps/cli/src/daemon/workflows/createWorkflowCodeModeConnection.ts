@@ -1,3 +1,5 @@
+import type { WorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { omitPullRequestGithubStepOwnership } from './workflowActionAdmission';
 import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { createWorkflowCodeActionRequestIdV1 } from '@happier-dev/protocol/workflows/workflowSessionScopeV1';
 import type { ActionExecuteResult, ActionExecutorContext, ActionId } from '@happier-dev/protocol';
@@ -99,6 +101,7 @@ function toScriptToolFailure(result: ScriptToolFailure): ScriptToolFailure {
 export function createWorkflowCodeModeConnection(params: Readonly<{
   executor: WorkflowCodeActionExecutor;
   context: ActionExecutorContext;
+  source?: WorkflowAcceptedSnapshotV1['source'];
   observeApproval?: WorkflowCodeApprovalObserver;
   onApprovalStateChange?: (state: 'waiting_for_approval' | 'running') => Promise<void>;
   mcpBridge?: SessionMcpCustomToolsBridge;
@@ -226,7 +229,7 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
       ? createWorkflowCodeActionRequestIdV1(params.context.actionRequestId, ++callSequence)
       : undefined;
     const callContext: ActionExecutorContext = {
-      ...params.context,
+      ...omitPullRequestGithubStepOwnership(params.context, params.source, actionId, input),
       ...(callActionRequestId ? { actionRequestId: callActionRequestId } : {}),
       signal,
     };

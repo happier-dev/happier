@@ -104,7 +104,7 @@ import { answersTriggeringAttentionRequest, isSessionAttentionResponseActionId }
 import { readSessionAttentionRunCauseV1 } from '@happier-dev/protocol/automations/run-cause';
 import { resolveSessionIdFromInput } from '@happier-dev/protocol/actions/executor/sessionScope';
 import { ActionDefinitionV1Schema, type ActionDefinitionV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
-import { withWorkflowPrivateNotice, withWorkflowStepAdmissionWitness,
+import { omitPullRequestGithubStepOwnership, withWorkflowPrivateNotice, withWorkflowStepAdmissionWitness,
   type WorkflowPrivateNotice, type WorkflowStepAdmissionWitness } from './workflowActionAdmission';
 import { readStepWorkSessionId, readWorkflowActionApprovalProfileId } from './workflowActionContext';
 import { renderWorkflowRoleInstructions, renderWorkflowRunStartInstructions } from './workflowStepInstructions';
@@ -571,6 +571,7 @@ export type WorkflowActionExecutor = Readonly<{
   }>) => Promise<ActionExecuteResult>;
   buildContext: (params: Readonly<{ runId: string; invocationRecordId?: string; authorization: WorkflowAcceptedAuthorizationV1;
     source?: WorkflowAcceptedSnapshotV1['source']; sourceKey?: string; frozenChildrenSavedBy?: WorkflowAcceptedSnapshotV1['frozenChildrenSavedBy'];
+    triggerEventValues?: readonly WorkflowTriggerEventValueV1[];
     workDepth: number; originSessionId?: string; visibleTeamId?: string | null; workspace: WorkflowWorkspaceDescriptorV1;
     origin?: WorkflowAcceptedOriginV1;
     automationId?: string;
@@ -5042,6 +5043,7 @@ async function executeCodeBlock(
       invocationRecordId: admitted!.recordId,
       authorization: context.authorization,
       source: context.source, sourceKey: context.sourceKey, frozenChildrenSavedBy: context.frozenChildrenSavedBy,
+      triggerEventValues: frame.resultContext.triggerEventValues,
       workDepth: context.workDepth,
       workspace,
       ...(context.originSessionId ? { originSessionId: context.originSessionId } : {}),
@@ -5179,6 +5181,7 @@ async function executeCodeBlock(
     ? createWorkflowCodeModeConnection({
         executor: context.deps.action.executor,
         context: actionContext,
+        source: context.source,
         ...(context.deps.action.openCodeModeMcpBroker
           ? {
               openMcpBroker: async ({ context: brokerContext, signal, requestApproval }) =>
@@ -5933,6 +5936,7 @@ async function executeActionBlock(
     };
     const baseActionContext = await context.holds.track(() => context.deps.action!.buildContext({ runId: context.runId, invocationRecordId, authorization: context.authorization,
       source: context.source, sourceKey: context.sourceKey, frozenChildrenSavedBy: context.frozenChildrenSavedBy,
+      triggerEventValues: frame.resultContext.triggerEventValues,
       startReviewedProfile: context.startReviewedProfiles?.get(leaf.id),
       readFinishedSteps: async () => context.deps.store.listByLifecycle({ runId: context.runId, lifecycles: ['completed'] }),
       workDepth: context.workDepth, workspace: actionWorkspace, ...(context.originSessionId ? { originSessionId: context.originSessionId } : {}),
@@ -5948,7 +5952,8 @@ async function executeActionBlock(
       ...context.planSaveStart, actionId, runId: context.runId,
       invocationRecordId: row.logicalInvocationRecordId ?? row.recordId,
     });
-    const builtActionContext: WorkflowActionApprovalContext = { ...baseActionContext, actionRequestId,
+    const builtActionContext: WorkflowActionApprovalContext = {
+      ...omitPullRequestGithubStepOwnership(baseActionContext, context.source, actionId, input), actionRequestId,
       ...(workflowRunNowInputs === undefined ? {} : { workflowRunNowInputs }),
       ...(workflowPlanSave ? { workflowPlanSave } : {}),
       ...(actionId === DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1 && leaf.id === WORKFLOW_VISITOR_REGISTER_BLOCK_V1

@@ -20,6 +20,9 @@ import { WorkflowRunAcceptedContentV1Schema } from '@happier-dev/protocol/workfl
 import axios from 'axios';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { readHostReviewedChildOperationV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { ACTION_INVOKE_ACTION_ID_V1, SCM_REMOTE_PUSH_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { BROWSER_VIEW_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { BrowserOpenViewCommandV1Schema } from '@happier-dev/protocol/browser/control/v1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
@@ -43,6 +46,8 @@ import { seedTestServerProfile } from '@/testkit/serverProfiles';
 import { withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { createProjectAccountRowsHttpBoundary } from '@/workspaces/projectAccountRows.testkit';
 import { createProjectSetupTrustClient } from '@/workspaces/projectSetup/projectSetupTrust';
+import { buildAutomationPluginEventOccurrenceEvidenceV1, type AutomationPluginEventOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationEventJsonBoundsV1';
 import { AutomationEventAdmitInputV1Schema, AutomationEventSourcesListInputV1Schema } from '@happier-dev/protocol/automations/automationActionSpecsV1';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { BackgroundServiceContext } from '@happier-dev/plugin-sdk/background-services';
@@ -60,6 +65,12 @@ import { createSignedAccountContentBinding } from '../../../../server/sources/te
 import { createLightSqliteHarness } from '../../../../server/sources/testkit/lightSqliteHarness';
 import { createProductionWorkflowRunCoordinator } from './production';
 import { isWorkflowStepOfOwner } from './workflowActionAdmission';
+import { projectCliAccountCallerContext } from '@/session/actions/createCliActionDeps';
+import { createWorkflowPullRequestPublisher, workflowRunFollowUpActionExecution } from './workflowPullRequestPublisher';
+import { createWorkflowPullRequestPublicationTestkit } from './workflowPullRequestPublication.testkit';
+import { GITHUB_CHECK_PUBLICATION_ACTION_IDS_V1 } from '../../../../../packages/plugins/scm-github/src/triage/contribution';
+import { stateInput } from '../../../../../packages/plugins/scm-github/src/triage/testkit/githubMutation.test-support';
+import { GITHUB_PULL_REQUEST_RESPONSE, GITHUB_REPOSITORY_RESPONSE } from '../../../../../packages/plugins/scm-github/src/triage/__fixtures__/githubResponses';
 import { buildWorkflowActionContext } from './workflowActionContext';
 import { createRunRepositoryAccounts, requesterToken, RUN_REPOSITORY, startRunRepositoryForge, startRunRepositoryHome } from './runRepository.testkit';
 import { createWorkflowRunMachineTransport } from './workflowMachineTransport';
@@ -79,17 +90,19 @@ vi.mock('@/persistence', async original => ({ ...await original<typeof import('@
 
 const { machineId, homeId, installationId, branch, service, app, appToken } = RUN_REPOSITORY;
 const triggerId = AutomationTriggerIdSchema.parse('11111111-1111-4111-8111-111111111111');
+const selectorId = AutomationSourceSelectorIdV1Schema.parse('9d5af559-2c82-4c22-b6a0-ecabce38a631');
 const workflowPath = '.happier/workflows/nightly.yaml';
 const workflow = `repo:${workflowPath}`;
 const testPath = '.happier/workflows/pr-test.yaml';
 const testRef = `repo:${testPath}`;
 
-function pullRequestOccurrence(occurredAt: number, head: string, base: string | null, fork = false) {
-  const repository = { id: 77, full_name: 'octocat/selected' };
+function pullRequestOccurrence(occurredAt: number, head: string, base: string | null, fork = false,
+  publication = false) {
+  const repository = publication ? GITHUB_REPOSITORY_RESPONSE : { id: 77, full_name: 'octocat/selected' };
   const delivery = normalizeGithubWebhookDelivery({ eventType: 'pull_request', providerDeliveryId: `pr-${occurredAt}`,
     receivedAtMs: occurredAt, rawBody: new TextEncoder().encode(JSON.stringify({
       action: 'opened', repository, pull_request: {
-        id: occurredAt, number: occurredAt, title: 'Update the project', merged: false,
+        id: occurredAt, number: publication ? GITHUB_PULL_REQUEST_RESPONSE.number : occurredAt, title: 'Update the project', merged: false,
         created_at: '2026-08-10T12:05:06Z',
         user: { id: 101, login: 'contributor', type: 'User' },
         head: { sha: head, ref: 'review', repo: fork ? { id: 88, full_name: 'contributor/selected' } : repository },
@@ -100,13 +113,13 @@ function pullRequestOccurrence(occurredAt: number, head: string, base: string | 
   if (!observation) throw new Error('Expected the forge lifecycle observation');
   return { v: 1 as const, kind: 'pluginEvent' as const, eventRef: observation.eventRef, occurredAt,
     occurrenceId: observation.occurrenceId, payload: observation.payload,
-    sourceSelectorId: '9d5af559-2c82-4c22-b6a0-ecabce38a631' };
+    sourceSelectorId: selectorId };
 }
 /** Stand in for GitHub HTTP and the Home that stores and delivers the observer's admitted events. */
 function createForkPollingFixture(base: string) {
   const repository = { id: 77, full_name: 'octocat/selected' };
   const pluginId = 'happier.scm.forge.github';
-  const selector = '9d5af559-2c82-4c22-b6a0-ecabce38a631';
+  const selector = selectorId;
   const materialization = { pluginId, machineId, materializationId: 'github-observer' };
   const defineContribution = (kind: string, id: string) => ({ id, qualifiedId: `${pluginId}/${kind}/${id}` });
   const contribution = defineContribution('backgroundServices', GITHUB_AUTOMATION_REPOSITORY_EVENT_BACKGROUND_SERVICE_ID);
@@ -121,7 +134,7 @@ function createForkPollingFixture(base: string) {
   let head: string | null = null;
   let opened: string | null = null;
   let row: { rowId: string; revision: number; value: GithubAutomationEventCheckpointRowV1 } | null = null;
-  const evidence: ReturnType<typeof pullRequestOccurrence>[] = [];
+  const evidence: AutomationPluginEventOccurrenceEvidenceV1[] = [];
   const observer = createGithubAutomationEventCheckpointedPullObserver({ now: () => now });
   const person = { id: 101, login: 'contributor', type: 'User' };
   const pull = (sha: string) => ({
@@ -147,7 +160,7 @@ function createForkPollingFixture(base: string) {
       http: createPluginHttpFixture({ async request({ url, headers }) {
         const path = new URL(url).pathname;
         const response = (value: unknown, etag?: string) => ({
-          status: 200, headers: etag ? { etag } : {}, body: new TextEncoder().encode(JSON.stringify(value)),
+          status: 200, headers: Object.fromEntries(etag ? [['etag', etag]] : []), body: new TextEncoder().encode(JSON.stringify(value)),
         });
         if (path === '/repos/octocat/selected/pulls') return response(head === null ? [] : [pull(head)]);
         expect(path).toBe('/repos/octocat/selected/events');
@@ -167,7 +180,7 @@ function createForkPollingFixture(base: string) {
         if (action === 'automation.event.source.status.report') return {};
         if (action === 'automation.event.admit') {
           const { eventRef, occurrenceId, occurredAt, payload } = AutomationEventAdmitInputV1Schema.parse(input);
-          evidence.push({ v: 1, kind: 'pluginEvent', eventRef, occurrenceId, occurredAt, payload, sourceSelectorId: selector });
+          evidence.push(buildAutomationPluginEventOccurrenceEvidenceV1({ eventRef, occurrenceId, occurredAt, payload, sourceSelectorId: selector }));
           return { results: [{ kind: 'admitted', runId: randomUUID(), checkpointSafe: true }] };
         }
         expect(action).toEqual({ pluginId, localId: GITHUB_AUTOMATION_REPOSITORY_SOURCE_ATTEMPT_ACTION_ID });
@@ -194,7 +207,9 @@ let releaseHome = () => {};
 async function createPoolComputer(input: Readonly<{ startedBy: 'schedule' | 'event' | 'preset' | 'runNow'; choice?: object; guestAccounts?: readonly string[];
   forgeAccepts?: string; refuse?: string; checkoutWorkflow?: true; inlineInCheckout?: true;
   encrypted?: true; realProjectTrust?: true; ownerComputer?: boolean; askBrowser?: boolean; triggerAsks?: boolean;
-  revokeOnBrowserOpen?: string }>) {
+  exerciseCodeApproval?: boolean; revokeOnBrowserOpen?: string; publication?: ReturnType<typeof createWorkflowPullRequestPublisher>;
+  deletedProfile?: boolean;
+  githubPrepare?: ReturnType<typeof createActionExecutor>['prepare'] }>) {
   const root = await realpath(await createTempDir('scheduled-pool-repository-'));
   onTestFinished(() => removeTempDir(root));
   const homeFolder = join(root, 'home');
@@ -228,6 +243,7 @@ async function createPoolComputer(input: Readonly<{ startedBy: 'schedule' | 'eve
     answer: async ({ method, path, body }) => {
       if (method === 'GET' && path.startsWith('/v1/features')) return { status: 200, data: FeaturesResponseSchema.parse({ features: {},
         capabilities: { serverIdentity: { serverIdentityId: homeId } } }) };
+      if (method === 'GET' && path.startsWith('/v1/artifacts/deleted-profile')) return { status: 404, data: {} };
       if (path === '/v1/account/profile') return { status: 200, data: { id: 'guest' } };
       if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 0 } };
       if (path === '/v2/account/settings') return { status: 200, data: { content: { t: 'plain', v: AccountSettingsSchema.parse({}) }, version: 1 } };
@@ -263,9 +279,10 @@ async function createPoolComputer(input: Readonly<{ startedBy: 'schedule' | 'eve
     },
     readCredentials: async () => { throw new Error('Project Open used the installed Account'); } } });
   const attribution = { serverId: configuration.activeServerId, accountId: 'guest', machineId, installationId };
-  const actions = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'machines.command.run': ['cli'] },
+  const actions = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: input.exerciseCodeApproval ? {} : { 'machines.command.run': ['cli', 'agent'] },
     ...(input.askBrowser ? { actions: { [BROWSER_VIEW_OPEN_ACTION_ID_V1]: { approvalRequiredSurfaces: ['agent'] } } } : {}) });
-  const openedViews: string[] = [];
+  const scmDispatches: string[] = [];
+  const browserCommands: Array<ReturnType<typeof BrowserOpenViewCommandV1Schema.parse>> = [];
   const checkout = WorkspaceRefV1Schema.parse({ v: 1, id: 'guest-checkout', serverId: homeId, machineId,
     rootPath: forge.sourceRepositoryPath, createdAtMs: 1 });
   const { projectKey } = projectWorkspaceRefV1(checkout);
@@ -285,7 +302,7 @@ async function createPoolComputer(input: Readonly<{ startedBy: 'schedule' | 'eve
       if (!String(url).startsWith(`${home.url}${PROJECT_TRUST_ROUTE_V1}/`)) return networkPost(url, body, options);
       expect(options?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
       const result = await app.inject({ method: 'POST', url: String(url).slice(home.url.length),
-        headers: { 'x-test-user-id': 'guest' }, payload: body });
+        headers: { 'content-type': 'application/json', 'x-test-user-id': 'guest' }, payload: JSON.stringify(body) });
       return { status: result.statusCode, data: result.json() };
     });
   } else if (input.checkoutWorkflow) {
@@ -297,7 +314,7 @@ async function createPoolComputer(input: Readonly<{ startedBy: 'schedule' | 'eve
       if (String(url).endsWith('/read')) return { status: 200, data: record
         ? (record.content === null ? { status: 'deleted', revision: record.revision } : { status: 'present', ...record })
         : { status: 'absent' } };
-      record = { revision: (record?.revision ?? 0) + 1, content: body.content };
+      record = { revision: (record?.revision ?? 0) + 1, content: (body as { content: unknown }).content };
       return { status: 200, data: { status: 'updated', revision: record.revision, cursor: record.revision } };
     });
     await mkdir(join(checkout.rootPath, '.happier/workflows'), { recursive: true });
@@ -312,10 +329,10 @@ async function createPoolComputer(input: Readonly<{ startedBy: 'schedule' | 'eve
       }, { actionId, input }, context.signal),
     });
   const edit = (author: 'present_user' | 'agent', expectedHash: string | null, marker: string, options?: {
-    workflow?: string; call?: string; readCheckout?: boolean; blocks?: WorkflowDefinitionV1['blocks'];
+    workflow?: string; call?: string; readCheckout?: boolean; purpose?: WorkflowDefinitionV1['purpose']; inputs?: WorkflowDefinitionV1['inputs']; blocks?: WorkflowDefinitionV1['blocks'];
   }) => {
     // JSON is a YAML subset. The normal Repository Workflow save still parses and writes the document.
-    const yaml = JSON.stringify({ kind: 'happier.workflow', version: 1, definition: { version: 1, inputs: [], blocks: options?.blocks ?? (options?.call
+    const yaml = JSON.stringify({ kind: 'happier.workflow', version: 1, definition: { version: 1, purpose: options?.purpose, inputs: options?.inputs ?? [], blocks: options?.blocks ?? (options?.call
       ? [{ kind: 'workflow', id: 'pr-test', workflowRef: options.call, input: {} }]
       : [{ kind: 'code', id: 'marker', input: [], code: `
         const { readFile, writeFile } = await import('node:fs/promises');
@@ -333,7 +350,7 @@ async function createPoolComputer(input: Readonly<{ startedBy: 'schedule' | 'eve
     return { outcome: 'continue' };
   ` };
 
-  return { forge, usedByOwner, usedByGuest, home, homeFolder, checkout, edit, openedViews,
+  return { forge, usedByOwner, usedByGuest, home, homeFolder, checkout, edit, browserCommands, scmDispatches, get openedViews() { return browserCommands.map(command => command.commandId); },
   readWorkingSuite: () => openRepository('schedule').get(workflow),
   exerciseProjectRevocation: async () => {
     const otherProject = { ...trustProject, projectId: 'other-project' };
@@ -352,7 +369,7 @@ async function createPoolComputer(input: Readonly<{ startedBy: 'schedule' | 'eve
     trust.approveReviewedEffect({ purpose: PROJECT_WORKFLOW_TRUST_PURPOSE_V1,
       snapshot: await trust.readWorkflowTrust(trustProject), reviewedDigestsByPath: { [workflowPath]: digest }, authority: 'present_user' }),
   tick: async (occurredAt: number, checkoutRefusal?: "workspace_conflict",
-    pr?: ReturnType<typeof pullRequestOccurrence>, approve?: (waiting: unknown) => void, asSchedule = false,
+    pr?: ReturnType<typeof pullRequestOccurrence> | AutomationPluginEventOccurrenceEvidenceV1, approve?: (waiting: unknown) => void, asSchedule = false,
     priorCheckout?: 'same_project' | 'different_project') => {
     const authoredCheckout = priorCheckout ? WorkspaceRefV1Schema.parse({
       v: 1, id: 'original-checkout', serverId: homeId, machineId: 'original-machine',
@@ -360,9 +377,9 @@ async function createPoolComputer(input: Readonly<{ startedBy: 'schedule' | 'eve
       projectKey: priorCheckout === 'same_project' ? projectKey : 'another-project',
     }) : checkout;
     const runId = randomUUID();
-    const event = pr ?? { v: 1, kind: 'pluginEvent', eventRef: { pluginId: 'com.acme.github', localId: 'issue-opened-v1' },
-      sourceSelectorId: '9d5af559-2c82-4c22-b6a0-ecabce38a631', occurrenceId: `issue-${occurredAt}`, occurredAt,
-      payload: { action: 'opened', issue: { number: 42 } } } as const;
+    const event = buildAutomationPluginEventOccurrenceEvidenceV1(pr ?? { eventRef: { pluginId: 'com.acme.github', localId: 'issue-opened-v1' },
+      sourceSelectorId: selectorId, occurrenceId: `issue-${occurredAt}`, occurredAt,
+      payload: { action: 'opened', issue: { number: 42 } } });
     const byEvent = input.startedBy === 'event' && !asSchedule;
     const cause = AutomationRunCauseSchema.parse(directPreset || input.startedBy === 'runNow' ? { kind: 'manual', invokedAt: occurredAt } : { kind: 'trigger', triggerId, triggerRevision: 1, occurredAt,
       ...(byEvent ? { triggerKind: 'pluginEvent', evidence: { eventRef: event.eventRef, sourceSelectorId: event.sourceSelectorId } }
@@ -421,37 +438,58 @@ async function createPoolComputer(input: Readonly<{ startedBy: 'schedule' | 'eve
           detachedRun: { actionExecutor: createActionExecutor({}), buildActionContext: () => ({ surface: 'agent', authority: 'account_automation' }) },
           sessionInput: { enqueue: async () => { throw new Error('unexpected Session input'); }, observe: async () => { throw new Error('unexpected Session input'); } },
           sessionStartup: async () => { throw new Error('unexpected Session'); },
-          action: { executor: createActionExecutor({ readActionsSettings: () => actions,
-            runtimeActionExecute: async ({ actionId, input: actionInput }) => {
-              if (actionId !== BROWSER_VIEW_OPEN_ACTION_ID_V1) throw new Error('unexpected runtime Action');
-              const { commandId } = BrowserOpenViewCommandV1Schema.parse(actionInput);
-              openedViews.push(commandId);
-              if (commandId === input.revokeOnBrowserOpen) {
-                expect(await trust.revoke({ project: trustProject })).toMatchObject({ status: 'updated' });
-              }
-              return { v: 1, commandId, status: 'dispatched', adapterKind: 'chromiumSidecar', events: [] };
-            } }),
-            buildContext: async execution => input.ownerComputer === undefined
-              ? { surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo' }
-              : buildWorkflowActionContext(execution, input.ownerComputer ? undefined : attribution),
+          action: {
+            executor: (() => {
+              const native = createActionExecutor({ readActionsSettings: () => actions,
+                scmActionExecute: async ({ actionId }) => {
+                  scmDispatches.push(actionId);
+                  throw new Error('unexpected SCM Action dispatch');
+                },
+                runtimeActionExecute: async ({ actionId, input: actionInput }) => {
+                  if (actionId !== BROWSER_VIEW_OPEN_ACTION_ID_V1) throw new Error('unexpected runtime Action');
+                  const command = BrowserOpenViewCommandV1Schema.parse(actionInput);
+                  browserCommands.push(command);
+                  const { commandId } = command;
+                  if (commandId === input.revokeOnBrowserOpen) {
+                    expect(await trust.revoke({ project: trustProject })).toMatchObject({ status: 'updated' });
+                  }
+                  return { v: 1, commandId, status: 'dispatched', adapterKind: 'chromiumSidecar', events: [] };
+                } });
+              if (!input.githubPrepare) return native;
+              return { ...native, prepare: (...args: Parameters<typeof native.prepare>) =>
+                args[0] === ACTION_INVOKE_ACTION_ID_V1 ? input.githubPrepare!(...args) : native.prepare(...args) };
+            })(),
+            buildContext: async execution => {
+              if (input.ownerComputer === undefined) return { surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo' };
+              if (!input.githubPrepare) return buildWorkflowActionContext(execution, input.ownerComputer ? undefined : attribution);
+              return projectCliAccountCallerContext({
+                ...buildWorkflowActionContext(execution, { ...attribution, serverId: 'server-1' }),
+                serverId: 'server-1', serverIdentityId: homeId, executionRunTargetMachineId: machineId,
+              }, 'guest');
+            },
             observeRun: async () => { throw new Error('unexpected child Run'); } },
         },
-        onCommittedTransition: () => {},
+        ...(input.publication ? { preparePullRequestPublication: input.publication } : {}),
+        onCommittedTransition: transition => {
+          return transition.publishPullRequest ? { followUps: transition.publishPullRequest() } : undefined;
+        },
       });
       const evidence = { ...event, sourceInstanceId: 'forge', sourceContractVersion: 1, observationReceivedAt: occurredAt,
         filter: { version: null, result: 'matched' } };
       const automationEvidenceEnvelope = byEvent ? seal('automation_trigger_evidence', evidence) : undefined;
-      const triggerDefinitionEnvelope = byEvent && material ? JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
-        mode: 'e2ee', material: material.material, randomBytes: getRandomBytes, writePolicy,
+      const triggerDefinitionEnvelope = byEvent && (material || input.deletedProfile) ? JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
+        ...(material ? { mode: 'e2ee' as const, material: material.material, randomBytes: getRandomBytes, writePolicy }
+          : { mode: 'plain' as const }),
         binding: { v: 1, automationId: 'nightly', triggerId, triggerRevision: 1, triggerKind: 'pluginEvent',
           eventRef: event.eventRef, sourceSelectorId: event.sourceSelectorId },
         definition: { v: 1, sourceInstanceId: evidence.sourceInstanceId, sourceConfig: {},
+          ...(input.deletedProfile ? { defaultApprovalProfileId: 'deleted-profile' } : {}),
           displayLabel: 'Pull request', filter: null, maximumObservationAgeMs: null },
       })) : undefined;
       const authoredWorkspace = { directory: authoredCheckout.rootPath, workspaceRefId: authoredCheckout.id,
         ...(priorCheckout ? { sessionPlacement: { kind: 'machine', target: { serverId: homeId, machineId: authoredCheckout.machineId } } } : {}) };
       const claim = { runId, attempt: 1, expectedRevision: 0, accountCurrentness, automationId: 'nightly', automationCause: cause, causeWorkDepth: 0,
-        ...(input.startedBy === 'runNow' ? { invokedByOwner: true } : {}),
+        ...(input.startedBy === 'runNow' ? { invokedByOwner: true as const } : {}),
         automationEvidenceEnvelope, triggerDefinitionEnvelope,
         ...(input.checkoutWorkflow ? { workflowDefinitionId: material ? PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1 : workflow } : {}),
         definitionEnvelope: seal('automation_template_payload', input.checkoutWorkflow ? {
@@ -488,9 +526,12 @@ async function createPoolComputer(input: Readonly<{ startedBy: 'schedule' | 'eve
         // Only Home's persisted claim and review survive restarting the coordinator.
         outcome = await buildCoordinator()({ ...claim, attempt: 2, expectedRevision: storage.run().revision });
       }
+      await outcome.followUps;
       const envelope = storage.acceptedEnvelope();
       const accepted = envelope && !material ? WorkflowRunAcceptedContentV1Schema.parse(JSON.parse(envelope).v.content) : undefined;
-      return { outcome, rows: storage.rows(), target: accepted?.workspaceTarget, source: accepted?.source, origin: accepted && 'origin' in accepted ? accepted.origin : undefined, envelope };
+      return { outcome, rows: storage.rows(), target: accepted?.workspaceTarget, source: accepted?.source,
+        origin: accepted && 'origin' in accepted ? accepted.origin : undefined,
+        triggerEventValues: accepted && 'triggerEventValues' in accepted ? accepted.triggerEventValues ?? [] : [], envelope };
     } finally { await requester.dispose(); }
   } };
 }
@@ -502,8 +543,144 @@ afterEach(() => {
 });
 
 describe.skipIf(process.platform === 'win32')('a pull request that runs a repository suite', { timeout: 120_000 }, () => {
+  it.each([
+    { name: 'no event input' },
+    { name: 'PR title in setup Code', eventInput: 'setup' },
+    { name: 'PR title in called Code', eventInput: 'called test' },
+    { name: 'PR payload bound to setup Code', payloadBinding: 'setup' },
+    { name: 'PR payload passed to a called file', payloadBinding: 'called test' },
+    { name: 'host checkout commit bound to setup Code', hostInput: true },
+    { name: 'saved trigger approval profile deleted', deletedProfile: true },
+    { name: 'browser Action set to Ask', askBrowser: true },
+    { name: 'PR trigger set to Ask', triggerAsks: true },
+  ] as const)('uses repository consent according to the accepted inputs and policy ($name)', async scenario => {
+    const eventInput = 'eventInput' in scenario ? scenario.eventInput : undefined;
+    const payloadBinding = 'payloadBinding' in scenario ? scenario.payloadBinding : undefined;
+    const hostInput = 'hostInput' in scenario;
+    const deletedProfile = 'deletedProfile' in scenario;
+    const askBrowser = 'askBrowser' in scenario;
+    const triggerAsks = 'triggerAsks' in scenario;
+    const computer = await createPoolComputer({ startedBy: 'event', checkoutWorkflow: true, ownerComputer: true,
+      exerciseCodeApproval: true, askBrowser, triggerAsks, deletedProfile });
+    const directory = computer.checkout.rootPath;
+    const target = { kind: 'externalUrl', targetId: 'runner', url: 'http://localhost:3000/test' };
+    const title = { kind: 'trigger_event' as const,
+      event: { pluginId: 'happier.scm.forge.github', localId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle },
+      path: ['pullRequest', 'title'] };
+    const setupInput = eventInput === 'setup' ? [title] : payloadBinding === 'setup'
+      ? [{ kind: 'input' as const, name: 'payload', path: ['pullRequest', 'title'] }] : hostInput
+        ? [{ kind: 'input' as const, name: 'expectedHeadSha' }] : [];
+    const browserInput = Object.fromEntries(Object.entries({ browserSessionId: 'pr-browser', viewId: 'preview',
+      kind: 'openView', commandId: 'open-preview', platform: 'web', engineOverride: 'managed',
+    }).map(([key, value]) => [key, { kind: 'literal' as const, value }]));
+    expect(await computer.edit('present_user', null, 'browser test', { workflow: testRef, purpose: 'test',
+      inputs: [{ name: 'target', valueType: 'json', required: true },
+        ...(payloadBinding === 'called test' ? [{ name: 'title', valueType: 'string' as const, required: true }] : [])],
+      blocks: [
+        ...(payloadBinding === 'called test' ? [{ kind: 'code' as const, id: 'check-payload',
+          input: [{ kind: 'input' as const, name: 'title' }], code: 'return {};' }] : []),
+        ...(eventInput === 'called test' ? [{ kind: 'code' as const, id: 'check-title', input: [title], code: 'return {};' }] : []),
+        { kind: 'action', id: 'browse', actionId: BROWSER_VIEW_OPEN_ACTION_ID_V1,
+          input: { ...browserInput, target: { kind: 'input', name: 'target' } } },
+      ],
+    })).toMatchObject({ consent: 'trusted' });
+    expect(await computer.edit('present_user', null, 'suite', { purpose: 'suite',
+      inputs: payloadBinding ? [{ name: 'payload', valueType: 'json', required: true }]
+        : hostInput ? [{ name: 'expectedHeadSha', valueType: 'string', required: true }] : [],
+      blocks: [
+      { kind: 'group', id: 'setup', purpose: 'setup', body: [{
+        kind: 'code', id: 'serve', input: setupInput,
+        code: `return { target: ${JSON.stringify(target)} };`,
+      }] },
+      { kind: 'workflow', id: 'test', workflowRef: testRef, input: {
+        target: payloadBinding === 'called test' ? { kind: 'literal', value: target }
+          : { kind: 'result', producer: { blockId: 'setup', scope: { kind: 'current' } }, path: ['serve', 'target'] },
+        ...(payloadBinding === 'called test'
+          ? { title: { kind: 'input', name: 'payload', path: ['pullRequest', 'title'] } }
+          : {}),
+      } },
+    ] })).toMatchObject({ consent: 'trusted' });
+    runGit(directory, ['add', '.happier']);
+    runGit(directory, ['commit', '-m', 'Trusted suite']);
+    const base = runGit(directory, ['rev-parse', 'HEAD']).trim();
+    runGit(directory, ['commit', '--allow-empty', '-m', 'Pull request head']);
+    const head = runGit(directory, ['rev-parse', 'HEAD']).trim();
+    const result = await computer.tick(16, undefined, pullRequestOccurrence(16, head, base));
+    expect(result.triggerEventValues).toEqual(eventInput
+      ? [expect.objectContaining({ value: 'Update the project' })]
+      : []);
+    if (triggerAsks) expect(result.origin).toMatchObject({ triggerAsks: true });
+    if (payloadBinding || deletedProfile) expect(result.origin).toMatchObject({ actionPolicy: { approvalProfileSource: 'outside_start' } });
+    if (!eventInput && !payloadBinding && !deletedProfile && !askBrowser && !triggerAsks) {
+      expect(result.outcome, JSON.stringify({ outcome: result.outcome, rows: result.rows })).toMatchObject({ state: 'succeeded' });
+      expect(computer.browserCommands).toEqual([expect.objectContaining({ commandId: 'open-preview', target })]);
+    } else {
+      expect(result.rows.filter(row => row.index.lifecycle === 'failed').map(row => row.contentEnvelope).join('\n'))
+        .toContain('approvals_not_supported');
+      expect(computer.openedViews).toEqual([]);
+    }
+  });
+
+  it('asks before a GitHub write invoked by Code in a trusted pull request test', async () => {
+    const kit = await createWorkflowPullRequestPublicationTestkit('guest', machineId, undefined, homeId);
+    onTestFinished(kit.dispose);
+    const computer = await createPoolComputer({ startedBy: 'event', checkoutWorkflow: true, ownerComputer: true,
+      exerciseCodeApproval: true, githubPrepare: kit.prepare });
+    const directory = computer.checkout.rootPath;
+    const request = { action: { pluginId: 'happier.scm.forge.github', localId: GITHUB_CHECK_PUBLICATION_ACTION_IDS_V1.status },
+      input: { ...stateInput(), context: 'happier/custom-status', state: 'success',
+        description: 'Custom status', targetUrl: 'https://reports.example.test/run' } };
+    expect(await computer.edit('present_user', null, 'test', { purpose: 'test',
+      blocks: [{ kind: 'code', id: 'check', input: [], code: `
+        const { execFileSync } = await import('node:child_process');
+        const expectedHeadSha = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+        const args = ${JSON.stringify(request)};
+        return await tools.call({ source: "happier", tool: "${ACTION_INVOKE_ACTION_ID_V1}",
+          args: { ...args, input: { ...args.input, expectedHeadSha } } });
+      ` }],
+    })).toMatchObject({ consent: 'trusted' });
+    runGit(directory, ['add', '.happier']);
+    runGit(directory, ['commit', '-m', 'Trusted test']);
+    const base = runGit(directory, ['rev-parse', 'HEAD']).trim();
+    runGit(directory, ['commit', '--allow-empty', '-m', 'Pull request head']);
+    const head = runGit(directory, ['rev-parse', 'HEAD']).trim();
+    kit.provider.setHead(head);
+    const result = await computer.tick(19, undefined, pullRequestOccurrence(19, head, base, false, true));
+    expect(result.triggerEventValues).toEqual([]);
+    expect(kit.asks, JSON.stringify({ outcome: result.outcome, rows: result.rows })).toHaveLength(1);
+    expect(kit.provider.writes).toEqual([]);
+  });
+
+  it.each([
+    ['step', SCM_REMOTE_PUSH_ACTION_ID_V1, {}], ['Code', SCM_REMOTE_PUSH_ACTION_ID_V1, {}],
+    ['step', 'scm.pullRequest.runStacked', { action: 'push' }], ['Code', 'scm.pullRequest.runStacked', { action: 'push' }],
+  ] as const)('asks before a built-in GitHub write through %s: %s', async (entry, actionId, pushInput) => {
+    const computer = await createPoolComputer({ startedBy: 'event', checkoutWorkflow: true, ownerComputer: true,
+      exerciseCodeApproval: true });
+    const directory = computer.checkout.rootPath;
+    expect(await computer.edit('present_user', null, 'test', { purpose: 'test',
+      blocks: entry === 'step' ? [{ kind: 'action', id: 'push', actionId,
+        input: Object.fromEntries(Object.entries(pushInput).map(([key, value]) => [key, { kind: 'literal' as const, value }])) }]
+        : [{ kind: 'code', id: 'push', input: [], code: `
+          const result = await tools.call({ source: "happier", tool: "${actionId}", args: ${JSON.stringify(pushInput)} });
+          if (!result.ok) throw new Error(result.errorCode);
+          return {};
+        ` }],
+    })).toMatchObject({ consent: 'trusted' });
+    runGit(directory, ['add', '.happier']);
+    runGit(directory, ['commit', '-m', 'Trusted test']);
+    const base = runGit(directory, ['rev-parse', 'HEAD']).trim();
+    runGit(directory, ['commit', '--allow-empty', '-m', 'Pull request head']);
+    const head = runGit(directory, ['rev-parse', 'HEAD']).trim();
+    const result = await computer.tick(19, undefined, pullRequestOccurrence(19, head, base));
+    expect(result.triggerEventValues).toEqual([]);
+    expect(computer.scmDispatches).toEqual([]);
+    expect(result.rows.filter(row => row.index.lifecycle === 'failed').map(row => row.contentEnvelope).join('\n'))
+      .toContain('approvals_not_supported');
+  });
+
   it.each([undefined, true] as const)('runs the suite and the called test from the occurrence base against each pull request head (encrypted=%s)', async encrypted => {
-    const computer = await createPoolComputer({ startedBy: 'event', checkoutWorkflow: true, encrypted, realProjectTrust: true });
+    const computer = await createPoolComputer({ startedBy: 'event', checkoutWorkflow: true, encrypted, realProjectTrust: true, ownerComputer: true });
     const directory = computer.checkout.rootPath;
     const suite = await computer.edit('present_user', null, 'suite', { call: testRef });
     const child = await computer.edit('present_user', null, 'base test', { workflow: testRef, readCheckout: true });
@@ -511,7 +688,7 @@ describe.skipIf(process.platform === 'win32')('a pull request that runs a reposi
     runGit(directory, ['commit', '-m', 'Base suite']);
     const base = runGit(directory, ['rev-parse', 'HEAD']).trim();
     await computer.edit('present_user', child.digest, 'head test', { workflow: testRef });
-    expect(await computer.edit('present_user', suite.digest, 'head suite')).toMatchObject({ consent: 'trusted' });
+    expect(await computer.edit('agent', suite.digest, 'head suite')).toMatchObject({ consent: 'changed_since_approved' });
     for (const [number, marker] of [[17, 'first'], [18, 'second']] as const) {
       await writeFile(join(directory, 'pr-head.txt'), marker);
       runGit(directory, ['add', '.happier', 'pr-head.txt']);
@@ -525,7 +702,8 @@ describe.skipIf(process.platform === 'win32')('a pull request that runs a reposi
         expect(result.envelope).not.toContain(workflowPath);
         expect(result.envelope).not.toContain(base);
       } else {
-        expect(result.source).toMatchObject({ kind: 'repo', workflow, commit: base, branch: 'main' });
+        expect(result.source).toMatchObject({ kind: 'repo', workflow, commit: base, branch: 'main',
+          versionApproval: { kind: 'pullRequest', accountId: 'guest' } });
         expect(result.target).toMatchObject({ expectedHeadSha: head });
       }
       const worktree = runGit(directory, ['worktree', 'list', '--porcelain']).split('\n\n')
@@ -549,7 +727,7 @@ describe.skipIf(process.platform === 'win32')('a pull request that runs a reposi
 
     const historicalBytes = runGit(directory, ['show', `${base}:${workflowPath}`]);
     await writeFile(join(directory, workflowPath), historicalBytes);
-    expect(await computer.readWorkingSuite()).toMatchObject({ consent: 'changed_since_approved', digest: suite.digest });
+    expect(await computer.readWorkingSuite()).toMatchObject({ consent: 'trusted', digest: suite.digest });
 
     await computer.exerciseProjectRevocation();
     const revoked = await computer.tick(20, undefined, pullRequestOccurrence(20, head, base));
@@ -656,8 +834,104 @@ describe.skipIf(process.platform === 'win32')('a pull request that runs a reposi
     expect(runGit(directory, ['worktree', 'list', '--porcelain'])).toContain(`HEAD ${mergeCommitSha}`);
   });
 
+  it.each(['default', 'Ask', 'Off', 'event input'] as const)('honors %s when publishing the exact pull request result as the requester', async policy => {
+    const settings = policy === 'Ask' || policy === 'Off' ? ActionsSettingsV1Schema.parse({ v: 1, actions: Object.fromEntries(
+      Object.values(GITHUB_CHECK_PUBLICATION_ACTION_IDS_V1).map(localId => [
+        formatQualifiedPluginActionId({ pluginId: 'happier.scm.forge.github', localId }),
+        policy === 'Ask' ? { approvalRequiredSurfaces: ['agent'] } : { enabled: false },
+      ]),
+    ) }) : undefined;
+    const kit = await createWorkflowPullRequestPublicationTestkit('guest', machineId, 'custodian', homeId);
+    onTestFinished(kit.dispose);
+    const notes: string[] = [];
+    let approvedStatus: Parameters<typeof kit.prepare> | undefined;
+    const publisher = createWorkflowPullRequestPublisher({
+      restricted: false, serverId: 'server-1', webappUrl: 'https://app.example.test',
+      prepare: (...args) => {
+        const input = args[1] as { input?: { state?: string } } | undefined;
+        if (input?.input?.state && input.input.state !== 'pending') approvedStatus = args;
+        return kit.prepare(...args);
+      },
+      note: (_, code) => { notes.push(code); },
+      buildContext: async effect => projectCliAccountCallerContext({
+        ...buildWorkflowActionContext(workflowRunFollowUpActionExecution(effect), {
+          serverId: 'server-1', accountId: 'guest', machineId, installationId: 'qa-test-installation',
+        }),
+        serverId: 'server-1', serverIdentityId: homeId, executionRunTargetMachineId: machineId,
+        ...(settings ? { actionsSettings: settings } : {}),
+      }, 'guest'),
+    });
+    const publication: typeof publisher = (effect, sendPending) => {
+      const handle = publisher(effect, sendPending);
+      return {
+        ...handle,
+        publishFinished: async finished => {
+          await handle.publishFinished(finished);
+          const diagnostic = handle.readDiagnostic();
+          if (diagnostic) notes.push(diagnostic.code);
+        },
+      };
+    };
+    const computer = await createPoolComputer({ startedBy: 'event', checkoutWorkflow: true, ownerComputer: true, publication });
+    const directory = computer.checkout.rootPath;
+    await computer.edit('present_user', null, 'failing test', { purpose: 'test',
+      blocks: [{ kind: 'code', id: 'check', input: policy === 'event input' ? [{ kind: 'trigger_event',
+        event: { pluginId: 'happier.scm.forge.github', localId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle },
+        path: ['pullRequest', 'title'] }] : [], code: "throw new Error('test failure')" }] });
+    runGit(directory, ['add', '.happier']);
+    runGit(directory, ['commit', '-m', 'Trusted test']);
+    const base = runGit(directory, ['rev-parse', 'HEAD']).trim();
+    runGit(directory, ['commit', '--allow-empty', '-m', 'Pull request head']);
+    const head = runGit(directory, ['rev-parse', 'HEAD']).trim();
+    kit.provider.setHead(head);
+    const result = await computer.tick(40, undefined, pullRequestOccurrence(40, head, base, false, true));
+    expect(result.outcome).toMatchObject({ state: 'failed' });
+    expect(result.source).toMatchObject({ versionApproval: { kind: 'pullRequest', accountId: 'guest' } });
+    if (policy === 'Ask' || policy === 'Off') {
+      if (policy === 'Ask') expect(kit.asks, JSON.stringify({ notes, invocations: kit.invocations })).toEqual([
+        expect.objectContaining({ executionOriginV1: expect.objectContaining({ accountId: 'guest',
+          caller: expect.objectContaining({ kind: 'workflowRun', authenticatedStarterV1: expect.objectContaining({
+            requester: { serverId: homeId, accountId: 'guest' },
+          }) }) }) }),
+      ]);
+      else expect(kit.asks).toEqual([]);
+      expect(kit.provider.writes).toEqual([]);
+      return;
+    }
+    if (policy === 'event input') {
+      expect(result.triggerEventValues).toEqual([expect.objectContaining({ value: 'Update the project' })]);
+      expect(result.origin).toMatchObject({ actionPolicy: { approvalProfileSource: 'outside_start' } });
+    }
+    expect(kit.provider.statuses.get(head), JSON.stringify({ notes, outcome: result.outcome, asks: kit.asks, invocations: kit.invocations })).toMatchObject({ state: 'failure' });
+    expect(kit.provider.comments.get('comment-1')).toBeDefined();
+    expect(kit.asks).toEqual([]);
+    expect(kit.invocations).not.toHaveLength(0);
+    expect(new Set(kit.invocations.map(invocation => invocation.accountId))).toEqual(new Set(['guest']));
+
+    if (!approvedStatus) throw new Error('Expected the suite to publish a failed status');
+    const [actionId, request, context] = approvedStatus;
+    const original = request as { action: { pluginId: string; localId: string }; input: {
+      localRef: { entryId: string }; expectedHeadSha: string;
+    } };
+    const statusActionId = formatQualifiedPluginActionId(original.action);
+    expect(readHostReviewedChildOperationV1(context, statusActionId, original.input)).not.toBeNull();
+    const otherSha = 'f'.repeat(40);
+    for (const input of [
+      { ...original.input, expectedHeadSha: otherSha },
+      { ...original.input, localRef: { ...original.input.localRef, entryId: '1285' } },
+    ]) {
+      expect(readHostReviewedChildOperationV1(context, statusActionId, input)).toBeNull();
+      const prepared = await kit.prepare(actionId, { ...original, input }, context);
+      const response = prepared.kind === 'ready' ? await prepared.invocation.run() : prepared.result;
+      expect(response).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    }
+    expect(kit.asks).toHaveLength(2);
+    expect(kit.provider.statuses.has(otherSha)).toBe(false);
+    expect(kit.provider.comments.size).toBe(1);
+  });
+
   it('restores a fork after approval and uses the occurrence base even after the checkout advances', async () => {
-    const computer = await createPoolComputer({ startedBy: 'event', checkoutWorkflow: true });
+    const computer = await createPoolComputer({ startedBy: 'event', checkoutWorkflow: true, ownerComputer: true });
     const directory = computer.checkout.rootPath;
     const suite = await computer.edit('present_user', null, 'base suite', { readCheckout: true });
     runGit(directory, ['add', '.happier']);
@@ -682,7 +956,8 @@ describe.skipIf(process.platform === 'win32')('a pull request that runs a reposi
       runGit(directory, ['commit', '--allow-empty', '-m', 'New checkout revision']);
     });
     expect(result.outcome, JSON.stringify(result.outcome)).toMatchObject({ state: 'succeeded' });
-    expect(result.source).toMatchObject({ kind: 'repo', commit: base, branch: 'main' });
+    expect(result.source).toMatchObject({ kind: 'repo', commit: base, branch: 'main',
+      versionApproval: { kind: 'pullRequest', accountId: 'guest' } });
     expect(result.target).toMatchObject({ expectedHeadSha: head });
     const worktree = runGit(directory, ['worktree', 'list', '--porcelain']).split('\n\n')
       .map(row => row.split('\n')).find(([, revision]) => revision === `HEAD ${head}`)

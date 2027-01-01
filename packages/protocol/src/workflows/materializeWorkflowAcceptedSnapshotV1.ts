@@ -10,7 +10,7 @@ import type { ReviewedConnectedAccountV1 } from '../connect/qualifiedConnectedAc
 import type { QualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { isNormalizedStrictPluginJsonObject } from '../plugins/contributions/strictJsonValue.js';
 import { resolveWorkflowApprovalProfileSelectionV1, workflowApprovalProfileReachesStepV1,
-  workflowStepWritesIntoExistingSessionV1 } from '../actions/approvalProfiles.js';
+  workflowStepWritesIntoExistingSessionV1, type WorkflowApprovalProfileSelectionV1 } from '../actions/approvalProfiles.js';
 import { projectRecordedWorkflowTriggerEventValuesV1, sealWorkflowTriggerEventValuesV1,
   type WorkflowTriggerEventOccurrenceV1, type WorkflowTriggerEventValueV1 } from './workflowTriggerEventReferenceV1.js';
 import { buildBackendTargetKeyV2, parseBackendTargetKeyV2, readBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
@@ -39,7 +39,7 @@ import { readRoleStartKindRefusalV1, roleEffortToSessionConfigOptionOverridesV1,
 import { PROVIDER_REASONING_EFFORT_OPTION_ID, readProviderReasoningEffortSelection } from '../providers/catalog/reasoningEffort.js';
 import { findAssignedProviderModelCredentialBinding, mergeSessionTeamCredentialBindingIntents, needsOwnStartTeamKeyV1, readAuthoredSessionModelSelection } from '../teams/credentials/sessionBindingIntentV1.js';
 import { parseAgentPermissionIntentV1Alias, type AgentPermissionIntentV1 } from '../runtime/permissionIntentV1.js';
-import { formatWorkflowDefinitionRefV1, parseWorkflowDefinitionRefV1, type WorkflowDefinitionRefV1 } from './workflowDefinitionRefV1.js';
+import { formatWorkflowDefinitionRefV1, hasWorkflowPullRequestEventInputs, parseWorkflowDefinitionRefV1, type WorkflowDefinitionRefV1 } from './workflowDefinitionRefV1.js';
 import { WorkflowAcceptedSnapshotV1Schema, WorkflowMaterializedLeafV1Schema, WorkflowRoleOverridesV1Schema, WorkflowReplayAgentOverrideV1Schema, deriveWorkflowAcceptedPermissionCeilingV1,
   type WorkflowAcceptedAuthorizationV1, type WorkflowAcceptedSnapshotV1, type WorkflowDefinitionMetadataV1, type WorkflowDefinitionSavedByV1,
   type WorkflowMaterializedLeafV1, type WorkflowResolvedInputsV1, type WorkflowRoleOverridesV1,
@@ -165,7 +165,10 @@ export type WorkflowMaterializationAdmissionV1 =
   | Readonly<{ kind: 'user' }>
   | Readonly<{ kind: 'agent'; needsRunWorkCapacityAdmission?: boolean; admitRun?: (facts: Readonly<{ permissionCeiling: AgentPermissionIntentV1; frozenChildrenSavedBy: WorkflowChildrenSavedByV1 }>) => Promise<WorkflowStartAdmissionV1>; admitLeaf: (leaf: MaterializedWorkflowLeafV1,
     facts: Readonly<{ permissionCeiling: AgentPermissionIntentV1; role?: ResolvedRoleV1; frozenChildrenSavedBy: WorkflowChildrenSavedByV1 }>) => Promise<WorkflowStartAdmissionV1> }>
-  | Readonly<{ kind: 'trigger'; eventOccurrence?: WorkflowTriggerEventOccurrenceV1; workDepth: number; reportOnly?: true; selectedSessionId?: string; admitLeaf: (leaf: MaterializedWorkflowLeafV1,
+  | Readonly<{ kind: 'trigger'; eventOccurrence?: WorkflowTriggerEventOccurrenceV1;
+    /** A trusted repository trigger's normal policy when the Run takes no values from the occurrence. */
+    approvalProfileWithoutEventValues?: WorkflowApprovalProfileSelectionV1;
+    workDepth: number; reportOnly?: true; selectedSessionId?: string; admitLeaf: (leaf: MaterializedWorkflowLeafV1,
     facts: Readonly<{ permissionCeiling: AgentPermissionIntentV1; role?: ResolvedRoleV1 }>) => Promise<WorkflowStartAdmissionV1> }>;
 export type MaterializeWorkflowAcceptedSnapshotV1Input = Readonly<{
   definition: unknown; context: WorkflowMaterializationContextV1; ingressContext?: WorkflowIngressContextV1;
@@ -1170,6 +1173,22 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     }
   }
   const { definitions } = forest;
+  const approvalProfileWithoutEventValues = input.admission.kind === 'trigger' && !replay
+    ? input.admission.approvalProfileWithoutEventValues : undefined;
+  // Seal the authored operands of the entire admitted graph before choosing leaf profiles.
+  const sealedTriggerEventValues = approvalProfileWithoutEventValues && input.admission.kind === 'trigger'
+    ? sealWorkflowTriggerEventValuesV1(definitions.values(), input.admission.eventOccurrence) : undefined;
+  const triggerOrigin = input.context.origin;
+  if (approvalProfileWithoutEventValues && sealedTriggerEventValues && triggerOrigin?.actionPolicy
+    && !hasWorkflowPullRequestEventInputs(source?.kind === 'repo' ? source.versionApproval : undefined, sealedTriggerEventValues)) {
+    const { approvalProfileId: _outsideProfile, approvalProfileSource: _outsideSource, ...actionPolicy } = triggerOrigin.actionPolicy;
+    const { profileId, from } = approvalProfileWithoutEventValues;
+    input = { ...input, context: { ...input.context, origin: { ...triggerOrigin, actionPolicy: {
+      ...actionPolicy,
+      ...(profileId === undefined ? {} : { approvalProfileId: profileId }),
+      ...(from === 'none' ? {} : { approvalProfileSource: from }),
+    } } } };
+  }
   const concrete = new Map<string, WorkflowDefinitionV1>();
   const proposalOccurrences: WorkflowSourceInputOccurrence[] | undefined = input.originalProposalInputs ? [] : undefined;
   let sourceInputs: Awaited<ReturnType<typeof collectWorkflowSourceInputsV1>>;
@@ -2705,7 +2724,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     ...sharedContext, ...(startSettingsApplied ? { startSettingsApplied } : {}), ...(origin ? { origin } : input.context.source.kind === 'automation' ? {} : { origin: { kind: 'direct' } }),
     ...(resultDelivery ? { resultDelivery } : {}),
     triggerEventValues: replay ? replay.snapshot.triggerEventValues : input.admission.kind === 'trigger'
-      ? sealWorkflowTriggerEventValuesV1(concrete.values(), input.admission.eventOccurrence)
+      ? sealedTriggerEventValues ?? sealWorkflowTriggerEventValuesV1(concrete.values(), input.admission.eventOccurrence)
       : projectRecordedWorkflowTriggerEventValuesV1(concrete.values(), input.recordedTriggerEventValues),
     definition: concrete.get('$root'), authoredDefinition: root, materializedLeaves, frozenChildren, workDepth,
     ...(workCapacityShareV1 === undefined ? {} : { workCapacityShareV1 }),

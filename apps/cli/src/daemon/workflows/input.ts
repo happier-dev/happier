@@ -81,7 +81,7 @@ export function readBoundPluginEventTrigger(
  * opened only by the assigned daemon. This adapter deliberately does not
  * merge the two sources or infer fields from current trigger state.
  */
-export function resolveAutomationWorkflowOccurrenceSeed(params: Readonly<{
+export function resolveAutomationWorkflowOccurrenceInputSources(params: Readonly<{
   automationId: string;
   cause: AutomationRunCause;
   openedEvidence: unknown | null;
@@ -89,7 +89,10 @@ export function resolveAutomationWorkflowOccurrenceSeed(params: Readonly<{
   matchedPluginEvent?: AutomationRunPluginEventTriggerEvidenceV1 | AutomationPluginEventOccurrenceEvidenceV1;
   admittedPluginTrigger?: ReturnType<typeof readBoundPluginEventTrigger>;
   roleOverrides?: WorkflowRoleOverridesV1;
-}>): Readonly<Record<string, WorkflowJsonValue>> {
+}>): Readonly<{
+  occurrenceEvidence: Readonly<Record<string, WorkflowJsonValue>>;
+  hostFacts: Readonly<Record<string, WorkflowJsonValue>>;
+}> {
   // Run admission owns this identity; opaque event payloads and trigger constants cannot replace it.
   const admittedEvidence = { automationId: params.automationId,
     ...(params.cause.kind === 'trigger' ? { firingTrigger: {
@@ -98,18 +101,19 @@ export function resolveAutomationWorkflowOccurrenceSeed(params: Readonly<{
     ...(params.diffFingerprint === undefined ? {} : { diffFingerprint: params.diffFingerprint }) };
   if (params.cause.kind === 'manual') {
     if (params.openedEvidence !== null) throw new WorkflowInputResolutionError('invalid_input');
-    return admittedEvidence;
+    return { occurrenceEvidence: {}, hostFacts: admittedEvidence };
   }
   if (params.cause.kind === 'trigger' && params.cause.triggerKind === 'schedule') {
     if (params.openedEvidence !== null) throw new WorkflowInputResolutionError('invalid_input');
-    return { scheduledFor: params.cause.evidence.scheduledFor, triggerId: params.cause.triggerId,
-      ...admittedEvidence, occurrenceKey: params.cause.occurrenceKey };
+    return { occurrenceEvidence: { scheduledFor: params.cause.evidence.scheduledFor },
+      hostFacts: { triggerId: params.cause.triggerId, ...admittedEvidence, occurrenceKey: params.cause.occurrenceKey } };
   }
   if (params.cause.kind === 'trigger'
     && (params.cause.triggerKind === 'sessionLifecycle' || params.cause.triggerKind === 'runLifecycle'
       || params.cause.triggerKind === 'action')) {
     if (params.openedEvidence !== null) throw new WorkflowInputResolutionError('invalid_input');
-    return { ...params.cause.evidence, triggerId: params.cause.triggerId, ...admittedEvidence, occurrenceKey: params.cause.occurrenceKey };
+    return { occurrenceEvidence: params.cause.evidence,
+      hostFacts: { triggerId: params.cause.triggerId, ...admittedEvidence, occurrenceKey: params.cause.occurrenceKey } };
   }
   if (!isWorkflowJsonObject(params.openedEvidence)) {
     throw new WorkflowInputResolutionError('invalid_input');
@@ -145,9 +149,15 @@ export function resolveAutomationWorkflowOccurrenceSeed(params: Readonly<{
     [ASSIGNED_ISSUE_INPUT_V1]: { entryRef: assignment.entryRef, ...(watchedAs ? { preferredAccount: watchedAs } : {}) },
     [ASSIGNMENT_RESPONDER_INPUT_V1]: targetKey === undefined ? { kind: 'configured' } : { kind: 'target', targetKey },
   } : evidence;
-  return params.cause.kind === 'trigger' || params.cause.triggerId !== undefined
-    ? { ...projectedEvidence, triggerId: params.cause.triggerId!, ...admittedEvidence, occurrenceKey: params.cause.occurrenceKey }
-    : { ...projectedEvidence, ...admittedEvidence, occurrenceKey: params.cause.occurrenceKey };
+  return { occurrenceEvidence: projectedEvidence, hostFacts: {
+    ...(params.cause.triggerId === undefined ? {} : { triggerId: params.cause.triggerId }),
+    ...admittedEvidence, occurrenceKey: params.cause.occurrenceKey,
+  } };
+}
+
+export function resolveAutomationWorkflowOccurrenceSeed(params: Parameters<typeof resolveAutomationWorkflowOccurrenceInputSources>[0]) {
+  const { occurrenceEvidence, hostFacts } = resolveAutomationWorkflowOccurrenceInputSources(params);
+  return { ...occurrenceEvidence, ...hostFacts };
 }
 
 function matchesDeclaredInputType(value: WorkflowJsonValue, valueType: WorkflowDefinitionV1['inputs'][number]['valueType']): boolean {
@@ -163,17 +173,25 @@ function matchesDeclaredInputType(value: WorkflowJsonValue, valueType: WorkflowD
  * event kind. The Automation adapter is responsible for supplying the
  * occurrence evidence object it admitted.
  */
-export function bindAutomationWorkflowInputs(params: Readonly<{
+export function bindAutomationWorkflowInputs(params: Parameters<typeof bindAutomationWorkflowInputsWithProvenance>[0]) {
+  return bindAutomationWorkflowInputsWithProvenance(params).inputs;
+}
+
+export function bindAutomationWorkflowInputsWithProvenance(params: Readonly<{
   definition: Pick<WorkflowDefinitionV1, 'inputs'>;
   evidence: Readonly<Record<string, WorkflowJsonValue>>;
+  hostFacts?: Readonly<Record<string, WorkflowJsonValue>>;
   constants?: Readonly<Record<string, WorkflowJsonValue>>;
   admittedSchedule?: Readonly<{ at: number; timeZone: string | null }>;
-}>): Readonly<Record<string, WorkflowJsonValue>> {
-  const bound: Record<string, WorkflowJsonValue> = {};
+}>) {
+  const inputs: Record<string, WorkflowJsonValue> = {};
+  const evidenceInputNames: string[] = [];
   for (const input of params.definition.inputs) {
-    const hasSuppliedValue = Object.prototype.hasOwnProperty.call(params.evidence, input.name);
+    const hostSupplied = params.hostFacts !== undefined && Object.hasOwn(params.hostFacts, input.name);
+    const evidenceSupplied = !hostSupplied && Object.hasOwn(params.evidence, input.name);
     const hasConstant = params.constants !== undefined && Object.prototype.hasOwnProperty.call(params.constants, input.name);
-    const value = hasSuppliedValue ? params.evidence[input.name]
+    const value = hostSupplied ? params.hostFacts![input.name]
+      : evidenceSupplied ? params.evidence[input.name]
       : hasConstant ? params.constants![input.name]
         : typeof input.defaultFrom === 'object' && params.admittedSchedule
           ? previousCalendarMonth(params.admittedSchedule.at, params.admittedSchedule.timeZone ?? input.defaultFrom.timeZone)
@@ -186,9 +204,10 @@ export function bindAutomationWorkflowInputs(params: Readonly<{
       || (input.enum !== undefined && (typeof value !== 'string' || !input.enum.includes(value)))) {
       throw new WorkflowInputResolutionError('invalid_input');
     }
-    bound[input.name] = value;
+    inputs[input.name] = value;
+    if (evidenceSupplied) evidenceInputNames.push(input.name);
   }
-  return bound;
+  return { inputs, evidenceInputNames };
 }
 
 export type WorkflowValueResolutionRuntime = Readonly<{

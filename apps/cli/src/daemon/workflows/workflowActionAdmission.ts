@@ -1,16 +1,23 @@
+import { SCM_GIT_ACTION_SPECS } from '@happier-dev/protocol/actions/scmGitActionSpecs';
+import { isScmHostingOperationRootActionV1 } from '@happier-dev/protocol/actions/scmHostingActionIdsV1';
+import { hasWorkflowPullRequestEventInputs } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { exchangeAfterHomeReconnect, type HomeReadConnection } from '@/api/client/retryHomeOperation';
 import type { AccountNoticeListItemV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { isAxiosError } from 'axios';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { WorkflowCheckToldNoticeV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import type { WorkflowMetricNoticeCurveV1 } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import type { PluginInvocationCaller, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { WorkflowAcceptedSnapshotV1, WorkflowApprovedOperationV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
+import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
+import { GITHUB_EVENT_SETUP_ACTIONS_V1 } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
 import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowV1';
 import { projectWorkflowTriggerConsentSteps } from '@happier-dev/protocol/actions/executor/workflowTriggerConsent';
-import { readWorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
+import { readWorkflowTriggerEventValueV1, type WorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { WorkflowRunSummaryV1Reader, WorkflowRunInvocationIndexV1Reader,
   type WorkflowProgressEnvelopeV1, type WorkflowRunInvocationIndexV1, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
@@ -180,20 +187,61 @@ export function projectWorkflowTriggerEventInvocationBinding(
   return { readAcceptedWorkflowTriggerEventValue: path => readWorkflowTriggerEventValueV1(values, { kind: 'trigger_event', event, path: [...path] }) };
 }
 
+type RepositoryApproval = Extract<WorkflowAcceptedSnapshotV1['source'], { kind: 'repo' }>['versionApproval'];
+
+export function readRepositoryStepConsentMode(approval: RepositoryApproval,
+  eventValues: readonly WorkflowTriggerEventValueV1[] | undefined): 'owner' | 'occurrence' | undefined {
+  if (approval?.kind === 'start') return 'occurrence';
+  if (approval?.kind === 'pullRequest') return hasWorkflowPullRequestEventInputs(approval, eventValues) ? 'occurrence' : 'owner';
+  if (approval?.kind === 'schedule' && !eventValues?.length) return 'owner';
+  return undefined;
+}
+
+export function workflowActionOperand(actionId: string | undefined, input: unknown) {
+  if (actionId !== ACTION_INVOKE_ACTION_ID_V1) return { actionId, input };
+  const envelope = record(input);
+  const target = PluginContributionIdentityV1Schema.safeParse(envelope.action);
+  return target.success ? { actionId: formatQualifiedPluginActionId(target.data), input: envelope.input } : null;
+}
+
+/** Actions that work at a hosting provider, without the ones that only read or only write the local checkout. */
+const hostingWriteActions = new Set<string>(SCM_GIT_ACTION_SPECS
+  .filter(spec => ('hostingCredentials' in spec && spec.hostingCredentials === true || isScmHostingOperationRootActionV1(spec.id))
+    && spec.sideEffectClass !== 'read' && spec.sideEffectClass !== 'write')
+  .map(spec => spec.id));
+
+export function isWorkflowGithubAction(actionId: string | undefined, input: unknown): boolean {
+  const target = workflowActionOperand(actionId, input)?.actionId;
+  return !!target && (hostingWriteActions.has(target)
+    || parseQualifiedPluginActionId(target)?.pluginId === GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId);
+}
+
+/** File trust cannot supply the own-step waiver to GitHub. The publisher has its own operand-scoped approval. */
+export function omitPullRequestGithubStepOwnership(context: ActionExecutorContext,
+  source: WorkflowAcceptedSnapshotV1['source'] | undefined, actionId: string, input: unknown): ActionExecutorContext {
+  const caller = context.actionCaller;
+  if (source?.kind !== 'repo' || source.versionApproval?.kind !== 'pullRequest'
+    || caller?.kind !== 'workflowRun' || !caller.stepSavedByOwner || !isWorkflowGithubAction(actionId, input)) return context;
+  const { stepSavedByOwner: _stepSavedByOwner, ...actionCaller } = caller;
+  return { ...context, actionCaller };
+}
+
 /**
- * Whether an owner or their Agent saved the version, or the owner trusted the exact scheduled Repository Workflow.
+ * Whether an owner or their Agent saved the version, or the owner trusted the exact Repository Workflow for its trigger.
  * Somebody else with access may have changed a shared Workflow or a repository file. A Workflow inside this one gets its
  * values from the Workflows around it, so its steps also depend on those versions. A trigger set to Ask always asks.
  * `by: 'person'` requires the owner's personal authorship or trust.
  */
-export function isWorkflowStepOfOwner(accepted: Pick<WorkflowAcceptedSnapshotV1, 'source' | 'frozenChildrenSavedBy' | 'origin'>,
+export function isWorkflowStepOfOwner(accepted: Pick<WorkflowAcceptedSnapshotV1, 'source' | 'frozenChildrenSavedBy' | 'origin'>
+  & Readonly<{ triggerEventValues?: readonly WorkflowTriggerEventValueV1[] }>,
   sourceKey: string | undefined, ownerAccountId: string, by?: 'person'): boolean {
   const { source, frozenChildrenSavedBy } = accepted;
   if (accepted.origin?.triggerAsks) return false;
   // Approving an Agent's start does not turn it into the person's scheduled or repeated Run.
   if (source.kind === 'repo' && accepted.origin?.authenticatedStarterV1 === undefined) return false;
   const savedBy = source.kind === 'repo'
-    ? source.versionApproval?.kind === 'schedule' ? { kind: 'person' as const, accountId: source.versionApproval.accountId } : null
+    ? source.versionApproval && readRepositoryStepConsentMode(source.versionApproval, accepted.triggerEventValues) === 'owner'
+      ? { kind: 'person' as const, accountId: source.versionApproval.accountId } : null
     : source.kind === 'saved' || source.kind === 'automation' && source.definitionId !== undefined ? source.savedBy ?? null
     : source.kind === 'automation' ? source.inlineSavedBy
     : source.kind === 'inline' && (source.sourceArtifactId !== undefined || source.sourceSavedBy !== undefined)
@@ -205,7 +253,12 @@ export function isWorkflowStepOfOwner(accepted: Pick<WorkflowAcceptedSnapshotV1,
 export function readWorkflowRepositoryVersionConsent(run: WorkflowRunSummaryV1, accepted: WorkflowAcceptedSnapshotV1) {
   const { source, origin, triggerEventValues } = accepted;
   const approval = source.kind === 'repo' ? source.versionApproval : undefined;
-  if (!approval || approval.accountId !== run.ownerAccountId || origin?.triggerAsks || triggerEventValues?.length) return undefined;
+  if (!approval || approval.accountId !== run.ownerAccountId || origin?.triggerAsks) return undefined;
+  if (approval.kind === 'pullRequest') {
+    return origin?.authenticatedStarterV1?.requester.accountId === approval.accountId
+      && readWorkflowPluginTriggerEvent(run)?.event.pluginId === GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId ? approval : undefined;
+  }
+  if (triggerEventValues?.length) return undefined;
   if (approval.kind === 'start') return run.origin.kind === 'direct' ? approval : undefined;
   return run.origin.kind === 'automation' && run.origin.cause?.kind === 'trigger' && run.origin.cause.triggerKind === 'schedule'
     && origin?.authenticatedStarterV1?.requester.accountId === run.ownerAccountId ? approval : undefined;
@@ -243,7 +296,8 @@ function readRepositoryOccurrence(accepted: WorkflowAcceptedSnapshotV1, occurren
 }
 
 export function workflowRunHasConsent(run: WorkflowRunSummaryV1, accepted: WorkflowAcceptedSnapshotV1): boolean {
-  return readWorkflowRepositoryVersionConsent(run, accepted)?.kind === 'start' || readWorkflowRunConsents(run, accepted).length > 0;
+  const kind = readWorkflowRepositoryVersionConsent(run, accepted)?.kind;
+  return kind === 'start' || kind === 'pullRequest' || readWorkflowRunConsents(run, accepted).length > 0;
 }
 
 /**
@@ -256,12 +310,16 @@ export function readWorkflowRunConsents(run: WorkflowRunSummaryV1, accepted: Wor
   const { origin } = accepted;
   const approval = readWorkflowRepositoryVersionConsent(run, accepted);
   let repositoryOccurrence: ReturnType<typeof readRepositoryOccurrence>;
-  if (approval?.kind === 'start') {
+  if (approval && readRepositoryStepConsentMode(approval, accepted.triggerEventValues) === 'occurrence') {
     if (!occurrence) return stored;
     if (occurrence.sourceKey !== '$root' && !isWorkflowVersionOfOwnerV1(Object.keys(accepted.frozenChildren)
       .filter(ref => !Object.hasOwn(accepted.repositoryDigests ?? {}, ref))
       .map(ref => accepted.frozenChildrenSavedBy?.[ref] ?? null), run.ownerAccountId)) return stored;
-    repositoryOccurrence = readRepositoryOccurrence(accepted, occurrence, approval.inputNames ?? []);
+    const eventInputNames = new Set(approval.kind === 'pullRequest' ? approval.eventInputNames : undefined);
+    const approvedInputs = approval.kind === 'start' ? approval.inputNames ?? []
+      : accepted.authoredDefinition.inputs.filter(({ name, default: value, defaultFrom }) =>
+        !eventInputNames.has(name) && value !== undefined && !defaultFrom && sameStrictJsonValue(accepted.inputs[name], value)).map(({ name }) => name);
+    repositoryOccurrence = readRepositoryOccurrence(accepted, occurrence, approvedInputs);
     if (!repositoryOccurrence) return stored;
   } else if (!approval && (accepted.source.kind === 'repo'
     || (origin?.authenticatedStarterV1?.requester ?? origin?.startApprovedBy)?.accountId !== run.ownerAccountId)) {

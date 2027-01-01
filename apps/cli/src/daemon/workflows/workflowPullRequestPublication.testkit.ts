@@ -118,7 +118,12 @@ export function buildWorkflowPullRequestAutomationFixture(input: Readonly<{
   };
 }
 
-export async function createWorkflowPullRequestPublicationTestkit(requester: string, machineId: string, computerOwner?: string) {
+export async function createWorkflowPullRequestPublicationTestkit(
+  requester: string,
+  machineId: string,
+  computerOwner?: string,
+  serverIdentityId = 'srv_qa-home',
+) {
   const provider = createGithubCheckPublicationFixture();
   const github = await createPluginTestkit({ manifest: GITHUB_MANIFEST, module: { activate, activateAccount },
     services: provider.stub.context.services });
@@ -228,7 +233,7 @@ export async function createWorkflowPullRequestPublicationTestkit(requester: str
     targetActionInvocations: { ...baseRuntime.targetActionInvocations, ...targets },
     readPluginOccurrenceId: (pluginId: string) => occurrences.get(pluginId) ?? null,
     resolveCurrentPluginExecutionOrigin: async (pluginId: string) => PluginMachineMaterializationExecutionOriginV1Schema.parse({
-      serverIdentityId: 'srv_qa-home', materializationRef: { pluginId, machineId, materializationId: 'qa-test-installation' },
+      serverIdentityId, materializationRef: { pluginId, machineId, materializationId: 'qa-test-installation' },
     }),
     resolveCurrentPluginApprovalReplayPlacement: async () => ({ serverId: 'server-1', machineId }),
   };
@@ -260,7 +265,7 @@ export async function createWorkflowPullRequestPublicationTestkit(requester: str
       credentials, acquireRuntimeRegistryLease,
       isApprovalExecutionOriginCurrent: createDaemonApprovalExecutionOriginCurrentness({
         accountId: requester, machineId, serverId: 'server-1',
-        resolveCurrentMachineExecutionOriginContext: async () => ({ machineId, serverIdentityId: 'srv_qa-home' }),
+        resolveCurrentMachineExecutionOriginContext: async () => ({ machineId, serverIdentityId }),
         resolveTarget: createDaemonExternalActionTargetResolver({ credentials }),
         isAccountCurrent: async () => true,
         listAccountApiTokens: async () => { throw new Error('Native requester has no API token'); },
@@ -275,7 +280,7 @@ export async function createWorkflowPullRequestPublicationTestkit(requester: str
   return { provider, prepare: executor.prepare, asks, invocations, accountRegistry: registry,
     approve: (index: number, decision: 'approve' | 'reject' = 'approve') => executor.execute('approval.request.decide',
       { artifactId: artifactIdAt(index), decision },
-      { surface: 'ui', authority: 'present_user', runtimeAccountId: requester, serverIdentityId: 'srv_qa-home', serverId: 'server-1' }),
+      { surface: 'ui', authority: 'present_user', runtimeAccountId: requester, serverIdentityId, serverId: 'server-1' }),
     dispose: async () => {
       targets.dispose();
       await baseRuntime.dispose();

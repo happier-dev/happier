@@ -551,6 +551,39 @@ describe("Automation current transport and retained 0.2 data", () => {
         }
     });
 
+    it("does not enable an Account's pull request trigger from somebody else's Agent or an API token", async () => {
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const outsider = await db.account.create({ data: { encryptionMode: "plain" } });
+        const automation = await db.automation.create({ data: {
+            accountId: owner.id, name: "Repository suite", enabled: true,
+            templateVersion: 1, templateCiphertext: workflowRecipe("detached_run"),
+            triggers: { create: { kind: "pluginEvent", enabled: false, revision: 1,
+                eventPluginId: "happier.scm.forge.github", eventLocalId: "automation/pull-request-lifecycle-v1",
+                sourceSelectorId: randomUUID(), sourceContractVersion: 1, observationTransport: "checkpointedPull",
+                definitionEnvelope: "{}" } },
+        }, include: { triggers: true } });
+        const trigger = automation.triggers[0]!;
+        const outsiderAgent = await createAccountTokenForTests(outsider.id, {
+            kind: "terminal", authority: "account_automation", signIn: "new",
+        });
+        const api = await auth.createApiToken({ accountId: owner.id, tokenId: randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(owner.id, "Repository suite"), grant: API_TOKEN_FULL_GRANT_V1 });
+        await withAuthenticatedTestApp(automationRoutes, async server => {
+            const enable = (bearer: string) => server.inject({
+                method: "PATCH", url: `/v3/automations/${automation.id}/triggers`,
+                headers: { authorization: `Bearer ${bearer}` },
+                payload: { triggerId: trigger.id, expectedRevision: trigger.revision, enabled: true },
+            });
+            const foreign = await enable(outsiderAgent);
+            expect(foreign.statusCode, foreign.body).toBe(404);
+            expect(foreign.json()).toMatchObject({ error: "automation_not_found" });
+            const token = await enable(api.token);
+            expect(token.statusCode, token.body).toBe(403);
+            expect(await db.automationTrigger.findUniqueOrThrow({ where: { id: trigger.id } }))
+                .toMatchObject({ enabled: false, revision: trigger.revision });
+        }, { authentication: "real" });
+    });
+
     it("tells the claiming computer that the person pressed Run now themselves, and nobody else", async () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const somebodyElse = await db.account.create({ data: { encryptionMode: "plain" } });

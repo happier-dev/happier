@@ -1,3 +1,4 @@
+import type { WorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { INTERNAL_TASK_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
 import { resolveWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import type { ActionExecutorContext, ActionExecutorDeps, WorkflowAcceptedAuthorizationV1, WorkflowAcceptedOriginV1, WorkflowAcceptedSnapshotV1, WorkflowActionLeafV1, WorkflowProjectTargetV1 } from '@happier-dev/protocol';
@@ -22,7 +23,7 @@ import {
   getActiveAccountSettingsSnapshot,
   getActiveAccountSettingsSnapshotLifetimeToken,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { isWorkflowStepOfOwner, type createWorkflowActionAdmissionReader, type WorkflowActionAdmission } from './workflowActionAdmission';
+import { isWorkflowStepOfOwner, omitPullRequestGithubStepOwnership, type createWorkflowActionAdmissionReader, type WorkflowActionAdmission } from './workflowActionAdmission';
 import { readAutomaticDeploymentOwnersForWorkflowAction } from './workflowAutomaticDeploymentOwner';
 import type { createWorkflowRunMachineTransport } from './workflowMachineTransport';
 import { readWorkflowRunLaunchProfileV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -72,6 +73,7 @@ export function buildWorkflowActionContext(execution: Readonly<{
   /** Where the step stands: `$root`, or the Workflow inside this one that holds it. */
   sourceKey?: string;
   frozenChildrenSavedBy?: WorkflowAcceptedSnapshotV1['frozenChildrenSavedBy'];
+  triggerEventValues?: readonly WorkflowTriggerEventValueV1[];
   invocationRecordId?: string;
   workDepth?: number;
   authorization: WorkflowAcceptedAuthorizationV1;
@@ -107,9 +109,10 @@ export function buildWorkflowActionContext(execution: Readonly<{
   const personStarted = starter !== undefined && !unattendedSessionStartup;
   const startApprovedBy = starter === undefined ? execution.origin?.startApprovedBy?.accountId : undefined;
   const ownerAccountId = starter?.requester.accountId ?? startApprovedBy;
-  const { source, frozenChildrenSavedBy, origin } = execution;
+  const { source, frozenChildrenSavedBy, origin, triggerEventValues } = execution;
   const savedByOwner = (by?: 'person') => ownerAccountId !== undefined && source !== undefined
-    && isWorkflowStepOfOwner({ source, frozenChildrenSavedBy, origin }, execution.sourceKey, ownerAccountId, by);
+    && (source.kind !== 'repo' || source.versionApproval?.kind !== 'pullRequest' || 'triggerEventValues' in execution)
+    && isWorkflowStepOfOwner({ source, frozenChildrenSavedBy, origin, triggerEventValues }, execution.sourceKey, ownerAccountId, by);
   const stepSavedByOwner = savedByOwner();
   // The owner chose the profile when they saved it in the step or its Workflow. One their Agent saved is still a change.
   const accountProfile = origin?.actionPolicy?.approvalProfileId ?? null;
@@ -123,7 +126,8 @@ export function buildWorkflowActionContext(execution: Readonly<{
   const restrictedAccountChoice = accountProfile === null && !teamOrGroupProfile
     && (selectedProfile === READ_ONLY_APPROVAL_PROFILE_ID || selectedProfile === EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID)
     && requesterAccountId !== undefined && source !== undefined
-    && isWorkflowStepOfOwner({ source, frozenChildrenSavedBy, origin }, execution.sourceKey, requesterAccountId);
+    && (source.kind !== 'repo' || source.versionApproval?.kind !== 'pullRequest' || 'triggerEventValues' in execution)
+    && isWorkflowStepOfOwner({ source, frozenChildrenSavedBy, origin, triggerEventValues }, execution.sourceKey, requesterAccountId);
   const review = execution.sourceKey === '$root' ? execution.startReviewedProfile : undefined;
   const shownAtStart = review !== undefined && startApprovedBy !== undefined
     && review.profileId === selectedProfile && review.from === approvalProfileSource;
@@ -317,7 +321,7 @@ export async function readWorkflowActionPolicyAdmissionContext(input: Readonly<{
   const selected = resolveWorkflowAcceptedStepSelectionV1(frozen, structure.frame.item?.value, structure.inputs);
   const automaticDeploymentOwners = readAutomaticDeploymentOwnersForWorkflowAction(frozen, execution.actionId, execution.input);
   const executionContext = { runId: admission.run.id, source: accepted.source, sourceKey: structure.sourceKey,
-    frozenChildrenSavedBy: accepted.frozenChildrenSavedBy, invocationRecordId: invocation.index.id,
+    frozenChildrenSavedBy: accepted.frozenChildrenSavedBy, triggerEventValues: accepted.triggerEventValues, invocationRecordId: invocation.index.id,
     workDepth: accepted.workDepth, authorization: accepted.authorization,
     workspace: accepted.workspaceTarget.project,
     visibleTeamId: admission.visibleTeamId,
@@ -331,8 +335,9 @@ export async function readWorkflowActionPolicyAdmissionContext(input: Readonly<{
     startReviewedProfile: readWorkflowStartReviewedProfiles(accepted)?.get(blockId),
     ...(frozen.approvalProfileSource ? { workflowApprovalProfileSource: frozen.approvalProfileSource } : {}),
     ...(selected.selection.approvalProfileId === undefined ? {} : { approvalProfileId: selected.selection.approvalProfileId }) };
-  const policy = input.phase === 'approval_replay'
+  const builtPolicy = input.phase === 'approval_replay'
     ? await input.resolveContext({ ...executionContext, readFinishedSteps: admission.readFinishedSteps }) : buildWorkflowActionContext(executionContext);
+  const policy = omitPullRequestGithubStepOwnership(builtPolicy, accepted.source, execution.actionId, execution.input);
   const reviewVerification = input.phase === 'approval_replay'
     ? readAcceptedReviewVerification(structure.leaf, execution.input) : undefined;
   const workflowPlanSave = projectWorkflowPlanSave({
@@ -390,6 +395,7 @@ export function createWorkflowActionContextResolver(
   /** Where the step stands: `$root`, or the Workflow inside this one that holds it. */
   sourceKey?: string;
   frozenChildrenSavedBy?: WorkflowAcceptedSnapshotV1['frozenChildrenSavedBy'];
+  triggerEventValues?: readonly WorkflowTriggerEventValueV1[];
   invocationRecordId?: string;
   authorization: WorkflowAcceptedAuthorizationV1;
   workspace: WorkflowProjectTargetV1;

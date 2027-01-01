@@ -1177,7 +1177,7 @@ describe('Workflow approved operation private custody', () => {
 
   const ownStepRows: readonly (readonly [string, boolean, Readonly<{ trigger?: true; ask?: true; author?: Readonly<{ kind: 'person' | 'agent'; accountId: string }>;
     draft?: true; saved?: false; person?: false; asksFirst?: true; repositoryApprover?: string;
-    repository?: { approvedBy?: string; inputs?: 'starter' | 'inherited'; externalEvent?: true; browser?: true } }>])[] = [
+    repository?: { approvedBy?: string; inputs?: 'starter' | 'inherited' | 'default'; externalEvent?: true; browser?: true; pullRequest?: true; result?: true } }>])[] = [
     ['pressed Start, own version', true, {}],
     ['pressed Start, unsaved draft', true, { saved: false }],
     ['pressed Start, version their Agent saved', true, { author: { kind: 'agent', accountId } }],
@@ -1201,15 +1201,24 @@ describe('Workflow approved operation private custody', () => {
     ['repository repair inherits somebody else’s inputs', false, { repository: { approvedBy: accountId, inputs: 'inherited' } }],
     ['repository browser step gets its invocation routing from the host', true, { repository: { approvedBy: accountId, browser: true } }],
     ['repository version receives a destination from an event', false, { repository: { approvedBy: accountId, externalEvent: true } }],
+    ['pull request version with event values still runs a literal command', true, { trigger: true, repository: { approvedBy: accountId, pullRequest: true } }],
+    ['pull request version uses an authored default', true, { trigger: true, repository: { approvedBy: accountId, pullRequest: true, inputs: 'default' } }],
+    ['pull request version uses an input from outside the file', false, { trigger: true, repository: { approvedBy: accountId, pullRequest: true, inputs: 'inherited' } }],
+    ['pull request version reads an event operand', false, { trigger: true, repository: { approvedBy: accountId, pullRequest: true, externalEvent: true } }],
+    ['pull request version reads an earlier result', false, { trigger: true, repository: { approvedBy: accountId, pullRequest: true, result: true } }],
+    ['pull request version with trigger Ask', false, { trigger: true, ask: true, repository: { approvedBy: accountId, pullRequest: true } }],
+    ['pull request version approved by a different Account', false, { trigger: true, repository: { approvedBy: 'colleague', pullRequest: true } }],
   ];
   it.each(ownStepRows)('runs a step of the own Workflow without a second question: %s, %s', async (_row, covered, start) => {
     const actionId = 'machines.command.run';
     const input = { command: 'pnpm test' };
-    const event = DEPLOYMENT_RECEIPT_EVENT_REFS_V1.succeeded;
+    const event = start.repository?.pullRequest
+      ? { pluginId: 'happier.scm.forge.github', localId: 'automation/pull-request-lifecycle-v1' }
+      : DEPLOYMENT_RECEIPT_EVENT_REFS_V1.succeeded;
     const eventPath = ['target'];
     const externalEvent = start.repository?.externalEvent === true;
     const browserTarget = { kind: 'externalUrl', targetId: 'event-page', url: 'https://example.com/changed' };
-    const browser = externalEvent || start.repository?.browser;
+    const browser = externalEvent || start.repository?.browser || start.repository?.result;
     const selectedActionId = browser ? 'browser.view.open' : actionId;
     const intendedInput = browser ? { browserSessionId: 'session', viewId: 'workflow', kind: 'openView',
       commandId: 'open-workflow', platform: 'web', target: browserTarget } : input;
@@ -1217,10 +1226,14 @@ describe('Workflow approved operation private custody', () => {
     const actionInput = browser ? { ...Object.fromEntries(Object.entries(intendedInput)
       .filter(([field]) => !['browserSessionId', 'viewId', 'commandId'].includes(field))
       .map(([field, value]) => [field, { kind: 'literal', value }])),
-      ...(externalEvent ? { target: { kind: 'trigger_event', event, path: eventPath } } : {}) } : { command: binding };
+      ...(externalEvent ? { target: { kind: 'trigger_event', event, path: eventPath } } : {}),
+      ...(start.repository?.result ? { target: { kind: 'result', producer: { blockId: 'producer', scope: { kind: 'current' } }, path: ['target'] } } : {}),
+    } : { command: binding };
     const currentDefinition = WorkflowDefinitionV1Schema.parse({ ...definition,
-      ...(start.repository?.inputs ? { inputs: [{ name: 'command', valueType: 'string', required: true }] } : {}),
-      blocks: [{ kind: 'action', id: 'apply', actionId: selectedActionId, input: actionInput }] });
+      ...(start.repository?.inputs ? { inputs: [{ name: 'command', valueType: 'string', required: start.repository.inputs !== 'default',
+        ...(start.repository.inputs === 'default' ? { default: input.command } : {}) }] } : {}),
+      blocks: [...(start.repository?.result ? [{ kind: 'action', id: 'producer', actionId, input: { command: { kind: 'literal', value: input.command } } }] : []),
+        { kind: 'action', id: 'apply', actionId: selectedActionId, input: actionInput }] });
     const base = snapshot();
     const workflow = 'repo:.happier/workflows/start.yaml';
     const digest = 'a'.repeat(64);
@@ -1234,13 +1247,13 @@ describe('Workflow approved operation private custody', () => {
         .filter(([field]) => !['browserSessionId', 'viewId', 'commandId'].includes(field))) : intendedInput })),
       ...(start.repository ? {
         repositoryDigests: { [workflow]: digest },
-        triggerEventValues: externalEvent ? [{ event, path: eventPath, value: browserTarget }] : [],
+        triggerEventValues: externalEvent || start.repository.pullRequest ? [{ event, path: eventPath, value: browserTarget }] : [],
         ...(start.repository.inputs ? { inputs: input } : {}),
       } : {}),
       source: start.repositoryApprover
         ? { kind: 'repo', workflow, digest, versionApproval: { kind: 'schedule', accountId: start.repositoryApprover } }
         : start.repository ? { kind: 'repo', workflow, digest, ...(start.repository.approvedBy ? {
-          versionApproval: { kind: 'start', accountId: start.repository.approvedBy,
+          versionApproval: { kind: start.repository.pullRequest ? 'pullRequest' : 'start', accountId: start.repository.approvedBy,
             ...(start.repository.inputs === 'starter' ? { inputNames: ['command'] } : {}) },
         } : {}) }
         : start.trigger ? { kind: 'automation', automationId: 'nightly', definitionId, revision, savedBy }
@@ -1253,9 +1266,13 @@ describe('Workflow approved operation private custody', () => {
       },
     });
     const h = await fixture(false, false, written, start.repository !== undefined);
-    const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId, triggerRevision: 0,
-      occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor: 1 } }),
-      occurredAt: 1, evidence: { scheduledFor: 1 } });
+    const evidence = start.repository?.pullRequest
+      ? { v: 1 as const, kind: 'pluginEvent' as const, eventRef: event, occurrenceId: 'pr-17',
+        sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse('9d5af559-2c82-4c22-b6a0-ecabce38a631'), occurredAt: 1, payload: {} }
+      : { v: 1 as const, kind: 'schedule' as const, scheduledFor: 1 };
+    const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: evidence.kind, triggerId, triggerRevision: 0,
+      occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence }),
+      occurredAt: 1, evidence: evidence.kind === 'pluginEvent' ? { eventRef: event, sourceSelectorId: evidence.sourceSelectorId } : { scheduledFor: 1 } });
     // Run storage is the boundary; it returns the Run's own admitted origin.
     const reader = createWorkflowApprovedOperationReader({ nativeAccountId: accountId, storage: { execute: async (request, options) => {
       const result = await h.storage.execute(request, options);

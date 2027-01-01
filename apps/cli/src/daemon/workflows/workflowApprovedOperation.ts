@@ -1,12 +1,14 @@
+import { GITHUB_EVENT_SETUP_ACTIONS_V1 } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { resolveApprovalSurface } from '@happier-dev/protocol/actions/actionApprovalSurface';
 import { invokeHostReviewedChildV1, type WorkflowOnceScheduleConsent } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import type { ActionApprovedOperationAdmissionV1 } from '@happier-dev/protocol/actions/executor/types';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { z } from 'zod/mini';
+import type { WorkflowPullRequestPublication } from './workflowPullRequestPublisher';
 import { AutomationScheduleTriggerInputSchema } from '@happier-dev/protocol/automations/automationApiV3';
 export { prepareWorkflowApprovedOperationSnapshot } from '@happier-dev/protocol/actions/executor/workflowRunActions';
 import { bindWorkflowApprovedOperationSteps, matchesApprovedOperationStepV1,
@@ -21,11 +23,43 @@ import type { WorkflowRunReadEncryptionV1 } from '@happier-dev/protocol/workflow
 import type { createWorkflowRunStorageClient } from './workflowRunStorageClient';
 import { createWorkflowProducerBinding } from './workflowScopeBinding';
 import { resolveWorkflowActionFieldBinding, resolveWorkflowValueReference, WorkflowInputResolutionError } from './input';
-import { createWorkflowActionAdmissionReader, readWorkflowRepositoryVersionConsent, readWorkflowRunConsents, readWorkflowStepAdmissionWitness } from './workflowActionAdmission';
+import { createWorkflowActionAdmissionReader, isWorkflowGithubAction, readRepositoryStepConsentMode, readWorkflowRepositoryVersionConsent, readWorkflowRunConsents, readWorkflowStepAdmissionWitness, workflowActionOperand } from './workflowActionAdmission';
 import { readDeploymentBackupOccurrenceV1 } from '@happier-dev/protocol/workflows/builtins/backupExamples';
 import { DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 
 const StrictJsonRecordSchema = z.record(z.string(), StrictJsonValueSchema);
+
+/** The suite publisher is the sole caller. Its route and operands come from the admitted PR and rendered report. */
+export async function invokeWorkflowPullRequestPublication(
+  { run, accepted, target }: WorkflowPullRequestPublication,
+  kind: 'status' | 'comment',
+  input: Readonly<Record<string, unknown>>,
+  context: ActionExecutorContext,
+  invoke: (action: Readonly<{ pluginId: string; localId: string }>, input: unknown,
+    context: ActionExecutorContext) => Promise<ActionExecuteResult>,
+): Promise<ActionExecuteResult> {
+  const { GITHUB_CHECK_PUBLICATION_ACTION_IDS_V1 } = await import('@happier-dev/plugins-scm-github/daemon');
+  const action = { pluginId: GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId, localId: GITHUB_CHECK_PUBLICATION_ACTION_IDS_V1[kind] };
+  const caller = context.actionCaller;
+  const approval = readWorkflowRepositoryVersionConsent(run, accepted);
+  if (approval?.kind !== 'pullRequest' || context.runtimeAccountId !== approval.accountId
+    || caller?.kind !== 'workflowRun' || caller.runId !== run.id
+    || !sameStrictJsonValue(caller.authorization, accepted.authorization)
+    || accepted.workspaceTarget.expectedHeadSha !== target.headSha) {
+    return invoke(action, input, context);
+  }
+  const exactInput = StrictJsonRecordSchema.parse(input);
+  const { approvalProfileId: _profileId, approvalProfile: _profile, approvalProfileChange: _profileChange,
+    approvalProfileTeamOrGroupDerived: _teamOrGroupDerived, workflowApprovalProfileSource, ...withoutProfile } = context;
+  return invokeHostReviewedChildV1({
+    parent: { actionId: 'workflow.run.start', input: { runId: run.id,
+      repository: target.repository, pullRequestNumber: target.number, headSha: target.headSha } },
+    child: { action, role: 'pull-request-publication', input: exactInput },
+    context: workflowApprovalProfileSource === 'outside_start' ? withoutProfile : context,
+    approvedBy: { accountId: approval.accountId },
+    execute: (_input, issuedContext) => invoke(action, exactInput, issuedContext),
+  });
+}
 
 /** The review saved with this trigger. */
 export function readTriggerApprovedOperationForRun(
@@ -39,13 +73,6 @@ export function readTriggerApprovedOperationForRun(
 
 function record(value: unknown): Readonly<Record<string, unknown>> {
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Readonly<Record<string, unknown>> : {};
-}
-
-function workflowActionOperand(actionId: string | undefined, input: unknown) {
-  if (actionId !== 'action.invoke') return { actionId, input };
-  const envelope = record(input);
-  const target = PluginContributionIdentityV1Schema.safeParse(envelope.action);
-  return target.success ? { actionId: formatQualifiedPluginActionId(target.data), input: envelope.input } : null;
 }
 
 /**
@@ -94,7 +121,8 @@ export function createWorkflowApprovedOperationReader(params: Readonly<{
       const admission = matchedWitness ? matchedWitness.admission : await readAdmission({ runId, context });
       if (!admission) return null;
       const { logicalInvocationId, accepted } = admission;
-      const repositoryStart = readWorkflowRepositoryVersionConsent(admission.run, accepted)?.kind === 'start';
+      const repositoryApproval = readWorkflowRepositoryVersionConsent(admission.run, accepted);
+      const repositoryStart = readRepositoryStepConsentMode(repositoryApproval, accepted.triggerEventValues) === 'occurrence';
       const ordinaryConsents = repositoryStart ? [] : readWorkflowRunConsents(admission.run, accepted);
       if (!repositoryStart && ordinaryConsents.length === 0) return null;
       const requestId = context.actionRequestId!;
@@ -123,6 +151,9 @@ export function createWorkflowApprovedOperationReader(params: Readonly<{
           || operation.parent.actionId === 'approval.request.decide';
         const origin = admission.run.origin;
         if (savedTrigger && (origin.kind !== 'automation' || origin.cause?.kind !== 'trigger')) return null;
+        if (!reviewedStart && repositoryApproval?.kind === 'pullRequest'
+          && (isWorkflowGithubAction(actionId, input)
+            || (execution?.kind === 'action' && isWorkflowGithubAction(execution.actionId, execution.input)))) return null;
         // The native Automation coordinator runs under its credentialed Account.
         // A signed or attributed requester must keep its own authenticated identity.
         const caller = context.actionCaller;
@@ -142,7 +173,6 @@ export function createWorkflowApprovedOperationReader(params: Readonly<{
         }) };
         const index = admitted.index;
         const invocation = admitted.progress;
-        const execution = invocation.execution;
         const admitReviewedChild = (bound: WorkflowApprovedOperationV1, childAction: string,
           childInput: Readonly<Record<string, JsonValue>>,
           workflowOnceScheduleConsent?: WorkflowOnceScheduleConsent,

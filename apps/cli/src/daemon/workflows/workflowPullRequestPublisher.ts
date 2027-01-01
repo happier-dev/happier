@@ -12,6 +12,7 @@ import { readWorkflowPullRequestPolicyV1 } from '@happier-dev/protocol/workflows
 import { createWorkflowRunRoute } from '@happier-dev/protocol/workflows/workflowRunRouteV1';
 import { TRIAGE_RESOLVE_RESOURCE_ACTION_REF_V1, TriageResolveResourceActionResultV1Schema } from '@happier-dev/triage-protocol/v1';
 
+import { invokeWorkflowPullRequestPublication } from './workflowApprovedOperation';
 import type { WorkflowCoordinatorInvocation, WorkflowCoordinatorResult } from './coordinator';
 import { collectWorkflowPullRequestTests, listWorkflowPullRequestPictures, projectWorkflowPullRequestReport, renderWorkflowPullRequestComment } from './workflowPullRequestReport';
 
@@ -133,13 +134,13 @@ export function createWorkflowPullRequestPublisher(deps: Readonly<{
       }
       const body = { v: 1, instance: source.data.configured, localRef: { kindId, collisionScope, entryId },
         routingToken, expectedHeadSha: target.headSha };
-      return { github, pluginId, context, invoke, body };
+      return { github, context, invoke, body };
     };
     const source = prepareSource().catch(() => { record('source', 'pull_request_publication_unavailable'); });
     async function publish(finished?: FinishedWorkflowPullRequestPublication) {
       const prepared = await source;
       if (!prepared || (!finished && finishing)) return;
-      const { github, pluginId, context, invoke, body } = prepared;
+      const { github, context, invoke, body } = prepared;
       const purpose = accepted.definition.purpose;
       if (!purpose) return;
       const policy = accepted.definition.pullRequests;
@@ -157,18 +158,17 @@ export function createWorkflowPullRequestPublisher(deps: Readonly<{
         else record('pending', code);
       };
       const mark = suiteIdentity(accepted);
-      const actions = github.GITHUB_CHECK_PUBLICATION_ACTION_IDS_V1;
       const noteOutcome = (outcome: Readonly<{ kind: string; reason?: string; failure?: { code: string }; pictureFailure?: { code: string } }>) => {
         if (outcome.pictureFailure) note(outcome.pictureFailure.code);
         if (outcome.kind === 'refused' && outcome.reason) note(outcome.reason);
         if (outcome.kind === 'uncertain') note('pull_request_publication_uncertain');
         if (outcome.kind === 'failed') note(outcome.failure?.code ?? 'pull_request_publication_unavailable');
       };
-      const call = async (localId: string, input: unknown, schema: typeof github.GithubCheckStatusResultV1Schema | typeof github.GithubCheckCommentResultV1Schema) => {
+      const call = async (kind: 'status' | 'comment', input: Readonly<Record<string, unknown>>,
+        schema: typeof github.GithubCheckStatusResultV1Schema | typeof github.GithubCheckCommentResultV1Schema) => {
         try {
-          const response = await invoke({ pluginId, localId }, input, !finished || onOtherComputer
-            ? { ...context, omitWorkflowPendingStatusIfApprovalRequired: true }
-            : context);
+          const response = await invokeWorkflowPullRequestPublication(publication, kind, input,
+            !finished || onOtherComputer ? { ...context, omitWorkflowPendingStatusIfApprovalRequired: true } : context, invoke);
           if (!response.ok) {
             if (response.errorCode === 'workflow_pending_status_requires_approval') {
               // Another person's computer can't carry out the answer to an Ask after the Run.
@@ -215,12 +215,12 @@ export function createWorkflowPullRequestPublisher(deps: Readonly<{
         ...(pictures === undefined ? {} : { pictures }),
         ...(detailed.comment === 'update_only' ? { mode: detailed.comment } : {}) } : undefined;
       if (status) {
-        await call(actions.status, { ...body, state: status, context: `Happier checks / ${mark}`,
+        await call('status', { ...body, state: status, context: `Happier checks / ${mark}`,
           description: detailed?.description ?? 'Running', targetUrl: link,
           ...(comment ? { comment } : {}),
         }, github.GithubCheckStatusResultV1Schema);
       } else if (comment) {
-        await call(actions.comment, { ...body, ...comment }, github.GithubCheckCommentResultV1Schema);
+        await call('comment', { ...body, ...comment }, github.GithubCheckCommentResultV1Schema);
       }
     }
     const pending = sendPending && canPublishPendingWorkflowPullRequestStatus(accepted)

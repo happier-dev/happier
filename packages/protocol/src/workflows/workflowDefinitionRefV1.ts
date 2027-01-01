@@ -57,10 +57,19 @@ export const WorkflowAcceptedRepositorySourceV1Schema = lazyZodSchema(() => z.st
   versionApproval: z.optional(z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('start'), accountId: repositoryApprovingAccountId, inputNames: z.optional(z.array(WorkflowInputNameSchema)) }),
     z.strictObject({ kind: z.literal('schedule'), accountId: repositoryApprovingAccountId }),
+    z.strictObject({ kind: z.literal('pullRequest'), accountId: repositoryApprovingAccountId,
+      eventInputNames: z.optional(z.array(WorkflowInputNameSchema)) }),
   ])),
   ...WorkflowRepositorySourceLocationV1Schema.shape,
 }));
 export type WorkflowAcceptedRepositorySourceV1 = z.infer<typeof WorkflowAcceptedRepositorySourceV1Schema>;
+
+export function hasWorkflowPullRequestEventInputs(
+  approval: WorkflowAcceptedRepositorySourceV1['versionApproval'],
+  sealedEventValues: readonly unknown[] | undefined,
+): boolean {
+  return !!sealedEventValues?.length || (approval?.kind === 'pullRequest' && !!approval.eventInputNames?.length);
+}
 
 export const WorkflowListedRepositorySourceV1Schema = lazyZodSchema(() => z.strictObject({
   ...z.omit(WorkflowAcceptedRepositorySourceV1Schema, { kind: true, versionApproval: true }).shape,
