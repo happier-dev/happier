@@ -277,8 +277,10 @@ it.each(['clean', 'file', 'retained', 'retained-pane-pressure', 'stash', 'chat-f
     const settle = async () => {
         await act(async () => {
             for (const host of screen.tree.findAll(node => typeof node.type === 'string' && typeof node.props.onLayout === 'function')) {
-                // The header measures its icon row separately from its available width.
-                const width = resizeDraft && host.props.testID === 'file-details-header.icons' ? 100 : viewport.width;
+                // The header measures each of its pieces separately from its available width.
+                const inHeader = (node: typeof host | null): boolean => node !== null
+                    && (node.props.testID === 'file-details-header.root' || inHeader(node.parent));
+                const width = resizeDraft && inHeader(host.parent) ? 100 : viewport.width;
                 invokeTestInstanceHandler(host, 'onLayout', { nativeEvent: { layout: { x: 0, y: 0, width, height: viewport.height } } });
             }
         });
