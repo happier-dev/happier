@@ -40,7 +40,7 @@ import { isNonSteerablePromptPayload, parseSpecialCommand } from '@/cli/parsers/
 import { formatParticipantTeamPrompt, readParticipantTeamMessage, readParticipantTeamMessageTool } from '@/session/services/participantTeamMessage';
 import { readAdmittedSessionMediaInputForDispatchV1 } from '@/session/services/admitSessionStructuredInputV1';
 
-import { readWaitingTurnFromQuestionReply } from '@/agent/permissions/sessionQuestionAnswerDelivery';
+import { readWaitingTurnFromQuestionReply } from '@/agent/permissions/readWaitingTurnFromQuestionReply';
 import { readSessionReviewInput } from '@/agent/reviews/normalize/sessionReviewAnswer';
 import { resolveSenderPermissionMode } from '@happier-dev/agent-session-host/sessionInputPermission';
 import { normalizePermissionModeToIntent } from './modeCanonical';

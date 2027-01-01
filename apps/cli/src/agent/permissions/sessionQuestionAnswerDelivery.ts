@@ -9,7 +9,7 @@ import { WorkerDirectionOccurrenceV1Schema } from '@happier-dev/protocol/session
 import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import type { StoredCredentials } from '@/persistence';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { deliverSessionMessageReply, deriveQuestionReplyLocalId } from '@/session/services/sessionMessageReply';
+import { deliverSessionMessageReply } from '@/session/services/sessionMessageReply';
 import { asHostProtocolZod } from '@/plugins/runtime/protocolComposableZodAdapter';
 import type { AgentStateRequestStore } from './agentStateRequestStore';
 import { isAgentStructuredQuestionRequest, isExecutionRunWaitQuestion } from './requestKind';
@@ -32,53 +32,6 @@ function readableQuestionAnswer(question: unknown, answers: StructuredQuestionAn
         const chosen = (answers[asked.answerKey] ?? []).map(value => asked.choices.find(choice => choice.value === value)?.label ?? value);
         return `${asked.header ?? asked.question}\n${formatStructuredQuestionAnswer(chosen, details?.[asked.answerKey])}`;
     }).join('\n\n');
-}
-
-const QuestionReplyHeader = z.object({
-        requestId: z.string(),
-        context: z.optional(SessionQuestionContextV1Schema),
-        reportsOccurrence: z.optional(WorkerDirectionOccurrenceV1Schema),
-        turnId: z.optional(z.string()),
-        requestCreatedAt: z.optional(z.number()),
-        disposition: z.optional(z.literal('later')),
-});
-
-export function readWaitingTurnFromQuestionReply(input: Readonly<{
-    sessionId: string;
-    localId: string;
-    text: string;
-    returnedAnswer?: import('@happier-dev/protocol/sessions/messages/sessionInputAdmission').SessionInputReturnedAnswerV1;
-    readOutstanding: (requestId: string) => Readonly<{ turnId?: string; createdAt?: number; questionV1?: { mode: string } }> | undefined;
-}>): string | undefined {
-    let payload: unknown;
-    try {
-        payload = JSON.parse(input.text);
-    } catch {
-        return undefined;
-    }
-    const header = QuestionReplyHeader.safeParse(payload);
-    if (!header.success) return undefined;
-    const { requestId, context, reportsOccurrence, turnId, requestCreatedAt, disposition } = header.data;
-    const address = { requestSessionId: input.sessionId, requestLocalId: requestId, sessionId: input.sessionId };
-    if (input.returnedAnswer) {
-        const answer = input.returnedAnswer;
-        if (answer.requestSessionId !== input.sessionId || answer.requestLocalId !== requestId
-            || answer.outcome !== 'answer' || answer.delivery !== 'wake' || context?.mode !== 'wait'
-            || reportsOccurrence?.kind !== 'question_answer' || reportsOccurrence.requestId !== requestId
-            || !reportsOccurrence.turnId) return undefined;
-        const questionOccurrenceKey = pendingRequestOccurrenceKey({
-            sessionId: input.sessionId, requestId, turnId: reportsOccurrence.turnId, requestCreatedAt: reportsOccurrence.createdAt,
-        });
-        return input.localId === deriveQuestionReplyLocalId(address)
-            || input.localId === deriveQuestionReplyLocalId({ ...address, questionOccurrenceKey })
-            ? reportsOccurrence.turnId : undefined;
-    }
-    if (disposition !== 'later' || !turnId || requestCreatedAt === undefined) return undefined;
-    const request = input.readOutstanding(requestId);
-    if (request?.questionV1?.mode !== 'wait' || request.turnId !== turnId || request.createdAt !== requestCreatedAt) return undefined;
-    const questionOccurrenceKey = pendingRequestOccurrenceKey({ sessionId: input.sessionId, requestId, turnId, requestCreatedAt });
-    return input.localId === deriveQuestionReplyLocalId({ ...address, requestKind: 'question_deferred', questionOccurrenceKey })
-        ? turnId : undefined;
 }
 
 /** Adapt the existing durable response target to S3's sole returned-information owner. */

@@ -1,5 +1,4 @@
 import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
-import { createHash } from 'node:crypto';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import axios from '@/api/client/credentialAxios';
 import { buildTrustedHostSessionInputAdmissionV1, SessionInputRequestV1Schema, readSessionInputAuthority, readSessionInputRequest,
@@ -36,6 +35,9 @@ import { readNormalizedConnectionErrorCode } from '@/api/client/classifyServerEn
 import { logger } from '@/ui/logger';
 import { resolveSessionTransportContext, type ResolvedSessionTransportTarget } from './resolveSessionTransportContext';
 import { sendSessionMessage, waitForSessionInputResult } from './sendSessionMessage';
+import { deriveQuestionReplyLocalId } from './questionReplyLocalId';
+
+export { deriveQuestionReplyLocalId } from './questionReplyLocalId';
 
 type ReplyPublisher = Pick<ApiSessionClient, 'mutateSessionMessageReply'>;
 /** Original custody supplies every routing/correlation fact; Account composition supplies the resource codec. */
@@ -219,17 +221,6 @@ export function settleDiscussionReplyReturnPublication(input: Readonly<{
     operation: { kind: 'discussion_publication', discussionId: input.discussion.discussionId,
       messageId: input.discussion.messageId, ...(input.acceptedTurnId ? { acceptedTurnId: input.acceptedTurnId } : {}),
       publication: input.publication } });
-}
-
-export function deriveQuestionReplyLocalId(input: Readonly<{
-  requestKind?: 'question' | 'question_deferred' | 'session_input';
-  requestSessionId: string; requestLocalId: string; sessionId: string; questionOccurrenceKey?: string;
-}>): string {
-  return `question-reply-v1:${createHash('sha256').update(JSON.stringify([
-    input.requestKind === 'question_deferred' ? 'happier.question-deferred.v1' : 'happier.question-answer.v1',
-    input.requestSessionId, input.requestLocalId, input.sessionId,
-    ...(input.questionOccurrenceKey === undefined ? [] : [input.questionOccurrenceKey]),
-  ])).digest('base64url')}`;
 }
 
 /**
