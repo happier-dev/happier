@@ -18,12 +18,24 @@ import { resolveSessionTransportContext } from '@/session/services/resolveSessio
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { fetchSessionTurnsProjection } from '@/session/transport/http/sessionsHttp';
 import { WorkflowInputResolutionError, type WorkflowValueResolutionRuntime } from './input';
+import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { deriveWorkflowSessionCreationTag } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import { readWorkflowStepSessionCreationKey } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+import type { WorkflowCoordinatorInvocation } from './coordinator';
+
+type RunSessions = Readonly<{
+  runId: string;
+  serverId: string;
+  readSteps: () => Promise<readonly Pick<WorkflowCoordinatorInvocation,
+    'runId' | 'recordId' | 'blockKind' | 'execution'>[]>;
+}>;
 
 type ContextReaderParams = Readonly<{
   credentials: StoredCredentials;
   machineId: string;
   /** Origin from the immutable accepted snapshot, never the step conversation. */
   originSessionId: string | undefined;
+  runSessions?: RunSessions;
   signal?: AbortSignal;
   resolveAuthorizationHeaders?: (request: Readonly<{ method: 'GET' | 'POST'; path: string; body?: unknown }>) => Readonly<Record<string, string>> | null;
 }>;
@@ -64,18 +76,30 @@ const StrippedWorkflowSessionContextGoalCapabilitiesSchema = lazyZodSchema(() =>
 /** Authorized canonical Session/usage readers, refreshed for each preparation or condition evaluation. */
 export function createProductionWorkflowSessionContextReader(params: ContextReaderParams): Required<Pick<WorkflowValueResolutionRuntime,
   'resolveSessionContext' | 'resolveSessionContextField' | 'createSessionContextFieldResolver'>> {
-  const read = async (recentTurns: number, includeUsage = true): Promise<WorkflowSessionContextV1> => {
+  const read = async (recentTurns: number, includeUsage: boolean, explicitSessionId?: string): Promise<WorkflowSessionContextV1> => {
     try {
       params.signal?.throwIfAborted();
-      if (!params.originSessionId) throw new WorkflowInputResolutionError('invalid_reference_scope');
-      const target = await resolveSessionTransportContext({ reason: 'session-content', usage: 'read', exact: true, credentials: params.credentials, idOrPrefix: params.originSessionId,
+      const sessionId = explicitSessionId ?? params.originSessionId;
+      if (!sessionId) throw new WorkflowInputResolutionError('invalid_reference_scope');
+      const target = await resolveSessionTransportContext({ reason: 'session-content', usage: 'read', exact: true, credentials: params.credentials, idOrPrefix: sessionId,
         ...(params.signal ? { signal: params.signal } : {}),
         ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
       });
-      if (!target.ok || target.sessionId !== params.originSessionId) throw new WorkflowInputResolutionError('workflow_session_context_unavailable');
+      if (!target.ok || target.sessionId !== sessionId) throw new WorkflowInputResolutionError('workflow_session_context_unavailable');
       const metadata = tryDecryptSessionOwnerMetadataView({ credentials: params.credentials,
         rawSession: target.rawSession, accountEncryptionMode: target.accountEncryptionCurrentness.mode });
       if (!metadata || metadata.machineId !== params.machineId) throw new WorkflowInputResolutionError('workflow_session_context_unavailable');
+      if (explicitSessionId !== undefined) {
+        const { runSessions } = params;
+        const tag = readSessionCreationCorrespondence(metadata)?.sessionCreationTag;
+        // A step can join an existing Session. Match the Session's birth to this Run's step, including after a restart.
+        const bornInRun = tag !== undefined && runSessions && (await runSessions.readSteps()).some(row =>
+          row.runId === runSessions.runId && row.blockKind === 'step'
+          && (row.execution?.kind === 'session' || row.execution?.kind === 'session_ready') && row.execution.sessionId === sessionId
+          && deriveWorkflowSessionCreationTag(runSessions.serverId, row.runId,
+            readWorkflowStepSessionCreationKey(row.runId, row.recordId)) === tag);
+        if (!bornInRun) throw new WorkflowInputResolutionError('workflow_session_context_session_not_started_by_run');
+      }
       const workState = readSessionWorkStateV1FromMetadata(metadata);
       const goalItem = readSessionWorkStatePrimaryGoalV1(workState);
       // Project known goal fields through the existing owner schema and exclude native usage.
@@ -115,7 +139,10 @@ export function createProductionWorkflowSessionContextReader(params: ContextRead
             if (!initiator.success || !anchors || startSeq === undefined || endSeq == null || endSeq < startSeq) {
               throw new WorkflowInputResolutionError('workflow_session_context_unavailable');
             }
-            return { initiator: initiator.data, exactSeqSet: new Set(exactSeqs), startSeq, endSeq, parts: [] as { seq: number; text: string }[] };
+            const openingPrompt = explicitSessionId !== undefined && initiator.data === 'workflow'
+              ? anchors.startUserMessageSeq ?? startSeq : undefined;
+            return { initiator: initiator.data, exactSeqSet: new Set(exactSeqs), startSeq, endSeq, openingPrompt,
+              parts: [] as { seq: number; text: string }[] };
           });
         const oldestStartSeq = selected.length ? Math.min(...selected.map((turn) => turn.startSeq)) : null;
         const newestEndSeq = selected.length ? Math.max(...selected.map((turn) => turn.endSeq)) : null;
@@ -166,6 +193,7 @@ export function createProductionWorkflowSessionContextReader(params: ContextRead
               : exactSeqToTurn.get(seq) ?? findTurnByInterval(seq);
             if (!turn) continue;
             if (seq === undefined || item.text === undefined) throw new WorkflowInputResolutionError('workflow_session_context_unavailable');
+            if (item.semanticRole === 'user' && seq === turn.openingPrompt) continue;
             turn.parts.push({ seq, text: item.text });
             truncated ||= item.truncated === true;
           }
@@ -213,7 +241,7 @@ export function createProductionWorkflowSessionContextReader(params: ContextRead
     };
   };
   return {
-    resolveSessionContext: read,
+    resolveSessionContext: (recentTurns, sessionId) => read(recentTurns, true, sessionId),
     resolveSessionContextField: field => createSessionContextFieldResolver()(field),
     createSessionContextFieldResolver,
   };

@@ -153,6 +153,7 @@ const trialBlocks: WorkflowBlock[] = [
   {
     kind: 'step', id: rankIdeas, name: 'Rank different ideas',
     onlyWhen: equals(roundRule(['collectIdeas']), true), showProvisionalResult: true,
+    onFailure: { then: 'continue' },
     document: document('Find as many genuinely different changes as you can, at least three. Each must stand alone on the assigned base. Use the goal, the admitted rule, the earlier lessons and what the person asked. Skip approaches the person marked not to try again. Give each idea a distinct name, one short reason and a group naming its kind of approach. Keep the list best first. Whenever you find a new idea, publish the entire list so far as {ideas}, including the new idea. At the end, hand in the complete list as {ideas}. Inspect the worktree without editing or measuring it.'),
     execution: { roleId: 'builder', permissionMode: 'read-only', conversation: { kind: 'fresh' },
       workspace: { ...original, baseRevision: optional(result('what-counts-now', ['baseRevision'], outer(1))) } },
@@ -170,10 +171,12 @@ const trialBlocks: WorkflowBlock[] = [
     body: [
       {
         kind: 'step', id: build, name: 'Build the candidate',
-        document: document(`Build one isolated candidate. ${useOnlyRankedIdea} Use the admitted rule, the retained version and the lessons. If no idea is assigned, use one of the remaining ideas unless the lessons suggest something better. When you use an assigned or remaining idea, return its name unchanged. If a confirmation status is supplied, use it when interpreting the lessons from earlier tries. Follow the person’s notes and avoid the approaches listed under tryName. For a different beginning, leave the best aside and take another approach from the original base. When at least two previous recent lessons are supplied, combine the older summary and all but the newest of those previous recent lessons into one short sentence. Return that sentence in olderLessons. ${reportInstructions}`),
+        document: document(`Build one isolated candidate. Read the starting revision in the supplied context. When the previous builder’s conversation is supplied, use its replies and lessons to continue in small steps from this worktree. ${useOnlyRankedIdea} Use the admitted rule, the retained version and the lessons. If no idea is assigned, use one of the remaining ideas unless the lessons suggest something better. When you use an assigned or remaining idea, return its name unchanged. If a confirmation status is supplied, use it when interpreting the lessons from earlier tries. Follow the person’s notes and avoid the approaches listed under tryName. For a different beginning, leave the best aside and take another approach from the original base. When at least two previous recent lessons are supplied, combine the older summary and all but the newest of those previous recent lessons into one short sentence. Return that sentence in olderLessons. ${reportInstructions}`),
         execution: { roleId: 'builder', workspace: { ...original, baseRevision: optional(admittedRound(['baseRevision'])) },
           conversation: { kind: 'fresh' } },
         input: [
+          { ...optional(admittedRound(['worktreeIntro'])), preserveInPrompt: true },
+          { kind: 'session_context', recentTurns: 1, session: optional(admittedRound(['previousBuilderSessionId'])) },
           item('idea'), admittedRound(['objective']), admittedRound(['conditions']), admittedRound(['aimFor']),
           admittedRound(['goodEnough']), admittedRound(['note']), admittedRound(['beginning']), input('crossing'),
           optional(admittedRound(['said'])), optional(admittedRound(['dontTryAgain'])),
@@ -193,7 +196,7 @@ const trialBlocks: WorkflowBlock[] = [
           measurements: candidateMeasurements.measurements } },
       { kind: 'action', id: 'peer-lessons', name: 'Read what the other versions learned', actionId,
         onlyWhen: { kind: 'all', conditions: [
-          { kind: 'compare', operator: 'gt', left: admittedRound(['versionCount']), right: literal(1) },
+          exists(result('plan-versions', [1], outer(1))),
           equals(result(firstReading, ['deadEnd']), false),
         ] },
         input: { phase: literal('peer_lessons') } },
@@ -208,13 +211,15 @@ const trialBlocks: WorkflowBlock[] = [
       },
       versionMeasurement('repeat-refined', 'Repeat refined measurements', 'measure-refined', refine),
       { kind: 'action', id: 'plan-candidate-check', name: 'See whether the candidate still qualifies', actionId,
+        onlyWhen: exists(result(build, ['idea'])),
         input: { phase: literal('plan_candidate_check'), rule: admittedRound([]),
           baseline: result('baseline-repeats', [], outer(3)), ...candidateMeasurements } },
       check(workflowExperimentCheckBlocks.candidate, result('plan-candidate-check', ['plan']),
         result('plan-candidate-check', ['plan', 'revision'])),
       { kind: 'action', id: settle, name: 'Keep the evidence from this version', actionId,
-        input: { phase: literal('settle_candidate'), ...candidateMeasurements,
-          build: optional(result(build)), refinement: optional(result(refine)), plan: optional(result('plan-candidate-check', ['plan'])) } },
+        input: { phase: literal('settle_candidate'), ...candidateMeasurements, beginning: admittedRound(['beginning']),
+          build: optional(result(build)), builderSessionId: { kind: 'session', producer: result(build).producer, field: 'sessionId', optional: true },
+          refinement: optional(result(refine)), plan: optional(result('plan-candidate-check', ['plan'])) } },
     ],
   },
 ];
@@ -343,6 +348,7 @@ export const IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1: WorkflowDefinitionV1 = {
           kind: 'action', id: 'what-counts-now', name: 'What counts now', actionId: WORKFLOW_EXPERIMENT_EVALUATE_ACTION_ID_V1,
           input: { phase: literal('rule'), ...recipe, updates: literal({}), round: { kind: 'iteration', field: 'index' }, previous: optional(result(trialWork, ['evaluate'], previous)),
             priorRule, answer: priorAnswer, versionLimit, mode: input('mode'), starting: optional(result('read-baseline', ['starting'], outer(1))),
+            baselineRevision: optional(result('read-baseline', ['baselineRevision'], outer(1))),
             misses: { ...misses, producer: result(trialWork, [], previous).producer } },
         },
         { kind: 'group', id: trialWork, name: 'Build and measure the versions', body: trialBlocks, always: [{

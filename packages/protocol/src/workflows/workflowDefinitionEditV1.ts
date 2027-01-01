@@ -499,6 +499,12 @@ export function createWorkflowReferenceMapper(
   function reference(ref: WorkflowValueReference): WorkflowValueReference {
     // Let path rewrites resolve against the original producer before remapping its identity.
     const mapped = rewrite.reference(ref);
+    if (mapped.kind === 'session_context' && mapped.session) {
+      const session = reference(mapped.session);
+      if (session.kind === 'result' || (session.kind === 'session' && session.field === 'sessionId')) {
+        return session === mapped.session ? mapped : { ...mapped, session: session.kind === 'session' ? { ...session, field: 'sessionId' } : session };
+      }
+    }
     if (!('producer' in mapped)) return mapped;
     const source = producer(mapped.producer);
     return source === mapped.producer ? mapped : { ...mapped, producer: source };

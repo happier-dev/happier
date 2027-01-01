@@ -521,8 +521,13 @@ function validateValueReference(
       return;
     case 'discussion_context':
     case 'session_context':
-      if (!options?.allowSessionContext) state.issues.push(issue('invalid_reference_scope', path,
-        'Conversation context is only available in Agent or Action input bindings.', blockId));
+      if (!options?.allowSessionContext) {
+        state.issues.push(issue('invalid_reference_scope', path,
+          'Conversation context is only available in Agent or Action input bindings.', blockId));
+      } else if (reference.kind === 'session_context' && reference.session) {
+        validateValueReference(state, reference.session, joinPath(path, 'session'), blockId,
+          { allowOptionalResult: true, allowProducerSession: true, requireResultPath: true });
+      }
       return;
     case 'session_context_field':
       if (reference.field === 'goal.revision') {

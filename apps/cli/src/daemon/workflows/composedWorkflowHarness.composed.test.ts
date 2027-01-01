@@ -9681,7 +9681,9 @@ it.each([
   commit(directory, 'Initial version');
   const git = createGitWorkflowWorkspaceTestDependencies();
 
-  const { encryption, admissionCensus, material } = await createDirectRunKeyFixture(mode);
+  const { encryption, admissionCensus, material, accountSecret } = await createDirectRunKeyFixture(mode);
+  const credentials: StoredCredentials = { token: 'token',
+    encryption: mode === 'e2ee' ? { type: 'legacy', secret: accountSecret } : null };
   const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' },
     keyCensus: admissionCensus(runId), now: new Date().toISOString() });
   const changesTarget = scenario === 'changes the target';
@@ -9796,16 +9798,35 @@ it.each([
         project: { machineId: execution.workspace.machineId, directory: execution.workspace.directory } },
     }), observeRun: async () => { throw new Error('Command does not launch a Run'); } };
   const prompts: string[] = [];
+  let builderNumber = 0;
   const sessionStartup: WorkflowSessionStartup = async ({ request }) => {
-    if (!request.directory) throw new Error('Builder has no workspace');
+    if (!request.directory || !request.sessionCreationCorrespondence) throw new Error('Builder has no workspace or birth');
     commit(request.directory, 'Candidate version');
-    return { sessionId };
+    const builderSessionId = `experiment-builder-${++builderNumber}`;
+    const metadata = { machineId, path: request.directory, sessionCreationCorrespondenceV1: request.sessionCreationCorrespondence };
+    freshSessionRecords.set(builderSessionId, createSessionRecordFixture({ id: builderSessionId, active: true,
+      machineId, encryptionMode: mode,
+      metadata: mode === 'e2ee' ? encodeBase64(encryptLegacy(metadata, accountSecret)) : JSON.stringify(metadata) }));
+    freshSessionCreationTags.set(request.sessionCreationCorrespondence.sessionCreationTag, builderSessionId);
+    return { sessionId: builderSessionId };
   };
+  vi.mocked(axios.get).mockImplementation(async url => {
+    const [, builderSessionId] = /^\/v1\/sessions\/([^/]+)\/turns$/.exec(new URL(String(url)).pathname) ?? [];
+    // The Session input stand-in returns the builder result without committing transcript turns.
+    if (builderSessionId && freshSessionRecords.has(builderSessionId)) return { status: 200,
+      data: buildSessionTurnsProjectionV1({ sessionId: builderSessionId, updatedAt: 1, turns: [] }) };
+    return await readSessionReadiness(String(url));
+  });
   const sessionInput = sessionInputBoundary({ builder: { kind: 'final_text',
     text: JSON.stringify({ idea: 'Candidate idea', change: 'Changed the implementation', lesson: 'Measure it' }) } });
   sessionInput.enqueue.mockImplementation(async ({ text }) => {
     prompts.push(text);
     return { status: 'accepted', localId: 'builder' };
+  });
+  const observeBuilder = sessionInput.observe.getMockImplementation()!;
+  sessionInput.observe.mockImplementation(async request => {
+    const reply = await observeBuilder(request);
+    return reply.ok ? { ...reply, sessionId: request.sessionId } : reply;
   });
   const workerStorage = { ...storage, execute: async (operation: Parameters<typeof storage.execute>[0]) => {
     if (operation.operation === 'invocations.fact' && operation.lifecycle === 'waiting_for_review'
@@ -9844,7 +9865,8 @@ it.each([
     }
     return await storage.execute(operation);
   } };
-  const coordinate = (attempt: number) => workflowDaemonProcess({ directory, storage: workerStorage, sessionInput, sessionStartup, action, encryption,
+  const coordinate = (attempt: number) => workflowDaemonProcess({
+    directory, storage: workerStorage, sessionInput, sessionStartup, action, encryption, credentials,
     prepareAcceptedWorkspaceTarget: input => prepareWorkflowAcceptedWorkspaceTarget({ ...input, inspectLocation: git.inspectLocation }),
   })({
     runId, attempt, expectedRevision: storage.run().revision, accountCurrentness: encryption.witness,

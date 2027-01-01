@@ -22,7 +22,9 @@ type WorkflowPlacementDefinition = Pick<WorkflowDefinitionV1, 'blocks' | 'defaul
 export function readWorkflowContextConsumerV1(definition: WorkflowPlacementDefinition, origin: 'session' | 'session_content' | 'discussion'): string | undefined {
   const isContext = (reference: WorkflowValueReference) => origin === 'discussion'
     ? reference.kind === 'discussion_context'
-    : reference.kind === 'session_context' || (origin === 'session' && reference.kind === 'session_context_field');
+    : reference.kind === 'session_context'
+      ? origin === 'session_content' || reference.session === undefined
+      : origin === 'session' && reference.kind === 'session_context_field';
   for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition))) {
     if (origin === 'session_content' && block.kind === 'action' && isWorkflowSessionContentReadActionIdV1(block.actionId)) return block.id;
     if ('onlyWhen' in block && block.onlyWhen && collectWorkflowConditionValueReferences(block.onlyWhen).some(isContext)) return block.id;

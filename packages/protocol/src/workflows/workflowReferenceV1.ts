@@ -177,8 +177,18 @@ const WorkflowAuthoredSessionReferenceSchema = lazyZodSchema(() => z.strictObjec
   kind: z.literal('session'),
   producer: WorkflowAuthoredProducerRefSchema,
   field: z.optional(z.literal('sessionId')),
-}));
+  optional: z.optional(z.literal(true)),
+}).check(z.superRefine((reference, ctx) => {
+  if (reference.optional && reference.field !== 'sessionId') {
+    ctx.addIssue({ code: 'custom', path: ['optional'], message: 'Only a local Session id can be optional.' });
+  }
+})));
 type WorkflowAuthoredSessionReference = z.infer<typeof WorkflowAuthoredSessionReferenceSchema>;
+const WorkflowSessionContextSourceSchema = lazyZodSchema(() => z.union([
+  WorkflowAuthoredResultReferenceSchema,
+  z.strictObject({ ...WorkflowAuthoredSessionReferenceSchema.shape, field: z.literal('sessionId') }),
+]));
+type WorkflowSessionContextSource = z.infer<typeof WorkflowSessionContextSourceSchema>;
 
 /** Count consecutive matching results in the nearest loop's committed history. */
 export const WorkflowLoopTrailingCountReferenceSchema = lazyZodSchema(() => z.strictObject({
@@ -229,7 +239,7 @@ export type WorkflowValueReference =
   | WorkflowAuthoredSessionReference
   | WorkflowLoopTrailingCountReference
   | Readonly<{ kind: 'discussion_context'; scope: 'addressing_message' | 'so_far' }>
-  | Readonly<{ kind: 'session_context'; recentTurns: number }>
+  | Readonly<{ kind: 'session_context'; recentTurns: number; session?: WorkflowSessionContextSource }>
   | Readonly<{ kind: 'session_context_field'; field: 'usage.tokensUsed' | 'goal.tokenBudget' | 'goal.currentRevision' }>
   | Readonly<{ kind: 'session_context_field'; field: 'goal.revision'; producer: WorkflowAuthoredProducerRef }>
   | Readonly<{ kind: 'item'; field: 'value' | 'index' | 'position' | 'count'; path?: (string | number)[] }>
@@ -288,7 +298,8 @@ export const WorkflowValueReferenceSchema: z.ZodMiniType<WorkflowValueReference>
   WorkflowAuthoredSessionReferenceSchema,
   WorkflowLoopTrailingCountReferenceSchema,
   z.strictObject({ kind: z.literal('discussion_context'), scope: z.enum(['addressing_message', 'so_far']) }),
-  z.strictObject({ kind: z.literal('session_context'), recentTurns: z.number().check(z.int(), z.nonnegative(), z.int()) }),
+  z.strictObject({ kind: z.literal('session_context'), recentTurns: z.number().check(z.int(), z.nonnegative(), z.int()),
+    session: z.optional(WorkflowSessionContextSourceSchema) }),
   z.discriminatedUnion('field', [
     z.strictObject({ kind: z.literal('session_context_field'), field: z.enum(['usage.tokensUsed', 'goal.tokenBudget', 'goal.currentRevision']) }),
     z.strictObject({ kind: z.literal('session_context_field'), field: z.literal('goal.revision'),

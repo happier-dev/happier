@@ -4,7 +4,7 @@ import Ajv from 'ajv';
 
 import {
   applyWorkflowDefinitionEditsV1, copyWorkflowBlocks, createWorkflowBlock, createWorkflowLeafBlock, duplicateWorkflowBlock, insertWorkflowBlock, moveWorkflowBlock,
-  removeWorkflowBlock, restoreWorkflowBlock, setWorkflowDefaultField, setWorkflowFinalOutput, setWorkflowInputs,
+  removeWorkflowBlock, restoreWorkflowBlock, listWorkflowResultFieldConsumers, renameWorkflowResultField, setWorkflowDefaultField, setWorkflowFinalOutput, setWorkflowInputs,
   setWorkflowStepExecutionField, setWorkflowStepText, setWorkflowStepTimeout, updateWorkflowBlock,
   setWorkflowBlockOnlyWhen, setWorkflowLeafPauseForReview, setWorkflowStepExecutionTarget, setWorkflowParallelBranchName,
   WorkflowDefinitionEditOpV1Schema, WorkflowInsertBlockV1Schema,
@@ -12,6 +12,8 @@ import {
 } from './workflowDefinitionEditV1.js';
 import { roleInstructionsFromTextV1 } from '../prompts/roles/roleInstructionsV1.js';
 import { WorkflowBlockSchema, type WorkflowBlock } from './workflowV1.js';
+import { WorkflowValueReferenceSchema } from './workflowReferenceV1.js';
+import { validateWorkflowDefinition } from './workflowValidationV1.js';
 import { WORKFLOW_STARTER_EXAMPLES_V1 } from './builtins/examples.js';
 
 function fixture(): WorkflowDefinitionDraftV1 {
@@ -22,6 +24,37 @@ function fixture(): WorkflowDefinitionDraftV1 {
 }
 
 describe('typed workflow definition edits', () => {
+  it('validates the Session selector and tracks the nested result through editor references', () => {
+    const source = fixture();
+    const [first, second] = source.blocks;
+    if (first?.kind !== 'step' || second?.kind !== 'step') throw new Error('Expected the editable fixture to contain steps');
+    const producer = { blockId: first.id, scope: { kind: 'current' } } as const;
+    const context = { kind: 'session_context', recentTurns: 1, session: {
+      kind: 'result', producer, path: ['builderSessionId'], optional: true,
+    } } as const;
+    expect(WorkflowValueReferenceSchema.safeParse(context).success).toBe(true);
+    expect(WorkflowValueReferenceSchema.safeParse({ ...context, session: { kind: 'session', producer, field: 'sessionId' } }).success).toBe(true);
+    expect(WorkflowValueReferenceSchema.safeParse({ ...context, session: { kind: 'session', producer } }).success).toBe(false);
+    expect(WorkflowValueReferenceSchema.safeParse({ kind: 'session', producer, optional: true }).success).toBe(false);
+    expect(WorkflowValueReferenceSchema.parse({ kind: 'session', producer, field: 'sessionId', optional: true })).toMatchObject({
+      kind: 'session', field: 'sessionId', optional: true,
+    });
+    expect(WorkflowValueReferenceSchema.safeParse({ ...context, session: { kind: 'literal', value: 'session' } }).success).toBe(false);
+    const draft: WorkflowDefinitionDraftV1 = { ...source, blocks: [{ ...first,
+      result: { kind: 'json', schema: { type: 'object', properties: { builderSessionId: { type: 'string' } } } },
+    }, { ...second, input: [WorkflowValueReferenceSchema.parse(context)] }] };
+    expect(listWorkflowResultFieldConsumers(draft, first.id, 'builderSessionId')).toEqual([{ blockId: second.id }]);
+    expect(renameWorkflowResultField(draft, first.id, 'builderSessionId', 'previousSession').blocks[1]).toMatchObject({
+      input: [{ session: { path: ['previousSession'] } }],
+    });
+    const bad = WorkflowValueReferenceSchema.parse({ ...context, session: { ...context.session,
+      producer: { ...producer, blockId: 'missing' },
+    } });
+    expect(validateWorkflowDefinition({ version: 1, defaults: draft.defaults, inputs: draft.inputs,
+      blocks: [draft.blocks[0]!, { ...second, input: [bad] }] }).issues)
+      .toEqual(expect.arrayContaining([expect.objectContaining({ code: 'missing_reference', path: expect.stringContaining('/session/') })]));
+  });
+
   it('clears the catalog observation only when its producer is removed', () => {
     const example = WORKFLOW_STARTER_EXAMPLES_V1.find(entry => entry.key === 'check-first-ci-failure')!;
     const draft: WorkflowDefinitionDraftV1 = { ...example.definition, name: 'CI check' };

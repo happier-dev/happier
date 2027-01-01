@@ -135,7 +135,7 @@ export function createWorkflowGoalCheckSettlement(
     const originSessionId = execution.originSessionId;
     if ((!checker && !second) || !output || !originSessionId || execution.sourceKey !== '$root'
       || execution.executionTarget.kind !== 'detached_run' || execution.execution.permissionMode !== 'read-only'
-      || step.input[0]?.kind !== 'session_context') return result;
+      || step.input[0]?.kind !== 'session_context' || step.input[0].session !== undefined) return result;
     if (execution.source?.kind !== 'catalog'
       || !isKeepGoingTriggerTargetV1({ kind: 'workflow', ref: execution.source.ref })) return result;
     const seenGoal = readGoal(execution.input.values[0]);

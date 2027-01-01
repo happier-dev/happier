@@ -1103,6 +1103,7 @@ function createResolutionRuntime(
   store: WorkflowCoordinatorStore,
   sessionContext?: Pick<WorkflowValueResolutionRuntime, 'resolveSessionContext' | 'resolveSessionContextField' | 'createSessionContextFieldResolver' | 'resolveDiscussionContext'>,
   onSelectedProducer?: (record: WorkflowCoordinatorInvocation) => void,
+  serverId?: string,
 ): WorkflowValueResolutionRuntime & { producerBinding: WorkflowStepProducerBinding } {
   const seed = frame.resultContext.seed;
   store = seed?.results ?? store;
@@ -1132,6 +1133,15 @@ function createResolutionRuntime(
     ...(frame.item ? { item: frame.item } : {}),
     ...(frame.iteration ? { iteration: frame.iteration } : {}),
     resolveResult: async (producer) => await resultOf(await readResultProducer(producer)),
+    resolveProducerSession: async reference => {
+      if (!reference.optional && serverId === undefined) throw new WorkflowInputResolutionError('target_unavailable');
+      const session = await resolveCompletedProducerSession(binding, reference.producer);
+      const seeded = session && seed?.isSeeded(session.row.recordId);
+      if (reference.optional && (!session || seeded)) throw new WorkflowInputResolutionError('missing_reference');
+      if (!session) throw new WorkflowInputResolutionError('target_unavailable');
+      if (seeded) throw new WorkflowExecutionSeedError('workflow_seed_custody_unavailable');
+      return reference.field === 'sessionId' ? session.sessionId : { serverId: serverId!, sessionId: session.sessionId };
+    },
     resolveProducerGoalRevision: async (producer) => {
       const row = await readResultProducer(producer);
       if (row?.lifecycle !== 'completed') throw new WorkflowInputResolutionError('invalid_reference_scope');
@@ -1172,12 +1182,13 @@ function createResolutionRuntime(
         const value = await readInvocationResultPath(mock.row, mock.path, store, frame, sessionContext, missingPathCode, mock.block, onSelectedProducer);
         return projection === 'comparison' ? projectWorkflowComparisonOperand(value, mock.block, mock.path) : value;
       }
-      if (projection !== 'comparison' && !path.includes(WORKFLOW_READING_RESULT_FIELD_V1)) {
-        return await readInvocationResultPath(
-          await readResultProducer(producer), path, store, frame, sessionContext, missingPathCode, undefined, onSelectedProducer,
-        );
+      const needsBlock = projection === 'comparison' || path.includes(WORKFLOW_READING_RESULT_FIELD_V1);
+      const { row, block } = needsBlock ? await binding.resolveWithBlock(producer)
+        : { row: await binding.resolve(producer), block: undefined };
+      // Replay borrows the result, while an optional conversation belongs to the producing Run.
+      if (projection === 'local_session_context' && row && seed?.kind === 'replay' && seed.isSeeded(row.recordId)) {
+        throw new WorkflowInputResolutionError('missing_reference');
       }
-      const { row, block } = await binding.resolveWithBlock(producer);
       const value = await readInvocationResultPath(
         requireResultProducer(row), path, store, frame, sessionContext, missingPathCode, block, onSelectedProducer,
       );
@@ -1887,8 +1898,8 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
           rootOwnerKey: root.conversationOwnerKey,
           deps: { ...deps, store: trackedStore,
             ...(deps.sessionContext ? { sessionContext: {
-              ...(deps.sessionContext.resolveSessionContext ? { resolveSessionContext: (recentTurns: number) =>
-                holds.track(() => deps.sessionContext!.resolveSessionContext!(recentTurns)) } : {}),
+              ...(deps.sessionContext.resolveSessionContext ? { resolveSessionContext: (...args: Parameters<NonNullable<WorkflowValueResolutionRuntime['resolveSessionContext']>>) =>
+                holds.track(() => deps.sessionContext!.resolveSessionContext!(...args)) } : {}),
               ...(deps.sessionContext.resolveSessionContextField ? { resolveSessionContextField: (field: Parameters<NonNullable<WorkflowValueResolutionRuntime['resolveSessionContextField']>>[0]) =>
                 holds.track(() => deps.sessionContext!.resolveSessionContextField!(field)) } : {}),
               ...(deps.sessionContext.createSessionContextFieldResolver ? { createSessionContextFieldResolver: () => {
@@ -2732,6 +2743,23 @@ function structuralFailureLifecycle(
   return 'failed';
 }
 
+async function readWorkflowUntilBounds(
+  owner: Extract<WorkflowBlock, { kind: 'loop' }>,
+  context: ExecutionContext,
+  invocation: WorkflowCoordinatorInvocation | undefined,
+) {
+  const selection = await context.deps.store.selectDefinitionRevision?.({
+    sourceKey: context.sourceKey, blockId: owner.id, invocation,
+  });
+  const { repetition } = selection?.settings ? projectWorkflowRunStepSettingsV1(owner, selection.settings) : owner;
+  if (repetition.kind !== 'until') throw new WorkflowInputResolutionError('invalid_input');
+  const { maxIterations: count, maxElapsedMs: elapsedLimit } = repetition;
+  if (typeof count !== 'number' || (elapsedLimit !== undefined && typeof elapsedLimit !== 'number')) {
+    throw new WorkflowInputResolutionError('invalid_input');
+  }
+  return { count, elapsedLimit, definitionRevision: selection?.revision };
+}
+
 async function executeBodyFrame(params: Readonly<{
   owner: Extract<WorkflowBlock, { kind: 'parallel' | 'loop' }>;
   source: WorkflowInvocationFrameV1['source'];
@@ -2785,17 +2813,9 @@ async function executeBodyFrame(params: Readonly<{
     let definitionRevision: WorkflowRunDefinitionRevisionV1 | undefined;
     let admitUntilMs: number | undefined;
     if (bounded && params.owner.kind === 'loop' && params.owner.repetition.kind === 'until') {
-      const selection = await params.context.deps.store.selectDefinitionRevision?.({
-        sourceKey: params.context.sourceKey, blockId: params.owner.id, invocation: existing,
-      });
-      definitionRevision = selection?.revision;
-      const owner = selection?.settings ? projectWorkflowRunStepSettingsV1(params.owner, selection.settings) : params.owner;
-      const repetition = owner.repetition;
-      if (repetition.kind !== 'until') throw new WorkflowInputResolutionError('invalid_input');
-      const { maxIterations: count, maxElapsedMs: elapsedLimit } = repetition;
-      if (typeof count !== 'number' || (elapsedLimit !== undefined && typeof elapsedLimit !== 'number')) {
-        throw new WorkflowInputResolutionError('invalid_input');
-      }
+      const bounds = await readWorkflowUntilBounds(params.owner, params.context, existing);
+      const { count, elapsedLimit } = bounds;
+      definitionRevision = bounds.definitionRevision;
       if (!existing && !bounded.admittedInSource && bounded.index >= count) return 'exhausted';
       if (elapsedLimit !== undefined) admitUntilMs = bounded.loopAcceptedAtMs + elapsedLimit;
       params.frame.iteration = { index: bounded.index, position: bounded.index + 1, count, stopReason: null };
@@ -5378,17 +5398,9 @@ async function executeActionBlock(
         ? context.automationCause.evidence.scheduledFor
         : (await context.deps.store.read(workflowInvocationKey({ runId: context.runId, blockId: '$root', scope: [], attempt: 0 })))?.acceptedAtMs
       : undefined;
-    const resolution = createResolutionRuntime(context.inputs, frame, context.deps.store, context.deps.sessionContext);
+    const resolution = createResolutionRuntime(context.inputs, frame, context.deps.store, context.deps.sessionContext,
+      undefined, context.deps.serverId);
     const runtime = { ...resolution,
-      resolveProducerSession: async (producer: WorkflowAuthoredProducerRef) => {
-        const session = await resolveCompletedProducerSession(resolution.producerBinding, producer);
-        const { serverId } = context.deps;
-        if (!serverId || !session) throw new WorkflowInputResolutionError('target_unavailable');
-        if (frame.resultContext.seed?.isSeeded(session.row.recordId)) {
-          throw new WorkflowExecutionSeedError('workflow_seed_custody_unavailable');
-        }
-        return { serverId, sessionId: session.sessionId };
-      },
       ...(metricSeriesAnchorMs === undefined ? {} : { metricSeriesAnchorMs,
         // The alert that reads this series decides how far back it must reach, exactly as Backtest does.
         metricSeriesSeasonalities: listWorkflowMetricSeriesSeasonalities(workflowDefinitionInvocationBlocksV1(context.authoredDefinition), leaf.id) }) };
@@ -5439,9 +5451,9 @@ async function executeActionBlock(
         if (!(error instanceof WorkflowInputResolutionError)) throw error;
         if (error.code === 'target_unavailable') return await fail(error.code);
         const missingValue = (binding.kind === 'trigger_event' || binding.kind === 'input') && error.code === 'missing_reference';
-        const missingOptionalResult = binding.kind === 'result' && binding.optional
+        const missingOptionalReference = (binding.kind === 'result' || binding.kind === 'session') && binding.optional
           && (error.code === 'missing_reference' || error.code === 'referenced_step_did_not_run');
-        if (!missingValue && !missingOptionalResult) throw error;
+        if (!missingValue && !missingOptionalReference) throw error;
         // An absent whole value is an omitted field; the frozen Action schema owns requiredness.
         delete input[field];
       }
@@ -6641,7 +6653,8 @@ async function executeStepBlock(
       const originalMaterialized = resolved.input ? undefined : await materializeWorkflowStepInput({ document: step.document,
         automationCause: context.automationCause,
         references: [...step.input, ...supplementalInputValues.map((value) => ({ kind: 'literal' as const, value }))],
-        runtime: createResolutionRuntime(context.inputs, frame, context.deps.store, context.deps.sessionContext) });
+        runtime: createResolutionRuntime(context.inputs, frame, context.deps.store, context.deps.sessionContext,
+          undefined, context.deps.serverId) });
       const original: WorkflowAuthoredInputV1 = { document: step.document,
         input: resolved.input ? [...resolved.input.input] : [...originalMaterialized!.values] };
       const input: WorkflowAuthoredInputV1 = { ...original, document: { ...original.document,
@@ -6782,7 +6795,8 @@ async function executeStepBlock(
       if (markdown === undefined) throw new WorkflowInputResolutionError('missing_reference');
       document = { ...document, text: markdown, references: [] };
     }
-    const inputRuntime = createResolutionRuntime(context.inputs, frame, context.deps.store, context.deps.sessionContext);
+    const inputRuntime = createResolutionRuntime(context.inputs, frame, context.deps.store, context.deps.sessionContext,
+      undefined, context.deps.serverId);
     input = step.inputMode === 'none' ? { text: '', references: [], attachments: [], values: [] } : await materializeWorkflowStepInput({
       automationCause: context.automationCause,
       ...(context.sourceKey === '$root' ? { homeViewCheck: context.deps.homeViewCheck } : {}),
@@ -7822,9 +7836,13 @@ async function executeLoop(
         return loopProgress;
       }
       if (repetition.kind === 'until') {
+        // The completed body keeps its admitted settings. Closing reads the current limit,
+        // just as the next admission reads the current count and time limits.
+        const { count: currentCount } = await readWorkflowUntilBounds(block, context, undefined);
+        const stopFrame = { ...iterationFrame, iteration: { ...iteration, count: currentCount } };
         const stop = await evaluateWorkflowStopCondition(
           repetition.stopWhen,
-          createResolutionRuntime(context.inputs, iterationFrame, context.deps.store, context.deps.sessionContext),
+          createResolutionRuntime(context.inputs, stopFrame, context.deps.store, context.deps.sessionContext),
         );
         if (stop.matched) {
           loopProgress = nextLoopProgress(index + 1, 0,

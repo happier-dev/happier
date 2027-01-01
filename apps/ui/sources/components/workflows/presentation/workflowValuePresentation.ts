@@ -126,8 +126,10 @@ export function formatWorkflowValueReference(draft: WorkflowValuePresentationCon
             return withPath(t(`workflows.input.itemField.${reference.field}`), reference.path);
         case 'iteration':
             return t(`workflows.input.iterationField.${reference.field}`);
-        case 'session_context':
-            return t('workflows.input.sessionContext', { turns: reference.recentTurns });
+        case 'session_context': {
+            const label = t('workflows.input.sessionContext', { turns: reference.recentTurns });
+            return reference.session ? `${label} · ${formatWorkflowValueReference(draft, reference.session)}` : label;
+        }
         case 'session_context_field':
             switch (reference.field) {
                 case 'usage.tokensUsed': return t('workflows.input.tokensUsed');

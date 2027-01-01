@@ -293,7 +293,8 @@ export async function prepareWorkflowExecutionSeed(params: Readonly<{
         acceptedAtMs: Date.parse(index.createdAt), blockKind, result, reading, frame, container, wait, reason: reason?.code,
         ...(reason?.message === undefined ? {} : { reasonMessage: reason.message }),
         ...(progress.judgedGoalRevision === undefined ? {} : { judgedGoalRevision: progress.judgedGoalRevision }),
-        ...(container && index.lifecycle === 'completed'
+        // A completed Group has a result selector even without a progress container.
+        ...((container || blockKind === 'group') && index.lifecycle === 'completed'
           ? { containerResult: { kind: 'container' as const, containerRecordId: index.id } } : {}),
       } satisfies WorkflowCoordinatorInvocation;
       add(index, row, parentPathKey);

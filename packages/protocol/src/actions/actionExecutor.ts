@@ -7793,7 +7793,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             indexOf: row => row.index });
           return [...snapshots.values()].flat().filter(row => row.index.lifecycle === 'completed'
             && row.progress.invocationPath.blockId === firstReading);
-        });
+        }, ctx.actionCaller?.kind === 'workflowRun' ? ctx.actionCaller.runId : undefined);
         return { ok: true, result: projectNativeJsonValueForTransport(result) };
       }
       if (actionId === 'workflow.discussion.round.project') return await executeWorkflowDiscussionRoundProjectV1(parsed.data, ctx, deps);

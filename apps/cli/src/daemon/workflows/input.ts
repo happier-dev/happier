@@ -44,6 +44,7 @@ export type WorkflowInputResolutionErrorCode =
   | 'missing_required_input'
   | 'target_unavailable'
   | 'workflow_session_context_unavailable'
+  | 'workflow_session_context_session_not_started_by_run'
   | 'workflow_discussion_context_unavailable'
   | 'workflow_input_too_large'
   | Extract<WorkflowReadingV1, { kind: 'unavailable' }>['reason'];
@@ -211,18 +212,18 @@ export type WorkflowValueResolutionRuntime = Readonly<{
     producer: WorkflowAuthoredProducerRef,
     path: readonly (string | number)[],
     missingPathCode?: 'invalid_reference_scope' | 'missing_reference',
-    projection?: 'comparison',
+    projection?: 'comparison' | 'local_session_context',
   ) => Promise<WorkflowJsonValue>;
   resolveResultSource?: (producer: WorkflowAuthoredProducerRef, path: readonly (string | number)[]) => Promise<WorkflowPromptResultSource>;
   resolveWorkspace: (
     producer: WorkflowAuthoredProducerRef,
   ) => Promise<Readonly<{ directory: string; checkoutRootPath: string }>>;
-  resolveProducerSession?: (producer: WorkflowAuthoredProducerRef) => Promise<Readonly<{ serverId: string; sessionId: string }>>;
+  resolveProducerSession?: (reference: Extract<WorkflowValueReference, { kind: 'session' }>) => Promise<WorkflowJsonValue>;
   resolveProducerGoalRevision?: (producer: WorkflowAuthoredProducerRef) => Promise<string | null | undefined>;
   resolveLoopTrailingCount?: (
     reference: Extract<WorkflowValueReference, { kind: 'loop_trailing_count' }>,
   ) => Promise<number>;
-  resolveSessionContext?: (recentTurns: number) => Promise<WorkflowSessionContextV1>;
+  resolveSessionContext?: (recentTurns: number, sessionId?: string) => Promise<WorkflowSessionContextV1>;
   resolveSessionContextField?: (field: Exclude<Extract<WorkflowValueReference, { kind: 'session_context_field' }>['field'], 'goal.revision'>) => Promise<string | number | null>;
   /** Captures only demanded sources for one condition; the next evaluation starts fresh. */
   createSessionContextFieldResolver?: () => NonNullable<WorkflowValueResolutionRuntime['resolveSessionContextField']>;
@@ -300,7 +301,7 @@ export async function resolveWorkflowActionFieldBinding(
 export async function resolveWorkflowValueReference(
   reference: WorkflowValueReference,
   runtime: WorkflowValueResolutionRuntime,
-  resultProjection?: 'comparison',
+  resultProjection?: 'comparison' | 'local_session_context',
 ): Promise<WorkflowJsonValue> {
   switch (reference.kind) {
     case 'metric_series_range':
@@ -314,10 +315,26 @@ export async function resolveWorkflowValueReference(
       return await runtime.resolveDiscussionContext(reference.scope);
     }
     case 'session_context': {
+      let sessionId: string | undefined;
+      if (reference.session) {
+        const optional = reference.session.optional === true;
+        const value = await resolveWorkflowValueReference(reference.session, runtime,
+          reference.session.kind === 'result' && optional ? 'local_session_context' : undefined).catch((error: unknown) => {
+          if (optional && error instanceof WorkflowInputResolutionError
+            && (error.code === 'missing_reference' || error.code === 'referenced_step_did_not_run')) return undefined;
+          throw error;
+        });
+        if (value == null && optional) return { usage: { kind: 'unavailable' }, turns: [], truncated: false };
+        if (typeof value !== 'string' || value.trim() === '') {
+          throw new WorkflowInputResolutionError('workflow_session_context_unavailable');
+        }
+        sessionId = value;
+      }
       if (!runtime.resolveSessionContext) throw new WorkflowInputResolutionError('invalid_reference_scope');
-      return projectNativeJsonValueForTransport(
-        WorkflowSessionContextV1Schema.parse(await runtime.resolveSessionContext(reference.recentTurns)),
-      );
+      const context = sessionId === undefined
+        ? await runtime.resolveSessionContext(reference.recentTurns)
+        : await runtime.resolveSessionContext(reference.recentTurns, sessionId);
+      return projectNativeJsonValueForTransport(WorkflowSessionContextV1Schema.parse(context));
     }
     case 'session_context_field': {
       if (reference.field === 'goal.revision') {
@@ -351,8 +368,7 @@ export async function resolveWorkflowValueReference(
     }
     case 'session': {
       if (!runtime.resolveProducerSession) throw new WorkflowInputResolutionError('target_unavailable');
-      const session = await runtime.resolveProducerSession(reference.producer);
-      return reference.field === 'sessionId' ? session.sessionId : session;
+      return await runtime.resolveProducerSession(reference);
     }
     case 'loop_trailing_count': {
       if (!runtime.resolveLoopTrailingCount) throw new WorkflowInputResolutionError('invalid_reference_scope');

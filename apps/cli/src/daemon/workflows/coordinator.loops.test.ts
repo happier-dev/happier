@@ -23,7 +23,7 @@ import {
 import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
 import { describe, expect, it, vi } from 'vitest';
 import { validateWorkflowDefinition, type WorkflowDefinitionV1, type WorkflowCondition } from '@happier-dev/protocol/workflows';
-import { WorkflowRuntimeInterruption, WORKFLOW_CANCEL_REQUESTED_ABORT_REASON, type WorkflowCoordinatorStore, type WorkflowStepExecutionResult, type WorkflowStepExecutor } from './coordinator';
+import { readPinnedWorkflowStepRevision, WorkflowRuntimeInterruption, WORKFLOW_CANCEL_REQUESTED_ABORT_REASON, type WorkflowCoordinatorStore, type WorkflowStepExecutionResult, type WorkflowStepExecutor } from './coordinator';
 import { createDeferred } from '@/testkit/async/deferred';
 import { createInMemoryWorkflowCoordinatorStore } from './workflowCoordinator.testkit';
 import { MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
@@ -415,6 +415,8 @@ const readingReport = ({ value, revision, condition = latencyCondition, workload
 async function runExperimentCorrection(options: {
   inputs?: Record<string, WorkflowJsonValue>;
   answerAfterRound?: 'continue' | 'leave_out' | 'finish';
+  firstRankingFails?: boolean;
+  raiseLimitDuringFirstBuild?: number;
   runId?: string;
   samples: readonly ExperimentSample[];
   baselineCommand?: { exitCode: number; stdout: string };
@@ -547,11 +549,22 @@ async function runExperimentCorrection(options: {
       return { exitCode: 0, stdout: '', stderr: '', ...(command.report ? { report: readingReport(sample!) } : {}) };
     },
   });
+  let revised = false;
+  const selectDefinitionRevision: WorkflowCoordinatorStore['selectDefinitionRevision'] = async ({ blockId, invocation }) => {
+    const revision = readPinnedWorkflowStepRevision(invocation) ?? (revised ? 1 : 0);
+    return blockId === 'trials' && revision === 1
+      ? { revision, settings: { kind: 'loop', blockId, maxIterations: options.raiseLimitDuringFirstBuild } }
+      : { revision };
+  };
+  const coordinatorStore = options.raiseLimitDuringFirstBuild === undefined ? store : { ...store, selectDefinitionRevision };
   const coordinator = () => createWorkflowCoordinator({
-    ...deps(store, async (params): Promise<WorkflowStepExecutionResult> => {
+    ...deps(coordinatorStore, async (params): Promise<WorkflowStepExecutionResult> => {
       await params.beforeInputAdmission();
       agentTurns.push(params.step.id);
       if (params.step.id === 'rank-ideas') {
+        if (options.firstRankingFails && agentTurns.indexOf('rank-ideas') === agentTurns.length - 1) {
+          return { kind: 'failed', code: 'ranking_failed' };
+        }
         return { kind: 'completed', resultEncoding: 'typed', result: {
           ideas: ['Cache the basket lookup', 'Batch the price request', 'Defer the analytics call'],
         } };
@@ -570,6 +583,9 @@ async function runExperimentCorrection(options: {
         return { kind: 'completed', resultEncoding: 'typed', result: { answers: [{
           conditionId: cardCondition.id, status, reason: status === 'met' ? 'Card checkout succeeded' : 'Card checkout rejected payment',
         }] } };
+      }
+      if (params.step.id === 'build' && builderInputs.length === 0 && options.raiseLimitDuringFirstBuild !== undefined) {
+        revised = true;
       }
       builderInputs.push(params.input.text);
       if (options.git) {
@@ -915,6 +931,49 @@ describe('workflow loop outcomes', () => {
         ({ value, revision: index === 0 ? originalRevision : candidateRevision })),
     });
     expect(workspaces).toContainEqual(expect.objectContaining({ kind: 'git_worktree', baseRef: candidateRevision }));
+  });
+
+  it('tries one unassigned version when ranking fails, then continues with the remaining budget', async () => {
+    const { result, projected, agentTurns, records } = await runExperimentCorrection({
+      inputs: { maxTries: 3, boldness: 'big_steps' }, firstRankingFails: true,
+      samples: Array.from({ length: 4 }, () => ({ value: 3.4, revision: originalRevision })),
+    });
+    expect(result.state).toBe('succeeded');
+    expect(agentTurns).toEqual(['rank-ideas', 'build', 'build', 'build']);
+    expect(records.find(row => row.blockId === 'rank-ideas')).toMatchObject({ lifecycle: 'failed', reason: 'ranking_failed' });
+    expect(records.find(row => row.blockId === 'what-counts-now')?.result).toMatchObject({ versionCount: 3 });
+    expect(records.find(row => row.blockId === 'plan-versions')?.result).toEqual([{ idea: '', displayLabel: 'One version' }]);
+    expect(records.filter(row => row.blockId === 'peer-lessons')).toMatchObject([
+      { lifecycle: 'skipped' }, { lifecycle: 'skipped' }, { lifecycle: 'skipped' },
+    ]);
+    expect(records.filter(row => row.blockId === 'settle-candidate').map(row => row.lifecycle)).toEqual(['completed', 'completed', 'completed']);
+    expect(records.filter(row => row.blockId === 'evaluate')).toMatchObject([
+      { lifecycle: 'completed', result: { outcome: 'miss', versionsTried: 1 } },
+      { lifecycle: 'completed', result: { outcome: 'miss', versionsTried: 2 } },
+      { lifecycle: 'completed', result: { outcome: 'miss', versionsTried: 3 } },
+    ]);
+    expect(projected.endReason).toMatchObject({ outcome: { kind: 'exhausted', rounds: 3 } });
+  });
+
+  it.each([
+    { versions: 3, boldness: 'big_steps' },
+    { versions: 1, boldness: 'careful' },
+  ])('adds another try when the limit is raised during the last round of $versions version(s)', async ({ versions, boldness }) => {
+    const limit = versions + 1;
+    const { result, projected, records } = await runExperimentCorrection({
+      inputs: { maxTries: versions, boldness },
+      raiseLimitDuringFirstBuild: limit,
+      samples: Array.from({ length: 1 + limit }, () => ({ value: 3.4, revision: originalRevision })),
+    });
+
+    expect(result.state).toBe('succeeded');
+    expect(records.filter(row => row.blockId === 'what-counts-now').map(row => row.result)).toMatchObject([
+      { versionCount: versions }, { versionCount: 1 },
+    ]);
+    expect(records.filter(row => row.blockId === 'evaluate').map(row => row.result)).toMatchObject([
+      { versionsTried: versions }, { versionsTried: limit },
+    ]);
+    expect(projected.attempts).toHaveLength(limit);
   });
 
   it('keeps trying after the fourth miss and starts differently again only after three further misses', async () => {

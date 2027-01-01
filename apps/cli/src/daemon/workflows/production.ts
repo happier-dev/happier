@@ -5654,6 +5654,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         credentials: params.execution.credentials,
         machineId: params.machineId,
         originSessionId: accepted.origin?.originSessionId,
+        runSessions: { runId: claim.runId, serverId: params.execution.serverId,
+          readSteps: () => durableStore.listByLifecycle({ runId: claim.runId, lifecycles: WORKFLOW_INVOCATION_LIFECYCLES_V1 }) },
         ...(claim.signal ? { signal: claim.signal } : {}),
       }), ...(accepted.origin?.discussion ? createProductionWorkflowDiscussionContextReader({
         credentials: params.execution.credentials,

@@ -67,6 +67,19 @@ function experiment(input: unknown) {
     async () => undefined, async () => undefined);
 }
 
+describe('Careful builder conversation', () => {
+  it.each([
+    ['a finished builder', { idea: 'Cache the header', change: 'Cache it', lesson: 'It helps.' }, 'builder-session'],
+    ['a failed builder that had a Session', undefined, undefined],
+  ] as const)('carries the Session only from %s', async (_label, build, expected) => {
+    const settled = await executeWorkflowExperimentV1(WorkflowExperimentInputV1Schema.parse({
+      phase: 'settle_candidate', beginning: 'careful', builderSessionId: 'builder-session', ...(build ? { build } : {}),
+    }), async () => undefined, async () => undefined, undefined, undefined, 'run');
+    expect(settled).toMatchObject({ readings: [] });
+    expect((settled as { builderSessionId?: string }).builderSessionId).toBe(expected);
+  });
+});
+
 describe('Experiment idea list', () => {
   const ideas = [
     { name: 'Defer the index', reason: 'Remove it from the first paint', group: 'Do it later' },
@@ -81,15 +94,23 @@ describe('Experiment idea list', () => {
     repeats: 1, misses: 0, strikes: 3, boldness: 'big_steps', mode: 'keep_trying', round: 0, versionLimit: 5,
   } as const;
 
-  it('shows the first provisional idea and still requires three during planning with two versions left', async () => {
+  it('shows provisional ideas and falls back to one unassigned version for an unusable ranking', async () => {
     const rule = await experiment({ ...start, versionLimit: 2 });
     const first = { ideas: ideas.slice(0, 1) };
     expect(WorkflowExperimentIdeaCollectionV1Schema.parse(first)).toEqual(first);
     expect(readWorkflowExperimentIdeasV1([{ rule, collection: { provisionalResult: first } }])).toEqual({
       unfinished: true, ideas: [{ ...ideas[0], goesFirst: true }], remaining: [],
     });
-    await expect(experiment({ phase: 'plan_versions', count: 2, rankedIdeas: first.ideas }))
-      .rejects.toThrow('The ranked ideas must describe three distinct changes.');
+    const fallback = [{ idea: '', displayLabel: 'One version' }];
+    const duplicate = [...ideas.slice(0, 3), { ...ideas[0]!, name: ` ${ideas[0]!.name.toUpperCase()} ` }];
+    await expect(experiment({ phase: 'plan_versions', count: 2, rankedIdeas: first.ideas })).resolves.toEqual(fallback);
+    await expect(experiment({ phase: 'plan_versions', count: 3, rankedIdeas: duplicate })).resolves.toEqual(fallback);
+    const baseline = [{ results: { 'baseline-evidence': comparisonVersion(0, 3.4).readings[0] } }];
+    const evaluated = await experiment({ phase: 'evaluate', round: 0, rule, baseline, rankedIdeas: duplicate,
+      plannedVersions: fallback, candidates: [] });
+    expect(evaluated).not.toHaveProperty('remainingIdeas');
+    expect(readWorkflowExperimentIdeasV1([{ rule, collection: { result: { ideas: duplicate } }, evaluation: evaluated }]))
+      .toMatchObject({ unfinished: false, ideas: duplicate.map(idea => ({ ...idea, goesFirst: false })), remaining: [] });
     expect(readWorkflowExperimentIdeasV1([{ rule, collection: { provisionalResult: first, result: { ideas } } }]))
       .toMatchObject({ unfinished: false, remaining: ideas.slice(2) });
   });
