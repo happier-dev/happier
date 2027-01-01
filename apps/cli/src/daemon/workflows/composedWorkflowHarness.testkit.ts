@@ -13,6 +13,7 @@ import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDeri
 import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { admitAgentStartV1, createAccountScopedCryptoMaterialSnapshotV1, convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1, DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, getActionSpec, ActionIdSchema, WorkflowProgressEnvelopeV1Schema, WorkflowStepSchema, openWorkflowProgressSnapshotV1, materializeWorkflowAcceptedSnapshotV1, parseWorkflowStoredContentEnvelopeV1, prepareWorkflowRunDataKeyV1, admitHeldWorkflowRunEncryptionV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1, type WorkflowDefinitionV1, type WorkflowRunDataKeyV1, type WorkflowRunInvocationIndexV1, type WorkflowStep } from '@happier-dev/protocol';
 import type { WaitForSessionInputReplyResult } from '@/session/services/sendSessionMessage';
+import type { AutomationRunCause } from '@happier-dev/protocol/automations/automationRunCause';
 import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { SessionInputWorkflowV2Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { WorkflowAcceptedAuthorizationV1, WorkflowAcceptedOriginV1, WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
@@ -282,6 +283,7 @@ export async function sealDirectAccepted(input: Readonly<{
   approvedOperation?: WorkflowApprovedOperationV1;
   actionRequestAttributionV1?: ActionRequestAttributionV1;
   authenticatedStarterV1?: NonNullable<WorkflowAcceptedOriginV1['authenticatedStarterV1']>;
+  scheduledBy?: { automationId: string; cause: AutomationRunCause };
   readWorkflowDefinition?: Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['effects']['readWorkflowDefinition'];
   readLaunchProfile?: Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['effects']['readLaunchProfile'];
 }>): Promise<string> {
@@ -314,6 +316,7 @@ export async function sealDirectAccepted(input: Readonly<{
         ...(input.authenticatedStarterV1 ? { authenticatedStarterV1: input.authenticatedStarterV1 } : {}),
         ...(input.actionRequestAttributionV1 ? { actionRequestAttributionV1: input.actionRequestAttributionV1 } : {}) },
       authorization: runAuthorization,
+      ...(input.scheduledBy ? { actionCaller: { kind: 'automationRun', runId: input.runId, ...input.scheduledBy } } : {}),
       ...(input.deliverResult ? { resultDelivery: { kind: 'originating_session' as const, originSessionId: sessionId } } : {}),
     },
   });

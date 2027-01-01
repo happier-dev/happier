@@ -68,6 +68,7 @@ import { EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SUBAGENTS_
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
+import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/automationRunCause';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { buildComposerExpressionAttachmentV1, ComposerAttachmentInstanceIdV1Schema } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import { ActionsSettingsV1Schema, computeActionInputApprovalDigestV1, WorkflowDefinitionV1Schema, AutomationV3WorkerClaimResponseSchema, DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE, getActionSpec, ActionIdSchema, AcpConfigOptionOverridesV1Schema, ConnectedServiceBindingsV2IngressSchema, WorkflowRunSummaryV1Schema, WorkflowActionOutputSchemasV1, sealWorkflowRunAcceptedEnvelopesV1, openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowFinalResultStoredEnvelopeV1, openWorkflowProgressSnapshotV1, parseWorkflowStoredContentEnvelopeV1, resolveWorkflowRunDataKeyV1, WorkflowRunRecipientCensusResponseV1Schema, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1, type WorkflowAcceptedAuthorizationV1, type WorkflowDefinitionV1, type WorkflowRunDataKeyV1, type WorkflowRunInvocationIndexV1, type WorkflowStep } from '@happier-dev/protocol';
@@ -1613,6 +1614,8 @@ it.each([
   { count: 2, mode: 'plain', restart: false, stop: false },
   { count: 20, mode: 'e2ee', restart: true, stop: false },
   { count: 1, mode: 'plain', restart: true, stop: false, selectLeadAfterWait: true },
+  { count: 1, mode: 'plain', restart: true, stop: false, starter: 'schedule' },
+  { count: 1, mode: 'plain', restart: true, stop: false, starter: 'token' },
   { count: 2, mode: 'plain', restart: false, stop: true },
   { count: 2, mode: 'plain', restart: true, stop: false, receiverRefuses: true },
   { count: 2, mode: 'plain', restart: false, stop: false, receiverRefuses: true, lostReply: true },
@@ -1635,13 +1638,15 @@ it.each([
   { count: 1, mode: 'plain', restart: false, stop: false, startupFault: 'Home offline' },
   { count: 1, mode: 'plain', restart: false, stop: false, startupFault: 'target preparation offline' },
   { count: 1, mode: 'plain', restart: false, stop: false, startupFault: 'reply lost before discovery' },
-] as const)('waits once for a batch of $count fresh $mode Sessions (restart=$restart, stop=$stop, receiver refuses=$receiverRefuses, lost reply=$lostReply, edit=$editWaiting, cut wait=$cutWait, chosen wait cut=$chosenWaitCut, pool emptied=$poolEmptied, local refusal=$localRefusal, Home room=$homeAlreadyHasRoom, lead chosen after wait=$selectLeadAfterWait, Home shutdown=$homeShutdown, refusal=$refusal, startup fault=$startupFault)', async ({ count, mode, restart, stop, ...scenario }) => {
+] as const)('waits once for a batch of $count fresh $mode Sessions (restart=$restart, starter=$starter, stop=$stop, receiver refuses=$receiverRefuses, lost reply=$lostReply, edit=$editWaiting, cut wait=$cutWait, chosen wait cut=$chosenWaitCut, pool emptied=$poolEmptied, local refusal=$localRefusal, Home room=$homeAlreadyHasRoom, lead chosen after wait=$selectLeadAfterWait, Home shutdown=$homeShutdown, refusal=$refusal, startup fault=$startupFault)', async ({ count, mode, restart, stop, ...scenario }) => {
   const directory = await projectDirectory();
   const runId = randomUUID();
   const poolId = randomUUID();
   const localRefusal = 'localRefusal' in scenario;
   const selectLeadAfterWait = 'selectLeadAfterWait' in scenario;
-  const receiver = localRefusal || selectLeadAfterWait ? machineId : 'pool-worker';
+  const starter = 'starter' in scenario ? scenario.starter : undefined;
+  const localReceiver = localRefusal || selectLeadAfterWait || starter !== undefined;
+  const receiver = localReceiver ? machineId : 'pool-worker';
   const requester = 'workflow-requester';
   const { encryption, prepare, accountSecret } = await createDirectRunKeyFixture(mode, 1, requester);
   const { runCrypto, keyCensus } = await prepare(runId, 3);
@@ -1653,13 +1658,27 @@ it.each([
   const launch = step('launch', { ...(editWaiting ? {} : { inputMode: 'none' }), execution: { conversation: { kind: 'fresh' } },
     document: { text: editWaiting ? 'old-settings' : '', references: [], attachments: [] } });
   const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: { agentTarget, connectedServices: null },
-    blocks: [{ kind: 'loop', id: 'batch', repetition: { kind: 'items', execution: editWaiting ? 'sequential' : 'parallel', failurePolicy: 'fail_stop',
+    blocks: starter ? [launch] : [{ kind: 'loop', id: 'batch', repetition: { kind: 'items', execution: editWaiting ? 'sequential' : 'parallel', failurePolicy: 'fail_stop',
       items: { kind: 'literal', value: Array.from({ length: count }, (_, index) => index) } },
       body: [launch] }],
   };
+  const origin = starter === 'schedule' ? { kind: 'automation' as const, automationId: randomUUID(),
+    cause: AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId: 'schedule', triggerRevision: 1, triggerKind: 'schedule',
+      occurrenceKey: 'A'.repeat(43), occurredAt: 1, evidence: { scheduledFor: 1 } }) } : { kind: 'direct' as const };
+  const acceptedAuthorization: WorkflowAcceptedAuthorizationV1 | undefined = starter === 'token' ? {
+    ...authorization, principal: { kind: 'api', accountId: requester, principalId: requester, credentialId: 'api-token' },
+    externalActionExecutionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'accepted-api-root', binding: {
+      serverIdentityId: 'stable-home', accountId: requester, principalId: requester, credentialId: 'api-token',
+      grant: API_TOKEN_FULL_GRANT_V1, custodianAccountId: requester, machineId, installationId: 'workflow-installation',
+      actionId: WORKFLOW_RUN_START_ACTION_ID_V1, requestId: 'accepted-api-start', requestEnvelopeDigest: 'a'.repeat(43),
+      target: { kind: 'machine', machineId },
+    } }),
+  } : undefined;
   const acceptedEnvelope = await sealDirectAccepted({ runId, directory, definition, accountId: requester, runCrypto,
+    authorization: acceptedAuthorization,
+    ...(origin.kind === 'automation' ? { scheduledBy: { automationId: origin.automationId, cause: origin.cause } } : {}),
     newSessionPlacement: { kind: 'pool', homeId: 'stable-home', poolId } });
-  const kit = createWorkflowRunStorageTestkit({ runId, machineId, accountId: requester, origin: { kind: 'direct' }, acceptedEnvelope, keyCensus });
+  const kit = createWorkflowRunStorageTestkit({ runId, machineId, accountId: requester, origin, acceptedEnvelope, keyCensus });
   const capacityWait = { kind: 'waiting_for_capacity', poolId, blockers: [
     { machineId: receiver, reason: 'machine_busy' },
     ...(selectLeadAfterWait ? [{ machineId: 'pool-worker', reason: 'machine_busy' }] : []),
@@ -1678,7 +1697,7 @@ it.each([
   const homeAlreadyHasRoom = 'homeAlreadyHasRoom' in scenario;
   let room = receiverRefuses || localRefusal;
   let deliveryAttempts = 0;
-  let workerFull = localRefusal;
+  let workerFull = localRefusal || starter !== undefined;
   const workers = createStartingMachinePoolWorkers({ machineId: () => receiver, readPressure: () => workerFull ? 'full' : 'room' });
   const roomAvailable = Promise.withResolvers<void>();
   const receiverRecovered = Promise.withResolvers<void>();
@@ -1709,8 +1728,11 @@ it.each([
       return { status: 200, data: { kind: 'selected', results } };
     }
     const waitingForReceiver = startupFault !== undefined && observers.length > 0;
+    const committed = receiverRefuses || localRefusal || waitingForReceiver || (starter !== undefined && room);
     expect(body).toEqual({ operation: 'wait', poolId, blockers: capacityWait.blockers,
-      ...(receiverRefuses || localRefusal || waitingForReceiver ? { allowedMachineIds: [receiver], committed: true } : {}) });
+      ...(committed || starter === 'token' ? { allowedMachineIds: [receiver] } : {}),
+      ...(committed ? { committed: true } : {}) });
+    if (starter && room) return { status: 200, data: { kind: 'changed' } };
     const signal = options?.signal as AbortSignal;
     observers.push(signal);
     if (startupFault === 'Home offline' && observers.length === 2) {
@@ -1857,7 +1879,7 @@ it.each([
     const controller = new AbortController();
     const coordinate = workflowDaemonProcess({ storage: kit, directory, accountId: requester, credentials, encryption,
       sessionInput, remoteSessionStartup: receiverRefuses || startupFault ? remoteWithNativeReceipt() : remote,
-      ...(localRefusal || selectLeadAfterWait ? { sessionStartup: local } : {}), prepareFreshSessionTarget: prepareTarget });
+      ...(localReceiver ? { sessionStartup: local } : {}), prepareFreshSessionTarget: prepareTarget });
     const settled = coordinate({ runId, attempt: 0, expectedRevision: kit.run().revision,
       accountCurrentness: encryption.witness, acceptedEnvelope, signal: controller.signal,
       registerRunRevisionSubmission: submit => { submitRevision = submit; },
@@ -1947,12 +1969,21 @@ it.each([
       } })).resolves.toEqual({ kind: 'accepted', revision: 1 });
     }
     if (restart) {
+      const firstWaits = leaves().map(({ index, progress }) => ({ id: index.id, wait: progress.poolCapacityWait }));
       active.controller.abort(new WorkflowRuntimeInterruption());
       await active.settled;
       expect(observers[0]?.aborted).toBe(true);
       active = start();
-      await vi.waitFor(() => expect(observers).toHaveLength(2));
+      await Promise.race([
+        vi.waitFor(() => expect(observers).toHaveLength(2)),
+        active.settled.then(outcome => { throw new Error(`Reclaimed Workflow settled before room: ${JSON.stringify(outcome)}`); }),
+      ]);
       expect(batches).toHaveLength(1);
+      if (starter) {
+        expect(leaves().map(({ index, progress }) => ({ id: index.id, wait: progress.poolCapacityWait }))).toEqual(firstWaits);
+        expect(dispatches.size).toBe(0);
+        expect(startKeys).toEqual([]);
+      }
     }
     room = true;
     workerFull = false;
@@ -1997,6 +2028,7 @@ it.each([
     }
     expect(batches.map(keys => keys.length)).toEqual(editWaiting ? [1, 1, 1] : receiverRefuses || localRefusal ? [count] : [count, count]);
     expect(dispatches.size).toBe(count);
+    if (starter) expect(startKeys).toHaveLength(1);
     if (receiverRefuses || localRefusal) expect(startKeys.toSorted()).toEqual(leaves().flatMap(({ index }) => {
       const key = `workflow:${runId}:${index.id}`;
       return [key, key];

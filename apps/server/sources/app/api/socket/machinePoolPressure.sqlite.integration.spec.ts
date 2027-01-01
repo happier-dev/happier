@@ -111,6 +111,100 @@ describe('Pool pressure on the current Machine daemon socket', () => {
         }
     });
 
+    it('reopens a single-computer hold on a cold Home and still permits a computer that does not report pressure', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const machineId = randomUUID();
+        const poolId = randomUUID();
+        await db.machine.create({ data: { id: machineId, accountId: owner.id,
+            metadata: encodePlainMachineStoredContent({ host: 'pressure-test', platform: 'linux', happyCliVersion: 'test',
+                homeDir: '/home/pressure', happyHomeDir: '/home/pressure/.happier' }),
+            dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+        } });
+        const auth = await enrollMachineForSocket(machineId);
+        const token = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
+        const policy = { poolId, maximumCpuBusyPercent: 70 };
+        let reading: MachinePoolPressureReplyV1 = 'full';
+        const startHome = async () => {
+            const app = createAuthenticatedTestApp({ authentication: 'real' });
+            const closeSockets = startSocket(app);
+            registerMachinePoolRoutes(app, { io: app.machineDaemonPresence });
+            const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+            const socket = io(origin, { path: '/v1/updates', transports: ['websocket'],
+                forceNew: true, reconnection: false, autoConnect: false, auth });
+            const watched = Promise.withResolvers<void>();
+            socket.on(MACHINE_POOL_PRESSURE_WATCH_EVENT_V1, (_policy: MachinePoolPressureWatchV1, ack: (verdict: MachinePoolPressureReplyV1) => void) => {
+                ack(reading);
+                watched.resolve();
+            });
+            await new Promise<void>((resolve, reject) => {
+                socket.once('connect', resolve);
+                socket.once('connect_error', reject);
+                socket.connect();
+            });
+            await socket.timeout(7_500).emitWithAck('ping');
+            const post = (path: 'create' | 'workflow-placement', payload: Record<string, unknown>) =>
+                app.inject({ method: 'POST', url: `/v1/machines/pools/${path}`,
+                    headers: { authorization: `Bearer ${token}`, 'x-happier-account-stored-content-protocol': '4' }, payload });
+            return { socket, watched: watched.promise, post, async close() {
+                socket.disconnect();
+                await closeSockets();
+                await app.close();
+            } };
+        };
+        const selection = { operation: 'select', poolId, requestKeys: ['workflow-capacity'] };
+        const first = await startHome();
+        let blockers: unknown;
+        try {
+            const created = await first.post('create', {
+                ...policy, name: plainPrivateLabel('Single computer'),
+                members: [{ machineId, enabled: true, priorityTier: 0 }],
+            });
+            expect(created.statusCode, created.body).toBe(200);
+            const selected = await first.post('workflow-placement', selection);
+            expect(selected.statusCode, selected.body).toBe(200);
+            expect(selected.json()).toMatchObject({ kind: 'selected',
+                results: [{ kind: 'waiting_for_capacity', blockers: [{ machineId, reason: 'machine_busy' }] }] });
+            blockers = selected.json().results[0].blockers;
+        } finally {
+            await first.close();
+        }
+        const wait = { operation: 'wait', poolId, blockers };
+        const restarted = await startHome();
+        try {
+            const held = restarted.post('workflow-placement', wait);
+            await Promise.race([restarted.watched, held.then(reply => {
+                throw new Error(`Cold Home released the hold without a reading: ${reply.body}`);
+            })]);
+            const stillFull = await restarted.post('workflow-placement', selection);
+            expect(stillFull.json()).toMatchObject({ kind: 'selected',
+                results: [{ kind: 'waiting_for_capacity', blockers }] });
+            expect(await Promise.race([held.then(() => 'released'), restarted.socket.timeout(7_500).emitWithAck('ping').then(() => 'held')]))
+                .toBe('held');
+            reading = 'room';
+            restarted.socket.emit(MACHINE_POOL_PRESSURE_CHANGE_EVENT_V1, { ...policy, verdict: 'room' });
+            const released = await held;
+            expect(released.statusCode, released.body).toBe(200);
+            expect(released.json()).toEqual({ kind: 'changed' });
+            expect((await restarted.post('workflow-placement', selection)).json()).toMatchObject({
+                kind: 'selected', results: [{ kind: 'resolved', machineId }],
+            });
+        } finally {
+            await restarted.close();
+        }
+        reading = null;
+        const unreported = await startHome();
+        try {
+            const released = await unreported.post('workflow-placement', wait);
+            expect(released.statusCode, released.body).toBe(200);
+            expect(released.json()).toEqual({ kind: 'changed' });
+            expect((await unreported.post('workflow-placement', selection)).json()).toMatchObject({
+                kind: 'selected', results: [{ kind: 'resolved', machineId }],
+            });
+        } finally {
+            await unreported.close();
+        }
+    });
+
     it('reuses full per Pool through reconnect and holds for an absent receiver and wakes when it rejoins', () => withSqlTelemetryScope(async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
