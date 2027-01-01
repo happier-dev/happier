@@ -187,7 +187,7 @@ function createSubagentActionSpecs() {
         {
           path: 'connectedServices',
           title: 'Connected services',
-          description: 'Optional account choice for every target. Attached omission inherits the parent choice; independent starts use Account defaults. Name a service such as "openai-codex" to use its saved default, use "native" for native sign-in, or specify an account such as "cs:<serviceId>:profile:<id>". An exact connectedServicesByBackendTargetKey entry overrides it.',
+          description: 'Optional account choice for every target. Attached omission inherits the parent choice; independent starts use Account defaults. Name a service such as "openai-codex" to use its saved default, use "native" for native sign-in, or pass the value sessions.spawn.connected_services.list gives for an account. An exact connectedServicesByBackendTargetKey entry overrides it.',
           widget: 'json',
           optionsSourceId: 'sessions.spawn.connected_services.available',
         },
@@ -299,7 +299,7 @@ function createSubagentActionSpecs() {
         {
           path: 'connectedServices',
           title: 'Connected services',
-          description: 'Optional account choice for every target. Attached omission inherits the parent choice; independent starts use Account defaults. Name a service such as "openai-codex" to use its saved default, use "native" for native sign-in, or specify an account such as "cs:<serviceId>:profile:<id>". An exact connectedServicesByBackendTargetKey entry overrides it.',
+          description: 'Optional account choice for every target. Attached omission inherits the parent choice; independent starts use Account defaults. Name a service such as "openai-codex" to use its saved default, use "native" for native sign-in, or pass the value sessions.spawn.connected_services.list gives for an account. An exact connectedServicesByBackendTargetKey entry overrides it.',
           widget: 'json',
           optionsSourceId: 'sessions.spawn.connected_services.available',
         },
