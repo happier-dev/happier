@@ -110,11 +110,15 @@ export const LocalServicesGlanceView = React.memo(function LocalServicesGlanceVi
             ...(props.onRetry ? { action: { label: t('common.retry'), onPress: props.onRetry } } : {}),
         };
     } else if (state.rows.length === 0 && 'scope' in state) {
-        const line = readAppDegradedLine(state) ?? (state.machineAvailability?.kind === 'unavailable' && state.listedMachineCount === 0
-            ? t('widgetGlances.appUnlistedTitle') : t('widgetGlances.appEmptyTitle'));
-        body = { kind: 'content', children: (
-            <Text testID={`${props.testID}.empty`} style={styles.quiet} numberOfLines={1} accessibilityLabel={line}>{line}</Text>
-        ) };
+        // What could not be read stays one line; a known-empty Home card shows the lab's whole-body empty state.
+        const unread = readAppDegradedLine(state) ?? (state.machineAvailability?.kind === 'unavailable' && state.listedMachineCount === 0
+            ? t('widgetGlances.appUnlistedTitle') : null);
+        const line = unread ?? t('widgetGlances.appEmptyTitle');
+        body = unread === null && !compact && widget?.bodyAllowance !== undefined
+            ? { kind: 'empty', scene: 'nothingListening', title: line, reason: t('widgetGlances.appEmptyReason') }
+            : { kind: 'content', children: (
+                <Text testID={`${props.testID}.empty`} style={styles.quiet} numberOfLines={1} accessibilityLabel={line}>{line}</Text>
+            ) };
     } else if (state.rows.length === 0) {
         body = { kind: 'content', children: <Text style={styles.quiet}>{t('widgetGlances.nothingRunning')}</Text> };
     } else if (masted && 'scope' in state && widget?.bodyAllowance !== undefined) {
