@@ -10,7 +10,7 @@ import { resolveWorkflowAcceptedStepSelectionV1, WorkflowStepSelectionErrorV1 } 
 
 import { useWorkflowAuthoringComposerCustody } from '@/components/sessions/authoring/authoringComposerCustody';
 import { resolveSessionAuthoringAgentId } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
-import { useRoleEnginePresentation } from '@/components/roles/catalog/useRoleEnginePresentation';
+import type { useRoleEnginePresentation } from '@/components/roles/catalog/useRoleEnginePresentation';
 import { roleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import { readAuthoredSessionModelRef } from '@/sync/domains/teams/teamCredentialProviderModelSelection';
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
@@ -156,6 +156,7 @@ export function WorkflowRunSteps(props: Readonly<{
     flowRunStates?: ReadonlyMap<string, readonly WorkflowFlowNodeRunState[]>;
     frozenChildren?: Readonly<Record<string, WorkflowDefinitionV1>>;
     materializedLeaves?: readonly WorkflowMaterializedLeafV1[];
+    presentEngine: ReturnType<typeof useRoleEnginePresentation>;
     /** Who changed which of this Run's own steps while it went on, in words. */
     stepEdits?: ReadonlyMap<string, string>;
     /** The steps somebody took out of this Run while it went on; `stepEdits` says who. */
@@ -178,7 +179,7 @@ export function WorkflowRunSteps(props: Readonly<{
     const workflowPath = props.workflowPath ?? EMPTY_WORKFLOW_PATH;
     const scopeKey = resolveWorkflowFlowScopedNodeId('$root', workflowPath);
     const sourceKey = props.sourceKey ?? '$root';
-    const presentEngine = useRoleEnginePresentation(props.serverId, { recorded: true });
+    const { presentEngine } = props;
     const draft = React.useMemo(() => buildWorkflowEditorDraftFromDefinition({
         draftId: `run:${props.runId}:${scopeKey}`, name: '', definition: props.definition,
     }), [props.definition, props.runId, scopeKey]);

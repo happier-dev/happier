@@ -123,6 +123,14 @@ await loadHarness();
 // The app entry registers the sync runtime; Step options' Machine and Project readers ask it for their rows.
 await import('@/sync/syncEngine');
 
+const { WorkflowRunSteps: RunSteps } = await import('../run/WorkflowRunSteps');
+const { useRoleEnginePresentation } = await import('@/components/roles/catalog/useRoleEnginePresentation');
+
+function WorkflowRunSteps(props: Omit<React.ComponentProps<typeof RunSteps>, 'presentEngine'>) {
+    const presentEngine = useRoleEnginePresentation(props.serverId, { recorded: true });
+    return <RunSteps {...props} presentEngine={presentEngine} />;
+}
+
 const AGENT_TARGET = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
 
 async function loadHarness() {
@@ -144,7 +152,6 @@ type Harness = Awaited<ReturnType<typeof loadHarness>>;
 it.each(['main', 'end'])('reads frozen Action choices by their saved names through the editor options owner (%s)', async (section) => {
     const { createWorkflowDefinitionFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
     const { createWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
-    const { WorkflowRunSteps } = await import('../run/WorkflowRunSteps');
     const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
     const definitionId = '00000000-0000-4000-8000-000000000061';
     await createWorkflowDefinition({ definitionId, definition: createWorkflowDefinitionFixture({ blocks: [{ kind: 'wait', id: 'review', document: { text: 'Review release', references: [], attachments: [] } }] }),
@@ -195,7 +202,6 @@ it('reads unconditional Run branches and distinguishes an untaken branch from fu
     const { WorkflowProgressEnvelopeV1Schema } = await import('@happier-dev/protocol/workflows/workflowProgressV1');
     const { projectWorkflowInvocationStructure, projectWorkflowFlowRunStates } = await import('../run/workflowInvocationStructure');
     const { projectWorkflowFlow } = await import('../flow/workflowFlowProjection');
-    const { WorkflowRunSteps } = await import('../run/WorkflowRunSteps');
     const { WORKFLOW_CONDITION_UNSET } = await import('../presentation/workflowConditionRules');
     const { Text } = await import('@/components/ui/text/Text');
     const wait = (id: string) => ({ kind: 'wait' as const, id, document: { text: id, references: [], attachments: [] } });
@@ -230,7 +236,6 @@ it('identifies the exact model participant in a selected frozen occurrence', asy
     const { materializeWorkflowAcceptedSnapshotV1 } = await import('@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1');
     const { WorkflowProgressEnvelopeV1Schema } = await import('@happier-dev/protocol/workflows/workflowProgressV1');
     const { projectWorkflowInvocationStructure } = await import('../run/workflowInvocationStructure');
-    const { WorkflowRunSteps } = await import('../run/WorkflowRunSteps');
     const participants = ['claude', 'codex'].map(agent => ({ kind: 'model' as const, launch: {
         executionTarget: { serverId: MACHINE_COMPOSER_SCOPE.serverId, machineId: 'machine-1' },
         directory: { kind: 'path' as const, path: '/repo' },
@@ -778,7 +783,6 @@ it('reads admitted engines from their frozen source in Run Steps, including coll
     const harness = await loadHarness();
     const { createWorkflowDefinitionFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
     const { materializeWorkflowAcceptedSnapshotV1 } = await import('@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1');
-    const { WorkflowRunSteps } = await import('../run/WorkflowRunSteps');
     const { roleInstructionsFromTextV1 } = await import('@happier-dev/protocol/prompts/roles/roleInstructionsV1');
     const role = (name: string, modelId: string) => ({ roleId: 'reviewer', name, instructions: roleInstructionsFromTextV1('Review the changes'),
         runsAs: { kind: 'session' as const }, engine: { agentTargetKey: 'agent:happier.agent.codex/codex', modelId } });
@@ -852,7 +856,6 @@ it('shows the Team model selected by Run again in Run Steps history', async () =
     const harness = await loadHarness();
     const { createWorkflowDefinitionFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
     const { materializeWorkflowAcceptedSnapshotV1 } = await import('@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1');
-    const { WorkflowRunSteps } = await import('../run/WorkflowRunSteps');
     const modelId = 'team-replay-model';
     const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
     const definition = createWorkflowDefinitionFixture({ defaults: { agentTarget } });
@@ -886,7 +889,6 @@ it('reads admitted engines for participant steps from the exact executed Session
     const { ActionSessionAddressV1Schema } = await import('@happier-dev/protocol/actions/sessionTargetV1');
     const { WorkflowProgressEnvelopeV1Schema } = await import('@happier-dev/protocol/workflows/workflowProgressV1');
     const { projectWorkflowInvocationStructure } = await import('../run/workflowInvocationStructure');
-    const { WorkflowRunSteps } = await import('../run/WorkflowRunSteps');
     const participants = ['first-session', 'second-session'].map(sessionId => ({ kind: 'session' as const, session: { serverId: MACHINE_COMPOSER_SCOPE.serverId, sessionId } }));
     const definition = createWorkflowDefinitionFixture({ inputs: [{ name: 'participants', valueType: 'json', required: true }],
         blocks: [{ kind: 'loop', id: 'opinions', repetition: { kind: 'items', items: { kind: 'input', name: 'participants' }, execution: 'parallel', failurePolicy: 'collect_outcomes' },
@@ -941,7 +943,6 @@ it('shows repeated completed steps as occurrences while an unvisited step is ski
     const { createWorkflowDefinitionFixture, createWorkflowInvocationIndexFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
     const { WorkflowProgressEnvelopeV1Schema } = await import('@happier-dev/protocol/workflows/workflowProgressV1');
     const { projectWorkflowInvocationStructure } = await import('../run/workflowInvocationStructure');
-    const { WorkflowRunSteps } = await import('../run/WorkflowRunSteps');
     const step = (id: string, text: string) => ({
         kind: 'step' as const, id, document: { text, references: [], attachments: [] }, input: [], result: { kind: 'text' as const },
     });

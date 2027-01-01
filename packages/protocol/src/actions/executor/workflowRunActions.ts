@@ -70,7 +70,7 @@ import { z as zodMiniCore0 } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 
 import { WorkflowAcceptedSnapshotV1Schema, WorkflowApprovedOperationV1Schema, type WorkflowApprovedOperationV1, type WorkflowRunExecutionSeedV1,
-  type WorkflowAcceptedSnapshotListingV1, type WorkflowAcceptedSnapshotV1, type WorkflowRunAcceptedContentV1, type WorkflowDefinitionSavedByV1, type WorkflowRunDisplaySummaryV1, readWorkflowRunRequesterStartV1, workflowRunStepNameKeyV1, workflowResultFollowsRunV1 } from '../../workflows/workflowDefinitionV1.js';
+  type WorkflowAcceptedSnapshotListingV1, type WorkflowAcceptedSnapshotV1, type WorkflowRunAcceptedContentV1, type WorkflowMaterializedLeafV1, type WorkflowDefinitionSavedByV1, type WorkflowRunDisplaySummaryV1, readWorkflowRunRequesterStartV1, workflowRunStepNameKeyV1, workflowResultFollowsRunV1 } from '../../workflows/workflowDefinitionV1.js';
 import { deriveWorkflowDestinationsV1, WorkflowDiscussionOriginV1Schema, type WorkflowDiscussionOriginV1 } from '../../workflows/workflowDestinationsV1.js';
 import { listWorkflowAcceptedLeafSelectionsV1, resolveWorkflowAcceptedStepSelectionV1, resolveWorkflowStepSelectionV1,
   workflowSelectionChoosesEngineV1 } from '../../workflows/workflowStepSelectionV1.js';
@@ -840,6 +840,23 @@ function qualifyAcceptedRunSubject(accepted: WorkflowRunAcceptedContentV1, runOw
   const origin = 'origin' in accepted ? accepted.origin : undefined;
   const requester = (origin?.actionRequestAttributionV1 ?? origin?.authenticatedStarterV1)?.requester;
   return qualifyRunSubject(subject, requester?.accountId ?? runOwnerAccountId);
+}
+
+/** An inserted step's recorded engine for Run presentation. */
+function projectInsertedStepLeaf(leaf: WorkflowMaterializedLeafV1): WorkflowMaterializedLeafV1 {
+  const { sourceKey, blockId, kind, authoredWorkspace, executionTarget, role, participant, engineBindings, participantBindings,
+    sessionBindings } = leaf;
+  const engineSelection = ({ agentTarget, modelSelection }: WorkflowMaterializedLeafV1['selection']) =>
+    ({ agentTarget, modelSelection });
+  return { sourceKey, blockId, kind, authoredWorkspace, executionTarget, role, participant, sessionBindings,
+    selection: engineSelection(leaf.selection),
+    ...(engineBindings && { engineBindings: { reference: engineBindings.reference,
+      selections: engineBindings.selections.map(({ value, selection, executionTarget, role }) =>
+        ({ value, selection: engineSelection(selection), executionTarget, role })) } }),
+    ...(participantBindings && { participantBindings: { reference: participantBindings.reference,
+      selections: participantBindings.selections.map(({ value, selection, executionTarget, role, participant }) =>
+        ({ value, selection: engineSelection(selection), executionTarget, role, participant })) } }),
+  };
 }
 
 function projectAcceptedContext(accepted: WorkflowRunAcceptedContentV1, runOwnerAccountId: string) {
@@ -6804,6 +6821,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       }
       const revisedDefinition = history?.readStructures(revision).some(sequence => sequence.inserted?.length)
         ? history.projectDefinition(revision, accepted.definition) : undefined;
+      const insertedStepLeaves = revisedDefinition && history
+        ? [...history.readInsertedLeaves(revision)].filter(leaf => leaf.kind === 'step').map(projectInsertedStepLeaf)
+        : [];
       let result: unknown;
       let finalProducer: ReturnType<typeof projectWorkflowFinalResultProducerV1> | undefined;
       if (snapshot.resultEnvelope) {
@@ -6882,6 +6902,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         ...(failureCause === undefined ? {} : { failureCause }),
         definition: accepted.definition,
         ...(revisedDefinition === undefined ? {} : { revisedDefinition }),
+        ...(insertedStepLeaves.length === 0 ? {} : { insertedStepLeaves }),
         authoredDefinition: accepted.authoredDefinition,
         acceptedContext: {
           ...projectAcceptedContext(accepted, accountId),

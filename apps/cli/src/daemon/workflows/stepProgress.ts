@@ -54,18 +54,18 @@ function compareDecimalStrings(left: string, right: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-/** The durable coordinator's aggregate: authored structure is indexed once;
- * admitted invocation facts replace only their stage and destination entries. */
+/** The durable coordinator's aggregate for the current Run structure.
+ * Admitted invocation facts replace only their stage and destination entries. */
 export class WorkflowStepProgress {
   private readonly observations = new Map<string, Observation>();
-  private readonly stages = new Map<string, Stage>();
+  private stages = new Map<string, Stage>();
   private readonly leafStages = new Map<string, Stage>();
   private readonly workflowsBySource = new Map<string, Map<string, string>>();
   private readonly destinationIndices = new Map<string, number[]>();
   private destinations: WorkflowRunStepProgressV1['destinations'];
   private completed = 0;
   private skipped = 0;
-  private readonly total: number;
+  private total = 0;
   private readonly loops = new Map<number, WorkflowCoordinatorInvocation>();
   private cachedLoops: readonly WorkflowCoordinatorInvocation[] | null = EMPTY_LOOPS;
   private projectionVersion = 0;
@@ -80,16 +80,7 @@ export class WorkflowStepProgress {
     frozenChildren?: Readonly<Record<string, WorkflowDefinitionV1>>;
     destinations?: WorkflowRunStepProgressV1['destinations'];
   }>) {
-    let total = 0;
-    const blocks = params.definition ? workflowDefinitionInvocationBlocksV1(params.definition) : [];
-    for (const block of blocks) {
-      const leaves = collectWorkflowLeavesV1({ blocks: [block] });
-      const stage: Stage = { total: leaves.length, completedLeaves: 0, skippedLeaves: leaves.length, completed: 0, skipped: 0 };
-      total += stage.total;
-      this.stages.set(block.id, stage);
-      for (const leaf of leaves) this.leafStages.set(leaf.id, stage);
-    }
-    this.total = total;
+    if (params.definition) this.setDefinition(params.definition);
     const definitions = { ...params.frozenChildren, ...(params.definition ? { $root: params.definition } : {}) };
     for (const [sourceKey, definition] of Object.entries(definitions)) {
       this.workflowsBySource.set(sourceKey, new Map(collectWorkflowLeavesV1(definition)
@@ -102,6 +93,31 @@ export class WorkflowStepProgress {
       indices.push(index);
       this.destinationIndices.set(key, indices);
     });
+  }
+
+  setDefinition(definition: WorkflowDefinitionV1): void {
+    const previousStages = this.stages;
+    this.stages = new Map();
+    this.leafStages.clear();
+    this.total = 0;
+    this.completed = 0;
+    this.skipped = 0;
+    for (const block of workflowDefinitionInvocationBlocksV1(definition)) {
+      const leaves = collectWorkflowLeavesV1({ blocks: [block] });
+      const stage: Stage = { total: leaves.length, completedLeaves: 0, skippedLeaves: 0, completed: 0, skipped: 0,
+        lifecycle: previousStages.get(block.id)?.lifecycle };
+      this.total += stage.total;
+      this.stages.set(block.id, stage);
+      for (const leaf of leaves) {
+        this.leafStages.set(leaf.id, stage);
+        const observation = this.observations.get(observationKey('$root', leaf.id));
+        stage.completedLeaves += Number(observation?.lifecycle === 'completed');
+        stage.skippedLeaves += Number(!observation || observation.lifecycle === 'skipped');
+      }
+      this.updateStage(stage);
+    }
+    this.stateVersion += 1;
+    this.projectionVersion += 1;
   }
 
   private updateStage(stage: Stage): void {

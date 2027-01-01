@@ -1,6 +1,7 @@
 import type { WorkflowRunGetResultV1, WorkflowRunReplayV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import * as React from 'react';
 import { formatAgentLikeIdForDisplay } from '@/agents/catalog/formatAgentLikeIdForDisplay';
+import { isBackendTargetKeyV2, parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { SkillFromWorkRefusal } from '@/components/settings/skills/add/openSkillFromFinishedWork';
 import type { PopoverAnchor } from '@/components/ui/popover';
 import { useRetainedPlacement } from '@/modal/components/RetainedModalFrame';
@@ -760,6 +761,15 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const accountLifetime = useWorkflowAccountLifetime();
     const standaloneScope = useActiveServerAccountScope(props.serverId ?? null, accountLifetime === undefined);
     const navigationScope = accountLifetime === undefined ? standaloneScope : accountLifetime?.scope ?? null;
+    const presentsAnotherAccount = navigationScope?.accountId !== props.run.ownerAccountId;
+    const presentStepEngine = React.useCallback<ReturnType<typeof useRoleEnginePresentation>>((engine, size) => {
+        const presentation = presentEngine(engine, size);
+        if (!presentsAnotherAccount || !engine || presentation.configuredAgentTitle || !isBackendTargetKeyV2(engine.agentTargetKey)) return presentation;
+        // An Agent its owner set up is in nobody else's catalog, which doesn't make it unavailable.
+        const target = parseBackendTargetKeyV2(engine.agentTargetKey);
+        const setUpByOwner = target.kind === 'backend' ? target.sourceKind === 'configured' : target.definitionId !== undefined;
+        return setUpByOwner ? { ...presentation, label: formatAgentLikeIdForDisplay(engine.agentTargetKey) } : presentation;
+    }, [presentEngine, presentsAnotherAccount]);
     // The Review the embedded summary shows: when the Run's final output names it, that Review is the Run's result,
     // opened from the header, and no step pane prints its raw record (U8 R4 R1, R2).
     const producedReviewId = props.resultReview?.reviewId ?? null;
@@ -1005,8 +1015,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         if (node.nodeId !== node.blockId) return null;
         const agentTarget = props.materializedLeaves?.find((leaf) => leaf.sourceKey === '$root' && leaf.blockId === node.blockId)
             ?.selection.agentTarget;
-        return agentTarget == null ? null : presentEngine({ agentTargetKey: resolveBackendTargetKeyV2(agentTarget) }, ICON_SIZE.sm).icon;
-    }, [presentEngine, props.materializedLeaves]);
+        return agentTarget == null ? null : presentStepEngine({ agentTargetKey: resolveBackendTargetKeyV2(agentTarget) }, ICON_SIZE.sm).icon;
+    }, [presentStepEngine, props.materializedLeaves]);
     const overflowActions = React.useMemo((): ItemAction[] => {
         const actions: ItemAction[] = [];
         if (props.useAgain?.onPreset !== undefined) actions.push({
@@ -2774,6 +2784,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                 flowProjection={flowProjection ?? undefined} flowRunStates={flowRunStates}
                 progressById={structureProgressById}
                 materializedLeaves={props.materializedLeaves}
+                presentEngine={presentStepEngine}
                 stepEdits={props.stepEdits}
                 leftOutSteps={props.leftOutSteps}
                 inputs={props.inputs}

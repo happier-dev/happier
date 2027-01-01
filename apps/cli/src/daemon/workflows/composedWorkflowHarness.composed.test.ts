@@ -33,7 +33,7 @@ import {
   workflowDaemonProcess,
   writeSessionReadiness,
 } from './composedWorkflowHarness.testkit';
-import type { WorkflowRunUpdateResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowRunGetResultV1Schema, type WorkflowRunUpdateResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkflowRunRevisionSubmissionV1Schema, workflowRunRevisionRecordIdV1, type WorkflowRunRevisionAdmittedSubmissionV1, type WorkflowRunRevisionRecordV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { BROWSER_REQUEST_RULES_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
@@ -8462,6 +8462,69 @@ it('runs the reworded inserted Agent with the real preceding result', async () =
   expect(openRowProgress(run.storage, rowFor(run.storage, added.id)!).definitionRevision).toBe(2);
 });
 
+it('counts present steps before and after the coordinator restarts with a Run edit', async () => {
+  const source = step('source');
+  const omitted = step('omitted');
+  const added = step('added', { input: [insertedAgentInput] });
+  const sourceReady = Promise.withResolvers<void>();
+  const finishSource = Promise.withResolvers<void>();
+  const startedAdded = Promise.withResolvers<void>();
+  const finishAdded = Promise.withResolvers<void>();
+  const lifetime = new AbortController();
+  const stopped = Promise.withResolvers<void>();
+  lifetime.signal.addEventListener('abort', () => stopped.resolve(), { once: true });
+  const sessionInput = sessionInputBoundary({ source: { kind: 'final_text', text: 'Result produced before restart' } }, {
+    onObserve: async (id, signal) => {
+      if (id === 'source') {
+        sourceReady.resolve();
+        await Promise.race([finishSource.promise, stopped.promise]);
+        signal?.throwIfAborted();
+      } else if (id === 'added') {
+        startedAdded.resolve();
+        await finishAdded.promise;
+      }
+    },
+  });
+  const run = await startRunForOmissionRepair(omissionDefinition([source, omitted]), { sessionInput });
+  const readProgress = async () => {
+    const read = await run.read();
+    expect(read.ok).toBe(true);
+    if (!read.ok) throw new Error('Run details unavailable');
+    const { run: summary } = WorkflowRunGetResultV1Schema.parse(read.result);
+    return { state: summary.state, progress: summary.stepProgress };
+  };
+  const first = run.coordinate(0, lifetime.signal);
+  void first.then(() => sourceReady.reject(new Error('Source turn was never observed')), sourceReady.reject);
+  let restarted: typeof first | undefined;
+  try {
+    await sourceReady.promise;
+    await expect(readProgress()).resolves.toMatchObject({ state: 'running', progress: { total: 2, completed: 0 } });
+    await expect(run.edit(0, omissionDefinition([source, added, omitted])))
+      .resolves.toMatchObject({ ok: true, result: { kind: 'accepted', revision: 1 } });
+    await expect.soft(readProgress()).resolves.toMatchObject({ state: 'running', progress: { total: 3, completed: 0 } });
+    await expect(run.edit(1, omissionDefinition([source, added])))
+      .resolves.toMatchObject({ ok: true, result: { kind: 'accepted', revision: 2 } });
+    await expect.soft(readProgress()).resolves.toMatchObject({ state: 'running', progress: { total: 2, completed: 0 } });
+    lifetime.abort(new WorkflowRuntimeInterruption());
+    await expect(first).rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
+    await run.storage.execute({ operation: 'transition', runId: run.runId, parentAttempt: 1,
+      expectedRevision: run.storage.run().revision, state: 'claimed', checkpointEnvelope: run.storage.checkpointEnvelope()! });
+    restarted = run.coordinate(1);
+    void restarted.then(() => startedAdded.reject(new Error('Inserted Agent turn was never observed')), startedAdded.reject);
+    finishSource.resolve();
+    await startedAdded.promise;
+    await expect.soft(readProgress()).resolves.toMatchObject({ state: 'running', progress: { total: 2, completed: 1 } });
+    finishAdded.resolve();
+    await expect(restarted).resolves.toMatchObject({ state: 'succeeded' });
+    await expect.soft(readProgress()).resolves.toMatchObject({ state: 'succeeded', progress: { total: 2, completed: 2, skipped: 0 } });
+  } finally {
+    lifetime.abort(new WorkflowRuntimeInterruption());
+    finishSource.resolve();
+    finishAdded.resolve();
+    await Promise.allSettled(restarted ? [first, restarted] : [first]);
+  }
+});
+
 it('shows a completed inserted Agent in Workflow Run details for owners and viewers', async () => {
   const source = step('source');
   const tail = step('tail');
@@ -8520,6 +8583,9 @@ it('shows a completed inserted Agent in Workflow Run details for owners and view
   const revisedBlocks = [{ id: 'source' }, { id: 'added', name: 'New inspection' }, { id: 'tail' }];
   expect(ownerDetail).toMatchObject({ revisedDefinition: { blocks: revisedBlocks } });
   expect(viewerDetail).toMatchObject({ revisedDefinition: { blocks: revisedBlocks } });
+  const insertedLeaf = { sourceKey: '$root', blockId: added.id, selection: { agentTarget } };
+  expect.soft(ownerDetail).toMatchObject({ insertedStepLeaves: [insertedLeaf] });
+  expect.soft(viewerDetail).toMatchObject({ insertedStepLeaves: [insertedLeaf] });
 });
 
 it('queues an inserted Agent until a piece with its real preceding result has room to start', async () => {

@@ -1378,6 +1378,9 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const originSessionId = summary?.origin.originSessionId;
     const acceptedChildren = visibleAcceptedContext?.frozenChildren;
     const acceptedLeaves = visibleAcceptedContext?.materializedLeaves;
+    const insertedStepLeaves = contentBelongsToActiveScope ? detail?.insertedStepLeaves : undefined;
+    const shownLeaves = React.useMemo(() => insertedStepLeaves?.length
+        ? [...(acceptedLeaves ?? []), ...insertedStepLeaves] : acceptedLeaves, [acceptedLeaves, insertedStepLeaves]);
     const acceptedInputs = visibleAcceptedContext?.inputs;
     const { acceptedDestinations, hasOtherDestination } = React.useMemo(() => {
         const acceptedDestinations = visibleDefinition === null || acceptedInputs === undefined ? []
@@ -1575,7 +1578,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
             const execution = progress.execution;
             if (execution?.kind === 'session' || execution?.kind === 'session_ready') ids.add(execution.sessionId);
         }
-        for (const leaf of visibleAcceptedContext?.materializedLeaves ?? []) {
+        for (const leaf of shownLeaves ?? []) {
             const participants = leaf.participantBindings?.selections.map(choice => choice.participant)
                 ?? (leaf.participant ? [leaf.participant] : []);
             for (const participant of participants) {
@@ -1585,7 +1588,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
             }
         }
         return [...ids].map(sessionId => ({ serverId, sessionId }));
-    }, [activeAccountScope?.serverId, visibleAcceptedContext?.materializedLeaves, visibleProgressByInvocationId]);
+    }, [activeAccountScope?.serverId, shownLeaves, visibleProgressByInvocationId]);
     const invocationSessionTitles = useSessionDisplayTitles(invocationSessionAddresses);
     const isSessionVisible = useSessionRecordingVisibility();
     const sessionDisplayLabelsById = React.useMemo(() => new Map(invocationSessionAddresses.flatMap((address, index) => {
@@ -1598,11 +1601,11 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const invocationStructureProjector = React.useMemo(() => createWorkflowInvocationStructureProjector({
         definition: shownDefinition,
         frozenChildren: visibleAcceptedContext?.frozenChildren,
-        materializedLeaves: visibleAcceptedContext?.materializedLeaves,
+        materializedLeaves: shownLeaves,
         inputs: visibleAcceptedContext?.inputs,
         serverId: activeAccountScope?.serverId,
         resolveAgentLabel: targetKey => presentEngine({ agentTargetKey: targetKey }).label,
-    }), [activeAccountScope?.serverId, presentEngine, visibleAcceptedContext?.frozenChildren, visibleAcceptedContext?.inputs, visibleAcceptedContext?.materializedLeaves, shownDefinition]);
+    }), [activeAccountScope?.serverId, presentEngine, visibleAcceptedContext?.frozenChildren, visibleAcceptedContext?.inputs, shownLeaves, shownDefinition]);
     const invocationStructure = React.useMemo(() => invocationStructureProjector({
         invocations: allInvocations,
         progressByInvocationId: visibleProgressByInvocationId,
@@ -3264,7 +3267,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 frozenChildren={visibleAcceptedContext?.frozenChildren}
                 suiteResults={suiteResults}
                 testBasis={testBasis}
-                materializedLeaves={visibleAcceptedContext?.materializedLeaves}
+                materializedLeaves={shownLeaves}
                 rolesChangedForRun={(visibleAcceptedContext?.roleOverrides?.length ?? 0) > 0}
                 stepEdits={stepEdits}
                 leftOutSteps={leftOutSteps}

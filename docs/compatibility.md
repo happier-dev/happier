@@ -8334,6 +8334,11 @@ adapter or reverse-development-binary promise is added.
 
 ## Shared Workflow projections (0.3 development)
 
+Workflow Run details can include optional `insertedStepLeaves` for the Agent
+identities of steps admitted after the Run started. Matching 0.3 readers use
+this projection from retained revision history. The start context and stored
+revision format are unchanged.
+
 Workflow Start carries the existing Home Machine admission refusal before a Run
 is created. The shared Action envelope keeps its existing fields and readers
 can still parse the refusal code, cause and no-effect evidence. Matching 0.3

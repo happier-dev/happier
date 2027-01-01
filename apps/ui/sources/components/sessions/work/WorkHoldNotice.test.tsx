@@ -94,7 +94,7 @@ async function open({
     if (!lifetime) throw new Error('Expected a mounted Account');
     const { scope } = lifetime;
     const lead = createSessionFixture({ id: leadId, serverId, accessLevel: 'edit' });
-    const successor = createSessionFixture({ id: successorId, serverId, accessLevel: 'owner' });
+    const successor = createSessionFixture({ id: successorId, serverId });
     const successorDetail: SessionReadBatchDetailV1 = { status: 200, body: createPlainSessionByIdResponseFixture(successor) };
     storage.setState({ sessions: { ...(leadState === 'present' ? { [leadId]: lead } : {}), [successorId]: successor } });
     homes.answer(serverId, 'GET /v2/sessions/successor', successorDetail);

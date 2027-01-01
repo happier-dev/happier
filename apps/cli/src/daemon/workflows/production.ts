@@ -2491,9 +2491,11 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
   private adoptCheckpoint(revision: number, checkpoint: WorkflowCheckpointEnvelopeV1): void {
     this.params.revision = Math.max(this.params.revision, revision);
     if (revision < this.checkpointRevision) return;
+    const previousDefinitionRevision = Number(this.definitionRevision);
     this.checkpointRevision = revision;
     this.params.checkpoint = checkpoint;
     this.checkpointUnconfirmed = false;
+    this.updateStepProgressStructure(previousDefinitionRevision);
   }
 
   private async adoptCheckpointSnapshot(snapshot: RunStorageSnapshot): Promise<void> {
@@ -2525,6 +2527,16 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     if (!await this.definitionRevisions.loadThrough(Number(this.definitionRevision))) {
       throw new Error('workflow_storage_response_invalid');
     }
+    this.updateStepProgressStructure(0);
+  }
+
+  private updateStepProgressStructure(previousRevision: number): void {
+    const revision = Number(this.definitionRevision);
+    const definition = this.params.authoredDefinition;
+    if (!definition || revision === previousRevision) return;
+    if (this.definitionRevisions.readStructures(revision).length === this.definitionRevisions.readStructures(previousRevision).length) return;
+    this.stepProgress.setDefinition(this.definitionRevisions.projectDefinition(revision, definition));
+    this.pendingStepProgressSync = true;
   }
 
   readEditedSequence: NonNullable<WorkflowCoordinatorStore['readEditedSequence']> = (key, blocks, offset) =>
@@ -2550,7 +2562,25 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     accepted: WorkflowAcceptedSnapshotV1,
     isAcceptedAuthorizationCurrent: WorkflowAcceptedAuthorizationCurrentness | undefined,
     signal?: AbortSignal,
-  ): Promise<WorkflowRunUpdateResultV1> => await this.serialized(async () => {
+  ): Promise<WorkflowRunUpdateResultV1> => {
+    const result = await this.retainDefinitionRevision(input, accepted, isAcceptedAuthorizationCurrent, signal);
+    if (result.kind === 'accepted' && (this.pendingStepProgressSync || this.stepProgressRefresh)) {
+      try {
+        await this.refreshStepProgress();
+      } catch {
+        this.pendingStepProgressSync = true;
+        logger.warnLocalFile('[WORKFLOW] Step progress could not be published after a Run edit', { runId: this.params.runId });
+      }
+    }
+    return result;
+  };
+
+  private retainDefinitionRevision = (
+    input: WorkflowRunRevisionAdmittedSubmissionV1,
+    accepted: WorkflowAcceptedSnapshotV1,
+    isAcceptedAuthorizationCurrent: WorkflowAcceptedAuthorizationCurrentness | undefined,
+    signal?: AbortSignal,
+  ): Promise<WorkflowRunUpdateResultV1> => this.serialized(async () => {
     if (this.handedOver) return { kind: 'coordinator_unavailable' };
     let checkedSourceAuthority = false;
     let insertedLeaves: WorkflowRunRevisionV1['insertedLeaves'];
