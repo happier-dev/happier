@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { writeFileSync } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -281,6 +281,44 @@ describe('recording encoder output ownership', () => {
       releaseFirstWrite?.();
       await (await result).cleanup?.();
       expect(pictures).toEqual(expected);
+    } finally {
+      child.emit('close', 0, null);
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('films every change of a page that stands still between them', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-encoder-still-page-'));
+    const pictures: string[] = [];
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new Writable({
+        // One picture is larger than the pipe's buffer, as every real JPEG is.
+        highWaterMark: 1,
+        write(chunk, _encoding, callback) { pictures.push(chunk.toString()); setImmediate(callback); },
+        final(callback) { callback(); queueMicrotask(() => child.emit('close', 0, null)); },
+      }),
+      kill: () => true,
+    });
+    try {
+      const factory = createFfmpegBrowserRecordingStreamFrameEncoderFactory({
+        workingDirectory: directory, resolveFfmpegBinaryPath: async () => createProbeFixture(directory),
+        spawnFfmpeg: (_binary, args) => {
+          writeFileSync(args.at(-1)!, 'encoded recording');
+          queueMicrotask(() => child.emit('spawn'));
+          return child;
+        },
+      });
+      const encoder = await factory({ recording });
+      for (const [sequence, picture] of ['All invoices', 'Paid selected', 'Saved filter: paid'].entries()) {
+        encoder.appendFrame({ sequence, timestampMs: 1_000 + sequence * 10_000, payloadKind: 'image_keyframe', payload: Buffer.from(picture) });
+        // The encoder catches up long before the page changes again.
+        if (child.stdin.writableNeedDrain) await once(child.stdin, 'drain');
+      }
+      await (await encoder.finish({ recording, frameCount: 3, durationMs: 30_000 })).cleanup?.();
+      expect([0, 119, 120, 239, 240, 359].map(slot => pictures[slot])).toEqual([
+        'All invoices', 'All invoices', 'Paid selected', 'Paid selected', 'Saved filter: paid', 'Saved filter: paid',
+      ]);
+      expect(pictures).toHaveLength(360);
     } finally {
       child.emit('close', 0, null);
       await rm(directory, { recursive: true, force: true });

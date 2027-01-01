@@ -367,12 +367,11 @@ class FfmpegBrowserRecordingStreamFrameEncoder implements BrowserRecordingStream
 
   private flushPendingFrame(): void {
     const frame = this.pendingFrame;
-    if (!frame) return;
-    this.lastFrame ??= frame.payload;
-    while (this.writtenFrames <= frame.index) {
-      if (this.child.stdin.writableNeedDrain) return;
-      this.writeFrame(this.writtenFrames === frame.index ? frame.payload : this.lastFrame);
-    }
+    if (!frame || this.child.stdin.writableNeedDrain) return;
+    // The slots of a page that stood still all refer to the one held picture, so they cost no
+    // memory. Waiting for a drain between them would let the next paint replace this one.
+    while (this.lastFrame && this.writtenFrames < frame.index) this.writeFrame(this.lastFrame);
+    while (this.writtenFrames <= frame.index) this.writeFrame(frame.payload);
     this.lastFrame = frame.payload;
     this.pendingFrame = null;
   }
