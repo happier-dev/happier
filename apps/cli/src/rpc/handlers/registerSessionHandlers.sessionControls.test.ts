@@ -554,6 +554,62 @@ describe('registerSessionHandlers session controls', () => {
     expect(clearGoal).not.toHaveBeenCalled();
   });
 
+  it('finishes a Goal without conditions for an Agent whose own control cannot', async () => {
+    const { registerSessionControlHandlers } = await import('./sessionControls');
+    const { completeSessionGoalByPersonV1, completeSessionGoalWithReviewsV1 } = await import('@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge');
+    const { handlers, registrar } = createRegistrar();
+    const goal = { id: 'goal:thread-1', kind: 'goal', origin: 'vendor', status: 'active', title: 'Tidy up', updatedAt: 1, revision: 'goal-1' };
+    const condition = { kind: 'qualitative', id: 'check', name: 'Checkout', words: 'Checkout works.', mustStay: false, proof: 'self' };
+    const open = (fields: object = {}) => ({ sessionWorkStateV1: { v: 1, backendId: 'claude', updatedAt: 1, items: [{ ...goal, ...fields }] } });
+    let metadata: Record<string, unknown> = open();
+    const finishedBy: string[] = [];
+    const clearGoal = vi.fn(async (_options?: unknown): Promise<unknown> => undefined);
+    const prepareNativeGoalOwner = vi.fn(async () => {});
+    registerSessionControlHandlers(registrar, {
+      getSessionMetadata: () => metadata as Metadata,
+      // Claude's own control takes only a new objective.
+      sessionRuntimeControls: { clearGoal, prepareNativeGoalOwner,
+        setGoal: async () => ({ ok: false, status: 'unsupported', errorCode: 'external_goal_mutation_unsupported', error: 'unsupported' }) },
+      goalConditionWriter: {
+        canWriteOwnerMetadata: () => true,
+        canWriteGoalConditions: () => true,
+        updateGoalConditions: async request => {
+          if (!('metReviewConditionIds' in request) && !('completeByPerson' in request)) throw new Error('Not a finish');
+          finishedBy.push('completeByPerson' in request ? 'person' : 'agent');
+          const saved = 'completeByPerson' in request ? completeSessionGoalByPersonV1(metadata, request.expectedRevision, 2)
+            : completeSessionGoalWithReviewsV1(metadata, request.expectedRevision, request.metReviewConditionIds, 2);
+          if (!saved.ok) return saved;
+          metadata = saved.metadata;
+          return { workState: saved.workState };
+        },
+      },
+    });
+    const set = handlers.get(SESSION_RPC_METHODS.SESSION_GOAL_SET)!;
+    const agent = { signal: new AbortController().signal, callerAuthority: 'account_automation' as const,
+      sessionActionOrigin: { v: 1 as const, requestId: 'request-1', sourceTurnId: 'turn-1', callerPermissionMode: null,
+        caller: { kind: 'session' as const, sessionId: 'session-1', turnDepth: 0, starterDepth: 0 } } };
+
+    await expect(set({ status: 'complete' }, agent)).resolves.toMatchObject({ workState: { items: [{ status: 'complete', completedAt: 2 }] } });
+    expect(finishedBy).toEqual(['agent']);
+    expect(clearGoal.mock.calls).toEqual([[{ keepsFinishedGoal: true }]]);
+    expect(prepareNativeGoalOwner).not.toHaveBeenCalled();
+
+    // Everything else the Agent's control can't do stays unsupported, also beside a finish.
+    metadata = open();
+    for (const request of [{ status: 'paused' }, { objective: 'Something else' }, { tokenBudget: 5 },
+      { status: 'complete', objective: 'Something else' }, { status: 'complete', tokenBudget: 5 }]) {
+      await expect(set(request, agent), JSON.stringify(request)).resolves.toMatchObject({ ok: false, errorCode: 'external_goal_mutation_unsupported' });
+    }
+    metadata = open({ conditions: [condition] });
+    await expect(set({ status: 'complete' }, agent)).resolves.toMatchObject({ ok: false, errorCode: 'goal_conditions_open' });
+    expect(metadata).toMatchObject(open());
+    expect(finishedBy).toEqual(['agent']);
+
+    await expect(set({ status: 'complete' }, { signal: agent.signal, callerAuthority: 'present_user' }))
+      .resolves.toMatchObject({ workState: { items: [{ status: 'complete' }] } });
+    expect(finishedBy).toEqual(['agent', 'person']);
+  });
+
   it('acknowledges guarded completion of a Goal already settled by native evidence', async () => {
     const { registerSessionControlHandlers } = await import('./sessionControls');
     const { mergeSessionWorkStateMetadataV1, withCheckedCondition, writeSessionGoalCheckAnswersV1 } = await import('@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge');

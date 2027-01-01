@@ -1,4 +1,4 @@
-import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { describe, expect, it, onTestFinished, vi, beforeEach } from 'vitest';
 import * as z from 'zod/mini';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 
@@ -431,6 +431,33 @@ describe('routeSessionGoalControl', () => {
     expect(callLiveSessionRpc).toHaveBeenCalledTimes(1);
     expect(resolveAdapter).not.toHaveBeenCalled();
     expect(mocks.updateSessionMetadataWithRetry).not.toHaveBeenCalled();
+  });
+
+  it('finishes a stopped Goal without conditions for an Agent whose own control cannot', async () => {
+    // An earlier case can leave a one-time save behind.
+    mocks.updateSessionMetadataWithRetry.mockReset();
+    onTestFinished(() => { mocks.updateSessionMetadataWithRetry.mockReset(); });
+    const unsupported = { ok: false, status: 'unsupported', errorCode: 'inactive_agent_control_unsupported' };
+    const condition = { kind: 'qualitative', id: 'check', name: 'Checkout', words: 'Checkout works.', mustStay: false, proof: 'self' };
+    const finish = async (request: SessionGoalSetRequestV1, fields: object = {}, executionAuthority?: 'present_user') => {
+      let metadata: Record<string, unknown> = { ...createMetadata(), sessionWorkStateV1: { v: 1, backendId: 'claude', updatedAt: 1,
+        items: [{ id: 'goal', kind: 'goal', origin: 'vendor', title: 'Tidy up', status: 'active', updatedAt: 1, revision: 'first', ...fields }] } };
+      mocks.updateSessionMetadataWithRetry.mockImplementation(async ({ updater }) => ({ version: 2, metadata: metadata = await updater(metadata) }));
+      const answer = await routeSessionGoalControl({
+        token: 'token', credentials: createTokenOnlyCredentials(), sessionId: 'sess_1', rawSession: createRawSession(), metadata,
+        currentMachineId: 'machine-local', operation: 'set', request, ...(executionAuthority ? { executionAuthority } : {}),
+        callLiveSessionRpc: vi.fn(), resolveAdapter: async () => ({ setGoal: async () => unsupported }),
+        stageWorkStateMutation: vi.fn(async () => {}),
+      });
+      return { answer, saved: SessionWorkStateV1Schema.parse(metadata.sessionWorkStateV1).items[0]?.status };
+    };
+    await expect(finish({ status: 'complete' })).resolves.toMatchObject({ saved: 'complete', answer: { workState: { items: [{ status: 'complete' }] } } });
+    await expect(finish({ status: 'complete' }, { conditions: [condition] })).resolves
+      .toMatchObject({ saved: 'active', answer: { ok: false, errorCode: 'goal_conditions_open' } });
+    for (const request of [{ status: 'paused' as const }, { status: 'complete' as const, objective: 'Something else' }, { status: 'complete' as const, tokenBudget: 5 }]) {
+      await expect(finish(request), JSON.stringify(request)).resolves.toMatchObject({ saved: 'active', answer: unsupported });
+    }
+    await expect(finish({ status: 'complete' }, {}, 'present_user')).resolves.toMatchObject({ saved: 'complete' });
   });
 
   // A DEFINITIVE capability signal (the runtime genuinely cannot serve the method) still falls back

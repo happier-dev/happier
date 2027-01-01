@@ -3025,8 +3025,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 // Home has verified the controller's signed guest probe. The guest
                 // consumes its own Machine admission and needs no requester custody.
                 // The native abort and control switch consume the standard Session write context. Home spent its signed proof at admission.
-                ...(sessionActionOrigin && !homeAdmittedControl && !verifiedExternalAction?.managedGuestActivity
-                    && methodSessionAuthorization?.method !== SESSION_RPC_METHODS.SESSION_GOAL_SET ? { sessionActionOrigin } : {}),
+                ...(sessionActionOrigin && !homeAdmittedControl && !verifiedExternalAction?.managedGuestActivity ? { sessionActionOrigin } : {}),
                 ...(verifiedExternalAction && externalActionExecution?.success && !homeAdmittedControl
                     && !verifiedExternalAction.managedGuestActivity && !deploymentReferenceServices
                     ? { createCallerInputAuthorization: async () => externalActionExecution.data.authorization }

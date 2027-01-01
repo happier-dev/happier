@@ -38,7 +38,7 @@ import type { SessionCloudTranscriptObservationResultV1 } from '@happier-dev/pro
 import type { Metadata } from '@/api/types';
 import type { SessionInputAdmissionSettlement } from '@/api/session/client/transcript/sessionClientTranscriptApi';
 import type { RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
-import { admitGoalMutationWithReviews, isUnsupportedGoalControlResult, type ReadGoalReviewRound } from '@/session/goalControls/goalReviewCompletion';
+import { admitGoalMutationWithReviews, finishesGoalForAgent, type ReadGoalReviewRound } from '@/session/goalControls/goalReviewCompletion';
 import type { ScopedRuntimeAuthUsageLimitWaitControlRequest } from '@/daemon/controlClient';
 import { hasSameUsageLimitRecoveryIdentity } from '@/session/usageLimitRecoveryControls/mergeUsageLimitRecoveryIntent';
 import type { ComposerAttachmentDispatchResolver } from '@/agent/runtime/runPermissionModePromptLoop';
@@ -630,7 +630,7 @@ export function registerSessionControlHandlers(
           ? { workState: committed.workState }
           : { ok: false, errorCode: committed.errorCode, error: committed.errorCode };
       }
-      if (goal?.conditions?.length && isUnsupportedGoalControlResult(outcome)) return await finishGoal(goal, []);
+      if (goal && finishesGoalForAgent(goal, parsed.data, outcome)) return await finishGoal(goal, []);
       const failure = readRuntimeControlErrorResult(outcome);
       if (failure) return failure;
       const pendingNativeEffect = outcome && typeof outcome === 'object' && 'status' in outcome

@@ -5035,7 +5035,9 @@ Stop/Resume replay remains required on the loaded runner.
 
 A live Codex Goal can give self-started turns the usual Agent Action rights
 of the Account that set it. Home forwards the admitted Account for App and
-CLI writes. An Agent write uses its current turn's requester. The Session
+CLI writes. An Agent write uses its current turn's requester, and Home names
+the Agent's turn with it, so the Session never takes it for the person at that
+computer: an Agent can't finish a Goal with open conditions. The Session
 host uses the setter only while its latest locally admitted input is also
 from that Account. A Goal Codex creates or replaces itself has no setter.
 A clear or edit by a different Account withdraws the previous setter.

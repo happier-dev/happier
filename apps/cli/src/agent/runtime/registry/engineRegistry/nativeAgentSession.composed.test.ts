@@ -115,6 +115,8 @@ import { createStablePluginEventsBroker } from '@/plugins/runtime/invocation/ser
 import { readUsageAccountingMetadata } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { ProviderRuntimeBindingBasisV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { withCheckedCondition } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
+import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import {
     CURRENT_SESSION_PRESENTATION_AGENT_STATE_KEY,
@@ -1463,7 +1465,7 @@ describe('native Agent session host adapter', () => {
             }
         }));
     });
-    it.skipIf(process.platform === 'win32').each(['unified', 'sdk', 'sdk-goal-first', 'sdk-goal-first-failed', 'sdk-goal-first-stop', 'sdk-startup-goal-replacement', 'sdk-startup-goal-stop', 'sdk-compound-goal', 'sdk-sentinel-before-echo-compound-goal', 'sdk-inflight-compound-goal', 'sdk-inflight-conflicting-compound-goal', 'sdk-revision-checked-goal', 'sdk-inflight-goal', 'sdk-inflight-goal-stop', 'sdk-inflight-goal-wrong-echo', 'sdk-sentinel-before-echo',
+    it.skipIf(process.platform === 'win32').each(['unified', 'sdk', 'sdk-goal-first', 'sdk-goal-first-failed', 'sdk-goal-first-stop', 'sdk-startup-goal-replacement', 'sdk-startup-goal-stop', 'sdk-compound-goal', 'sdk-sentinel-before-echo-compound-goal', 'sdk-inflight-compound-goal', 'sdk-inflight-conflicting-compound-goal', 'sdk-revision-checked-goal', 'sdk-inflight-goal', 'sdk-inflight-goal-stop', 'sdk-inflight-goal-wrong-echo', 'sdk-inflight-agent-finish', 'sdk-sentinel-before-echo',
         'sdk-history-active', 'sdk-history-cancelled', 'sdk-history-complete', 'sdk-history-failed', 'sdk-history-wrong-echo'] as const)('prepares the captured Claude Session through its real host owner (%s)', async scenario => {
         const selectedMode = scenario === 'unified' ? 'unified' : 'sdk';
         await withTempDir('native-selected-claude-host-', async directory => await withHerdrApi(async api => {
@@ -1739,6 +1741,14 @@ describe('native Agent session host adapter', () => {
                     goalControls.setGoal = (objective, options) => answerGoalDuringTurn(
                         onWaitsForTurn => setNativeGoal(objective, { ...options, onWaitsForTurn }), lateGoalFailures);
                 }
+                if (scenario === 'sdk-inflight-agent-finish') {
+                    // The Session host answers both controls during a turn.
+                    const { setGoal, clearGoal } = goalControls;
+                    goalControls.setGoal = (objective, options) => answerGoalDuringTurn(
+                        onWaitsForTurn => setGoal!(objective, { ...options, onWaitsForTurn }), lateGoalFailures);
+                    goalControls.clearGoal = options => answerGoalDuringTurn(
+                        onWaitsForTurn => clearGoal!({ ...options, onWaitsForTurn }), lateGoalFailures);
+                }
                 registerSessionControlHandlers(session.rpcHandlerManager, {
                     sessionRuntimeControls: goalControls,
                     getSessionMetadata: () => session.getMetadataSnapshot(),
@@ -1847,6 +1857,55 @@ describe('native Agent session host adapter', () => {
                         expect(sdkUserPrompts.filter(record => isProtocolJsonObject(record) && isProtocolJsonObject(record.message)
                             && record.message.content === `/goal ${objective}`)).toHaveLength(1);
                         expect(lateGoalFailures).not.toHaveBeenCalled();
+                        return;
+                    }
+                    if (scenario === 'sdk-inflight-agent-finish') {
+                        await created.operations.sendTurnPrompt('Do the work and finish the Goal', {
+                            localId: 'agent-finish-input', turnId: 'agent-finish-turn', userMessageSeq: 1,
+                        });
+                        await vi.waitFor(() => expect(pendingSdkPersonResults).toHaveLength(1));
+                        const condition = { id: 'scope', name: 'Scope', kind: 'qualitative', words: 'Inspect the result', mustStay: false, proof: 'self' } as const;
+                        const met = withCheckedCondition({ conditionId: condition.id, revision: 'first', verdict: 'met', reason: 'Inspected',
+                            invocation: { runId: 'run', invocationRecordId: 'check', invocationAttempt: '0' } }, condition);
+                        const open = async (fields: object = {}) => await session.updateMetadata(current => ({ ...current, sessionWorkStateV1: {
+                            v: 1, backendId: 'claude', updatedAt: 1, primaryItemId: 'goal:own', items: [{ id: 'goal:own', kind: 'goal', origin: 'vendor',
+                                status: 'active', title: 'Tidy up', revision: 'first', updatedAt: 1, ...fields }],
+                        } }));
+                        const standing = () => readSessionWorkStatePrimaryGoalV1(SessionWorkStateGetResponseV1Schema.parse({
+                            workState: session.getMetadataSnapshot()?.sessionWorkStateV1 ?? null }).workState)?.status;
+                        // What Home hands over for an Agent's call: its turn, never the sign-in of its computer.
+                        const origin = SessionActionRpcOriginV1Schema.parse({ v: 1, requestId: 'agent-finish', sourceTurnId: 'agent-finish-turn',
+                            callerPermissionMode: 'default', caller: { kind: 'session', sessionId, turnDepth: 0, starterDepth: 0 } });
+                        const finish = async (input: object = {}) => await Promise.race([
+                            session.rpcHandlerManager.invokeLocal('expectedRevision' in input ? SESSION_RPC_METHODS.SESSION_GOAL_SET_IF_CURRENT
+                                : SESSION_RPC_METHODS.SESSION_GOAL_SET, { status: 'complete', ...input },
+                            { rpcContext: { callerAuthority: 'account_automation', sessionActionOrigin: origin } }),
+                            new Promise(resolve => setTimeout(resolve, 3_000, 'waits for the turn it is called from')),
+                        ]);
+                        const finished = { workState: { items: [{ id: 'goal:own', status: 'complete' }] } };
+                        for (const [name, input, fields] of [
+                            ['plain', {}, {}],
+                            ['plain, with the revision', { expectedRevision: 'first' }, {}],
+                            ['every condition met', { expectedRevision: 'first' }, { conditions: [condition], conditionAnswers: [met] }],
+                        ] as const) {
+                            await open(fields);
+                            expect.soft(await finish(input), name).toMatchObject(finished);
+                            expect.soft(standing(), name).toBe('complete');
+                        }
+                        for (const input of [{}, { expectedRevision: 'first' }]) {
+                            await open({ conditions: [condition] });
+                            expect.soft(await finish(input), `open condition ${JSON.stringify(input)}`).toMatchObject({ ok: false, errorCode: 'goal_conditions_open' });
+                            expect.soft(standing()).toBe('active');
+                        }
+                        // All of that happened inside the turn. Claude forgets its own Goal after it, and the finish stays.
+                        expect(pendingSdkPersonResults).toHaveLength(1);
+                        await open();
+                        expect.soft(await finish()).toMatchObject(finished);
+                        await pendingSdkPersonResults.shift()!();
+                        await vi.waitFor(() => expect(sdkUserPrompts.some(record => isProtocolJsonObject(record) && isProtocolJsonObject(record.message)
+                            && record.message.content === '/goal clear')).toBe(true));
+                        expect.soft(standing(), 'after the turn').toBe('complete');
+                        expect.soft(lateGoalFailures.mock.calls).toEqual([]);
                         return;
                     }
                     if (scenario.startsWith('sdk-inflight-')) {
@@ -6416,13 +6475,16 @@ describe('native Agent session host adapter', () => {
         }
     });
 
-    it.each(['dispatch', 'retire', 'cancel', 'readiness-failed'] as const)('queues an external plugin native Goal between the active turn and the next queued input (%s)', async nextDisposition => {
+    it.each(['dispatch', 'retire', 'cancel', 'readiness-failed', 'own-finish'] as const)('queues an external plugin native Goal between the active turn and the next queued input (%s)', async nextDisposition => {
         const agentId = 'acme-queued-goal-agent';
         const contributions = createExternalContributionFixtures(agentId);
+        // Codex sets its own Goal to complete. This is what it declares.
+        const codex = await import('../../../../../../../packages/plugins/codex/src/manifest');
+        const codexGoals = PluginAgentContributionV2Schema.parse(codex.PLUGIN_MANIFEST.contributes.agents?.[0]).capabilities.sessions?.goals?.active?.set;
         const agent: ResolvedAgentContribution = { ...contributions.agent, richDefinition: {
             ...contributions.agent.richDefinition, definition: { ...contributions.agent.richDefinition.definition,
                 capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: false,
-                    goals: { active: { get: true, clear: true, set: { fields: ['objective'] } }, source: 'goals' },
+                    goals: { active: { get: true, clear: true, set: nextDisposition === 'own-finish' ? codexGoals! : { fields: ['objective'] } }, source: 'goals' },
                     workStateSources: [{ id: 'goals', itemKinds: ['goal'] }],
                 } },
             },
@@ -6444,8 +6506,8 @@ describe('native Agent session host adapter', () => {
                     nativeGoalBusy = true;
                     await goalEvidence;
                     const publication = await context.goalSource.publish({ sourceSequence: 1, observedAtMs: 1,
-                        items: [{ localId: 'native-goal', kind: 'goal', origin: 'vendor', status: 'active',
-                            title: mutation.objective!, updatedAtMs: 1 }],
+                        items: [{ localId: 'native-goal', kind: 'goal', origin: 'vendor', status: mutation.status ?? 'active',
+                            title: mutation.objective ?? 'External native objective', updatedAtMs: 1 }],
                     });
                     if (publication.status !== 'applied') throw new Error('Native Goal publication unavailable');
                     return { status: 'applied', revision: publication.revision };
@@ -6514,6 +6576,16 @@ describe('native Agent session host adapter', () => {
             getSessionMetadata: () => session.getMetadataSnapshot() });
         try {
             await created.operations.sendTurnPrompt('first', { localId: 'first-input', turnId: 'first-turn' });
+            if (nextDisposition === 'own-finish') {
+                const finish = session.rpcHandlerManager.invokeLocal(SESSION_RPC_METHODS.SESSION_GOAL_SET, { status: 'complete' });
+                await new Promise<void>(resolve => setImmediate(resolve));
+                expect(order, 'this Agent settles its own Goal after the turn').toEqual(['send:first']);
+                listener?.({ kind: 'turn-complete', sessionId: session.sessionId, turnId: 'first-turn', emittedAtMs: 2, sequence: ++sequence });
+                releaseGoal();
+                await expect(finish).resolves.toMatchObject({ workState: { items: [{ title: 'External native objective', status: 'complete' }] } });
+                expect(order).toEqual(['send:first', 'goal']);
+                return;
+            }
             const receipt = session.rpcHandlerManager.invokeLocal(SESSION_RPC_METHODS.SESSION_GOAL_SET, { objective: 'External native objective' });
             // Let the asynchronous RPC reach the native dispatch owner before
             // offering the next Queue input at that same owner.

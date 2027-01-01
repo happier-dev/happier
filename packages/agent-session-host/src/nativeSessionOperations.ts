@@ -1554,6 +1554,11 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         }
     };
     const liveGoals = directFacets?.goals;
+    /** Whether the Agent's own control can set its Goal to complete. One that can't only takes and forgets an objective. */
+    const agentFinishesOwnGoal = (): boolean => {
+        const settable = directFacets?.capabilities.goals?.active?.set;
+        return settable?.fields.includes('status') === true && (settable.writableStatuses?.includes('complete') ?? true);
+    };
     const liveUsageLimitRecovery = session.usageLimitRecovery ?? directFacets?.usageLimitRecovery;
     const directHostControls: NativeAgentSessionDirectHostControls = directFacets
         ? Object.freeze({
@@ -1800,6 +1805,13 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                                 diagnostic: { code: 'native_goal_status_unsupported' },
                             });
                         }
+                        // Said before the wait for a running turn: the Agent may be asking from inside it.
+                        if (status === 'complete' && !agentFinishesOwnGoal()) {
+                            return { ...directControlFailureResult({
+                                status: 'unsupported',
+                                diagnostic: { code: 'native_goal_status_unsupported' },
+                            }), status: 'unsupported' };
+                        }
                         const hasTokenBudget = options !== undefined
                             && Object.prototype.hasOwnProperty.call(options, 'tokenBudget');
                         let mutation: AgentSessionGoalMutation;
@@ -1860,9 +1872,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                         const result = await runGoalMutation({ mutation: null }, options?.onWaitsForTurn, async (_goal, context) => {
                             directFacets.goalTurnAuthority?.beginWrite();
                             // An Agent that can finish its Goal says so itself; another one can only forget it.
-                            const settable = directFacets.capabilities.goals?.active?.set;
-                            if (options?.keepsFinishedGoal && settable?.fields.includes('status')
-                                && (settable.writableStatuses?.includes('complete') ?? true)) {
+                            if (options?.keepsFinishedGoal && agentFinishesOwnGoal()) {
                                 return liveGoals.set({ status: 'complete' }, context, { signal: context.signal });
                             }
                             const endFinishedClear = options?.keepsFinishedGoal

@@ -22,7 +22,7 @@ import { requestInactiveSessionResume } from '@/session/services/requestInactive
 import { logger } from '@/ui/logger';
 import { awaitGoalAcknowledgement } from './awaitGoalAcknowledgement';
 import { clearDeferredNativeGoal, readDeferredNativeGoal, saveDeferredNativeGoal } from './deferredNativeGoal';
-import { admitGoalMutationWithReviews, isUnsupportedGoalControlResult, refuseGoalReviewCondition, type ReadGoalReviewRound } from './goalReviewCompletion';
+import { admitGoalMutationWithReviews, finishesGoalForAgent, isUnsupportedGoalControlResult, refuseGoalReviewCondition, type ReadGoalReviewRound } from './goalReviewCompletion';
 import { happierSessionGoalControlAdapter } from './happierSessionGoalControlAdapter';
 import type {
   ResolveSessionGoalControlAdapter,
@@ -413,10 +413,8 @@ async function executeSessionGoalControl(params: RouteSessionGoalControlParams):
     request,
   });
   phase('native_control');
-  if (goal && request.status === 'complete' && isUnsupportedGoalControlResult(result)) {
-    if (finishesByPerson) return await finishGoal(goal);
-    if (goal.conditions?.length) return await finishGoal(goal, []);
-  }
+  if (goal && finishesByPerson && isUnsupportedGoalControlResult(result)) return await finishGoal(goal);
+  if (goal && finishesGoalForAgent(goal, request, result)) return await finishGoal(goal, []);
   const needsLiveGoal = isUnsupportedGoalControlResult(result) && result.errorCode === 'inactive_agent_control_unsupported';
   if (needsLiveGoal && inactiveSession && (!initialGoal || deferred) && request.objective
     && (request.status === undefined || request.status === 'active' || request.status === 'pending')) {

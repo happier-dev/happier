@@ -2,7 +2,8 @@ import type { StoredCredentials } from '@/persistence';
 import type { ReviewRoundBindingV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { areSessionGoalConditionsMetV1, readCurrentSessionGoalConditionAnswersV1, readSessionGoalMutationRefusalV1, readSessionWorkStatePrimaryGoalV1,
   SESSION_GOAL_CONDITIONS_OPEN, SESSION_GOAL_REVISION_CONFLICT } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
-import type { SessionWorkStateV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
+import type { SessionGoalSetRequestV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
+import type { SessionWorkStateItemV1, SessionWorkStateV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 import { readWorkflowGoalReviewVerdictsV1, readWorkflowGoalReviewSourceV1, type WorkflowGoalConditionVerdictV1, type WorkflowGoalEvidenceReasonV1,
   type WorkflowGoalReviewRoundReadV1 } from '@happier-dev/protocol/workflows/workflowGoalEvaluationV1';
 
@@ -29,6 +30,15 @@ type Refusal = Readonly<{ ok: false; errorCode: string; error: string }>;
 
 export function isUnsupportedGoalControlResult(result: unknown): result is { status: 'unsupported'; errorCode?: unknown } {
   return result !== null && typeof result === 'object' && 'status' in result && result.status === 'unsupported';
+}
+
+/**
+ * Happier finishes an admitted Goal itself when its Agent's own control can't. Without conditions nothing has compared
+ * the request with the Goal yet, so only a plain finish counts: a new objective or budget stays unsupported.
+ */
+export function finishesGoalForAgent(goal: SessionWorkStateItemV1, request: SessionGoalSetRequestV1, result: unknown): boolean {
+  return request.status === 'complete' && isUnsupportedGoalControlResult(result) && (Boolean(goal.conditions?.length)
+    || request.objective === undefined && request.tokenBudget === undefined && request.conditions === undefined);
 }
 
 const NO_NUMBER = 'there is no number for it yet';
