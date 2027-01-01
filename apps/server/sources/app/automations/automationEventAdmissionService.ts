@@ -164,14 +164,14 @@ export async function admitBrokerRentalWebhookEvents(params: Readonly<{
             if (!trigger || acceptedHere.has(trigger.id)) return [];
             return [{ trigger, ...eventIdentity(trigger, rejection.occurrenceId, rejection.occurredAt) }];
         }) : [];
-        // The Run writer rejoins exact rental occurrences. Look up ordinary Runs here because they use a different key.
+        // Replays consume the kept decision before checking currently active Runs.
         const existingRuns = indexExistingOccurrenceRows(await findAutomationOccurrencesTx({
-            tx, accountId, occurrences: [...starts.map(item => item.ordinary), ...rejections.flatMap(item => [item, item.ordinary])],
+            tx, accountId, occurrences: [...starts, ...rejections].flatMap(item => [item, item.ordinary]),
             select: existingEventOccurrenceSelect,
         }));
         const hasRun = ({ automationId, occurrenceKey }: { automationId: string; occurrenceKey: string }) =>
             existingRuns.has(occurrenceLookupKey(automationId, occurrenceKey));
-        const pendingStarts = starts.filter(item => !hasRun(item.ordinary));
+        const pendingStarts = starts.filter(item => !hasRun(item) && !hasRun(item.ordinary));
         const pendingRejections = rejections.filter(item => !hasRun(item) && !hasRun(item.ordinary));
         const dispositions = await readEventOccurrenceDispositionsTx(tx,
             [...pendingStarts, ...pendingRejections].flatMap(item => [item, item.ordinary]));
@@ -183,7 +183,25 @@ export async function admitBrokerRentalWebhookEvents(params: Readonly<{
             if (hasDisposition(item)) continue;
             collectTriggerDisposition(entries, item.trigger, skipped('filtered'), { id: filteredEventOccurrenceId(item) });
         }
-        const admissible = pendingStarts.filter(item => !hasDisposition(item));
+        const candidates = pendingStarts.filter(item => !hasDisposition(item));
+        const activeRunsByTriggerId = await readActiveAutomationRunsByTriggerId(tx, [...new Set(
+            candidates.filter(item => item.admission.brokerRentalEvent.occurrence.overlapPolicy !== 'allow_concurrent')
+                .map(item => item.triggerId),
+        )]);
+        const admissible = candidates.flatMap(item => {
+            const overlap = resolveWorkflowOverlapAdmissionV1({
+                triggerKind: 'pluginEvent',
+                scopeSessionId: item.trigger.automation.scopeSessionId,
+                overlapPolicy: item.admission.brokerRentalEvent.occurrence.overlapPolicy,
+                subjectKey: null,
+                activeRuns: activeRunsByTriggerId.get(item.triggerId) ?? [],
+            });
+            if (overlap.action === 'skip') {
+                collectTriggerDisposition(entries, item.trigger, skipped(overlap.skippedReason), { id: eventOccurrenceDispositionId(item) });
+                return [];
+            }
+            return [{ ...item, admission: { ...item.admission, queuedRunDisposition: overlap.queuedRunDisposition } }];
+        });
         const admitted = admissible.length ? await admitAutomationRunsTx({ tx, accountId, accountFence,
             preloadedTriggers: new Map(admissible.map(({ trigger }) => [trigger.id, toPreloadedAdmissionTrigger(trigger)])),
             admissions: admissible.map(start => start.admission),

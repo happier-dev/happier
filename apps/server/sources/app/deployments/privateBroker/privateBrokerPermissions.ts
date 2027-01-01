@@ -11,6 +11,7 @@ import {
     AutomationEventTriggerDefinitionStoredPayloadV1Schema,
     evaluateAutomationEventFilterV1, isAutomationEventObservationFreshV1,
 } from '@happier-dev/protocol/automations/event';
+import { AutomationOverlapPolicyV1Schema } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { AutomationRunPluginEventTriggerEvidenceV1Schema } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import type { BrokerMachineRepairRestartV1 } from '@happier-dev/protocol/broker/brokerMachineRepairV1';
 import { brokerRentalOperandContext, BrokerRentalStartV1Schema } from '@happier-dev/protocol/broker/brokerRentalStartV1';
@@ -371,6 +372,7 @@ const rentalEventTarget = z.strictObject({
     source: z.strictObject({ eventRef, sourceSelectorId, sourceInstanceId, sourceContractVersion }),
     sourceIdentity: z.string().check(z.minLength(1)),
     filter, maximumObservationAgeMs, defaultApprovalProfileId,
+    overlapPolicy: AutomationOverlapPolicyV1Schema,
 });
 
 /** An event that starts a rented computer itself, instead of handing the Home a Workflow start. */
@@ -380,8 +382,12 @@ function isRentalEventPermission(permission: BrokerStandingPermissionV1): permis
 
 function readRentalEventTarget(permission: BrokerEventPermissionV1, value: unknown) {
     const { subject: { trigger, requester, verifierEntryDigest }, ownerAccountId, entries } = permission;
-    const target = rentalEventTarget.safeParse(value).data;
-    if (!target || !trigger?.automationTemplateVersion || target.input.retention.kind !== 'scheduled-run'
+    const parsed = rentalEventTarget.safeParse(value);
+    if (!parsed.success) {
+        return parsed.error.issues.some(issue => issue.path[0] === 'overlapPolicy') ? 'automation_rearm_required' as const : null;
+    }
+    const target = parsed.data;
+    if (!trigger?.automationTemplateVersion || target.input.retention.kind !== 'scheduled-run'
         || requester.accountId !== ownerAccountId || requester.sessionId !== null) return null;
     const signed = entries.map(pin => pin.entryDigest).sort();
     const needed = [verifierEntryDigest, ...target.input.entries.map(pin => pin.entryDigest)].sort();
@@ -855,8 +861,11 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
             const ref = credential?.row.scope.ref;
             const sep3415 = ref && 'service' in ref && ref.service.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1
                 && ref.service.localId === SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1;
-            const supported = opened && sep3415 && (isRentalEventPermission(permission)
-                ? readRentalEventTarget(permission, opened.target)?.input.renterSigningPublicKey === ownerKey
+            const isRental = isRentalEventPermission(permission);
+            const rental = opened && sep3415 && isRental ? readRentalEventTarget(permission, opened.target) : null;
+            if (rental === 'automation_rearm_required') return reply.code(403).send(brokerFailure(rental));
+            const supported = opened && sep3415 && (isRental
+                ? rental?.input.renterSigningPublicKey === ownerKey
                 : supportsWorkflowEvent(permission, opened.target));
             const deployment = opened && !sep3415 && credential && settings.supportsEvent?.(permission, opened.target)
                 && (credential.verifier.projectEvent || (ref && 'service' in ref
@@ -1306,8 +1315,8 @@ async function signRentalEvent(
 ): Promise<BrokerRentalEventProofV1 | { filterRejectedTrigger: BrokerWebhookFilterRejectedTriggerV1 } | undefined> {
     const target = readRentalEventTarget(permission, opened.target);
     const { trigger, endpoint: { endpointId } } = permission.subject;
-    if (!event || !target || !trigger) return;
-    const { filter, maximumObservationAgeMs, source, sourceIdentity } = target;
+    if (!event || !target || target === 'automation_rearm_required' || !trigger) return;
+    const { filter, maximumObservationAgeMs, source, sourceIdentity, overlapPolicy } = target;
     const eventId = deriveBrokerRentalEventId(endpointId, event.eventId);
     const evidence = AutomationRunPluginEventTriggerEvidenceV1Schema.safeParse({
         v: 1, kind: 'pluginEvent', ...source, occurrenceId: eventId, occurredAt: Date.parse(event.timestamp),
@@ -1326,7 +1335,7 @@ async function signRentalEvent(
     const { v, homeId, brokerId, ownerAccountId } = permission;
     const occurrence = {
         v, kind: 'event', actionId: MANAGED_ACQUIRE_ACTION_ID_V1, homeId, brokerId, ownerAccountId, permission: ref, trigger,
-        eventId, verifiedAt: now, occurredAt: evidence.occurredAt,
+        eventId, verifiedAt: now, occurredAt: evidence.occurredAt, overlapPolicy,
         sealedEvidence: await sealBrokerEntrySecret(settings.key, brokerRentalOperandContext(eventId, settings.key.keyId), evidence),
     } satisfies BrokerRentalEventProofV1['occurrence'];
     return { occurrence, signature: await signBrokerReceipt(createBrokerRentalEventSigningInputV1(occurrence), seed) };
@@ -1348,6 +1357,7 @@ export async function admitPrivateBrokerRentalEvent(
     }
     const opened = await openEventTarget(permission, row.envelope, settings);
     const target = opened && readRentalEventTarget(permission, opened.target);
+    if (target === 'automation_rearm_required') return brokerFailure(target);
     if (!target || computeActionInputApprovalDigestV1(actionId, target.input) !== computeActionInputApprovalDigestV1(actionId, input)) {
         return brokerFailure('scheduled_parts_mismatch');
     }

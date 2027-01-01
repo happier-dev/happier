@@ -2,6 +2,7 @@ import { installationKeyPairFixture } from '../../../../../../packages/protocol/
 import { randomBytes, randomUUID } from 'node:crypto';
 
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/actionInputApprovalDigestV1';
+import type { AutomationOverlapPolicyV1 } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { automationRunGrantXWingContextV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { deriveKeptWorkflowObservationKeyV1, readRestrictedWorkflowRunClaimPlaintext } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import {
@@ -145,7 +146,8 @@ async function createRentalFixture() {
                 ...(entryDigest ? { brokerPin: { entryDigest, credentialRevision } } : {}) };
         }
         /** The person's webhook secret and the signed permission that lets one of its events start `input`. */
-        const prepareEvent = async (arm: Awaited<ReturnType<typeof createSignedArm>>['arm'], input: object, providerDigest: string) => {
+        const prepareEvent = async (arm: Awaited<ReturnType<typeof createSignedArm>>['arm'], input: object, providerDigest: string,
+            overlapPolicy: AutomationOverlapPolicyV1 | null) => {
             const secret = randomBytes(32);
             const endpoint = { routeId: randomUUID(), endpointId: randomUUID(), endpointRevision: 1 };
             const ownerSigningPublicKey = await publicKeyOf(accountSeed);
@@ -161,7 +163,8 @@ async function createRentalFixture() {
             const verifierEntryDigest = BrokerEntrySuccessV1Schema.parse(enrolled.json()).entryDigest;
             const target = { input, source: { eventRef: { pluginId: SEP3415_MCP_EVENTS_PLUGIN_ID_V1, localId: 'mcp-event' },
                 sourceSelectorId: randomUUID(), sourceContractVersion: 1, sourceInstanceId: 'mcp:linear-server:issues.opened' },
-                sourceIdentity: 'linear-server:issues.opened', filter: null, maximumObservationAgeMs: null };
+                sourceIdentity: 'linear-server:issues.opened', filter: null, maximumObservationAgeMs: null,
+                ...(overlapPolicy === null ? {} : { overlapPolicy }) };
             const issuedAt = Math.floor(Date.now() / 1_000) * 1_000;
             const permissionHeader: Omit<BrokerEventPermissionV1, 'sealedDelegateDigest'> = {
                 ...scope, permissionId: arm.armId, ownerAccountId: accountId,
@@ -177,7 +180,12 @@ async function createRentalFixture() {
             const ref = { permissionId: arm.armId, permissionDigest: computeBrokerPermissionDigestV1(permission) };
             const saved = await post(BROKER_PERMISSIONS_PATH_V1, { permission, sealedDelegate,
                 signature: await sign(createBrokerPermissionSigningInputV1(permission), accountSeed) });
-            expect(saved.statusCode, saved.body).toBe(201);
+            if (overlapPolicy === null) {
+                expect(saved.statusCode, saved.body).toBe(403);
+                expect(saved.json()).toMatchObject({ ok: false, errorCode: 'automation_rearm_required' });
+            } else {
+                expect(saved.statusCode, saved.body).toBe(201);
+            }
             const verify = async (eventId: string) => {
                 const rawBody = Buffer.from(JSON.stringify({ eventId, name: 'issues.opened', timestamp: new Date().toISOString(), data: { issueId: 'ENG-777' } }));
                 const webhookId = randomUUID();
@@ -228,9 +236,10 @@ async function createRentalFixture() {
             };
             return { arm, runId, permissionId, material, input, renterSigningPublicKey, selectedDigest };
         };
-        const prepareSignedEvent = async (armingResources: AutomationArmingResourceV1[]) => {
+        const prepareSignedEvent = async (armingResources: AutomationArmingResourceV1[],
+            overlapPolicy: AutomationOverlapPolicyV1 | null = 'skip_duplicate') => {
             const { arm, input, selectedDigest } = await prepareWorkflow(false, undefined, undefined, false, false, armingResources);
-            const { verify, withdraw } = await prepareEvent(arm, input, selectedDigest);
+            const { verify, withdraw } = await prepareEvent(arm, input, selectedDigest, overlapPolicy);
             const jobFor = (proof: BrokerRentalEventProofV1) => {
                 const ids = deriveBrokerRentalEventIdsV1(proof.occurrence);
                 return { ...ids, job: { ...proof, input, rentalRouting: { entryDigest: selectedDigest, holdId: randomUUID(),
@@ -422,6 +431,25 @@ it('starts nothing for an event without its own signature, without picked sign-i
     await refuse({ ...job, signature: unpinned.signature }, 'broker_signer_unavailable');
     expect((await open.withdraw()).statusCode).toBe(200);
     await refuse(job, 'broker_credential_withdrawn');
+    expect(provider.state.created).toBe(before);
+});
+
+it('requires a new arm when the owner-signed rental target has no overlap choice', async () => {
+    await fixture.prepareSignedEvent([], null);
+});
+
+it.each(['changed', 'missing'] as const)('refuses a rental proof with a %s overlap choice', async change => {
+    const { prepareSignedEvent, post, provider } = fixture;
+    const before = provider.state.created;
+    const open = await prepareSignedEvent([]);
+    const [proof] = await open.verify('evt_policy_' + change);
+    if (!proof) throw new Error('Expected the signed occurrence');
+    const { job } = open.jobFor(proof);
+    const { overlapPolicy: _overlapPolicy, ...withoutPolicy } = job.occurrence as typeof job.occurrence & { overlapPolicy?: AutomationOverlapPolicyV1 };
+    const occurrence = change === 'changed' ? { ...withoutPolicy, overlapPolicy: 'keep_latest' } : withoutPolicy;
+    const result = await post(BROKER_JOBS_PATH_V1, { ...job, occurrence });
+    expect(result.statusCode, result.body).toBe(403);
+    if (change === 'changed') expect(result.json()).toMatchObject({ ok: false, errorCode: 'broker_signer_unavailable' });
     expect(provider.state.created).toBe(before);
 });
 

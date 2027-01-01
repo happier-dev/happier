@@ -5,6 +5,7 @@ import { ApiTokenUuidV4Schema } from '../auth/accountApiTokenCredentialV1.js';
 import { ActionExecuteFailureSchema } from '../actions/actionExecutionResult.js';
 import { derivePrivateBrokerOccurrenceIdV1 } from '../deployments/privateBrokerOccurrenceIdV1.js';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
+import { AutomationOverlapPolicyV1Schema } from '../automations/automationTriggerDefinition.js';
 import { AutomationScheduleSchema } from '../automations/automationSchedule.js';
 import { AutomationTriggerIdSchema, AutomationTriggerRevisionSchema } from '../automations/automationTriggerIdentity.js';
 import { ACCOUNT_ML_DSA_65_SIGNATURE_BYTES } from '../crypto/accountMlDsa65WireSizes.js';
@@ -364,6 +365,7 @@ const brokerRentalEventOccurrence = () => z.extend(scope(), {
     eventId: BrokerPressV1Schema.shape.inputDigest,
     verifiedAt: timestamp,
     occurredAt: timestamp,
+    overlapPolicy: AutomationOverlapPolicyV1Schema,
     sealedEvidence: BrokerSealedSecretV1Schema,
 });
 type BrokerRentalEventOccurrenceV1 = z.output<ReturnType<typeof brokerRentalEventOccurrence>>;

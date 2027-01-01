@@ -100,6 +100,8 @@ import { resolvePresenceTimeoutConfig } from '@/app/presence/timeout';
 import { DEFAULT_MACHINE_UNUSED_RETENTION_MS_V1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { computeProviderSettings } from '@/app/deployments/privateBroker/privateProvisionBroker.testFixture';
 import { createPrivateDeploymentBroker } from '@/app/deployments/privateBroker/privateDeploymentBroker';
+import type { AutomationOverlapPolicyV1 } from '@happier-dev/protocol/automations/automationTriggerDefinition';
+import { BrokerWebhookEventResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import { BrokerRentalEventProofV1Schema, deriveBrokerRentalEventIdsV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { projectArmedWorkflowLaunchFactsV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
@@ -295,7 +297,7 @@ describe('a Broker-made computer\'s first start', () => {
         contentRoot: Uint8Array;
         /** The daemon takes its Run. Reaching the coordinator is the first step starting. */
         run(): Promise<Readonly<{ directory?: unknown; result: unknown; accounts?: unknown }>>;
-    }>) => Promise<void>, stepAccounts: readonly QualifiedConnectedAccountRef[] = [], mode: 'legacy' | 'event' | 'schedule' | 'schedule-delete' | 'schedule-spending-skip' | 'manual' | 'manual-renew' | 'manual-input-wake' | 'manual-gone-running' | 'manual-gone-parked' | 'manual-start-interrupted' | 'manual-pending-deadline' | 'manual-pending-pause-reply' | 'manual-pending-unused' | 'manual-chosen-stop' | 'manual-idle-stop' | 'manual-delete' | 'manual-long' | 'manual-early' | 'manual-restored-home' | 'manual-lost' | 'manual-lost-computer' | 'manual-lost-computer-expired' | 'manual-lost-computer-canceled' | 'manual-unanswered-start' | 'manual-unanswered-start-and-pause' | 'manual-refused' | 'manual-ordinary' | 'manual-wake-absent' | 'manual-wake-unconfirmed' | 'manual-wake-interrupted' | 'manual-review-wake-reply' | 'manual-expired-wake-reply' | 'manual-stop-lost-wake' | 'manual-deadline-lost-wake' | 'manual-delete-lost-wake' | 'manual-review-stale-stop' | 'manual-review-start-reply' | 'manual-review-fallback' | 'manual-review-provider-archived-get' | 'manual-terms' | 'manual-ssh-restart' | 'manual-provider-refusal' | 'manual-cancel-bound' | 'manual-early-lost-pause' | 'schedule-hours' | 'schedule-spend' = 'legacy', accountMode: 'e2ee' | 'plain' = 'e2ee', interruptRunNow: boolean | 'refused-start' = false) {
+    }>) => Promise<void>, stepAccounts: readonly QualifiedConnectedAccountRef[] = [], mode: 'legacy' | 'event' | 'event-overlap' | 'schedule' | 'schedule-delete' | 'schedule-spending-skip' | 'manual' | 'manual-renew' | 'manual-input-wake' | 'manual-gone-running' | 'manual-gone-parked' | 'manual-start-interrupted' | 'manual-pending-deadline' | 'manual-pending-pause-reply' | 'manual-pending-unused' | 'manual-chosen-stop' | 'manual-idle-stop' | 'manual-delete' | 'manual-long' | 'manual-early' | 'manual-restored-home' | 'manual-lost' | 'manual-lost-computer' | 'manual-lost-computer-expired' | 'manual-lost-computer-canceled' | 'manual-unanswered-start' | 'manual-unanswered-start-and-pause' | 'manual-refused' | 'manual-ordinary' | 'manual-wake-absent' | 'manual-wake-unconfirmed' | 'manual-wake-interrupted' | 'manual-review-wake-reply' | 'manual-expired-wake-reply' | 'manual-stop-lost-wake' | 'manual-deadline-lost-wake' | 'manual-delete-lost-wake' | 'manual-review-stale-stop' | 'manual-review-start-reply' | 'manual-review-fallback' | 'manual-review-provider-archived-get' | 'manual-terms' | 'manual-ssh-restart' | 'manual-provider-refusal' | 'manual-cancel-bound' | 'manual-early-lost-pause' | 'schedule-hours' | 'schedule-spend' = 'legacy', accountMode: 'e2ee' | 'plain' = 'e2ee', interruptRunNow: boolean | 'refused-start' = false) {
         await withConfiguredDaemonTestHome({ prefix: 'happier-broker-creation-setup-guest-' }, async () => {
             const homeId = `srv_${'r'.repeat(32)}`;
             const harness = await createLightSqliteHarness({
@@ -322,7 +324,7 @@ describe('a Broker-made computer\'s first start', () => {
             const finiteFundingStop = mode === 'schedule-hours' || mode === 'schedule-spend';
             const scheduled = mode === 'schedule' || mode === 'schedule-delete' || spendingSkip || finiteFundingStop;
             const manual = mode.startsWith('manual');
-            const signedEvent = mode === 'event';
+            const signedEvent = mode === 'event' || mode === 'event-overlap';
             let subscribeOnMachine: ForwardManagedPluginWebhookOperation | undefined;
             const interruptedStart = mode === 'manual-start-interrupted';
             let daemonStartAttempts = 0;
@@ -660,7 +662,7 @@ describe('a Broker-made computer\'s first start', () => {
                         cutRenewal = undefined;
                         return true;
                     }, (path, incoming) => {
-                        if (mode !== 'event' || path !== PRIVATE_WEBHOOK_VERIFICATION_PATH_V1 || incoming.statusCode !== 200) return;
+                        if (!signedEvent || path !== PRIVATE_WEBHOOK_VERIFICATION_PATH_V1 || incoming.statusCode !== 200) return;
                         const chunks: Buffer[] = [];
                         incoming.on('data', chunk => chunks.push(chunk));
                         incoming.on('end', () => webhookAnswers.push(JSON.parse(Buffer.concat(chunks).toString('utf8'))));
@@ -2615,7 +2617,9 @@ describe('a Broker-made computer\'s first start', () => {
                     expect(await readBrokerOperations()).toEqual(brokerOperations);
                     expect(await readHistory()).toEqual(receiptTimeHistory);
 
-                    const editIssueFilter = async (previous: Pick<typeof saved, 'set'>, issueId: string) => {
+                    const editEvent = async (previous: Pick<typeof saved, 'set'>, patch: {
+                        filter: { v: 1; all: { field: string; op: 'eq' | 'gte'; value: string | number }[] };
+                    } | { overlapPolicy: AutomationOverlapPolicyV1 }) => {
                         const savedTrigger = previous.set.triggers.find(trigger => trigger.id === eventTriggerId);
                         if (savedTrigger?.kind !== 'pluginEvent' || savedTrigger.observation.kind !== 'durablePush') {
                             throw new Error('Expected the saved webhook trigger');
@@ -2630,7 +2634,10 @@ describe('a Broker-made computer\'s first start', () => {
                                 observationTransport: { kind: 'durablePush', webhookEndpointId,
                                     ...(endpointMaterializationRef ? { endpointMaterializationRef } : {}),
                                     webhookRoutingSourceInstanceId: endpoint.sourceInstanceId },
-                                filter: { v: 1, all: [{ field: '/data/issueId', op: 'eq', value: issueId }] } } },
+                                filter: { v: 1, all: [
+                                    { field: '/data/issueId', op: 'eq', value: 'ENG-777' },
+                                    { field: '/receivedAtMs', op: 'gte', value: filterThreshold },
+                                ] }, ...patch } },
                         });
                         expect(edited).not.toHaveProperty('postWriteFailure');
                         const editedTrigger = edited.set.triggers.find(trigger => trigger.id === eventTriggerId);
@@ -2641,6 +2648,106 @@ describe('a Broker-made computer\'s first start', () => {
                         return { set: edited.set, expectedRevision: edited.set.revision, triggerRevision: editedTrigger!.revision };
                     };
 
+                    if (mode === 'event-overlap') {
+                        const editOverlap = (previous: Pick<typeof saved, 'set'>, overlapPolicy: AutomationOverlapPolicyV1) =>
+                            editEvent(previous, { overlapPolicy });
+                        const readProof = (answer: unknown) => BrokerWebhookEventResultV1Schema.parse(answer).rentalEvents?.[0];
+
+                        // Keep a real Broker answer in flight while the person saves a new choice.
+                        let changed: Awaited<ReturnType<typeof editOverlap>> | undefined;
+                        setBeforeWebhookAnswer(async () => {
+                            setBeforeWebhookAnswer();
+                            changed = await editOverlap(saved, 'skip_duplicate');
+                        });
+                        const old = await deliver('evt_old_permission');
+                        expect(old.statusCode, old.body).toBe(202);
+                        if (!changed) throw new Error('Expected the save before forwarding the old proof');
+                        expect(await readRuns()).toEqual([]);
+                        const oldProof = readProof(webhookAnswers.at(-1));
+                        expect(oldProof?.occurrence.trigger.triggerRevision).toBe(revision);
+                        expect((await store.database.query(`
+                            SELECT withdrawn FROM broker_credential_binding
+                            WHERE target #>> '{permission,permissionId}' = $1
+                        `, [oldProof?.occurrence.permission.permissionId])).rows).toEqual([{ withdrawn: true }]);
+
+                        const arrivals = ['evt_overlap_first', 'evt_overlap_second'];
+                        const results = await Promise.all(arrivals.map(id => deliver(id)));
+                        expect(results.map(result => result.statusCode)).toEqual([202, 202]);
+                        const runs = await readRuns();
+                        expect(runs.map(run => run.state)).toEqual(['queued']);
+                        expect(oldProof?.occurrence.overlapPolicy).toBe('queue_all');
+                        const proofs = webhookAnswers.slice(-2).map(readProof);
+                        expect(proofs.map(proof => proof?.occurrence)).toMatchObject([
+                            { overlapPolicy: 'skip_duplicate', trigger: { triggerRevision: changed.triggerRevision } },
+                            { overlapPolicy: 'skip_duplicate', trigger: { triggerRevision: changed.triggerRevision } },
+                        ]);
+                        expect(proofs.map(proof => proof?.occurrence.permission.permissionId))
+                            .not.toContain(oldProof?.occurrence.permission.permissionId);
+                        const skippedHistory = (await readHistory()).filter(entry => entry.reasonCode === 'overlap_coalesced');
+                        expect(skippedHistory).toMatchObject([{ disposition: 'no_matching_event' }]);
+                        await expect(db.automationTriggerDisposition.findMany({
+                            where: { triggerId: eventTriggerId, reasonCode: 'overlap_coalesced' }, select: { runId: true },
+                        })).resolves.toEqual([{ runId: null }]);
+                        expect(await readWallet()).toEqual(walletBeforeDelivery);
+                        const run = runs[0]!;
+                        const admittedProof = BrokerRentalEventProofV1Schema.parse(
+                            (run.admittedPresetPlacement as { brokerRentalEvent?: unknown }).brokerRentalEvent);
+                        const ids = deriveBrokerRentalEventIdsV1(admittedProof.occurrence);
+                        expect(run.id).toBe(ids.runId);
+                        runId = run.id;
+                        managedId = deriveHomeBrokerRentalManagedIdV1(homeId, accountId, ids.operationId, 1);
+                        machineId = guestMachineId();
+                        await sweep();
+                        expect(readProviderCreations?.()).toBe(1);
+                        expect(attemptedProviders).toEqual([provider.id, fallbackProvider.id]);
+                        await expect(db.hostedSandboxLease.findMany({
+                            where: { status: { not: 'failed' } }, select: { managedMachineId: true, status: true },
+                        })).resolves.toEqual([{ managedMachineId: managedId, status: 'running' }]);
+
+                        const registration = scheduledRegistration;
+                        if (!registration) throw new Error('Expected the Restricted guest sign-in');
+                        const firstStart = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => {
+                            const claims = createAutomationClaimClient({ token: registration.token });
+                            return runInstalledRestrictedWorkflowFirstStart({
+                                serverId: configuration.activeServerId, homeId, accountId, machineId,
+                                installationId: installation.installationId, managedEnrollment: { managedId, requestId: runId },
+                                leaseDurationMs: 120_000, hostedDelegation: registration.installationBinding.delegation,
+                                installationPublicFacts: installation,
+                                loadInstallationXWingSeed: () => readOrCreateInstallationXWingSeed(identity),
+                                claimRun: claims.claimRun, heartbeatRun: claims.heartbeatRun, failRun: claims.failRun,
+                                coordinate: async () => {
+                                    const latest = await editOverlap(changed, 'keep_latest');
+                                    expect((await deliver('evt_latest')).statusCode).toBe(202);
+                                    expect(readProof(webhookAnswers.at(-1))?.occurrence.overlapPolicy).toBe('keep_latest');
+                                    expect((await readRuns()).map(run => run.id)).toEqual(runs.map(run => run.id));
+
+                                    const overlapHistory = (await readHistory()).filter(entry => entry.reasonCode === 'overlap_coalesced');
+                                    expect(overlapHistory).toHaveLength(2);
+                                    const queued = await editOverlap(latest, 'queue_all');
+                                    // Re-sign the same events for delivery under the newly armed revision.
+                                    for (const [index, id] of arrivals.entries()) {
+                                        const result = await deliver(id);
+                                        expect({ statusCode: result.statusCode, body: result.body })
+                                            .toEqual({ statusCode: results[index]!.statusCode, body: results[index]!.body });
+                                        expect(readProof(webhookAnswers.at(-1))?.occurrence)
+                                            .toMatchObject({ overlapPolicy: 'queue_all', trigger: { triggerRevision: queued.triggerRevision } });
+                                    }
+                                    expect((await readRuns()).map(run => run.id)).toEqual(runs.map(run => run.id));
+                                    expect((await readHistory()).filter(entry => entry.reasonCode === 'overlap_coalesced')).toEqual(overlapHistory);
+                                    expect((await deliver('evt_queue')).statusCode).toBe(202);
+                                    expect(readProof(webhookAnswers.at(-1))?.occurrence.overlapPolicy).toBe('queue_all');
+                                    expect(await readRuns()).toHaveLength(2);
+                                    expect(readProviderCreations?.()).toBe(1);
+                                    return { state: 'succeeded' };
+                                },
+                            });
+                        });
+                        expect(firstStart).toEqual({ state: 'succeeded' });
+                        return;
+                    }
+
+                    const editIssueFilter = (previous: Pick<typeof saved, 'set'>, issueId: string) =>
+                        editEvent(previous, { filter: { v: 1, all: [{ field: '/data/issueId', op: 'eq', value: issueId }] } });
                     const rejectedBeforeEdit = await deliver('evt_filter_edit', signingSecret, 'ENG-888');
                     expect(rejectedBeforeEdit.statusCode, rejectedBeforeEdit.body).toBe(202);
                     expectRejectedAnswer();
@@ -3266,6 +3373,10 @@ describe('a Broker-made computer\'s first start', () => {
 
     it('records a signed filter rejection once and starts one computer for a matching event', async () => {
         await onBrokerGuest(async () => {}, [], 'event');
+    }, 120_000);
+
+    it('rearms overlap edits and settles concurrent rented events with the ordinary overlap policy', async () => {
+        await onBrokerGuest(async () => {}, [], 'event-overlap');
     }, 120_000);
 
     it('ends the Restricted computer rented for a scheduled Run after a signed spending skip', async () => {

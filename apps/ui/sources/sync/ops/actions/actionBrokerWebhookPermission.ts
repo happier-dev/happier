@@ -2,6 +2,7 @@ import { createActionExecuteFailureError, parseActionExecuteFailure } from '@hap
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/acquireActionIdV1';
+import { resolveDefaultAutomationOverlapPolicyV1 } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { BrokerRentalStartV1Schema } from '@happier-dev/protocol/broker/brokerRentalStartV1';
 import { APPROVAL_REQUEST_CREATE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { WorkflowWebhookPermissionChange } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
@@ -146,6 +147,7 @@ export async function reconcileInstalledBrokerWebhookPermissions(
                         actionId: MANAGED_ACQUIRE_ACTION_ID_V1, event: { ...event, events: [source.eventName], filter: {} },
                         target: { input: arm.input, source: { eventRef, sourceSelectorId, sourceContractVersion, sourceInstanceId },
                             sourceIdentity: buildSep3415EventSourceIdentityV1(source), filter, maximumObservationAgeMs,
+                            overlapPolicy: definition.overlapPolicy ?? resolveDefaultAutomationOverlapPolicyV1(trigger.kind),
                             ...(defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId }) } };
                 }
                 return { ...account.pin, ...replaces, entries: [{ entryDigest, signedEntry }],

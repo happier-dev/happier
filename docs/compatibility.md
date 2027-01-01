@@ -273,9 +273,11 @@ matching App to open that Run. The deadline is retained with the existing Run
 data and requires no database migration.
 
 The same arm can name a signed SEP-3415 event trigger instead of a schedule. The
-Broker then signs one occurrence per verified event, and a repeated delivery
-settles on the same operation. An event trigger on this arm requires an E2EE
-Account.
+Broker then signs one occurrence per verified event. The sealed arm contains the
+effective overlap policy, which the Broker copies into the signed occurrence.
+The Home applies the ordinary overlap policy before admitting a Run. A replay
+uses the retained decision, including an overlap skip. An event trigger on this
+arm requires an E2EE Account.
 
 The Home's opaque Machine projection can carry `homeStop` for a Broker-backed
 Machine. Updated clients send Stop to Home without opening the provider or
