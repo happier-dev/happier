@@ -486,6 +486,7 @@ type ManagedWakeBindings = ReadonlyMap<string, Awaited<ReturnType<typeof readMan
 
 type PreparedAutomationRunAdmission = Readonly<{
     request: AutomationRunAdmissionRequest;
+    removedSocialTarget?: true;
     storedTriggerEvidenceEnvelope: string | null;
     cause: AutomationRunAdmissionCause;
     executionInputEnvelope: string | null;
@@ -765,6 +766,7 @@ function prepareAutomationRunAdmission(params: Readonly<{
     let socialPost = automation.cloudScheduledPostId;
     let socialTargets = automation.cloudGrowthTarget;
     let cloudMedia = automation.cloudMediaHandoffs;
+    let removedSocialTarget = false;
     const cloudPlacementRefusal = params.cloudPlacementRefusal;
     if (cloud) {
         if (cloudPlacementRefusal && cloudPlacementRefusal !== 'data_view_revision_invalidated') {
@@ -829,13 +831,16 @@ function prepareAutomationRunAdmission(params: Readonly<{
             ))) return { kind: 'ineligible', reason: 'definitionInvalid' };
             if (cause.kind === 'manual') {
                 const press = params.request.invokedByOwner && params.request.socialBrokerPress;
+                removedSocialTarget = requestedSocialPost !== undefined && !postIds.includes(requestedSocialPost);
                 if ((requestedSocialPost === undefined && postIds.length > 1 && (!press || press.request.entries.length !== postIds.length))
-                    || (requestedSocialPost !== undefined && !postIds.includes(requestedSocialPost))
+                    || (removedSocialTarget && ((!press || !press.request.schedulePermission) || params.request.scheduledSocialDraftRevision === undefined))
                     || (press && requestedSocialPost !== undefined && press.request.entries.length !== 1)) {
                     return { kind: 'ineligible', reason: 'target_unavailable' };
                 }
-                if (requestedSocialPost !== undefined && postIds.length > 1) {
+                if (requestedSocialPost !== undefined && (removedSocialTarget || postIds.length > 1)) {
                     socialPost = requestedSocialPost;
+                    // A selected press keeps its siblings in the frozen binding so settlement
+                    // leaves their schedule in place. The signed press sends the selected post.
                     socialTargets = { additionalScheduledPostIds: postIds.filter(id => id !== requestedSocialPost) };
                     cloudMedia = handoffs.data.filter(({ handoff }) => handoff.binding.scheduledPostId === requestedSocialPost);
                 }
@@ -1015,6 +1020,7 @@ function prepareAutomationRunAdmission(params: Readonly<{
             ...(selectedSessionId === undefined ? {} : { selectedSessionId }),
             automation: { ...admissionAutomation, cloudScheduledPostId: socialPost,
                 cloudMediaHandoffs: cloudMedia, cloudGrowthTarget: socialTargets },
+            ...(removedSocialTarget ? { removedSocialTarget: true } : {}),
             ...(params.cloudLearning ? { cloudLearning: params.cloudLearning } : {}),
             ...(once && params.request.runTargetMachineId === undefined ? { admittedWakeBindings: params.oneTimeWakeBindings } : {}),
             ...(usePresetTarget && admittedPreset ? { presetTarget: admittedPreset, scheduledPreset,
@@ -1198,14 +1204,18 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
         : null;
     const manualSocial = cause.kind === 'manual' && automation.cloudJobKind === 'social_publish';
     const socialBrokerPress = manualSocial && request.invokedByOwner ? request.socialBrokerPress : undefined;
+    let cloudMediaHandoffs = automation.cloudMediaHandoffs;
     if (manualSocial && automation.cloudScheduledPostId) {
         const postIds = request.scheduledSocialPostId !== undefined
             ? [request.scheduledSocialPostId]
             : readCloudSocialScheduledPostIds(automation) ?? [];
         for (const postId of postIds) {
-            const refusal = await projectActivatedScheduledSocialDraftInTx(params.tx, params.accountId, automation.id,
-                postId, request.scheduledSocialDraftRevision);
-            if (refusal) return { kind: 'ineligible', reason: refusal };
+            const result = await projectActivatedScheduledSocialDraftInTx(params.tx, params.accountId, automation.id,
+                postId, request.scheduledSocialDraftRevision, params.admission.removedSocialTarget ? {
+                    press: socialBrokerPress?.request, siteId: automation.cloudSiteId, teamId: automation.cloudTeamId,
+                } : undefined);
+            if (typeof result === 'string') return { kind: 'ineligible', reason: result };
+            if (result) cloudMediaHandoffs = result.mediaHandoffs;
         }
     }
     const inserted = await params.tx.automationRun.create({
@@ -1217,7 +1227,7 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
             cloudJobKind: automation.cloudJobKind,
             cloudScheduledPostId: automation.cloudScheduledPostId,
             cloudTeamId: automation.cloudTeamId,
-            cloudMediaHandoffs: automation.cloudMediaHandoffs ?? prismaRuntime.DbNull,
+            cloudMediaHandoffs: cloudMediaHandoffs ?? prismaRuntime.DbNull,
             cloudGrowthTarget: cloudLearning ?? automation.cloudGrowthTarget ?? prismaRuntime.DbNull,
             ...cloudWorkflow,
             cloudDataViewId: automation.cloudDataViewId,

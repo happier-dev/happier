@@ -10,9 +10,9 @@ import { activateAccount } from '@happier-dev/plugins-social/happier-plugin-ui/s
 import { scheduledPosts } from '@happier-dev/plugins-social/scheduled-posts';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { SOCIAL_SCHEDULED_POST_ACTION_V1, type ActionExecutionOptions, type ActionsService } from '@happier-dev/plugin-sdk/actions';
-import { WORKFLOW_TRIGGER_LIST_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
+import { WORKFLOW_TRIGGER_LIST_ACTION_ID, WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { SocialScheduledPostActionInputSchemasV1 } from '@happier-dev/protocol/growth/socialScheduledPostActionsV1';
-import { WorkflowTriggerUpdateRequestV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { WorkflowTriggerRunNowRequestV1Schema, WorkflowTriggerUpdateRequestV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import {
     BROKER_BINARY_CONTENT_TYPE_V1, BROKER_JOBS_PATH_V1, BrokerJobSuccessV1Schema, encodeBrokerBinaryHeaderV1, HOME_BROKER_ENTRIES_PATH_V1,
     HOME_BROKER_JOBS_PATH_V1, HOME_BROKER_SOCIAL_MEDIA_PATH_V1, HOME_BROKER_WITHDRAW_ENTRY_PATH_V1,
@@ -1134,6 +1134,7 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                 // Keep a manual admission in flight while the due worker admits the same saved post.
                 const selectedPressModes = [
                     'published', 'partial', 'outcome_unknown', 'published-then-moved',
+                    'partial-then-moved', 'partial-then-moved-reversed',
                     'history-lost-then-moved', 'held-through-two-moves',
                 ] as const;
                 for (const pressMode of encryptionMode === 'plain'
@@ -1141,10 +1142,13 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                     const groupedPress = pressMode !== 'single';
                     const selected = groupedPress && pressMode !== 'group';
                     const beforeSend = sends.length;
+                    const continueAfterMove = pressMode === 'partial-then-moved' || pressMode === 'partial-then-moved-reversed';
+                    const partial = pressMode === 'partial' || continueAfterMove;
+                    const reverse = pressMode === 'partial-then-moved-reversed';
                     const heldAcrossEdits = pressMode === 'held-through-two-moves';
                     const lostHistory = heldAcrossEdits || pressMode === 'history-lost-then-moved';
                     const targets = groupedPress ? [
-                        groupedInput.targets[0]!, { ...groupedInput.targets[1]!, parts: pressMode === 'partial'
+                        groupedInput.targets[0]!, { ...groupedInput.targets[1]!, parts: partial
                             ? [{ text: 'Thread opener' }, { text: 'Unsent reply' }]
                             : heldAcrossEdits ? [{ text: 'Held B through the edits' }] : groupedInput.targets[1]!.parts },
                     ] : [{ ...visibleTarget, parts: [{ text: 'Held Post now' }] }];
@@ -1155,21 +1159,23 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                     let dueSlot = slot;
                     const rule = await db.automation.create({ data: {
                         accountId, name: 'Cloud Social', templateCiphertext, templateVersion: 1,
-                        cloudSiteId: siteId, cloudJobKind: 'social_publish', cloudScheduledPostId: postIds[0]!,
-                        ...(groupedPress ? { cloudGrowthTarget: { additionalScheduledPostIds: postIds.slice(1) } } : {}),
+                        cloudSiteId: siteId, cloudJobKind: 'social_publish', cloudScheduledPostId: postIds[reverse ? 1 : 0]!,
+                        ...(groupedPress ? { cloudGrowthTarget: { additionalScheduledPostIds: [postIds[reverse ? 0 : 1]!] } } : {}),
                         triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once',
                             scheduledAt: new Date(slot), nextRunAt: new Date(slot) } },
                     }, include: { triggers: true } });
                     const entryDigests = targets.map(target => target.entryDigest);
                     const signed = await enrollment({ draft, slot, signedAt: now,
                         automationId: rule.id, triggerId: rule.triggers[0]!.id, entryDigests });
+                    const authoringStop = { t: 'plain' as const, v: {} };
                     const enrolled = await fromHome(HOME_BROKER_PERMISSIONS_PATH_V1, signed.body);
                     expect(enrolled.statusCode, enrolled.body).toBe(201);
                     for (const [index, target] of targets.entries()) {
                         expect(await store.createScheduledSocialPost({
                             ...row, id: postIds[index]!, automationId: rule.id, account: target.destination,
                             parts: target.parts, scheduledAt: slot,
-                            brokerPublication: { brokerId, permission: signed.ref, entryDigest: target.entryDigest },
+                            brokerPublication: { brokerId, permission: signed.ref, entryDigest: target.entryDigest,
+                                ...(continueAfterMove ? { stop: authoringStop } : {}) },
                         })).toMatchObject({ ok: true, revision: 1 });
                     }
                     const pressTargets = selected ? targets.slice(1) : targets;
@@ -1272,7 +1278,7 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                     let dueId: string | undefined;
                     try {
                         if (pressMode === 'outcome_unknown') providerStatus = 500;
-                        if (pressMode === 'partial') rejectContinuationPart = true;
+                        if (partial) rejectContinuationPart = true;
                         if (!groupedPress) {
                             await vi.waitFor(() => expect(held).toBe(true), { timeout: 10_000 });
                             expect(sends).toHaveLength(beforeSend);
@@ -1296,7 +1302,7 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                         }
                         await waitForManual();
                         expect(await db.automationRun.findUniqueOrThrow({ where: { id: runId } }))
-                            .toMatchObject({ state: lostHistory || pressMode === 'partial' || pressMode === 'outcome_unknown' ? 'outcome_uncertain' : 'succeeded',
+                            .toMatchObject({ state: lostHistory || partial || pressMode === 'outcome_unknown' ? 'outcome_uncertain' : 'succeeded',
                                 triggerEvidenceEnvelope: null });
                         providerStatus = undefined;
                         rejectContinuationPart = false;
@@ -1314,6 +1320,130 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                             vi.setSystemTime(new Date(slot + 1));
                             await runAutomationScheduleWorkerPass({ now: new Date() });
                             expect(await db.automationRun.count({ where: { automationId: rule.id, causeKind: 'trigger' } })).toBe(0);
+                        }
+                        if (continueAfterMove) {
+                            const firstOutcome = earlyHistory?.value.outcome;
+                            expect(firstOutcome).toMatchObject({ status: 'partial', publishedAt: expect.any(Number) });
+                            type SocialAction = (input: unknown, context: unknown) => Promise<unknown>;
+                            const handlers = new Map<string, SocialAction>();
+                            activateAccount({ actions: { register(id: string, handler: SocialAction) {
+                                handlers.set(id, handler);
+                            } } } as Parameters<typeof activateAccount>[0], { artifactId: 'social-account', exportName: 'activateAccount' });
+                            const continuePost = handlers.get(SOCIAL_ACTIONS.publish);
+                            const movePost = handlers.get(SOCIAL_ACTIONS.scheduledUpdate);
+                            if (!continuePost || !movePost) throw new Error('Expected the Account publication and edit Actions');
+                            const cloudSocialSchedule: NonNullable<ActionsService['cloudSocialSchedule']> = {
+                                async preparePress({ account, entryDigest, permission, parts, continuationOperationId }) {
+                                    expect(continuationOperationId).toBe(press.press.request.operationId);
+                                    const entry = entries.get(entryDigest);
+                                    if (!entry) throw new Error('Expected the connected profile');
+                                    const signedPress = await prepareInstalledBrokerPress(authority, {
+                                        actionId, brokerId, entries: [entry], proofLifetimeMs,
+                                        input: { targets: [{ destination: account, entryDigest, parts }], continuationOperationId },
+                                        schedulePermission: permission,
+                                    });
+                                    if (!signedPress) throw new Error('Expected the App to sign the remainder');
+                                    return signedPress.press;
+                                },
+                                async review({ targets: reviewed, replaces, triggerId, triggerRevision, scheduledAt }) {
+                                    const [waiting] = targets;
+                                    if (!waiting) throw new Error('Expected the waiting post');
+                                    expect(reviewed).toEqual([{ account: waiting.destination, parts: waiting.parts }]);
+                                    const successor = await enrollment({
+                                        draft: { targets: [waiting] }, entryDigests: [waiting.entryDigest],
+                                        slot: scheduledAt, signedAt: now, automationId: rule.id, triggerId,
+                                        replaces, triggerRevision,
+                                    });
+                                    const reviewedByBroker = await fromHome(HOME_BROKER_PERMISSIONS_PATH_V1, successor.body);
+                                    expect(reviewedByBroker.statusCode, reviewedByBroker.body).toBe(201);
+                                    return { brokerId, permission: successor.ref, entryDigests: [waiting.entryDigest], stop: authoringStop };
+                                },
+                                async withdraw({ permission }) {
+                                    expect(permission).toEqual(signed.ref);
+                                    const withdrawal = await signInstalledBrokerPermissionWithdrawal(
+                                        { ...scope, ...permission, ownerAccountId: accountId }, signed.withdrawalSeed);
+                                    if (!withdrawal) throw new Error('Expected a signed permission withdrawal');
+                                    const result = await fromHome(HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, withdrawal);
+                                    expect(result.statusCode, result.body).toBe(200);
+                                },
+                            };
+                            const execute = async (action: string, raw: unknown, options?: ActionExecutionOptions) => {
+                                if (action === SOCIAL_SCHEDULED_POST_ACTION_V1.get) {
+                                    const { scheduledPostId } = SocialScheduledPostActionInputSchemasV1[SOCIAL_SCHEDULED_POST_ACTION_V1.get].parse(raw);
+                                    const post = await store.readScheduledSocialPost(scheduledPostId);
+                                    options?.cloudSocialPost?.opened?.(post);
+                                    return { found: post !== null };
+                                }
+                                if (action === SOCIAL_SCHEDULED_POST_ACTION_V1.put) {
+                                    const { expectedRevision } = SocialScheduledPostActionInputSchemasV1[SOCIAL_SCHEDULED_POST_ACTION_V1.put].parse(raw);
+                                    const value = scheduledPosts.schema.parse(options?.cloudSocialPost?.value);
+                                    const result = await store.putAuthoringScheduledSocialPost(value, expectedRevision);
+                                    if (!result.ok) throw new PluginError({ code: result.error });
+                                    return { scheduledPostId: value.id, revision: result.revision };
+                                }
+                                const trigger = currentRule.triggers[0]!;
+                                if (action === WORKFLOW_TRIGGER_LIST_ACTION_ID) return { sets: [{
+                                    automationId: currentRule.id, revision: currentRule.templateVersion, enabled: currentRule.enabled,
+                                    triggers: [{ id: trigger.id, revision: trigger.revision, enabled: trigger.enabled, kind: 'schedule',
+                                        schedule: { kind: 'once', scheduledAt: trigger.scheduledAt?.getTime() } }],
+                                    context: { inputs: { targets: (reverse ? [1, 0] : [0, 1]).map(index => ({
+                                        scheduledPostId: postIds[index], account: targets[index]!.destination,
+                                    })) } },
+                                }] };
+                                if (action === WORKFLOW_TRIGGER_UPDATE_ACTION_ID) {
+                                    const { expectedRevision, patch, triggerId } = WorkflowTriggerUpdateRequestV1Schema.parse(raw);
+                                    expect(patch.cloudGrowth).toMatchObject({ scheduledPostId: postIds[0] });
+                                    expect(patch.cloudGrowth?.additionalScheduledPostIds).toBeUndefined();
+                                    const moved = await homeApi.inject({
+                                        method: 'PUT', url, headers,
+                                        payload: { expectedTemplateVersion: expectedRevision, name: rule.name, description: rule.description,
+                                            enabled: patch.enabled, assignments: [], cloudGrowth: patch.cloudGrowth, removedTriggers: [],
+                                            triggers: [{ kind: 'existing', triggerId, expectedRevision: trigger.revision,
+                                                enabled: true, trigger: patch.trigger }],
+                                        },
+                                    });
+                                    expect(moved.statusCode, moved.body).toBe(200);
+                                    currentRule = await db.automation.findUniqueOrThrow({ where: { id: rule.id }, include: { triggers: true } });
+                                    return { triggerRevision: currentRule.triggers[0]!.revision };
+                                }
+                                if (action === WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID) {
+                                    const request = WorkflowTriggerRunNowRequestV1Schema.parse(raw);
+                                    const { idempotencyKey, scheduledSocialPostId, scheduledSocialDraftRevision } = request;
+                                    expect(request.automationId).toBe(rule.id);
+                                    if (!idempotencyKey) throw new Error('Expected the publication press id');
+                                    const continued = await homeApi.inject({
+                                        method: 'POST', url: url + '/run-now', headers: { ...headers, 'idempotency-key': idempotencyKey },
+                                        payload: { socialBrokerPress: await options?.cloudSocialPost?.pressSchedule?.(),
+                                            scheduledSocialPostId, scheduledSocialDraftRevision },
+                                    });
+                                    expect(continued.statusCode, continued.body).toBe(200);
+                                    return continued.json();
+                                }
+                                throw new Error('Unexpected Social Action ' + action);
+                            };
+                            const context = (account: typeof targets[number]['destination']) => ({
+                                signal, invokedAtMs: Date.now(), surface: 'ui', requesterAccount: { accountId },
+                                services: { actions: { execute, cloudSocialSchedule },
+                                    connectedAccounts: { getBinding: async () => ({ account }) },
+                                    storage: { account: { collection: () => ({ get: async () => null }) } } },
+                            });
+                            dueSlot += 15_000;
+                            await movePost({ scheduledPostId: postIds[0]!, scheduledAt: dueSlot }, context(targets[0]!.destination));
+                            vi.setSystemTime(new Date(slot + 1));
+                            await runAutomationScheduleWorkerPass({ now: new Date() });
+                            expect(await db.automationRun.count({ where: { automationId: rule.id, causeKind: 'trigger' } })).toBe(0);
+                            vi.setSystemTime(new Date(slot + 1_000));
+                            const { runId: continuedRunId } = await continuePost({
+                                scheduledPostId: postIds[1]!, startIndex: 1, parts: [{ text: 'Unsent reply' }],
+                            }, context(targets[1]!.destination)) as { runId: string };
+                            await vi.waitFor(async () => {
+                                const run = await db.automationRun.findUniqueOrThrow({ where: { id: continuedRunId } });
+                                expect(run.state, run.errorCode ?? undefined).toBe('succeeded');
+                            }, { timeout: 10_000 });
+                            expect((await store.readScheduledSocialPost(postIds[1]!))?.value.outcome)
+                                .toMatchObject({ status: 'published', posts: [expect.any(Object), expect.any(Object)],
+                                    publishedAt: firstOutcome && typeof firstOutcome === 'object' && !Array.isArray(firstOutcome)
+                                        ? firstOutcome.publishedAt : undefined });
                         }
                         const queries = lostHistory ? vi.spyOn(Pool.prototype, 'query') : undefined;
                         try {
@@ -1337,6 +1467,16 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                             expect.soft(sends.slice(beforeSend), pressMode).toEqual(
                                 [targets[1]!, targets[0]!].map(target => expect.objectContaining({ text: target.parts[0]!.text })));
                             expect((await store.readScheduledSocialPost(postIds[0]!))?.value.outcome).toMatchObject({ status: 'published' });
+                            continue;
+                        }
+                        if (continueAfterMove) {
+                            expect(sends.slice(beforeSend)).toEqual([
+                                { text: 'Thread opener' }, { text: 'Unsent reply' },
+                                { text: 'Unsent reply', reply: { in_reply_to_tweet_id: 'published-post' } },
+                                { text: targets[0]!.parts[0]!.text },
+                            ].map(payload => expect.objectContaining(payload)));
+                            expect((await store.readScheduledSocialPost(postIds[0]!))?.value.outcome).toMatchObject({ status: 'published' });
+                            expect((await store.readScheduledSocialPost(postIds[1]!))?.value.outcome).toMatchObject({ status: 'published' });
                             continue;
                         }
                         if (selected) {
