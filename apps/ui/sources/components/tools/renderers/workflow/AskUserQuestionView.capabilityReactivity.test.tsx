@@ -180,7 +180,7 @@ describe('AskUserQuestionView capability reactivity', () => {
         expect(sessionAllowWithAnswers).toHaveBeenCalledWith('s1', 'toolu_1', {
             protocol: 'structured-question-v1',
             structuredAnswersV1: { 'Pick one': ['Washington, D.C.\nRemote'] },
-        });
+        }, { viaMessageAccess: false, occurrenceId: undefined });
     });
 
     it('stops offering submission when the live request disappears', async () => {

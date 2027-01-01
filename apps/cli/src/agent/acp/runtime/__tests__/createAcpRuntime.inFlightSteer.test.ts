@@ -41,6 +41,33 @@ describe('createAcpRuntime (in-flight steer)', () => {
     expect((runtime as any).isTurnInFlight()).toBe(false);
   });
 
+  it.each(['reset', 'stop'] as const)('rejects explicit steering when %s wins before dispatch', async (action) => {
+    const sendSteerPrompt = vi.fn(async () => {});
+    const backend = { ...createFakeAcpRuntimeBackend(), sendSteerPrompt };
+    const runtime = createAcpRuntime({
+      provider: 'agy',
+      directory: '/tmp',
+      session: createBasicSessionClient(),
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createApprovedPermissionHandler(),
+      onThinkingChange: () => {},
+      ensureBackend: async () => backend,
+      inFlightSteer: { enabled: true },
+    });
+    await runtime.startOrLoad({});
+    runtime.beginTurn();
+
+    const sent = runtime.steerPrompt('steer text');
+    const result = sent.then(() => null, (error: unknown) => error);
+    if (action === 'reset') await runtime.reset();
+    else await runtime.cancel();
+
+    expect(await result).toBeInstanceOf(Error);
+    expect(sendSteerPrompt).not.toHaveBeenCalled();
+    expect(runtime.isTurnInFlight()).toBe(false);
+  });
+
   it('tells the backend a begun turn is still waiting to start, so resumed provider work cannot take its place', async () => {
     const backend = createFakeAcpRuntimeBackend({ sessionId: 'sess_1' }) as any;
     const installed: { isPending: () => boolean } = { isPending: () => { throw new Error('not installed'); } };

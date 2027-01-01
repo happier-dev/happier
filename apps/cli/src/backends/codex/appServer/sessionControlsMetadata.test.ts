@@ -881,7 +881,6 @@ describe('publishCodexAppServerSessionControlsMetadata', () => {
             },
             modeId: 'plan',
             currentModelId: null,
-            currentReasoningEffort: null,
         });
 
         expect(selection).toEqual({

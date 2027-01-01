@@ -3,10 +3,8 @@ import { Platform, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
-    DoctorSnapshotSchema,
     parseDoctorSnapshotSafe,
     sanitizeBugReportUrl,
-    sanitizeDoctorSnapshotUrls,
     type DoctorSnapshot,
 } from '@happier-dev/protocol';
 
@@ -21,7 +19,7 @@ import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { listServerProfiles } from '@/sync/domains/server/serverProfiles';
 import { useMachineListByServerId, useProfile } from '@/sync/domains/state/storage';
 import { serverFetch } from '@/sync/http/client';
-import { machineCollectBugReportDiagnostics } from '@/sync/ops/machines';
+import { machineCollectDoctorSnapshot } from '@/sync/ops/machines';
 import { t } from '@/text';
 import { isMachineOnline } from '@/utils/sessions/machineUtils';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -205,15 +203,16 @@ export const DiagnosisView = React.memo(function DiagnosisView() {
         for (const machine of online) {
             setMachineRunById((prev) => ({ ...prev, [machine.id]: { status: 'loading' } }));
 
-            const diagnostics = await machineCollectBugReportDiagnostics(machine.id, { timeoutMs: 4_000 });
-            const rawDoctorSnapshot = (diagnostics as { doctorSnapshot?: unknown } | null)?.doctorSnapshot;
-            const parsed = DoctorSnapshotSchema.safeParse(rawDoctorSnapshot);
-            if (!parsed.success) {
-                setMachineRunById((prev) => ({ ...prev, [machine.id]: { status: 'error', detail: t('diagnosis.machine.invalidDoctorSnapshot') } }));
+            const result = await machineCollectDoctorSnapshot(machine.id, {
+                serverId: activeServerSnapshot.serverId,
+                timeoutMs: 4_000,
+            });
+            if (result.status === 'error') {
+                setMachineRunById((prev) => ({ ...prev, [machine.id]: { status: 'error', detail: t(result.messageKey) } }));
                 continue;
             }
 
-            const snapshot = sanitizeDoctorSnapshotUrls(parsed.data);
+            const { snapshot } = result;
             writeCachedMachineDoctorSnapshot({
                 serverId: activeServerSnapshot.serverId,
                 machineId: machine.id,

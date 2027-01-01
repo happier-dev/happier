@@ -1,7 +1,8 @@
 import * as React from 'react';
-import { Animated, FlatList, Pressable, View } from 'react-native';
+import { Animated, Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { NavigationList } from './NavigationList';
 import { Text } from '@/components/ui/text/Text';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { RelativeTimeText } from '@/components/ui/selectionList/accessories/RelativeTimeText';
@@ -46,11 +47,13 @@ const TIMELINE_STAGGER_STEP_MS = 28;
 const TIMELINE_STAGGER_DURATION_MS = 180;
 
 export type TranscriptNavigationEntryListProps = Readonly<{
+    /** Oldest first, as derived; the list shows them newest first. */
     entries: readonly TranscriptNavigationEntry[];
     activeEntryId: string | null;
     onEntryPress: TranscriptNavigationEntryPressHandler;
     onRequestClose?: () => void;
     testIDPrefix: string;
+    footer?: React.ReactElement | null;
 }>;
 
 const stylesheet = StyleSheet.create((theme) => ({
@@ -440,13 +443,15 @@ const TimelineEntryRow = React.memo((props: TimelineEntryRowProps) => {
 
 export const TranscriptNavigationEntryList = React.memo((props: TranscriptNavigationEntryListProps) => {
     const styles = stylesheet;
-    const [focusedIndex, setFocusedIndex] = React.useState(0);
+    const [focus, setFocus] = React.useState<Readonly<{ entryId: string | null; index: number }>>({ entryId: null, index: 0 });
     const [pressStates, setPressStates] = React.useState<ReadonlyMap<string, EntryPressState>>(() => new Map());
     const pressTokensRef = React.useRef(new Map<string, number>());
     const mountedRef = React.useRef(true);
     const reducedMotion = useReducedMotionPreference();
     const nowMs = useNowMs();
-    const entries = props.entries;
+    // Newest first, so the panel opens on the turn that is live now and older pages append below.
+    // Every index in this component is a display index.
+    const entries = React.useMemo(() => [...props.entries].reverse(), [props.entries]);
     const activeEntryId = props.activeEntryId;
     const onEntryPress = props.onEntryPress;
     const onRequestClose = props.onRequestClose;
@@ -459,11 +464,14 @@ export const TranscriptNavigationEntryList = React.memo((props: TranscriptNaviga
         };
     }, []);
 
-    React.useEffect(() => {
-        setFocusedIndex((current) => {
-            if (entries.length === 0) return 0;
-            return Math.min(current, entries.length - 1);
-        });
+    // Focus follows the entry, because a new turn shifts every index. The index is only the fallback
+    // for an entry that left the list.
+    const focusedEntryIndex = entries.findIndex((entry) => entry.id === focus.entryId);
+    const focusedIndex = focusedEntryIndex >= 0
+        ? focusedEntryIndex
+        : Math.max(0, Math.min(focus.index, entries.length - 1));
+    const focusIndex = React.useCallback((index: number) => {
+        setFocus({ entryId: entries[index]?.id ?? null, index });
     }, [entries]);
 
     const setEntryPressState = React.useCallback((entryId: string, state: EntryPressState | null) => {
@@ -534,29 +542,29 @@ export const TranscriptNavigationEntryList = React.memo((props: TranscriptNaviga
 
         if (key === 'ArrowDown') {
             event.preventDefault?.();
-            setFocusedIndex((current) => Math.min(entries.length - 1, current + 1));
+            focusIndex(Math.min(entries.length - 1, focusedIndex + 1));
             return;
         }
         if (key === 'ArrowUp') {
             event.preventDefault?.();
-            setFocusedIndex((current) => Math.max(0, current - 1));
+            focusIndex(Math.max(0, focusedIndex - 1));
             return;
         }
         if (key === 'Home') {
             event.preventDefault?.();
-            setFocusedIndex(0);
+            focusIndex(0);
             return;
         }
         if (key === 'End') {
             event.preventDefault?.();
-            setFocusedIndex(entries.length - 1);
+            focusIndex(entries.length - 1);
             return;
         }
         if (key === 'Enter' || key === ' ') {
             event.preventDefault?.();
             activateFocusedEntry();
         }
-    }, [activateFocusedEntry, entries.length, onRequestClose]);
+    }, [activateFocusedEntry, entries.length, focusIndex, focusedIndex, onRequestClose]);
 
     const rows = React.useMemo(() => buildTranscriptNavigationTimelineRows(entries), [entries]);
     const activeEntryIndex = React.useMemo(
@@ -585,9 +593,9 @@ export const TranscriptNavigationEntryList = React.memo((props: TranscriptNaviga
                 </View>
             );
         }
-        // The spine above the reader's current position is tinted, so the panel doubles
-        // as a "how far through this session am I" indicator.
-        const travelled = activeEntryIndex >= 0 && item.entryIndex <= activeEntryIndex;
+        // The spine from the oldest turn up to the reader's current position is tinted, so the
+        // panel doubles as a "how far through this session am I" indicator.
+        const travelled = activeEntryIndex >= 0 && item.entryIndex >= activeEntryIndex;
         return (
             <TimelineEntryRow
                 entry={item.entry}
@@ -595,21 +603,20 @@ export const TranscriptNavigationEntryList = React.memo((props: TranscriptNaviga
                 isFocused={item.entryIndex === focusedIndex}
                 isFirstRow={isFirstRow}
                 isLastRow={isLastRow}
-                isNewestEntry={item.entryIndex === entries.length - 1}
+                isNewestEntry={item.entryIndex === 0}
                 nowMs={nowMs}
                 onPress={handleEntryPress}
                 pressState={pressStates.get(item.entry.id) ?? null}
                 reducedMotion={reducedMotion}
                 staggerIndex={index < TIMELINE_STAGGER_ROW_LIMIT ? index : -1}
                 testIDPrefix={testIDPrefix}
-                travelledAbove={travelled}
-                travelledBelow={activeEntryIndex >= 0 && item.entryIndex < activeEntryIndex}
+                travelledAbove={activeEntryIndex >= 0 && item.entryIndex > activeEntryIndex}
+                travelledBelow={travelled}
             />
         );
     }, [
         activeEntryId,
         activeEntryIndex,
-        entries.length,
         focusedIndex,
         handleEntryPress,
         nowMs,
@@ -628,17 +635,14 @@ export const TranscriptNavigationEntryList = React.memo((props: TranscriptNaviga
             tabIndex={0}
             accessibilityRole="list"
         >
-            <FlatList
+            <NavigationList
                 data={rows}
                 extraData={renderRow}
                 keyExtractor={keyExtractor}
                 renderItem={renderRow}
                 style={styles.root}
                 contentContainerStyle={styles.content}
-                keyboardShouldPersistTaps="handled"
-                initialNumToRender={16}
-                windowSize={7}
-                removeClippedSubviews={false}
+                ListFooterComponent={props.footer}
             />
         </KeyboardView>
     );

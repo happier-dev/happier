@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
-import type { NormalizedMessage } from '../typesRaw';
+import { normalizeRawMessage, type NormalizedMessage } from '../typesRaw';
 import type { AgentState } from '../domains/state/storageTypes';
 import { createReducer, reducer } from './reducer';
+import { extractStdStreams } from '@/components/tools/normalization/parse/stdStreams';
 
 function toolRevision(params: Readonly<{
     name: string;
@@ -32,6 +33,71 @@ function toolRevision(params: Readonly<{
 }
 
 describe('transcript reducer stable tool-call revisions', () => {
+    function piResult(output: unknown, row = 'result-row'): NormalizedMessage {
+        const message = normalizeRawMessage(row, row, 1_100, {
+            role: 'agent',
+            content: {
+                type: 'acp',
+                provider: 'pi',
+                data: { type: 'tool-result', callId: 'opaque-tool-call-id', id: row, output },
+            },
+        });
+        if (!message) throw new Error('Expected Pi tool result to normalize');
+        return message;
+    }
+
+    it('replaces Pi progress in place and shows the authoritative completion without a reload', () => {
+        const state = createReducer();
+        const call = toolRevision({ name: 'Bash', input: { command: 'print steps' }, revision: 1 });
+        const result = () => {
+            const id = state.toolIdToMessageId.get('opaque-tool-call-id');
+            return id ? state.messages.get(id)?.tool : undefined;
+        };
+        const snapshot = (stdoutChunk: string, revision: number) => piResult({
+            _stream: true, _streamSnapshot: true, _acp: { snapshotRevision: revision }, stdoutChunk,
+        }, 'progress-row');
+        const first = snapshot('step 1\n', 1);
+        const second = snapshot('step 1\nstep 2\n', 2);
+        const rollingTail = snapshot('step 2\nstep 3\n', 4);
+        const finalText = 'step 1\nstep 2\nstep 3\nstep 4\n';
+        const final = piResult({ content: [{ type: 'text', text: finalText }] });
+
+        reducer(state, [call, first]);
+        expect(result()).toMatchObject({ state: 'running', result: { stdout: 'step 1\n' } });
+        reducer(state, [second, second]);
+        expect(result()).toMatchObject({ state: 'running', result: { stdout: 'step 1\nstep 2\n' } });
+        reducer(state, [rollingTail]);
+        expect(result()).toMatchObject({ state: 'running', result: { stdout: 'step 2\nstep 3\n' } });
+        reducer(state, [snapshot('step 1\nstep 2\nstep 3\n', 3)]);
+        expect(result()).toMatchObject({ state: 'running', result: { stdout: 'step 2\nstep 3\n' } });
+        reducer(state, [final]);
+        reducer(state, [snapshot('late progress\n', 5)]);
+        expect(result()?.state).toBe('completed');
+        expect(extractStdStreams(result()?.result)?.stdout).toBe(finalText);
+
+        const reloaded = createReducer();
+        const replay = reducer(reloaded, [call, rollingTail, final]);
+        expect(replay.messages[0]).toMatchObject({ kind: 'tool-call', tool: { state: 'completed', result: result()?.result } });
+    });
+
+    it.each(['main', 'before call', 'sidechain'] as const)('accepts a legacy completion on its previously streamed row (%s)', (scope) => {
+        const state = createReducer();
+        const sidechain = scope === 'sidechain' ? { isSidechain: true, sidechainId: 'parent' } : {};
+        const call = { ...toolRevision({ name: 'Bash', input: { command: 'echo hello' }, revision: 1 }), ...sidechain };
+        const progress = { ...piResult({ _stream: true, stdoutChunk: 'hello\n' }), ...sidechain };
+        const final = { ...piResult({ content: [{ type: 'text', text: 'hello\nworld\n' }] }), ...sidechain };
+        if (scope !== 'before call') reducer(state, [call]);
+        reducer(state, [progress]);
+        reducer(state, [final]);
+        if (scope === 'before call') reducer(state, [call]);
+
+        const ids = scope === 'sidechain' ? state.sidechainToolIdToMessageId : state.toolIdToMessageId;
+        const id = ids.get('opaque-tool-call-id');
+        const tool = id ? state.messages.get(id)?.tool : undefined;
+        expect(tool?.state).toBe('completed');
+        expect(extractStdStreams(tool?.result)?.stdout).toBe('hello\nworld\n');
+    });
+
     it('updates one existing card with the latest authoritative ACP input snapshot', () => {
         const state = createReducer();
 

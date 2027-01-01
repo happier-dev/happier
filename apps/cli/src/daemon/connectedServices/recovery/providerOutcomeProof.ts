@@ -1,3 +1,5 @@
+import type { SessionContinuationResumePromptModeV1 } from '@happier-dev/protocol';
+
 // Shared, provider-agnostic provider-outcome proof contract.
 //
 // THE SUCCESS BOUNDARY IS THE ROOT CAUSE. Across Codex, Pi, and Claude the live
@@ -38,7 +40,8 @@
  *   produced only from normalized, fresh quota snapshots after service/profile,
  *   group-generation, and, when independently available, material-fingerprint
  *   checks. It is not account adoption proof and must not be upgraded into exact
- *   runtime-account identity.
+ *   runtime-account identity. A reading can settle a quota-only wait when automatic
+ *   continuation is off. An enabled continuation stays pending for provider activity.
  * - `fresh_candidate_selected`: the adopted connected-service profile/account is
  *   genuinely DIFFERENT from the exhausted/failed one (and not known-exhausted
  *   for the same fingerprint). This is useful evidence, but it is still
@@ -72,11 +75,6 @@ export type ProviderOutcomeTerminalProofKind = Extract<
   ProviderOutcomeProofKind,
   'terminal_action_required' | 'terminal_exhausted'
 >;
-
-const RECOVERED_PROOF_KINDS: ReadonlySet<ProviderOutcomeProofKind> = new Set<ProviderOutcomeProofKind>([
-  'provider_activity',
-  'quota_probe_fresh',
-]);
 
 const TERMINAL_PROOF_KINDS: ReadonlySet<ProviderOutcomeProofKind> = new Set<ProviderOutcomeProofKind>([
   'terminal_action_required',
@@ -124,8 +122,9 @@ export function isProviderOutcomeProofKind(kind: unknown): kind is ProviderOutco
  */
 export function isRecoveredProviderOutcomeProof(
   kind: ProviderOutcomeProofKind | null | undefined,
+  resumePromptMode?: SessionContinuationResumePromptModeV1,
 ): kind is ProviderOutcomeRecoveredProofKind {
-  return kind !== null && kind !== undefined && RECOVERED_PROOF_KINDS.has(kind);
+  return kind === 'provider_activity' || (kind === 'quota_probe_fresh' && resumePromptMode === 'off');
 }
 
 /**

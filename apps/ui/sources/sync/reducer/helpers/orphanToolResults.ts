@@ -48,6 +48,7 @@ export function bufferOrphanToolResult(params: Readonly<{
   state: OrphanToolResultState;
   toolUseId: string;
   result: BufferedToolResult;
+  replace?: boolean;
   now?: number;
 }>): void {
   const { state, toolUseId, result } = params;
@@ -58,9 +59,11 @@ export function bufferOrphanToolResult(params: Readonly<{
   const bucket = state.orphanToolResults.get(toolUseId) ?? { updatedAt: now, results: [] };
   bucket.updatedAt = now;
 
-  const alreadyBuffered = bucket.results.some((existing) => existing.key === result.key);
-  if (!alreadyBuffered) {
+  const index = bucket.results.findIndex((existing) => existing.key === result.key);
+  if (index === -1) {
     bucket.results.push(result);
+  } else if (params.replace) {
+    bucket.results[index] = result;
   }
 
   if (bucket.results.length > MAX_ORPHAN_TOOL_RESULTS_PER_TOOL) {
@@ -80,9 +83,6 @@ export function drainOrphanToolResults(params: Readonly<{
   if (!bucket) return null;
 
   state.orphanToolResults.delete(toolUseId);
-  return [...bucket.results].sort((a, b) => {
-    if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
-    return a.key.localeCompare(b.key);
-  });
+  return bucket.results.sort((a, b) => a.createdAt - b.createdAt);
 }
 

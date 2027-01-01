@@ -6159,6 +6159,7 @@ export const it: TranslationStructure = {
   session: {
     inputPlaceholder: "Scrivi un messaggio ...",
     transcriptNavigation: {
+        loadEarlierTurns: 'Carica i turni precedenti',
       title: "Naviga",
       modeAll: "Tutti",
       modePinned: "Fissati",
@@ -6848,6 +6849,8 @@ export const it: TranslationStructure = {
           interruptTitle: "Inviare ora (interrompere)?",
           body: "Questo fermerà il turno corrente e invierà questo messaggio immediatamente.",
           resumeBody: "Questo riprenderà la sessione e invierà immediatamente il messaggio.",
+          takenTitle: 'L’agente non è stato interrotto',
+          takenBody: 'Questo messaggio era già in viaggio verso l’agente. Fermare ciò che sta facendo ora?',
         },
         discarded: {
           title: "Messaggi scartati",
@@ -7340,6 +7343,7 @@ export const it: TranslationStructure = {
     folderSortMixedDisabledInDateMode: 'L’ordine misto delle cartelle è disponibile con l’ordine personalizzato.',
     filters: 'Filtri',
     moveToFolder: 'Sposta nella cartella',
+    goToProject: 'Vai al progetto',
     moveToWorkspaceRoot: "Radice dell'area di lavoro",
         sessionFallbackLabel: 'Session',
         moveSheetTitle: ({ item }: { item: string }) => 'Move ' + item,
@@ -8135,6 +8139,7 @@ export const it: TranslationStructure = {
         question: "Claude mostra una finestra di dialogo. Apri il terminale per esaminarla e scegliere come continuare.",
         openTerminal: "Apri terminale",
         description: "Esamina e rispondi alla finestra di dialogo nel terminale di Claude.",
+        openInHerdr: "Apri questa sessione in Herdr per usare il suo terminale.",
         closedInTerminal: "Chiuso nel terminale di Claude",
       },
       multipleQuestions: ({ count }: { count: number }) =>

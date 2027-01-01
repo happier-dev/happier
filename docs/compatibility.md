@@ -33,6 +33,20 @@ For the changed concept, identify:
 
 An existing same-concept split-brain in the touched corridor must be consolidated at the canonical owner. A compatibility adapter may translate released shapes, but it must not independently decide domain behavior.
 
+### Delegated conversational answers (0.2 development)
+
+The UI sends a live conversational question answer from an edit-only share
+through `session.userQuestion.answer.v1` when the session advertises support.
+The relay checks message access. The CLI's existing permission-response router
+validates the structured answer and the live request owner limits the operation
+to conversational questions. Claude terminal trust, tool approvals, and other
+terminal dialogs still require the permission-approval grant.
+
+Owners and approvers retain the released answer routes. Older UIs and CLIs
+retain their original controls. A relay without the new forwarding method
+reports it as unavailable. The UI preserves the selected answers and never
+falls back to the approval route for an edit-only share.
+
 ## Direction and rollout
 
 ### Self-hosted independent upgrades

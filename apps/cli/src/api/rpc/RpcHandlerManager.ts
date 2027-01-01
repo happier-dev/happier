@@ -26,7 +26,6 @@ import {
 import {
     RPC_ERROR_CODES,
     RPC_ERROR_MESSAGES,
-    isDelegatedSessionApprovalRpcMethod,
 } from '@happier-dev/protocol/rpc';
 import { isPublicRpcHandlerError, readRpcErrorCode, toSocketRpcTargetFailureV1 } from '@happier-dev/protocol/rpcErrors';
 import { estimateJsonUtf8BytesBounded } from '@/transfers/shared/estimateJsonUtf8BytesBounded';

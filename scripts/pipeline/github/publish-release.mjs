@@ -17,7 +17,7 @@ import {
   readReleaseHttpStatus,
   resolveReleaseAssetTransferPolicy,
   runReleaseAssetUpload,
-  uploadReleaseAssets,
+  transferReleaseAssets,
 } from './lib/release-asset-transfer.mjs';
 
 function fail(message) {
@@ -630,7 +630,7 @@ async function main() {
         repo, asset, expectedPath: /** @type {string} */ (localByName.get(asset.name)), env: ghEnv, policy: transferPolicy,
       });
     }
-    await uploadReleaseAssets(missing, async ([name, spec]) => {
+    await transferReleaseAssets(missing, async ([name, spec]) => {
       const args = ['release', 'upload', tag, spec];
       if (dryRun) {
         run('gh', args, { env: ghEnv, dryRun });

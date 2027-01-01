@@ -19,12 +19,16 @@ function resolveMessageDelta(nextText: string, previousText: string): string {
 export function createCodexMcpExecutionRunBackend(args: Readonly<{
   cwd: string;
   env?: NodeJS.ProcessEnv;
+  unsetEnv?: readonly string[];
   modelId?: string;
   reasoningEffort?: string;
   reasoningSummary?: 'auto' | 'none';
   permissionMode: PermissionMode;
 }>): AgentBackend {
-  const client = new CodexMcpClient({ env: args.env });
+  const client = new CodexMcpClient({
+    env: args.env,
+    ...(args.unsetEnv?.length ? { unsetEnv: args.unsetEnv } : {}),
+  });
   const handlers = new Set<AgentMessageHandler>();
   let backendSessionId: SessionId | null = null;
   let vendorSessionId: SessionId | null = null;

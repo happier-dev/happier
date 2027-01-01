@@ -17,7 +17,8 @@ export type SessionListSelectedItem =
  * only `attentionPromotionReason` — group, section, variant and pinned are untouched — and
  * default-derived attention standing deliberately does not restamp `keepVisibleWhenInactive`, so the
  * session object stays identical. This list is the one `areSessionListIndexItemsEqual` and
- * `canReuseSession` already agree on, restricted to the fields a view item carries.
+ * `canReuseSession` already agree on, restricted to the fields a view item carries. The home group
+ * is the exception: it follows the source row, so only view rows carry it.
  */
 function isSameSessionListItem(
     previous: SessionListSelectedItem | undefined,
@@ -33,6 +34,7 @@ function isSameSessionListItem(
         && previous.serverName === item.serverName
         && previous.groupKey === item.groupKey
         && previous.groupKind === item.groupKind
+        && (previous.homeGroupKey ?? null) === (item.homeGroupKey ?? null)
         && previous.variant === item.variant
         && previous.pinned === item.pinned
         && previous.section === item.section

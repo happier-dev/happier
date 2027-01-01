@@ -1,4 +1,4 @@
-import { normalizeCursorApiEndpoint } from '@happier-dev/agents';
+import { getAgentSessionModeDescriptor, normalizeCursorApiEndpoint } from '@happier-dev/agents';
 
 import { AcpBackend, type AcpBackendOptions, type AcpPermissionHandler } from '@/agent/acp/AcpBackend';
 import { readAcpConfigModelEvidence, type AcpSessionModelObservation } from '@/agent/acp/runtime/sessionModelsState';
@@ -11,6 +11,7 @@ import type {
   SessionId,
   StartSessionResult,
 } from '@/agent/core';
+import { normalizePermissionModeToIntent } from '@/agent/runtime/permission/permissionModeCanonical';
 import type { PermissionMode } from '@/api/types';
 import { buildCursorExtensionHandlers } from '@/backends/cursor/acp/extensions';
 import {
@@ -19,18 +20,78 @@ import {
   type CursorAvailableModel,
 } from '@/backends/cursor/acp/models';
 import { buildCursorSessionModelsFromConfigOptions } from '@/backends/cursor/acp/cursorModelConfig';
-import { findCursorModelConfigOption } from '@/backends/cursor/acp/cursorModelConfigLookup';
+import { findCursorModelConfigOption, isCursorModeConfigOption } from '@/backends/cursor/acp/cursorModelConfigLookup';
 import { cursorTransport } from '@/backends/cursor/acp/transport';
-import { requireProviderCliLaunchSpec } from '@/runtime/managedTools/requireProviderCliLaunchSpec';
+import { buildCursorAccountSettingsEnv } from '@/backends/cursor/utils/cursorRuntimeEnv';
+import { ProviderCliNotFoundError } from '@/runtime/managedTools/requireProviderCliCommand';
+import {
+  requireProviderCliLaunchSpec,
+  type ProviderCliLaunchSpec,
+} from '@/runtime/managedTools/requireProviderCliLaunchSpec';
+
+const CURSOR_READ_ONLY_ACP_MODE_ID = 'ask';
+const CURSOR_PLAN_ACP_MODE_ID = 'plan';
+export const CURSOR_ACP_MODE_CONFIG_OPTION_ID = getAgentSessionModeDescriptor('cursor').acpModeConfigOptionId ?? 'mode';
+
+export type CursorInitialAcpModeId = typeof CURSOR_READ_ONLY_ACP_MODE_ID | typeof CURSOR_PLAN_ACP_MODE_ID;
 
 export interface CursorBackendOptions extends AgentFactoryOptions {
   mcpServers?: Record<string, McpServerConfig>;
   permissionHandler?: AcpPermissionHandler;
   permissionMode?: PermissionMode;
+  accountSettings?: Readonly<Record<string, unknown>> | null;
+  /**
+   * Pass `--trust` for non-force permission modes so headless launches in the parent session's
+   * workspace satisfy Cursor's Workspace Trust check without passing `--force`.
+   *
+   * `--trust` only satisfies workspace trust; it does not grant tool permissions. Because
+   * `cursor-agent acp` ignores CLI `--mode`, restrictive modes (`read-only` -> `'ask'`,
+   * `plan` -> `'plan'`) are enforced post-start via ACP `session/set_config_option` (`configId: 'mode'`).
+   */
+  trustWorkspace?: boolean;
+  /** Keep the run's initial Cursor mode when applying saved session controls. */
+  lockInitialMode?: boolean;
+  /** Preflight model probes need the optional catalog before reading their result. */
+  awaitAvailableModelsOnSessionOpen?: boolean;
+}
+
+class CursorAccountSettingsCliNotFoundError extends ProviderCliNotFoundError {
+  override readonly cause: unknown;
+
+  constructor(
+    opts: Readonly<{ processEnv?: NodeJS.ProcessEnv }>,
+    cursorBinaryPath: string,
+    cause: unknown,
+  ) {
+    super('cursor', opts);
+    this.message =
+      `Cursor CLI (cursor) is unavailable because accountSettings.cursorBinaryPath ` +
+      `(${cursorBinaryPath}) does not point to a supported CLI entrypoint. ` +
+      `Fix or clear accountSettings.cursorBinaryPath.`;
+    this.cause = cause;
+  }
+}
+
+export function resolveCursorInitialAcpModeId(
+  permissionMode?: PermissionMode,
+): CursorInitialAcpModeId | null {
+  const intent = normalizePermissionModeToIntent(permissionMode ?? 'default') ?? 'default';
+  switch (intent) {
+    case 'read-only':
+      return CURSOR_READ_ONLY_ACP_MODE_ID;
+    case 'plan':
+      return CURSOR_PLAN_ACP_MODE_ID;
+    default:
+      return null;
+  }
 }
 
 export class CursorAcpBackend extends AcpBackend {
   private readonly cursorListeners: AgentMessageHandler[] = [];
+  private readonly permissionMode: PermissionMode | undefined;
+  private readonly initialAcpModeId: CursorInitialAcpModeId | null;
+  private readonly awaitAvailableModelsOnSessionOpen: boolean;
+  private readonly lockInitialMode: boolean;
   private readonly availableModelsContribution = new CursorAvailableModelsContribution({
     onChange: () => this.emitProjectedModels('options_ack'),
   });
@@ -40,6 +101,10 @@ export class CursorAcpBackend extends AcpBackend {
       emit: () => undefined,
     };
     super(buildCursorAcpBackendOptions(options, extensionMessageRelay));
+    this.permissionMode = options.permissionMode;
+    this.initialAcpModeId = resolveCursorInitialAcpModeId(options.permissionMode);
+    this.awaitAvailableModelsOnSessionOpen = options.awaitAvailableModelsOnSessionOpen ?? false;
+    this.lockInitialMode = options.lockInitialMode ?? false;
     extensionMessageRelay.emit = (message) => this.emitCursorMessage(message);
     super.onMessage(this.forwardBaseMessage);
   }
@@ -53,28 +118,71 @@ export class CursorAcpBackend extends AcpBackend {
     if (index >= 0) this.cursorListeners.splice(index, 1);
   }
 
-  override async startSession(initialPrompt?: string): Promise<StartSessionResult> {
+  override async startSession(
+    initialPrompt?: string,
+    openOptions?: Parameters<AgentBackend['startSession']>[1],
+  ): Promise<StartSessionResult> {
     const generation = this.availableModelsContribution.beginGeneration();
-    const result = await super.startSession(initialPrompt);
-    await this.discoverAvailableModels(generation);
+    const result = await super.startSession(initialPrompt, openOptions);
+    const discovery = this.discoverAvailableModels(generation);
+    if (this.awaitAvailableModelsOnSessionOpen) await discovery;
     return result;
   }
 
   override async loadSession(sessionId: SessionId): Promise<StartSessionResult> {
     const generation = this.availableModelsContribution.beginGeneration();
     const result = await super.loadSession(sessionId);
-    await this.discoverAvailableModels(generation);
+    const discovery = this.discoverAvailableModels(generation);
+    if (this.awaitAvailableModelsOnSessionOpen) await discovery;
     return result;
   }
 
-  override async dispose(): Promise<void> {
-    this.availableModelsContribution.invalidate();
-    await super.dispose();
+  override async setSessionMode(sessionId: SessionId, modeId: string): Promise<void> {
+    await this.setSessionConfigOption(sessionId, CURSOR_ACP_MODE_CONFIG_OPTION_ID, modeId);
+  }
+
+  override async setSessionConfigOption(
+    sessionId: SessionId,
+    configId: string,
+    value: string | number | boolean | null,
+  ): Promise<void> {
+    if (this.lockInitialMode && this.initialAcpModeId && this.isModeConfigOption(configId)) return;
+    await super.setSessionConfigOption(sessionId, configId, value);
+  }
+
+  private isModeConfigOption(configId: string): boolean {
+    const normalized = configId.trim().toLowerCase();
+    return normalized === CURSOR_ACP_MODE_CONFIG_OPTION_ID.toLowerCase()
+      || (this.getSessionConfigOptionsState()?.some(
+        (option) => option.id.trim().toLowerCase() === normalized && isCursorModeConfigOption(option),
+      ) ?? false);
+  }
+
+  override async dispose(options?: Readonly<{ preserveProviderSession: boolean }>): Promise<void> {
     this.cursorListeners.length = 0;
+    this.availableModelsContribution.invalidate();
+    await super.dispose(options);
   }
 
   getCursorAvailableModelsContribution(): ReadonlyArray<CursorAvailableModel> | null {
     return this.availableModelsContribution.current();
+  }
+
+  protected override async initializeSessionControls(sessionId: SessionId, response: unknown): Promise<void> {
+    await super.initializeSessionControls(sessionId, response);
+    if (!this.initialAcpModeId) return;
+    try {
+      await super.setSessionConfigOption(sessionId, CURSOR_ACP_MODE_CONFIG_OPTION_ID, this.initialAcpModeId);
+    } catch (error) {
+      // Fail closed: never allow a restrictive read-only/plan session to fall back to `'agent'`.
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new Error(
+        `Failed to apply Cursor ACP session mode '${this.initialAcpModeId}' via config option ` +
+        `'${CURSOR_ACP_MODE_CONFIG_OPTION_ID}' for permissionMode ` +
+        `'${this.permissionMode ?? 'default'}': ${detail}`,
+        { cause: error },
+      );
+    }
   }
 
   private readonly forwardBaseMessage = (message: AgentMessage): void => {
@@ -118,25 +226,52 @@ function buildCursorAcpArgs(
   baseArgs: readonly string[],
   processEnv: NodeJS.ProcessEnv,
   permissionMode: PermissionMode | undefined,
+  trustWorkspace: boolean | undefined,
 ): string[] {
   const cursorApiEndpoint = normalizeCursorApiEndpoint(processEnv.HAPPIER_CURSOR_API_ENDPOINT);
   return [
     ...baseArgs,
     ...(cursorApiEndpoint ? ['-e', cursorApiEndpoint] : []),
-    ...buildCursorPermissionModeArgs(permissionMode),
+    ...buildCursorPermissionModeArgs(permissionMode, trustWorkspace),
     'acp',
   ];
 }
 
-function buildCursorPermissionModeArgs(permissionMode: PermissionMode | undefined): string[] {
-  switch (permissionMode) {
+function buildCursorPermissionModeArgs(
+  permissionMode: PermissionMode | undefined,
+  trustWorkspace = false,
+): string[] {
+  const intent = normalizePermissionModeToIntent(permissionMode ?? 'default') ?? 'default';
+  switch (intent) {
     case 'safe-yolo':
       return ['--force', '--sandbox', 'enabled'];
     case 'yolo':
-    case 'bypassPermissions':
       return ['--force'];
     default:
-      return [];
+      // `--trust` only satisfies Cursor's headless Workspace Trust check; it does not grant
+      // tool permissions. `cursor-agent acp` ignores CLI `--mode`, so restrictive modes
+      // (`read-only` -> `'ask'`, `plan` -> `'plan'`) are enforced post-start via ACP
+      // `session/set_config_option` (`configId: 'mode'`), while omitting `--force` keeps tool calls
+      // routed through Happier's `permissionHandler`.
+      return trustWorkspace ? ['--trust'] : [];
+  }
+}
+
+function resolveCursorLaunchSpec(
+  processEnv: NodeJS.ProcessEnv,
+  accountSettingsCursorBinaryPath: string | undefined,
+): ProviderCliLaunchSpec {
+  try {
+    return requireProviderCliLaunchSpec('cursor', { processEnv });
+  } catch (error) {
+    if (accountSettingsCursorBinaryPath && error instanceof ProviderCliNotFoundError) {
+      throw new CursorAccountSettingsCliNotFoundError(
+        { processEnv },
+        accountSettingsCursorBinaryPath,
+        error,
+      );
+    }
+    throw error;
   }
 }
 
@@ -144,17 +279,24 @@ export function buildCursorAcpBackendOptions(
   options: CursorBackendOptions,
   extensionMessageRelay?: Readonly<{ emit: (message: AgentMessage) => void }>,
 ): AcpBackendOptions {
-  const processEnv = { ...process.env, ...options.env };
-  const launch = requireProviderCliLaunchSpec('cursor', { processEnv });
+  const accountSettingsEnv = buildCursorAccountSettingsEnv(options.accountSettings);
+  // Preserve process.env < options.env < accountSettings precedence so user settings win over ambient env.
+  const mergedEnv: NodeJS.ProcessEnv = {
+    ...options.env,
+    ...accountSettingsEnv,
+  };
+  const processEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    ...mergedEnv,
+  };
+  const launch = resolveCursorLaunchSpec(processEnv, accountSettingsEnv.HAPPIER_CURSOR_PATH);
 
   return {
     agentName: 'cursor',
     cwd: options.cwd,
     command: launch.command,
-    args: buildCursorAcpArgs(launch.args, processEnv, options.permissionMode),
-    env: {
-      ...options.env,
-    },
+    args: buildCursorAcpArgs(launch.args, processEnv, options.permissionMode, options.trustWorkspace),
+    env: mergedEnv,
     authentication: { kind: 'static', methodId: 'cursor_login' },
     // Cursor otherwise exposes only its default variant, which can force Fast on.
     initializeClientCapabilitiesMeta: { parameterizedModelPicker: true },

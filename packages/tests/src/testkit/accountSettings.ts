@@ -128,9 +128,8 @@ export async function patchPlainAccountSettingsV2(params: Readonly<{
 export async function upsertEncryptedAccountSettingsV2(params: Readonly<{
   baseUrl: string;
   token: string;
-  secret: Uint8Array;
   settings: unknown;
-}>): Promise<void> {
+}> & (Readonly<{ secret: Uint8Array }> | Readonly<{ machineKey: Uint8Array }>)): Promise<void> {
   const getRes = await fetchJson<any>(`${params.baseUrl}/v2/account/settings`, {
     headers: { Authorization: `Bearer ${params.token}` },
     timeoutMs: 20_000,
@@ -151,7 +150,9 @@ export async function upsertEncryptedAccountSettingsV2(params: Readonly<{
         t: 'encrypted',
         c: sealAccountScopedBlobCiphertext({
           kind: 'account_settings',
-          material: { type: 'legacy', secret: params.secret },
+          material: 'machineKey' in params
+            ? { type: 'dataKey', machineKey: params.machineKey }
+            : { type: 'legacy', secret: params.secret },
           payload: params.settings,
           randomBytes: (length) => Uint8Array.from(randomBytes(length)),
         }),

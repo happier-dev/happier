@@ -926,7 +926,13 @@ export class ApiClient {
   async listConnectedServiceProfiles(params: {
     serviceId: ConnectedServiceId;
     forceRefresh?: boolean;
+    signal?: AbortSignal;
   }): Promise<ConnectedServiceProfileListResult> {
+    // An individually cancellable read must not own an in-flight request shared with other callers.
+    if (params.signal) {
+      params.signal.throwIfAborted();
+      return await this.fetchConnectedServiceProfilesFromServer(params);
+    }
     const cached = this.connectedServiceProfileListCache.get(params.serviceId);
     const nowMs = Date.now();
     if (!params.forceRefresh) {
@@ -955,6 +961,7 @@ export class ApiClient {
 
   private async fetchConnectedServiceProfilesFromServer(params: {
     serviceId: ConnectedServiceId;
+    signal?: AbortSignal;
   }): Promise<ConnectedServiceProfileListResult> {
     const serverUrl = resolveServerHttpBaseUrl();
     const serviceId = encodeURIComponent(params.serviceId);
@@ -966,6 +973,7 @@ export class ApiClient {
           'Content-Type': 'application/json',
         },
         timeout: resolveConnectedServicesServerApiTimeoutMs(),
+        ...(params.signal ? { signal: params.signal } : {}),
       },
     );
     if (response.status !== 200) {

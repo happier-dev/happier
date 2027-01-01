@@ -45,3 +45,9 @@ test("webapp-builder stage exports public PostHog and Sentry env without upload 
   assert.match(webappSection, /gzip_static on/);
   assert.match(webappSection, /gzip_vary on/);
 });
+
+test("the shared webapp builder runs the release export with four workers", () => {
+  const raw = fs.readFileSync(path.join(repoRoot, "Dockerfile"), "utf8");
+  const section = extractStageSection(raw, "FROM deps-alpine-build AS webapp-builder");
+  assert.match(section, /^RUN yarn workspace @happier-dev\/app expo export --platform web --output-dir dist --max-workers 4$/m);
+});

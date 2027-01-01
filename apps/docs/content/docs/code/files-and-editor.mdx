@@ -355,6 +355,8 @@ Supported link shapes include:
 
 Development builds also open absolute machine paths and parent-relative links such as `../repo-task/.scratch/report.md`. These use the session's existing authenticated file service and the machine's filesystem access policy. Container-to-host mapping still applies beneath the mapped workspace; unrelated absolute paths refer to the machine filesystem.
 
+Development builds also open artifact links such as `sandbox:/mnt/data/report.pdf` when the file is readable at `/mnt/data/report.pdf` on the session's machine. If the artifact exists only in a separate execution environment, copy it to a location the session's machine can read and use that path.
+
 Outside-workspace files open for preview and download. Workspace editing and review controls remain scoped to workspace files. Missing or denied files show an error; unsupported previews offer the existing download action. Shared/public transcript restrictions still apply. Arbitrary non-loopback `http`/`https` links remain external links.
 
 On desktop, opening a workspace file link opens the right sidebar/details pane. On phone-sized layouts, it opens the file in the **Tabs** surface with the session header still visible.

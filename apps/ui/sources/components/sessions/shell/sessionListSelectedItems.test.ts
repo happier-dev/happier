@@ -68,6 +68,22 @@ describe('buildSessionListSelectedItems', () => {
         expect(next?.[0] && next[0].type === 'session' ? next[0].folderId : null).toBe('folder-a');
     });
 
+    it('rebuilds a reused row when only the group it was lifted out of changed', () => {
+        const lifted = (homeGroupKey: string) => sessionItem({ groupKey: 'pinned-v1', groupKind: 'pinned', homeGroupKey });
+        const previousItems: ReadonlyArray<SessionListSelectedItem> = [
+            { ...lifted('project-a'), selected: false },
+        ];
+
+        const next = buildSessionListSelectedItems({
+            items: [lifted('project-b')],
+            pathname: '/sessions',
+            selectable: true,
+            previousItems,
+        });
+
+        expect(next?.[0] && next[0].type === 'session' ? next[0].homeGroupKey : null).toBe('project-b');
+    });
+
     it('still reuses the previous row object when nothing changed', () => {
         const previous: SessionListSelectedItem = { ...sessionItem({ attentionPromotionReason: 'standing' }), selected: false };
 

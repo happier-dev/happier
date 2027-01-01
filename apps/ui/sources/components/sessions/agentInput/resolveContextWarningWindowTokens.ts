@@ -79,12 +79,14 @@ function resolveAssumedContextWindowTokens(params: Readonly<{
     }
 
     const currentModelId = normalizeModelId(sessionModelsState.currentModelId);
-    const currentModelWindowTokens = agentProviders.claude.resolveClaudeContextWindowTokensForModelId(currentModelId);
-    if (currentModelWindowTokens !== null) return currentModelWindowTokens;
-
     const matchingModel = Array.isArray(sessionModelsState.availableModels)
         ? sessionModelsState.availableModels.find((model) => normalizeModelId(model.id) === currentModelId)
         : null;
+    // A window saved for the running model beats the id rule; an alias override never matches its entry above.
+    const currentModelWindowTokens = normalizeContextWindowTokens(matchingModel?.contextWindowTokens)
+        ?? agentProviders.claude.resolveClaudeContextWindowTokensForModelId(currentModelId);
+    if (currentModelWindowTokens !== null) return currentModelWindowTokens;
+
     if (
         matchingModel &&
         (agentProviders.claude.isClaude1mModelId(normalizeModelId(matchingModel.id)) || descriptionSuggestsClaude1m(matchingModel.description))

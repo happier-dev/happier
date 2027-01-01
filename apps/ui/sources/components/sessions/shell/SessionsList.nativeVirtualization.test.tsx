@@ -420,7 +420,8 @@ vi.mock('@/components/ui/forms/dropdown/DropdownMenu', () => ({
     ),
 }));
 
-vi.mock('@/sync/domains/session/listing/sessionListOrderingStateV1', () => ({
+vi.mock('@/sync/domains/session/listing/sessionListOrderingStateV1', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/sync/domains/session/listing/sessionListOrderingStateV1')>(),
     SESSION_LIST_GROUP_ORDER_MAX_KEYS_PER_GROUP: 50,
 }));
 

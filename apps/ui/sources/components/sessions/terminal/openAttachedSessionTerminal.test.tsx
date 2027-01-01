@@ -380,7 +380,26 @@ describe('useOpenAttachedSessionTerminal', () => {
                 },
             },
         },
-    ])('hides attached terminal control for a $name', async ({ session }) => {
+        {
+            name: 'terminal the person started in Herdr',
+            unavailableReason: 'open_in_herdr',
+            session: {
+                id: 'session-1',
+                active: true,
+                metadata: {
+                    flavor: 'claude',
+                    terminal: {
+                        mode: 'herdr_core',
+                        herdrCore: { sessionName: 'adopted-t7d-1231759-1231770', socketPath: '/run/core.sock', terminalId: 't7d' },
+                        controlServiceabilityV1: { v: 1, attachmentId: 'attachment-1', state: 'servable', observedAt: 1 },
+                    },
+                },
+                agentState: {
+                    localControl: { attached: true, topology: 'shared', canAttach: true, remoteWritable: true },
+                },
+            },
+        },
+    ])('hides attached terminal control for a $name', async ({ session, unavailableReason = 'session_not_attachable' }) => {
         sessionState.session = session;
         const { useOpenAttachedSessionTerminal } = await import('./openAttachedSessionTerminal');
 
@@ -389,7 +408,7 @@ describe('useOpenAttachedSessionTerminal', () => {
 
         expect(hook.getCurrent()).toEqual(expect.objectContaining({
             available: false,
-            unavailableReason: 'session_not_attachable',
+            unavailableReason,
         }));
         expect(paneState.openRight).not.toHaveBeenCalled();
         expect(paneState.setRightTab).not.toHaveBeenCalled();

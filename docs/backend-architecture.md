@@ -388,6 +388,7 @@ cursors. These writers use it with Read Committed:
 - transcript creation;
 - pending queue writes, including delivery acceptance and blocking;
 - turn status, metadata, agent state, and read cursor updates;
+- existing-session draft saves;
 - Runtime Activity, ready projection, and publisher registration, reactivation, close,
   disconnect, and timeout.
 
@@ -401,6 +402,12 @@ also stay Serializable.
 Connected-service credential, credential health, and account pool writes use `inAccountWriteTx`.
 It locks the Account before the first read and runs under Read Committed. Credential writes also
 lock the credential row, because refresh leases change it without updating the Account.
+
+New-session draft saves use Read Committed on PostgreSQL. They compare and set the
+draft revision in the KV write, then advance the Account cursor in the same transaction.
+Account-mode migration uses the same draft-before-Account order. Before committing,
+a save of draft content rechecks the Account mode while holding the cursor lock so a
+concurrent migration cannot leave a draft in the previous storage mode.
 
 Share mutations use the same Session lock. Collaborator writes also lock the existing
 share grant while verifying access, so downgrades and revocations from older servers

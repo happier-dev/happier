@@ -10,6 +10,7 @@ import {
     buildWorkflowActivityRows,
     computeWorkflowRunRollup,
     resolveActiveWorkflowPhasePosition,
+    selectWorkflowActivityRows,
 } from '@/components/sessions/workState/sessionWorkflowActivityPresentation';
 import { useWorkflowRunForToolUseId } from '@/components/sessions/workState/useWorkflowRunDetails';
 import { resolveAgentActivityEvidenceAtMs } from '@/sync/domains/session/agentActivity';
@@ -52,43 +53,6 @@ function agentStatusPriority(status: SessionWorkflowAgentStatusV1): number {
         default:
             return 5;
     }
-}
-
-/** Build the bounded inline body: phase headers preserved, agents prioritized active/blocked/failed first. */
-function selectInlineRows(snapshot: SessionWorkflowRunSnapshotV1, agentLimit: number): {
-    rows: readonly WorkflowActivityRowViewModel[];
-    hiddenCount: number;
-} {
-    const allRows = buildWorkflowActivityRows(snapshot);
-
-    const agentRows = allRows.filter((row): row is Extract<WorkflowActivityRowViewModel, { kind: 'agent' }> => row.kind === 'agent');
-    if (agentRows.length <= agentLimit) {
-        return { rows: allRows, hiddenCount: 0 };
-    }
-
-    const prioritized = [...agentRows].sort(
-        (a, b) => agentStatusPriority(a.agent.status) - agentStatusPriority(b.agent.status),
-    );
-    const keepIds = new Set(prioritized.slice(0, agentLimit).map((row) => row.rowId));
-    const rows: WorkflowActivityRowViewModel[] = [];
-    for (const row of allRows) {
-        if (row.kind === 'phaseHeader') {
-            rows.push(row);
-        } else if (keepIds.has(row.rowId)) {
-            rows.push(row);
-        }
-    }
-    // Drop phase headers that ended up with no visible agents.
-    const compacted: WorkflowActivityRowViewModel[] = [];
-    for (let i = 0; i < rows.length; i += 1) {
-        const row = rows[i];
-        if (row.kind === 'phaseHeader') {
-            const next = rows[i + 1];
-            if (!next || next.kind === 'phaseHeader') continue;
-        }
-        compacted.push(row);
-    }
-    return { rows: compacted, hiddenCount: agentRows.length - keepIds.size };
 }
 
 const EMPTY_INLINE_ROWS = Object.freeze({
@@ -138,7 +102,9 @@ export const WorkflowActivityView = React.memo<ToolViewProps>(({ tool, sessionId
     // them: rebuilding the view models on every render would hand every memoized row a new object
     // and re-render the whole card on each metadata tick.
     const inlineRows = React.useMemo(
-        () => (loadedSnapshot ? selectInlineRows(loadedSnapshot, visibleAgentLimit) : EMPTY_INLINE_ROWS),
+        () => loadedSnapshot
+            ? selectWorkflowActivityRows(buildWorkflowActivityRows(loadedSnapshot), { agents: visibleAgentLimit }, agentStatusPriority)
+            : EMPTY_INLINE_ROWS,
         [loadedSnapshot, visibleAgentLimit],
     );
 

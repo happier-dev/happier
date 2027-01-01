@@ -5483,6 +5483,7 @@ export const en = {
     session: {
         inputPlaceholder: 'What would you like to work on?',
         transcriptNavigation: {
+            loadEarlierTurns: 'Load earlier turns',
             title: 'Navigate',
             modeAll: 'All',
             modePinned: 'Pinned',
@@ -6177,6 +6178,8 @@ export const en = {
                 interruptTitle: 'Send now (interrupt)?',
                 body: 'This will stop the current turn and send this message immediately.',
                 resumeBody: 'This will resume the session and send this message immediately.',
+                takenTitle: 'The agent was not interrupted',
+                takenBody: 'This message was already on its way to the agent. Stop whatever the agent is working on now?',
             },
             discarded: {
                 title: 'Discarded messages',
@@ -6652,6 +6655,7 @@ export const en = {
         folderSortMixedDisabledInDateMode: 'Mixed folder order is available in Custom order.',
         filters: 'Filters',
         moveToFolder: 'Move to folder',
+        goToProject: 'Go to project',
         moveToWorkspaceRoot: 'Workspace root',
         sessionFallbackLabel: 'Session',
         moveSheetTitle: ({ item }: { item: string }) => 'Move ' + item,
@@ -7446,6 +7450,7 @@ export const en = {
                 question: 'Claude is showing a dialog. Open the terminal to review it and choose how to continue.',
                 openTerminal: 'Open Claude terminal',
                 description: 'Review and answer the dialog in Claude’s terminal.',
+                openInHerdr: 'Open this session in Herdr to use its terminal.',
                 closedInTerminal: 'Closed in Claude’s terminal',
             },
             multipleQuestions: ({ count }: { count: number }) => `${count} questions`,

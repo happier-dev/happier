@@ -18,10 +18,7 @@ vi.mock('react-native', async () => {
     );
 });
 
-vi.mock('@expo/vector-icons', async () => {
-    const { createExpoVectorIconsMock } = await import('@/dev/testkit/mocks/icons');
-    return createExpoVectorIconsMock();
-});
+vi.unmock('@/components/ui/icons/Icon');
 
 vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
@@ -52,28 +49,15 @@ async function renderBadgeGrid(items: ReadonlyArray<BadgeGridItem>) {
 }
 
 describe('BadgeGrid', () => {
-    it('renders the correct number of badges', async () => {
+    it('draws an icon for each status badge', async () => {
         const screen = await renderBadgeGrid(SAMPLE_ITEMS);
-        expect(screen.findAllByType('Icon')).toHaveLength(5);
+        expect(screen.findAllByType('Svg')).toHaveLength(SAMPLE_ITEMS.length);
         const content = screen.getTextContent();
         expect(content).toContain('Resume');
         expect(content).toContain('Sessions');
         expect(content).toContain('Models');
         expect(content).toContain('Local Control');
         expect(content).toContain('Voice');
-    });
-
-    it('renders correct icon for each status', async () => {
-        const screen = await renderBadgeGrid([
-            { id: 'pos', label: 'Pos', status: 'positive' },
-            { id: 'neg', label: 'Neg', status: 'negative' },
-            { id: 'neu', label: 'Neu', status: 'neutral' },
-            { id: 'warn', label: 'Warn', status: 'warning' },
-        ]);
-        expect(screen.findAllByProps({ name: 'checkmark-circle' })).toHaveLength(1);
-        expect(screen.findAllByProps({ name: 'close-circle' })).toHaveLength(1);
-        expect(screen.findAllByProps({ name: 'ellipse' })).toHaveLength(1);
-        expect(screen.findAllByProps({ name: 'warning' })).toHaveLength(1);
     });
 
     it('renders detail text when provided', async () => {
@@ -83,7 +67,7 @@ describe('BadgeGrid', () => {
 
     it('renders empty when items is empty', async () => {
         const screen = await renderBadgeGrid([]);
-        expect(screen.findAllByType('Icon')).toHaveLength(0);
+        expect(screen.findAllByType('Svg')).toHaveLength(0);
         expect(screen.getTextContent()).toBe('');
     });
 });

@@ -18,6 +18,8 @@ export type ExecutionRunBackendController = {
   buffer: string;
   /** Provider-scoped cumulative snapshot state for the current assistant segment. */
   modelOutputSegmentSnapshot?: string;
+  /** Raw text of the most recent model-output chunk in the current turn. */
+  lastModelOutputText?: string;
   sidechainStreamBuffer: string;
   sidechainStreamKey: string;
   streamWriter: StreamedTranscriptWriter | null;
@@ -66,6 +68,7 @@ export function resetExecutionRunBackendOutput(ctrl: ExecutionRunBackendControll
   ctrl.turnHadMeaningfulActivity = false;
   ctrl.buffer = '';
   ctrl.modelOutputSegmentSnapshot = undefined;
+  ctrl.lastModelOutputText = undefined;
   ctrl.sidechainStreamBuffer = '';
   ctrl.sidechainStreamKey = '';
 }

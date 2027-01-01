@@ -3,6 +3,56 @@ import { describe, expect, it } from 'vitest';
 import { resolveTranscriptMarkdownFileLink } from './resolveTranscriptMarkdownFileLink';
 
 describe('resolveTranscriptMarkdownFileLink', () => {
+    it.each(['sandbox:/', 'sandbox://', 'sandbox:///'])('opens %s artifacts as session files', (prefix) => {
+        expect(resolveTranscriptMarkdownFileLink({
+            url: prefix + 'mnt/data/reports/July%20report.pdf',
+            workspacePath: '/project',
+        })).toEqual({ filePath: '/mnt/data/reports/July report.pdf' });
+    });
+
+    it('preserves workspace-relative paths and line anchors for sandbox links', () => {
+        expect(resolveTranscriptMarkdownFileLink({
+            url: 'sandbox:/mnt/data/report.md#L3',
+            workspacePath: '/mnt/data',
+        })).toEqual({
+            filePath: 'report.md',
+            line: 3,
+            anchor: { kind: 'line', filePath: 'report.md', line: 3 },
+        });
+    });
+
+    it.each(['sandbox:', '', 'file://', 'http://localhost:18829'])('preserves encoded filename punctuation in %s links', (prefix) => {
+        const resolve = (target: string) => resolveTranscriptMarkdownFileLink({
+            url: `${prefix}/mnt/data/${target}`,
+            workspacePath: '/mnt/data',
+        });
+
+        expect(resolve('report%23L3')).toEqual({ filePath: 'report#L3' });
+        expect(resolve('notes%3A4')).toEqual({ filePath: 'notes:4' });
+        expect(resolve('notes%3A4#%4C8')).toEqual({
+            filePath: 'notes:4',
+            line: 8,
+            anchor: { kind: 'line', filePath: 'notes:4', line: 8 },
+        });
+    });
+
+    it.each([
+        'sandbox://host/mnt/data/file',
+        'sandbox:/mnt/database/file',
+        'sandbox:/mnt/data/',
+        'sandbox:/mnt/data/#L3',
+        'sandbox:/mnt/data/../file',
+        'sandbox:/mnt/data/..#L3',
+        'sandbox:/mnt/data/%2e%2e:4',
+        'sandbox:/mnt/data/%00file',
+        'sandbox:/mnt/data/%2e%2e%2ffile',
+        'sandbox:/mnt/data/..%5Cfile',
+        'sandbox:/mnt/data/file%ZZ',
+        'sandbox:/mnt/data/file?download=1',
+    ])('rejects an invalid sandbox target %s', (url) => {
+        expect(resolveTranscriptMarkdownFileLink({ url, workspacePath: '/project' })).toBeNull();
+    });
+
     it('maps absolute workspace links to workspace-relative paths', () => {
         expect(resolveTranscriptMarkdownFileLink({
             url: '/Users/leeroy/project/src/index.ts',

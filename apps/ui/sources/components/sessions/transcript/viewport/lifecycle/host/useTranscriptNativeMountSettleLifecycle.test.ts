@@ -53,6 +53,7 @@ function createHarness(overrides?: Readonly<{ platformOS?: string }>) {
 
     const params = {
         closeEntryViewportOwnership,
+        committedContentHeightRef: { current: 900 },
         composerInsetHeightRef: { current: 0 },
         flushPendingNativeMountSettleBottomPin,
         jumpToSeqActive: false,
@@ -167,6 +168,38 @@ describe('useTranscriptNativeMountSettleLifecycle', () => {
         expect(harness.setNativeMountSettleStable).not.toHaveBeenCalled();
         expect(harness.setNativeMountSettleDeadlineReached).not.toHaveBeenCalled();
         expect(harness.nativeMountSettleDeadlineReachedRef.current).toBe(false);
+
+        await hook.unmount();
+    });
+
+    it('commits a settled native content height only when it changes whether the list can scroll', async () => {
+        const harness = createHarness();
+        harness.params.sessionOpenLatch.arm({
+            entryKind: 'bottom',
+            isNativeFlashListBottomMaintenanceEnabled: false,
+            nativeFirstPaintFallbackDelayMs: 450,
+            nowMs: Date.now(),
+            platform: 'native',
+            sessionId: SESSION_ID,
+            shouldFollowBottom: true,
+            webInitialPinRetryDelaysMs: [],
+            webInitialPinStabilizeMs: 0,
+            webOpenPhaseDeadlineDelayMs: 30_000,
+        });
+        const hook = await renderHook(() => useTranscriptNativeMountSettleLifecycle(harness.params));
+        const shouldCommit = (heightPx: number) => hook.getCurrent().shouldCommitContentHeightState(heightPx);
+
+        // Every height reaches React state while the open is still filling.
+        expect(shouldCommit(5_000)).toBe(true);
+
+        harness.params.sessionOpenLatch.onInitialFillSettled({ nowMs: Date.now(), sessionId: SESSION_ID });
+        // Streaming growth over a 600px viewport must not re-render the list per measurement.
+        expect(shouldCommit(5_000)).toBe(false);
+        expect(shouldCommit(500)).toBe(true);
+
+        harness.params.committedContentHeightRef.current = 500;
+        expect(shouldCommit(400)).toBe(false);
+        expect(shouldCommit(900)).toBe(true);
 
         await hook.unmount();
     });

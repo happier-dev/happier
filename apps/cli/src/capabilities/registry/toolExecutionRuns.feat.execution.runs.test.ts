@@ -46,7 +46,7 @@ describe('executionRunsCapability', () => {
   it('reports supportsVendorResume per backend for UI gating', async () => {
     const res = await executionRunsCapability.detect({
       context: {
-        cliSnapshot: makeCliSnapshot({ claude: { available: true }, codex: { available: true } }),
+        cliSnapshot: makeCliSnapshot({ claude: { available: true }, codex: { available: true }, cursor: { available: true } }),
       },
       request: { id: 'tool.executionRuns' },
     }) as {
@@ -58,6 +58,10 @@ describe('executionRunsCapability', () => {
     expect(res?.backends?.claude).toBeTruthy();
     expect(typeof res.backends.claude.supportsVendorResume).toBe('boolean');
     expect(res.backends.codex).toMatchObject({
+      available: true,
+      supportsVendorResume: true,
+    });
+    expect(res.backends.cursor).toMatchObject({
       available: true,
       supportsVendorResume: true,
     });

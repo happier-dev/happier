@@ -117,3 +117,12 @@ test('workflows running pipeline scripts materialize verified source and set up 
     }
   }
 });
+
+test('release and CI scope the Git HTTP low-speed window to their jobs', async () => {
+  for (const workflow of ['release.yml', 'tests.yml']) {
+    const raw = await readFile(join(workflowsDir, workflow), 'utf8');
+    const { env } = YAML.parse(raw);
+    assert.equal(env?.GIT_HTTP_LOW_SPEED_LIMIT, '1000', workflow);
+    assert.equal(env.GIT_HTTP_LOW_SPEED_TIME, '60', workflow);
+  }
+});

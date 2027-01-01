@@ -180,15 +180,16 @@ function buildReasoningEffortModelOption(params: Readonly<{
         ?? params.record['supported_reasoning_efforts']
         ?? params.record['supported_reasoning_effort'];
     const values = normalizeReasoningEffortChoices(supportedReasoningEffortsRaw);
-    if (values.length === 0) return null;
+    const [firstChoice] = values;
+    if (!firstChoice) return null;
     const defaultReasoningEffortRaw =
         params.record['defaultReasoningEffort']
         ?? params.record['default_reasoning_effort'];
-    const defaultValue = normalizeString(defaultReasoningEffortRaw) ?? values[0]?.value ?? null;
-    if (!defaultValue) return null;
-    const currentValue = params.modelId === params.currentModelId
-        ? (params.currentReasoningEffort ?? defaultValue)
-        : defaultValue;
+    const defaultReasoningEffort = normalizeString(defaultReasoningEffortRaw);
+    const currentReasoningEffort = params.modelId === params.currentModelId ? params.currentReasoningEffort : null;
+    const currentValue = values.find(({ value }) => value === currentReasoningEffort)?.value
+        ?? values.find(({ value }) => value === defaultReasoningEffort)?.value
+        ?? firstChoice.value;
     return {
         id: 'reasoning_effort',
         name: 'Thinking',
@@ -381,7 +382,6 @@ export function resolveCodexAppServerCollaborationModeSelection(params: Readonly
     modelsResponse?: unknown;
     modeId: string;
     currentModelId: string | null;
-    currentReasoningEffort?: string | null;
 }>): CollaborationModeSelection | null {
     const requestedModeId = normalizeString(params.modeId);
     if (!requestedModeId) return null;
@@ -390,7 +390,6 @@ export function resolveCodexAppServerCollaborationModeSelection(params: Readonly
     const modelMasks = normalizeSessionModelMasks({
         value: params.modelsResponse,
         currentModelId: params.currentModelId,
-        currentReasoningEffort: params.currentReasoningEffort,
     });
     const fallbackModelId = modelMasks.find((entry) => entry.isDefault)?.id
         ?? resolveCurrentId(params.modelsResponse, modelMasks, { fallbackToFirst: true });
@@ -402,7 +401,7 @@ export function resolveCodexAppServerCollaborationModeSelection(params: Readonly
             mode: match.mode,
             settings: {
                 model,
-                reasoning_effort: params.currentReasoningEffort ?? match.reasoningEffort,
+                reasoning_effort: match.reasoningEffort,
                 developer_instructions: null,
             },
         },
@@ -430,7 +429,11 @@ export async function readCodexAppServerSessionControls(params: Readonly<{
     const modesResponse = modesSettled.status === 'fulfilled' ? modesSettled.value : null;
     const modelsResponse = modelsSettled.status === 'fulfilled' ? modelsSettled.value : null;
     const configResponse = configSettled.status === 'fulfilled' ? asRecord(configSettled.value) : null;
-    const configuredModelId = normalizeString(asRecord(configResponse?.config)?.model);
+    const config = asRecord(configResponse?.config);
+    const configuredModelId = normalizeString(config?.model);
+    const configuredEffort = normalizeString(config?.model_reasoning_effort);
+    const configuredEffortModelId = configuredModelId ?? (configuredEffort ? resolveCurrentId(modelsResponse, []) : null);
+    const modelIdForOptions = params.currentModelId ?? configuredEffortModelId;
 
     const availableModesWithMasks = normalizeCollaborationModeMasks(modesResponse);
     const availableModes = availableModesWithMasks.map(({ id, name, description }) => ({
@@ -444,8 +447,9 @@ export async function readCodexAppServerSessionControls(params: Readonly<{
     const availableModels = normalizeSessionModelMasks({
         value: modelsResponse,
         authMethod: params.authMethod,
-        currentModelId: params.currentModelId ?? null,
-        currentReasoningEffort: params.currentReasoningEffort,
+        currentModelId: modelIdForOptions,
+        currentReasoningEffort: params.currentReasoningEffort
+            ?? (modelIdForOptions === configuredEffortModelId ? configuredEffort : null),
         currentServiceTier: params.currentServiceTier,
     }).map(({ isDefault, ...entry }) => entry);
     const currentModelId = availableModels.some((entry) => entry.id === params.currentModelId)

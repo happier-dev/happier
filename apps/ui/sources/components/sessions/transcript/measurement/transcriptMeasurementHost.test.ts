@@ -116,7 +116,6 @@ describe('transcriptMeasurementHost', () => {
             rawContentHeight: 1200,
             sessionActive: false,
             sessionId: 'session-a',
-            composerInsetHeight: 44,
         }).status).toBe('measured');
         expect(host.hasNativeContentMeasurementForSession({
             platform: 'native',
@@ -132,23 +131,22 @@ describe('transcriptMeasurementHost', () => {
         expect(host.reconciler.resolveReservation(stable)).toEqual({ kind: 'exact', minHeight: 168 });
     });
 
-    it('normalizes native content size with composer inset and marks native content measured', () => {
+    it('keeps the native scroll height including the composer and marks native content measured', () => {
         const host = createTranscriptMeasurementHost();
         const observation = host.observeContentSizeChange({
             latestCommittedActivityKey: 'activity-1',
             platform: 'native',
             previousMeasuredContentHeight: 0,
-            rawContentHeight: 1200,
+            rawContentHeight: 679,
             sessionActive: false,
             sessionId: 'session-a',
-            composerInsetHeight: 44,
         });
 
         expect(observation).toEqual({
             status: 'measured',
             contentHeightChanged: true,
             contentHeightGrew: true,
-            measuredContentHeight: 1244,
+            measuredContentHeight: 679,
             previousMeasuredContentHeight: 0,
             reason: 'content-size-change',
         });
@@ -168,7 +166,6 @@ describe('transcriptMeasurementHost', () => {
             rawContentHeight: 1000,
             sessionActive: true,
             sessionId: 'session-a',
-            composerInsetHeight: 44,
         })).toMatchObject({
             status: 'measured',
             measuredContentHeight: 1000,
@@ -181,7 +178,6 @@ describe('transcriptMeasurementHost', () => {
             rawContentHeight: 1020,
             sessionActive: true,
             sessionId: 'session-a',
-            composerInsetHeight: 44,
         })).toMatchObject({
             status: 'measured',
             measuredContentHeight: 1020,
@@ -194,7 +190,6 @@ describe('transcriptMeasurementHost', () => {
             rawContentHeight: 1020,
             sessionActive: true,
             sessionId: 'session-a',
-            composerInsetHeight: 44,
         })).toMatchObject({
             status: 'measured',
             measuredContentHeight: 1020,
@@ -212,7 +207,6 @@ describe('transcriptMeasurementHost', () => {
             rawContentHeight: Number.NaN,
             sessionActive: true,
             sessionId: 'session-a',
-            composerInsetHeight: 0,
         })).toEqual({ status: 'ignored' });
         expect(host.observeContentSizeChange({
             latestCommittedActivityKey: 'activity-1',
@@ -221,7 +215,6 @@ describe('transcriptMeasurementHost', () => {
             rawContentHeight: 1020,
             sessionActive: true,
             sessionId: 'session-a',
-            composerInsetHeight: 0,
         })).toMatchObject({
             status: 'measured',
             reason: 'content-size-change',

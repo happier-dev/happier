@@ -13,8 +13,10 @@ import {
   EXECUTION_RUN_SEND_OUTCOME_UNKNOWN_CODE,
   EXECUTION_RUN_SEND_OUTCOME_UNKNOWN_MESSAGE,
   EXECUTION_RUN_STEER_UNSUPPORTED,
+  readExecutionRunErrorCode,
 } from '@/agent/executionRuns/runtime/executionRunErrors';
 import { recoverFailedExecutionRunTurn, readExecutionRunFailureClassification, type ExecutionRunRecoveryContext } from './recoverFailedTurn';
+import { assertExecutionRunTurnSucceeded } from './assertExecutionRunTurnSucceeded';
 
 type BackendLongLivedRunSendArgs = ExecutionRunRecoveryContext & Readonly<{
   runId: string;
@@ -223,7 +225,16 @@ export async function sendPreparedBackendLongLivedRun(
     while (isCurrentController() && !ctrl2.cancelled && ctrl2.turnEpoch === thisEpoch) {
       try {
         if (failure) throw failure.error;
-        await ctrl2.backend.waitForResponseComplete?.();
+        const outcome = await ctrl2.backend.waitForResponseComplete?.();
+        if (ctrl2.cancelled || !isCurrentController() || ctrl2.turnEpoch !== thisEpoch) return;
+        await assertExecutionRunTurnSucceeded({
+          backend: ctrl2.backend,
+          outcome,
+          text: ctrl2.modelOutputSegmentSnapshot ?? ctrl2.buffer,
+          lastMessageText: ctrl2.lastModelOutputText,
+          turnText: ctrl2.buffer,
+          providerSessionId: childSessionId,
+        });
         return;
       } catch (error) {
         const retryPrompt = await recoverFailedExecutionRunTurn({
@@ -311,7 +322,7 @@ export async function sendPreparedBackendLongLivedRun(
       }
 
       const message = e instanceof Error ? e.message : 'Execution failed';
-      const errorCode = readExecutionRunFailureClassification(e)?.kind ?? 'execution_run_failed';
+      const errorCode = readExecutionRunErrorCode(e) ?? readExecutionRunFailureClassification(e)?.kind ?? 'execution_run_failed';
       await ctrl2.streamWriter?.flushAll({ reason: 'abort', interruptedReason: message });
       if (isCurrentController()) {
         const finishedAtMs = args.getNowMs();

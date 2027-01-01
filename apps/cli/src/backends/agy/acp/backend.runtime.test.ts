@@ -21,7 +21,7 @@ const FILE_TOKEN_STORAGE = 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE';
 afterEach(() => vi.unstubAllEnvs());
 
 /** A synthetic `agy` is the genuine provider-process boundary; it records its launch and reports `version`. */
-async function writeAgyFixture(dir: string, version: string): Promise<string> {
+async function writeAgyFixture(dir: string, version: string | null): Promise<string> {
   const script = writeAcpTestAgentScript({ dir, fileName: 'agy', source: `#!${process.execPath}
     const fs = require('node:fs');
     fs.appendFileSync(${JSON.stringify(join(dir, 'launches.jsonl'))}, JSON.stringify({
@@ -39,7 +39,7 @@ async function writeAgyFixture(dir: string, version: string): Promise<string> {
       if (request.method !== 'initialize') fs.appendFileSync(${JSON.stringify(join(dir, 'requests.jsonl'))}, JSON.stringify(request.method) + '\\n');
       else fs.appendFileSync(${JSON.stringify(join(dir, 'capabilities.jsonl'))}, JSON.stringify(request.params.clientCapabilities) + '\\n');
       const result = request.method === 'initialize'
-        ? { protocolVersion: 1, agentInfo: { name: 'Antigravity ACP Server', version: ${JSON.stringify(version)} },
+        ? { protocolVersion: 1, agentInfo: { name: 'Antigravity ACP Server', ...( ${JSON.stringify(version)} !== null ? { version: ${JSON.stringify(version)} } : {} ) },
             agentCapabilities: { loadSession: true, sessionCapabilities: { list: {}, resume: {} } } }
         : request.method === 'session/list' ? { sessions: [{ sessionId: 'cli-conversation', cwd: ${JSON.stringify(dir)} }, ...listStore()] }
         : request.method === 'session/new' ? { sessionId: 'new-session' } : {};
@@ -78,7 +78,7 @@ describe.skipIf(process.platform === 'win32')('Antigravity ACP launch', () => {
 
   it('discards an ephemeral helper run\'s conversation, also while global hooks or MCP servers are configured', async () => {
     await withTempDir('agy-one-shot-', async dir => {
-      const agy = await writeAgyFixture(dir, '1.5.18');
+      const agy = await writeAgyFixture(dir, '1.6.4');
       const profile = join(dir, 'profile');
       const store = join(profile, 'antigravity-cli');
       // The isolation bundle is built from the host environment, as for every execution run.
@@ -141,6 +141,26 @@ describe.skipIf(process.platform === 'win32')('Antigravity ACP launch', () => {
       const capabilities = (await readFile(join(dir, 'capabilities.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
       expect(capabilities[0]).toMatchObject({ elicitation: { form: {} } });
       expect(capabilities[1]).not.toHaveProperty('elicitation');
+    });
+  });
+
+  it('omits form elicitation capabilities for headless execution runs even with a permission handler', async () => {
+    await withTempDir('agy-headless-elicit-', async dir => {
+      vi.stubEnv('GEMINI_HOME', join(dir, 'gemini'));
+      const agy = await writeAgyFixture(dir, '1.6.4');
+      vi.stubEnv('HAPPIER_AGY_PATH', agy);
+      const backend = createExecutionRunBackend({
+        cwd: dir,
+        runId: 'run_no_elicit',
+        backendId: 'agy',
+        backendTarget: { kind: 'builtInAgent', agentId: 'agy' },
+        permissionMode: 'read_only',
+        start: { intent: 'delegate', retentionPolicy: 'ephemeral' },
+      });
+      try { await backend.startSession(); } finally { await backend.dispose(); }
+      const capabilities = (await readFile(join(dir, 'capabilities.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+      expect(capabilities).toHaveLength(1);
+      expect(capabilities[0]).not.toHaveProperty('elicitation');
     });
   });
 
@@ -377,6 +397,50 @@ describe.skipIf(process.platform === 'win32')('Antigravity ACP launch', () => {
         await expect(backend.loadSession!('missing-conversation')).rejects.toThrow(/could not find/i);
         expect(await readFile(join(dir, 'requests.jsonl'), 'utf8')).not.toMatch(/session\/(load|resume)/);
       } finally { await backend.dispose(); }
+    });
+  });
+
+  it.each([
+    { restriction: 'read_only' as const, version: '1.5.29' },
+    { restriction: 'no_tools' as const, version: null },
+  ])('refuses $restriction restricted execution runs on agy $version before opening a session and cleans up the overlay', async ({ restriction, version }) => {
+    await withTempDir('agy-restricted-version-', async dir => {
+      const agy = await writeAgyFixture(dir, version);
+      const profile = join(dir, 'profile');
+      const backend = await createAgyAcpBackend({
+        cwd: dir,
+        env: { HAPPIER_AGY_PATH: agy, GEMINI_HOME: profile },
+        executionRunRestriction: restriction,
+      });
+      try {
+        await expect(backend.startSession()).rejects.toThrow(/1\.5\.30 or newer.*agy update/);
+        await expect(readFile(join(dir, 'requests.jsonl'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+      } finally {
+        await backend.dispose();
+      }
+      const appDataEntries = await readdir(join(profile, 'antigravity-cli')).catch(() => []);
+      expect(appDataEntries.filter(name => name.startsWith('.happier-run-'))).toEqual([]);
+    });
+  });
+
+  it('admits restricted execution runs on agy 1.5.30 with an ephemeral --cli_dir_name overlay and cleans it up on dispose', async () => {
+    await withTempDir('agy-restricted-1530-', async dir => {
+      const agy = await writeAgyFixture(dir, '1.5.30');
+      const profile = join(dir, 'profile');
+      const backend = await createAgyAcpBackend({
+        cwd: dir,
+        env: { HAPPIER_AGY_PATH: agy, GEMINI_HOME: profile },
+        executionRunRestriction: 'read_only',
+      });
+      try {
+        await expect(backend.startSession()).resolves.toMatchObject({ sessionId: 'new-session' });
+        const launches = await readLaunches(dir) as Array<{ args: string[] }>;
+        expect(launches[0]?.args).toContain('--cli_dir_name');
+      } finally {
+        await backend.dispose();
+      }
+      const appDataEntries = await readdir(join(profile, 'antigravity-cli')).catch(() => []);
+      expect(appDataEntries.filter(name => name.startsWith('.happier-run-'))).toEqual([]);
     });
   });
 });

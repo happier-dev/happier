@@ -55,7 +55,6 @@ function createStableMembers() {
         commitJumpToBottomDistanceForVisibility: vi.fn(),
         commitScrollPinEvent: vi.fn(),
         commitScrollPinState: vi.fn(),
-        composerInsetHeightRef: createRef(0),
         currentSessionIdRef: createRef('s1'),
         dispatchViewportLifecycleEvent: vi.fn<ScrollObservationHostDeps['dispatchViewportLifecycleEvent']>(() => ({
             effects: [],

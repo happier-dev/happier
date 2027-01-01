@@ -35,8 +35,9 @@ export function runSidechainsPhase(params: Readonly<{
         const streamSegmentLocalId = streamSegmentMeta?.segmentLocalId ?? msg.localId;
         const isStreamSegment = Boolean(streamSegmentKind && streamSegmentLocalId);
 
-        // Skip if we already processed this message (durable stream segments are upserts and must be applied repeatedly).
-        if (!isStreamSegment && state.messageIds.has(msg.id)) continue;
+        // The tracer already deduplicates result revisions, including terminal results delivered after progress.
+        const isToolResult = msg.role === 'agent' && msg.content[0]?.type === 'tool-result';
+        if (!isStreamSegment && !isToolResult && state.messageIds.has(msg.id)) continue;
 
         // Mark as processed
         state.messageIds.set(msg.id, msg.id);

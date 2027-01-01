@@ -77,16 +77,74 @@ describe('pending first input handoff', () => {
     };
     const enqueueSessionUserMessage = vi.fn(async () => {});
     try {
-      const committer = await createPendingFirstInputCommitter(env);
+      const readResumedConversationTitle = vi.fn(async () => 'Prior conversation');
+      const committer = await createPendingFirstInputCommitter(env, { readResumedConversationTitle });
       const metadata = { path: '/repo', host: 'runner' } as Metadata;
 
       expect(committer.prepareNewSessionMetadata(metadata).summary?.text).toBe(title);
       expect(env[HAPPIER_DAEMON_INITIAL_TITLE_FILE_ENV_KEY]).toBeUndefined();
+      await committer.seedResumedConversationTitle({ updateMetadata: async () => { throw new Error('Unexpected title publication'); } });
+      expect(readResumedConversationTitle).not.toHaveBeenCalled();
       await committer.commit({ enqueueSessionUserMessage });
       expect(enqueueSessionUserMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: 'Do the work' }));
     } finally {
       await startupFile.cleanup();
     }
+  });
+
+  it.each([null, 'A name chosen during startup'])(
+    'delivers the first input while the resumed title is pending and preserves a concurrent title %s',
+    async (chosenTitle) => {
+      const initialMetadata = { path: '/repo', host: 'runner' } as Metadata;
+      let metadata = initialMetadata;
+      let finishRead!: (title: string | null) => void;
+      const titleRead = new Promise<string | null>(resolve => { finishRead = resolve; });
+      const readTitle = vi.fn(() => titleRead);
+      const env: NodeJS.ProcessEnv = {
+        [HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY]: serializePendingFirstInputForEnv({
+          text: 'Continue', localId: 'spawn-first:resume',
+        }),
+      };
+      const creating = createPendingFirstInputCommitter(env, { readResumedConversationTitle: readTitle });
+      const ready = await Promise.race([
+        creating,
+        new Promise<null>(resolve => setImmediate(() => resolve(null))),
+      ]);
+      try {
+        expect(ready).not.toBeNull();
+        if (!ready) return;
+        expect(ready.prepareNewSessionMetadata(initialMetadata)).toBe(initialMetadata);
+        const publication = ready.seedResumedConversationTitle({
+          updateMetadata: async (update) => { metadata = update(metadata); },
+        });
+        const enqueueSessionUserMessage = vi.fn(async () => {});
+        await ready.commit({ enqueueSessionUserMessage });
+        expect(enqueueSessionUserMessage).toHaveBeenCalledWith(expect.objectContaining({ text: 'Continue' }));
+        expect(metadata).toBe(initialMetadata);
+        if (chosenTitle) metadata = { ...metadata, summary: { text: chosenTitle, updatedAt: 123 } };
+        finishRead('Prior conversation');
+        await publication;
+        expect(metadata.summary?.text).toBe(chosenTitle ?? 'Prior conversation');
+      } finally {
+        finishRead(null);
+        await creating;
+      }
+    },
+  );
+
+  it.each([
+    { text: 'TITLE: Chosen name\nContinue', existingSession: false, title: 'Chosen name' },
+    { text: 'Continue', existingSession: true, title: undefined },
+  ])('skips resumed title lookup when startup already decides the title ($text, $existingSession)', async ({ text, existingSession, title }) => {
+    const metadata = { path: '/repo', host: 'runner' } as Metadata;
+    const env: NodeJS.ProcessEnv = {
+      [HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY]: serializePendingFirstInputForEnv({ text, localId: 'spawn-first:resume' }),
+    };
+    const readResumedConversationTitle = vi.fn(async () => 'Prior conversation');
+    const committer = await createPendingFirstInputCommitter(env, { existingSession, readResumedConversationTitle });
+    expect(committer.prepareNewSessionMetadata(metadata).summary?.text).toBe(title);
+    await committer.seedResumedConversationTitle({ updateMetadata: async () => { throw new Error('Unexpected title publication'); } });
+    expect(readResumedConversationTitle).not.toHaveBeenCalled();
   });
 
   it('still commits the first prompt if its optional title file disappears', async () => {

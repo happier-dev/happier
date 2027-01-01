@@ -17,7 +17,7 @@ import { MessageViewWithSessionCommon } from '@/components/sessions/transcript/M
 import { mergeThinkingGroupMessage } from '@/components/sessions/transcript/thinking/mergeThinkingGroupMessage';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { useSetting } from '@/sync/domains/state/storage';
-import { sync } from '@/sync/sync';
+import { sync, type OlderSessionMessagesResult } from '@/sync/sync';
 import { useSessionCatchingUpNewer } from '@/sync/store/hooks';
 import { resolveActiveThinkingMessageId } from '@/components/sessions/transcript/thinking/resolveActiveThinkingMessageId';
 import { ToolCallsGroupRowWithSessionCommon } from '@/components/sessions/transcript/toolCalls/ToolCallsGroupRow';
@@ -112,11 +112,7 @@ import {
 } from '@/components/sessions/transcript/measurement/TranscriptRowLayoutMutationContext';
 import { resolveRowLayoutMutationViewportOwnershipAction } from '@/components/sessions/transcript/viewport/shell/rowLayoutMutationViewportOwnership';
 
-export type ChainTranscriptLoadOlderResult = Readonly<{
-    loaded: number;
-    hasMore: boolean;
-    status: 'loaded' | 'no_more' | 'not_ready' | 'in_flight';
-}>;
+export type ChainTranscriptLoadOlderResult = OlderSessionMessagesResult;
 
 type ChainTranscriptLoadOlderOptions = Readonly<{
     webPrependAnchor?: WebTranscriptScrollMetrics | null;

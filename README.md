@@ -31,7 +31,7 @@
     <a href="https://cloud.happier.dev"><img alt="Happier Cloud status" src="https://healthchecks.io/b/2/a5c2c79d-8540-4e3b-8584-63fec45d7563.svg" /></a>
   </p>
 
-  <a href="https://github.com/happier-dev/happier/discussions/226"><strong>Latest Happier project update</strong></a>
+  🎂 <a href="https://github.com/happier-dev/happier/discussions/1403"><strong>Latest Happier project update</strong>:</a> 🎂<br /><a href="https://github.com/happier-dev/happier/discussions/1403">Thank you for a full year building together & what comes next</a>
 
   <p>Happier is free and open source.<br />
     You use your existing subscriptions and coding agents.</p>

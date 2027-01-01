@@ -150,6 +150,7 @@ async function writeFakeCodexAppServerScript(params: Readonly<{
     rejectStructuredSteerInput?: boolean;
     rejectSteerExpectedTurnId?: boolean;
     threadStartServiceTier?: string | null;
+    threadReasoningEffort?: string;
     steerUserMessageEchoDelayMs?: number;
     omitSteerUserMessageEcho?: boolean;
     emitResumeContinuationUserInputRequest?: boolean;
@@ -233,7 +234,7 @@ async function writeFakeCodexAppServerScript(params: Readonly<{
         '            process.stdout.write(JSON.stringify({ id: msg.id, error: { code: -32000, message: "missing thread/start flags" } }) + "\\n");',
         '            continue;',
         '        }',
-        `        process.stdout.write(JSON.stringify({ id: msg.id, result: { threadId: "thread-started", model: "gpt-5.4", serviceTier: ${JSON.stringify(params.threadStartServiceTier ?? null)}, activePermissionProfile: typeof msg.params?.permissions === "string" ? { id: msg.params.permissions } : null } }) + "\\n");`,
+        `        process.stdout.write(JSON.stringify({ id: msg.id, result: { threadId: "thread-started", model: "gpt-5.4", reasoningEffort: ${JSON.stringify(params.threadReasoningEffort)}, serviceTier: ${JSON.stringify(params.threadStartServiceTier ?? null)}, activePermissionProfile: typeof msg.params?.permissions === "string" ? { id: msg.params.permissions } : null } }) + "\\n");`,
         `        if (${JSON.stringify(params.emitIdleMcpRequestAfterThreadStart === true)}) {`,
         '            setTimeout(() => {',
         '                process.stdout.write(JSON.stringify({ id: "idle-mcp-request", method: "mcpServer/elicitation/request", params: { threadId: "thread-started", id: "request_scoped_idle_mcp", serverName: "happier", message: "Tool \\"change_title\\" needs input", _meta: { tool_params: { title: "Idle Title" } } } }) + "\\n");',
@@ -332,7 +333,7 @@ async function writeFakeCodexAppServerScript(params: Readonly<{
         '            continue;',
         '        }',
         `        const oversizedPayload = ${JSON.stringify(params.oversizedResumePayloadChars ?? 0)} > 0 ? "x".repeat(${JSON.stringify(params.oversizedResumePayloadChars ?? 0)}) : undefined;`,
-        '        const resumeResponse = JSON.stringify({ id: msg.id, result: { threadId: resumedThreadId, model: msg.params?.model ?? (adoptsOverrideThread ? "gpt-5.4-mini" : "gpt-5.4"), serviceTier: Object.prototype.hasOwnProperty.call(msg.params ?? {}, "serviceTier") ? msg.params.serviceTier : null, activePermissionProfile: typeof msg.params?.permissions === "string" ? { id: msg.params.permissions } : null, ...(oversizedPayload ? { oversizedPayload } : {}) } }) + "\\n";',
+        `        const resumeResponse = JSON.stringify({ id: msg.id, result: { threadId: resumedThreadId, model: msg.params?.model ?? (adoptsOverrideThread ? "gpt-5.4-mini" : "gpt-5.4"), reasoningEffort: ${JSON.stringify(params.threadReasoningEffort)}, serviceTier: Object.prototype.hasOwnProperty.call(msg.params ?? {}, "serviceTier") ? msg.params.serviceTier : null, activePermissionProfile: typeof msg.params?.permissions === "string" ? { id: msg.params.permissions } : null, ...(oversizedPayload ? { oversizedPayload } : {}) } }) + "\\n";`,
         `        if (${JSON.stringify(params.resumeResponseDelayMs ?? 0)} > 0) {`,
         `            setTimeout(() => { process.stdout.write(resumeResponse); }, ${JSON.stringify(params.resumeResponseDelayMs ?? 0)});`,
         '        } else {',
@@ -1791,6 +1792,7 @@ describe('createCodexAppServerRuntime', () => {
             rejectStructuredSteerInput?: boolean;
             rejectSteerExpectedTurnId?: boolean;
             threadStartServiceTier?: string | null;
+            threadReasoningEffort?: string;
             steerUserMessageEchoDelayMs?: number;
             omitSteerUserMessageEcho?: boolean;
             emitResumeContinuationUserInputRequest?: boolean;
@@ -1864,6 +1866,7 @@ describe('createCodexAppServerRuntime', () => {
             rejectStructuredSteerInput: options.rejectStructuredSteerInput,
             rejectSteerExpectedTurnId: options.rejectSteerExpectedTurnId,
             threadStartServiceTier: options.threadStartServiceTier,
+            threadReasoningEffort: options.threadReasoningEffort,
             steerUserMessageEchoDelayMs: options.steerUserMessageEchoDelayMs,
             omitSteerUserMessageEcho: options.omitSteerUserMessageEcho,
             emitResumeContinuationUserInputRequest: options.emitResumeContinuationUserInputRequest,
@@ -8632,6 +8635,44 @@ describe('createCodexAppServerRuntime', () => {
             output: { status: 'cancelled' },
         }), {
             localId: 'codex-async-question-result:async_question_stale',
+        });
+    });
+
+    it.each(['start', 'resume'] as const)('preserves provider Thinking in Default mode after %s and lets an explicit override win', async (entryPoint) => {
+        const { root, requestLogPath } = await createRuntimeFixture('happier-codex-native-effort-', {
+            threadReasoningEffort: 'high',
+        });
+        let metadata: Record<string, unknown> = {};
+        const runtime = createCodexAppServerRuntime({
+            directory: root,
+            onThinkingChange: vi.fn(),
+            session: {
+                updateMetadata: (update: (current: Record<string, unknown>) => Record<string, unknown>) => {
+                    metadata = update(metadata);
+                },
+            } as any,
+        });
+
+        await runtime.startOrLoad(entryPoint === 'resume' ? { resumeId: 'native-thread' } : {});
+        await runtime.setSessionMode('default');
+        await runtime.sendPrompt('inherit configured Thinking');
+        const firstTurn = (await readRequestLog(requestLogPath)).find(({ method }) => method === 'turn/start');
+        expect(firstTurn?.params).toMatchObject({
+            collaborationMode: { mode: 'default', settings: { reasoning_effort: 'high' } },
+        });
+        expect(firstTurn?.params).not.toHaveProperty('effort');
+        expect(metadata[SESSION_MODELS_STATE_KEY]).toMatchObject({ availableModels: expect.arrayContaining([
+            expect.objectContaining({ id: 'gpt-5.4', modelOptions: expect.arrayContaining([
+                expect.objectContaining({ id: 'reasoning_effort', currentValue: 'high' }),
+            ]) }),
+        ]) });
+
+        await runtime.setSessionConfigOption('reasoning_effort', 'xhigh');
+        await runtime.sendPrompt('override configured Thinking');
+        const lastTurn = (await readRequestLog(requestLogPath)).filter(({ method }) => method === 'turn/start').at(-1);
+        expect(lastTurn?.params).toMatchObject({
+            effort: 'xhigh',
+            collaborationMode: { mode: 'default', settings: { reasoning_effort: 'xhigh' } },
         });
     });
 

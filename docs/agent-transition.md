@@ -151,6 +151,19 @@ In development, configured continuation starts the selected runtime with the
 bounded activation brief. It never transfers an opaque vendor conversation ID
 from another configured target. Built-in native-return behavior is unchanged.
 
+For a configured target's first launch, the daemon checks that the current
+metadata and most recent transition divider name the exact backend. The
+input with the matching local ID must still be queued. The same check applies
+when a Pending wake restarts an interrupted launch. Ordinary transcript rows
+may arrive after the divider during recovery. A transition before the first
+message can launch with no activation brief.
+
+The replay seed carries the brief to the first prompt. If the backend
+negotiates `session/load`, it persists its provider session ID before dispatch
+so later starts can resume it. Once the transition input is delivering or has
+left the queue, a backend without a provider session ID cannot use the
+first-launch path. An ambiguous dispatch stays with Pending delivery recovery.
+
 The UI partitions configured inspection onto the dedicated operation. The
 released CLI `0.2.15` / `0.2.15-preview.1` reader at
 `22ac8263cfdbcdb845441b9044ff18199cf7652e` strictly rejects the additive target

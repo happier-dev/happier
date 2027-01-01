@@ -687,13 +687,22 @@ export async function sessionAllowWithAnswers(
     sessionId: string,
     id: string,
     payload: SendableAskUserQuestionAnswerPayload,
+    options?: Readonly<{ viaMessageAccess?: boolean; occurrenceId?: string }>,
 ): Promise<void> {
     if (payload.protocol === 'structured-question-v1') {
         await sessionRespondToStructuredQuestion({
             sessionId,
-            request: { id, structuredAnswersV1: payload.structuredAnswersV1 },
+            request: {
+                id,
+                structuredAnswersV1: payload.structuredAnswersV1,
+                ...(options?.occurrenceId ? { occurrenceId: options.occurrenceId } : {}),
+            },
+            viaMessageAccess: options?.viaMessageAccess,
         });
         return;
+    }
+    if (options?.viaMessageAccess) {
+        throw createRpcCallError({ error: 'Structured question answers require a newer CLI', errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
     }
     const request: SessionPermissionRequest = { id, approved: true, answers: { ...payload.answers } };
     await sessionRespondToPermission({ sessionId, request });

@@ -13,6 +13,7 @@ import { resolveAgentRequestKind } from '@/utils/sessions/permissions/permission
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import {
     hasClaudeUnifiedOpenTerminalSecondaryAction,
+    hasClaudeUnifiedTerminalOnlyOptions,
     isClaudeUnifiedOpenTerminalNotice,
     resolveClaudeUnifiedDialogQuestionPresentation,
 } from './resolveClaudeUnifiedDialogQuestionPresentation';
@@ -86,6 +87,8 @@ function resolveAttachedTerminalUnavailableMessage(
     reason: AttachedSessionTerminalUnavailableReason | null,
 ): string | null {
     switch (reason) {
+        case 'open_in_herdr':
+            return t('tools.askUserQuestion.claudeDialogNotice.openInHerdr');
         case 'missing_machine':
             return t('terminalEmbedded.errors.missingMachineTarget');
         case 'terminal_disabled_local':
@@ -127,6 +130,16 @@ function parseAskUserQuestionAnswersFromToolResult(result: unknown): Record<stri
 function isPendingAskUserQuestionRequest(request: unknown): boolean {
     if (!request || typeof request !== 'object' || !('tool' in request) || request.tool !== 'AskUserQuestion') return false;
     return resolveAgentRequestKind({ toolName: request.tool, requestKind: 'kind' in request ? request.kind : undefined }) === 'user_action';
+}
+
+function isConversationalQuestion(request: unknown): boolean {
+    if (!isPendingAskUserQuestionRequest(request)) return false;
+    if (!isClaudeUnifiedTerminalDialogChoiceAgentStateRequest(request)) return true;
+    const input = 'arguments' in request ? request.arguments : undefined;
+    if (!input || typeof input !== 'object' || !('happierDialog' in input)) return false;
+    const dialog = input.happierDialog;
+    return Boolean(dialog && typeof dialog === 'object'
+        && 'dialogId' in dialog && dialog.dialogId === 'ask_user_question');
 }
 
 function isDeclinedQuestionResult(result: unknown): boolean {
@@ -337,7 +350,13 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, sessionId,
     const toolCallId = resolvePermissionRequestId(tool);
     const activeMatchingRequest = toolCallId ? session?.agentState?.requests?.[toolCallId] : null;
     const hasActiveAskUserQuestionRequest = isPendingAskUserQuestionRequest(activeMatchingRequest);
-    const canInteract = isRunning && !submissionOutcome && !isSubmitting && canApprovePermissions && hasActiveAskUserQuestionRequest;
+    const viaMessageAccess = !canApprovePermissions
+        && interaction?.canSendMessages === true
+        && interaction.permissionDisabledReason !== 'inactive'
+        && session?.agentState?.capabilities?.delegatedQuestionAnswersV1Supported === true
+        && isConversationalQuestion(activeMatchingRequest);
+    const canAnswer = canApprovePermissions || viaMessageAccess;
+    const canInteract = isRunning && !submissionOutcome && !isSubmitting && canAnswer && hasActiveAskUserQuestionRequest;
     const disabledMessage =
         interaction?.permissionDisabledReason === 'public'
             ? t('session.sharing.permissionApprovalsDisabledPublic')
@@ -463,7 +482,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, sessionId,
     }, [canInteract, questions]);
 
     const handleSubmit = React.useCallback(async () => {
-        if (!sessionId || !allQuestionsAnswered || isSubmitting) return;
+        if (!sessionId || !allQuestionsAnswered || !canInteract) return;
 
         // Format answers as readable text
         const responseLines: string[] = [];
@@ -502,7 +521,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, sessionId,
 
             const latestSession = storage.getState().sessions[sessionId];
             const latestRequest = latestSession?.agentState?.requests?.[toolCallId];
-            if (!isPendingAskUserQuestionRequest(latestRequest)) {
+            if (viaMessageAccess ? !isConversationalQuestion(latestRequest) : !isPendingAskUserQuestionRequest(latestRequest)) {
                 return;
             }
 
@@ -522,7 +541,10 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, sessionId,
             setIsSubmitting(true);
             setSubmissionGuidance(null);
 
-            await sessionAllowWithAnswers(sessionId, toolCallId, payload.send);
+            await sessionAllowWithAnswers(sessionId, toolCallId, payload.send, {
+                viaMessageAccess,
+                occurrenceId: latestRequest?.occurrenceId,
+            });
             setSubmissionOutcome('answered');
             const dialog = input?.happierDialog;
             if (dialog && typeof dialog === 'object' && !Array.isArray(dialog)) {
@@ -567,10 +589,10 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, sessionId,
         } finally {
             setIsSubmitting(false);
         }
-    }, [sessionId, questions, selections, effectiveFreeformAnswers, allQuestionsAnswered, input?.happierDialog, isSubmitting, setResumeChoice, setWorkspaceTrust, toolCallId]);
+    }, [sessionId, questions, selections, effectiveFreeformAnswers, allQuestionsAnswered, canInteract, input?.happierDialog, setResumeChoice, setWorkspaceTrust, toolCallId, viaMessageAccess]);
 
     const handleDismiss = React.useCallback(async () => {
-        if (!sessionId || !toolCallId || !canInteract) return;
+        if (!sessionId || !toolCallId || !canInteract || !canApprovePermissions) return;
         const latestRequest = storage.getState().sessions[sessionId]?.agentState?.requests?.[toolCallId];
         if (!isPendingAskUserQuestionRequest(latestRequest)) return;
         setIsSubmitting(true);
@@ -585,7 +607,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, sessionId,
         } finally {
             setIsSubmitting(false);
         }
-    }, [sessionId, toolCallId, canInteract]);
+    }, [sessionId, toolCallId, canInteract, canApprovePermissions]);
 
     if (submissionOutcome === 'dismissed' || tool.permission?.status === 'denied' || (tool.state === 'completed' && isDeclinedQuestionResult(tool.result))) {
         return (
@@ -637,7 +659,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, sessionId,
     return (
         <ToolSectionView>
             <View testID="ask-user-question" style={styles.container}>
-                {!canApprovePermissions && isRunning ? (
+                {!canAnswer && isRunning ? (
                     <Text style={{ color: theme.colors.text.secondary }}>
                         {disabledMessage}
                     </Text>
@@ -657,7 +679,12 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, sessionId,
                             <Text style={styles.optionDescription}>{t('tools.askUserQuestion.claudeDialogNotice.description')}</Text>
                         </View>
                     </TouchableOpacity>
-                ) : hasAttachedTerminalSecondaryAction && isRunning && canApprovePermissions && attachedTerminalUnavailableMessage ? (
+                ) : hasAttachedTerminalSecondaryAction
+                    && isRunning
+                    && canApprovePermissions
+                    && (attachedSessionTerminal.unavailableReason !== 'open_in_herdr'
+                        || hasClaudeUnifiedTerminalOnlyOptions(input?.happierDialog))
+                    && attachedTerminalUnavailableMessage ? (
                     <Text
                         testID="ask-user-question.attached-terminal-unavailable"
                         style={styles.optionDescription}
@@ -778,17 +805,19 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, sessionId,
                             <Text style={styles.optionDescription}>{t('deps.ui.notAvailableUpdateCli')}</Text>
                         ) : null}
                         <View style={styles.actionsContainer}>
-                            <TouchableOpacity
-                                testID="ask-user-question.dismiss"
-                                accessibilityRole="button"
-                                accessibilityLabel={t('tools.askUserQuestion.dismiss')}
-                                style={[styles.optionButton, isSubmitting && styles.optionButtonDisabled]}
-                                onPress={handleDismiss}
-                                disabled={isSubmitting}
-                                activeOpacity={0.7}
-                            >
-                                <Text style={styles.optionLabel}>{t('tools.askUserQuestion.dismiss')}</Text>
-                            </TouchableOpacity>
+                            {canApprovePermissions ? (
+                                <TouchableOpacity
+                                    testID="ask-user-question.dismiss"
+                                    accessibilityRole="button"
+                                    accessibilityLabel={t('tools.askUserQuestion.dismiss')}
+                                    style={[styles.optionButton, isSubmitting && styles.optionButtonDisabled]}
+                                    onPress={handleDismiss}
+                                    disabled={isSubmitting}
+                                    activeOpacity={0.7}
+                                >
+                                    <Text style={styles.optionLabel}>{t('tools.askUserQuestion.dismiss')}</Text>
+                                </TouchableOpacity>
+                            ) : null}
                             <TouchableOpacity
                                 testID="ask-user-question.submit"
                                 accessibilityRole="button"

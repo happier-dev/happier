@@ -1,3 +1,4 @@
+import { AGENT_IDS, getAgentToolsCapability } from '@happier-dev/agents';
 import type { PromptBlockV1 } from '@happier-dev/protocol';
 
 import { trimIdent } from '@/utils/trimIdent';
@@ -10,6 +11,11 @@ const CLAUDE_ASK_USER_QUESTION_ISOLATION = trimIdent(`
 const CLAUDE_DISABLE_TODOS = trimIdent(`
   Do not create TODO items, TODO lists, or task lists in your output. If you would normally create TODOs, instead proceed with the work directly or ask the user for clarification.
 `);
+
+export function resolveCodingProviderNativeQuestionTool(providerId: string | null | undefined): string | undefined {
+  const agentId = AGENT_IDS.find((id) => id === providerId?.trim());
+  return agentId ? getAgentToolsCapability(agentId).nativeQuestionTool : undefined;
+}
 
 export function resolveCodingProviderBehaviorBlocks(args: Readonly<{
   providerId: string | null | undefined;

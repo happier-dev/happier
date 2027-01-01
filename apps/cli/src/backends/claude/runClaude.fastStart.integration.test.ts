@@ -13,6 +13,7 @@ import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY } from '@/daemon/spawn/pendingFirstInput';
 import { configuration } from '@/configuration';
+import { resolveClaudeSessionTranscriptPath } from './utils/claudeCheckSession';
 import type { registerRunnerTerminationHandlers as registerRunnerTerminationHandlersFn } from '@/agent/runtime/runnerTerminationHandlers';
 import type { RunnerTerminationEvent, RunnerTerminationOutcome } from '@/agent/runtime/runnerTerminationOutcome';
 import type { AgentModelDescriptor } from '@happier-dev/agents';
@@ -197,7 +198,7 @@ vi.mock('@/backends/claude/loop', () => ({
 
 let initResolved = false;
 let backendInitDelayMs = 200;
-const getOrCreateSessionSpy = vi.fn<() => Promise<{ id: string; metadataVersion: number } | null>>(async () => ({ id: 'sess_1', metadataVersion: 1 }));
+const getOrCreateSessionSpy = vi.fn<(options: { metadata: Metadata }) => Promise<{ id: string; metadataVersion: number } | null>>(async () => ({ id: 'sess_1', metadataVersion: 1 }));
 const sendSessionEventSpy = vi.fn();
 let lastRuntimeSessionClient: {
   rpcHandlerManager: { registerHandler: ReturnType<typeof vi.fn>; invokeLocal: ReturnType<typeof vi.fn> };
@@ -1671,6 +1672,56 @@ describe('runClaude fast-start', () => {
     }
 
     if (testError) throw testError;
+  });
+
+  it('names a fast-start session after the Claude conversation it resumes', async () => {
+    vi.resetModules();
+    loopStarted = createDeferred<void>();
+    loopExit = createDeferred<number>();
+    lastLoopOpts = null;
+    lastRuntimeSessionClient = null;
+    autoSessionReady = true;
+    initResolved = false;
+    backendInitDelayMs = 0;
+    getOrCreateSessionSpy.mockClear();
+    getOrCreateSessionSpy.mockImplementation(async () => ({ id: 'sess_1', metadataVersion: 1 }));
+
+    const configDir = await mkdtemp(join(tmpdir(), 'happier-claude-resume-title-'));
+    const envScope = createEnvKeyScope(['CLAUDE_CONFIG_DIR', 'HAPPIER_SESSION_REQUESTED_DIRECTORY']);
+    envScope.patch({ CLAUDE_CONFIG_DIR: configDir, HAPPIER_SESSION_REQUESTED_DIRECTORY: configDir });
+    const resumeId = '0f55ba2b-7e07-4fcc-8b1a-1b65c5342ea5';
+    const transcriptPath = resolveClaudeSessionTranscriptPath(resumeId, configDir, null, configDir);
+    await mkdir(dirname(transcriptPath), { recursive: true });
+    await writeFile(transcriptPath, `${JSON.stringify({ type: 'ai-title', aiTitle: 'Renovate grouping check', sessionId: resumeId })}\n`);
+
+    const { runClaude } = await import('./runClaude');
+    const runPromise = runClaude(createLegacyCredentials(), {
+      startedBy: 'terminal',
+      startingMode: 'local',
+      claudeArgs: ['--resume', resumeId],
+    });
+
+    try {
+      await vi.waitFor(() => {
+        expect(getOrCreateSessionSpy).toHaveBeenCalledWith(expect.objectContaining({
+          metadata: expect.objectContaining({ path: configDir }),
+        }));
+        const getOrCreateCall = getOrCreateSessionSpy.mock.calls[0];
+        const initialMetadata = getOrCreateCall?.[0].metadata;
+        expect(initialMetadata?.summary).toBeUndefined();
+        if (!initialMetadata) throw new Error('Expected to create a Session');
+        const published = getLastRuntimeSessionClient()?.updateMetadata.mock.calls.reduce(
+          (previous, [update]) => update(previous), initialMetadata,
+        );
+        expect(published?.summary?.text).toBe('Renovate grouping check');
+      }, { timeout: 5_000 });
+    } finally {
+      loopExit.resolve(0);
+      await runPromise.finally(async () => {
+        envScope.restore();
+        await rm(configDir, { recursive: true, force: true });
+      });
+    }
   });
 
   it('publishes fast-start user-message readiness only after the startup-only RPC handler is registered', async () => {

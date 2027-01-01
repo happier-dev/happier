@@ -36,6 +36,7 @@ import {
 import { bindHerdrAgentIfNeeded } from '@/integrations/herdr/bindManagedSession'
 import {
   createPendingFirstInputCommitter,
+  type PendingFirstInputCommitter,
 } from '@/daemon/spawn/pendingFirstInput'
 import { logger } from '@/ui/logger'
 import { createCurrentSessionView } from '@/api/session/createCurrentSessionView'
@@ -89,6 +90,8 @@ export interface InitializeBackendRunSessionOptions {
   runtimeActivityLifecycle?: BackendRunRuntimeActivityLifecycle
   /** Keep daemon-carried first input durable until the provider installs its input consumer. */
   deferPendingFirstInputCommitUntilRuntimeReady?: boolean
+  /** Reuse startup input already prepared by a launcher that can fall back to this initializer. */
+  pendingFirstInputCommitter?: PendingFirstInputCommitter
 }
 
 export interface InitializeBackendRunSessionResult {
@@ -242,7 +245,8 @@ export async function initializeBackendRunSession(
     )
   const startupSideEffectsOrder = opts.startupSideEffectsOrder ?? 'report-first'
   const existingSessionId = normalizeExistingSessionId(opts.existingSessionId)
-  const pendingFirstInputCommitter = await createPendingFirstInputCommitter(process.env, { existingSession: Boolean(existingSessionId) })
+  const pendingFirstInputCommitter = opts.pendingFirstInputCommitter
+    ?? await createPendingFirstInputCommitter(process.env, { existingSession: Boolean(existingSessionId) })
   let currentSession: ApiSessionClient | undefined
   let runtimeReady: { signal?: AbortSignal; stopSignal?: AbortSignal } | null = null
   let completeStartupAfterAdmission: (() => Promise<void>) | null = null
@@ -294,7 +298,9 @@ export async function initializeBackendRunSession(
     && (!terminal.herdr?.sessionName || !terminal.herdr.socketPath || !terminal.herdr.terminalId)
   const startDaemonReport = async (sessionId: string, metadata: Metadata, mode: DaemonReportMode): Promise<void> => {
     const reportPromise = (async () => {
-      await opts.waitForDaemonReportReadiness?.()
+      if (opts.waitForDaemonReportReadiness) {
+        await opts.waitForDaemonReportReadiness()
+      }
       await reportSessionToDaemonIfRunningFn(
         { sessionId, metadata },
         opts.onDaemonSessionReported
@@ -431,6 +437,10 @@ export async function initializeBackendRunSession(
 
   const reportedSessionId = response ? response.id : null
   let ranStartupSideEffects = false
+  const freshSessionDaemonReportMode: DaemonReportMode =
+    opts.waitForDaemonReportReadiness || metadata.startedBy === 'terminal'
+      ? 'background'
+      : 'await'
   const runStartupSideEffectsOnce = async (sessionToUse: ApiSessionClient, sessionId: string): Promise<void> => {
     if (ranStartupSideEffects) return
     ranStartupSideEffects = true
@@ -438,8 +448,9 @@ export async function initializeBackendRunSession(
       sessionToUse,
       sessionId,
       metadata,
-      opts.waitForDaemonReportReadiness ? 'background' : 'await',
+      freshSessionDaemonReportMode,
     )
+    void pendingFirstInputCommitter.seedResumedConversationTitle(sessionToUse)
   }
 
   let offlineRunSession: ApiSessionClient | null = null

@@ -5176,6 +5176,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
           },
           inputPlaceholder: '輸入訊息...',
           transcriptNavigation: {
+              loadEarlierTurns: '載入更早的輪次',
               title: '導覽',
               modeAll: '全部',
               modePinned: '已固定',
@@ -5759,6 +5760,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                     interruptTitle: '立即傳送（中斷）？',
                     body: '這會停止目前回合，並立即傳送此訊息。',
                     resumeBody: '這將恢復工作階段並立即傳送此訊息。',
+                    takenTitle: '代理未被中斷',
+                    takenBody: '這則訊息先前已在傳往代理的途中。要停止代理目前正在做的工作嗎？',
                 },
                 discarded: {
                     title: '已丟棄訊息',
@@ -6037,6 +6040,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         folderSortMixedDisabledInDateMode: '混合資料夾順序僅在自訂順序中可用。',
         filters: '篩選器',
         moveToFolder: '移動到資料夾',
+        goToProject: '前往專案',
         moveToWorkspaceRoot: '工作區根目錄',
         sessionFallbackLabel: 'Session',
         moveSheetTitle: ({ item }: { item: string }) => 'Move ' + item,
@@ -6703,6 +6707,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 question: 'Claude 正在顯示對話框。請開啟終端機查看並選擇如何繼續。',
                 openTerminal: '開啟終端機',
                 description: '在 Claude 終端機中查看並回答該對話框。',
+                openInHerdr: '請在 Herdr 中開啟此工作階段以使用其終端機。',
                 closedInTerminal: '已在 Claude 終端機中關閉',
             },
             multipleQuestions: ({ count }: { count: number }) => `${count} 個問題`,

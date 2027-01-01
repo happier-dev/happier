@@ -2,6 +2,8 @@ import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+
 type RpcResponse = any;
 const nativeOpenSpy = vi.fn();
 const nativeCloseSpy = vi.fn();
@@ -124,7 +126,7 @@ vi.mock('@/sync/runtime/files/localUploadSourceReader', async () => {
 });
 
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/resolvePreferredServerIdForSessionId', () => ({
-    resolvePreferredServerIdForSessionId: () => 'server-owned',
+    resolvePreferredServerIdForSessionId: () => getActiveServerSnapshot().serverId,
 }));
 
 vi.mock('@/sync/domains/transfers/runtime/transferRouteCache', () => ({

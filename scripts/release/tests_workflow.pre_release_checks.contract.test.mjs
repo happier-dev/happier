@@ -248,7 +248,12 @@ test('hotfix planning skips redundant CLI-only work and keeps other selected evi
   const plans = [
     ['push', 'dev', [cli], allTargets.filter((target) => !target.startsWith('darwin-'))],
     ['push', 'main', [cli], allTargets],
-    ['pull_request', 'hotfix/test', [cli], allTargets],
+    ['pull_request', 'fix/test', [cli], ['linux-x64']],
+    ['pull_request', 'fix/test', ['packages/protocol/src/index.ts'], ['linux-x64']],
+    ['pull_request', 'fix/test', [cli, 'packages/cli-common/src/service/windows.ts'], allTargets],
+    ['pull_request', 'fix/test', ['apps/cli/package.json'], allTargets],
+    ['pull_request', 'fix/test', [cli, 'scripts/pipeline/release/build-cli-binaries.mjs'], allTargets],
+    ['pull_request', 'fix/test', [cli, 'yarn.lock'], allTargets],
     ['push', 'hotfix/test', [cli], needsCiSmoke],
     ['push', 'hotfix/test', [cli, 'apps/stack/package.json'], allTargets],
     ['push', 'hotfix/test', [cli, 'apps/ui/app.config.js'], allTargets],

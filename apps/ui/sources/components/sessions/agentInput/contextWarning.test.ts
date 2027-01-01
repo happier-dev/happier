@@ -92,6 +92,19 @@ describe('context warning window resolution', () => {
         })).toBe(380_000);
     });
 
+    it('shows the 1M window for Opus 5.6 before any usage is reported', () => {
+        const sessionModelsV1 = {
+            v: 1 as const, provider: 'claude', updatedAt: 1, currentModelId: 'claude-opus-5-6',
+            availableModels: [{ id: 'claude-opus-5-6', name: 'Opus 5.6' }],
+        };
+        const metadata = { path: '/tmp', host: 'test', sessionModelsV1 };
+        expect(resolveContextWindowTokens({ agentId: 'claude', metadata })).toBe(1_000_000);
+        expect(resolveContextWindowTokens({
+            agentId: 'claude',
+            metadata: { path: '/tmp', host: 'test', modelOverrideV1: { v: 1 as const, updatedAt: 1, modelId: 'claude-opus-5-6' } },
+        })).toBe(1_000_000);
+    });
+
     it('uses the 1M warning window when Claude is explicitly set to a [1m] model override', () => {
         expect(resolveContextWarningWindowTokens({
             agentId: 'claude',
@@ -192,6 +205,25 @@ describe('context warning window resolution', () => {
                 },
             } as any,
         })).toBe(950_000);
+    });
+
+    it.each([
+        { modelId: 'claude-next-1', contextWindowTokens: 500_000 },
+        { modelId: 'claude-opus-5-6', contextWindowTokens: 200_000 },
+    ])('uses the window saved for the running model when an alias is selected ($modelId)', ({ modelId, contextWindowTokens }) => {
+        expect(resolveContextWindowTokens({
+            agentId: 'claude',
+            metadata: {
+                modelOverrideV1: { v: 1, updatedAt: 1, modelId: 'opus' },
+                sessionModelsV1: {
+                    v: 1,
+                    provider: 'claude',
+                    updatedAt: 1,
+                    currentModelId: modelId,
+                    availableModels: [{ id: modelId, name: modelId, contextWindowTokens }],
+                },
+            } as any,
+        })).toBe(contextWindowTokens);
     });
 
     it('keeps the legacy warning window for non-1M models', () => {

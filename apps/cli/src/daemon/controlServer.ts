@@ -3,6 +3,7 @@
  * Provides endpoints for listing sessions, stopping sessions, and daemon shutdown
  */
 
+import { SESSION_STARTUP_RECONCILIATION_FAILED } from './sessions/sessionStartupReport';
 import fastify, { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from 'fastify-type-provider-zod';
@@ -1139,7 +1140,7 @@ export function createDaemonControlApp({
         401: authSchema401,
         503: z.object({
           status: z.literal('error'),
-          errorCode: z.literal('session_startup_reconciliation_failed'),
+          errorCode: z.literal(SESSION_STARTUP_RECONCILIATION_FAILED),
         }),
       }
     },
@@ -1158,9 +1159,9 @@ export function createDaemonControlApp({
       });
       reply.code(503);
       return {
-        status: 'error' as const,
-        errorCode: 'session_startup_reconciliation_failed' as const,
-      };
+        status: 'error',
+        errorCode: SESSION_STARTUP_RECONCILIATION_FAILED,
+      } as const;
     }
     try {
       await readiness;
@@ -1171,9 +1172,9 @@ export function createDaemonControlApp({
       });
       reply.code(503);
       return {
-        status: 'error' as const,
-        errorCode: 'session_startup_reconciliation_failed' as const,
-      };
+        status: 'error',
+        errorCode: SESSION_STARTUP_RECONCILIATION_FAILED,
+      } as const;
     }
 
     return { status: 'ok' as const };

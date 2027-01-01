@@ -1,11 +1,9 @@
+import { normalizeOpenCodeBackendMode } from '@happier-dev/agents';
+
 import { createOpenCodeBackend } from '@/backends/opencode/acp/backend';
 import { permissionModeForExecutionRunPolicy } from '@/agent/executionRuns/policy/permissionModeForExecutionRunPolicy';
 import type { ExecutionRunBackendFactory } from '@/agent/executionRuns/registry/executionRunBackendTypes';
 import { createOpenCodeServerExecutionRunBackend } from './createOpenCodeServerExecutionRunBackend';
-
-function normalizeOpenCodeBackendMode(value: unknown): 'server' | 'acp' {
-  return value === 'acp' ? 'acp' : 'server';
-}
 
 function resolveOpenCodeExecutionRunBackendMode(args: Readonly<{
   env: NodeJS.ProcessEnv | undefined;
@@ -29,6 +27,7 @@ export const executionRunBackendFactory: ExecutionRunBackendFactory = (opts) => 
     return createOpenCodeBackend({
       cwd: opts.cwd,
       env,
+      ...(opts.isolation?.unsetEnv?.length ? { unsetEnv: opts.isolation.unsetEnv } : {}),
       permissionHandler: opts.permissionHandler,
       permissionMode,
     });
@@ -37,6 +36,9 @@ export const executionRunBackendFactory: ExecutionRunBackendFactory = (opts) => 
   return createOpenCodeServerExecutionRunBackend({
     cwd: opts.cwd,
     env,
+    modelId: opts.modelId,
+    sessionConfigOptionOverrides: opts.sessionConfigOptionOverrides,
+    ...(opts.sendSessionEvent ? { sendSessionEvent: opts.sendSessionEvent } : {}),
     permissionHandler: opts.permissionHandler,
     permissionMode,
   });

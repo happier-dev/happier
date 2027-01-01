@@ -36,6 +36,7 @@ import { CHANGE_TITLE_TOOL_NAME_ALIASES } from '@happier-dev/protocol/tools/v2';
 import { requireProviderCliLaunchSpec } from '@/runtime/managedTools/requireProviderCliLaunchSpec';
 import { resolveGeminiAcpFlag } from '@/backends/gemini/cli/detect';
 import { findConnectedServiceChildSelection } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
+import { buildEffectiveProcessEnv, deleteEnvVarKeys } from '@/runtime/isolation/effectiveProcessEnv';
 
 function isTruthyEnv(value: string | undefined): boolean {
   const normalized = typeof value === 'string' ? value.trim().toLowerCase() : '';
@@ -157,27 +158,25 @@ export function createGeminiBackend(options: GeminiBackendOptions): GeminiBacken
     'GOOGLE_CLOUD_PROJECT', 'GOOGLE_CLOUD_PROJECT_ID',
   ] : [];
   const effectiveScopedEnv = { ...scopedEnv };
-  for (const key of connectedAuthUnsetEnv) delete effectiveScopedEnv[key];
+  deleteEnvVarKeys(effectiveScopedEnv, connectedAuthUnsetEnv);
   const {
     [GEMINI_MODEL_ENV]: _scopedGeminiModel,
     [GEMINI_ACP_AUTH_METHOD_ENV]: _scopedGeminiAuthMethod,
     [GEMINI_ACP_AUTH_META_ENV]: _scopedGeminiAuthMeta,
     ...scopedEnvWithoutModelAndAuthControl
   } = effectiveScopedEnv;
-  const mergedSourceEnv = {
-    ...process.env,
-    ...effectiveScopedEnv,
-  };
-  for (const key of connectedAuthUnsetEnv) delete mergedSourceEnv[key];
+  const mergedSourceEnv = buildEffectiveProcessEnv(process.env, effectiveScopedEnv, options.unsetEnv);
+  deleteEnvVarKeys(mergedSourceEnv, connectedAuthUnsetEnv);
   const {
     [GEMINI_MODEL_ENV]: _inheritedGeminiModel,
     ...processEnvWithoutGeminiModel
   } = process.env;
-  const modelSourceEnv = {
-    ...processEnvWithoutGeminiModel,
-    ...scopedEnvWithoutModelAndAuthControl,
-  };
-  for (const key of connectedAuthUnsetEnv) delete modelSourceEnv[key];
+  const modelSourceEnv = buildEffectiveProcessEnv(
+    processEnvWithoutGeminiModel,
+    scopedEnvWithoutModelAndAuthControl,
+    options.unsetEnv,
+  );
+  deleteEnvVarKeys(modelSourceEnv, connectedAuthUnsetEnv);
 
   // Resolve API key from multiple sources (in priority order):
   // 1. Local Gemini CLI config files (~/.gemini/) (API keys only)
@@ -269,6 +268,7 @@ export function createGeminiBackend(options: GeminiBackendOptions): GeminiBacken
   });
 
   const unsetEnv = [
+    ...(options.unsetEnv ?? []),
     GEMINI_ACP_AUTH_METHOD_ENV,
     GEMINI_ACP_AUTH_META_ENV,
     ...(shouldSetGeminiModelEnv ? [] : [GEMINI_MODEL_ENV]),

@@ -1,6 +1,7 @@
-import { AGENTS_CORE } from '@happier-dev/agents';
+import { AGENTS_CORE, normalizeOpenCodeBackendMode } from '@happier-dev/agents';
 
 import { checklists } from './cli/checklists';
+import { openCodeThinkingOptionId, readExplicitOpenCodeModelId } from './modelOptions/openCodeThinkingModelOption';
 import { createOpenCodeConnectedServiceRuntimeAuthAdapter } from '@/backends/opencode/connectedServices/createOpenCodeConnectedServiceRuntimeAuthAdapter';
 import { createOpenCodeConnectedServicesMaterializer } from '@/backends/opencode/connectedServices/createOpenCodeConnectedServicesMaterializer';
 import { materializeOpenCodeConnectedServiceRuntimeAuthSelection } from '@/backends/opencode/connectedServices/materializeOpenCodeConnectedServiceRuntimeAuthSelection';
@@ -69,5 +70,10 @@ export const agent = {
     (await import('@/backends/opencode/server/catalogControl/openCodeServerCatalogControlAdapter')).openCodeServerCatalogControlAdapter,
   getPreflightSessionControlsProbeAdapter: async () =>
     (await import('@/backends/opencode/preflight/openCodePreflightSessionControlsProbeAdapter')).openCodePreflightSessionControlsProbeAdapter,
+  shouldOfferActionConfigOption: ({ optionId, modelId, backendTarget, accountSettings }) =>
+    optionId !== openCodeThinkingOptionId
+    || backendTarget?.kind === 'configuredAcpBackend'
+    || normalizeOpenCodeBackendMode(accountSettings?.opencodeBackendMode) === 'acp'
+    || readExplicitOpenCodeModelId(modelId) !== undefined,
   checklists,
 } satisfies AgentCatalogEntry;

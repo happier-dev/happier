@@ -5477,6 +5477,7 @@ deps: {
     session: {
         inputPlaceholder: 'Escriu un missatge...',
         transcriptNavigation: {
+            loadEarlierTurns: 'Carrega torns anteriors',
             title: 'Navega',
             modeAll: 'Tot',
             modePinned: 'Fixats',
@@ -6155,6 +6156,8 @@ deps: {
                   interruptTitle: 'Envia ara (interrompre)?',
                   body: 'Això aturarà el torn actual i enviarà aquest missatge immediatament.',
                   resumeBody: 'Això reprendrà la sessió i enviarà aquest missatge immediatament.',
+                  takenTitle: 'No s’ha interromput l’agent',
+                  takenBody: 'Aquest missatge ja anava de camí a l’agent. Vols aturar el que estigui fent ara?',
               },
               discarded: {
                   title: 'Missatges descartats',
@@ -6626,6 +6629,7 @@ deps: {
         folderSortMixedDisabledInDateMode: 'L’ordre barrejat de carpetes està disponible amb l’ordre personalitzat.',
         filters: 'Filtres',
         moveToFolder: 'Mou a carpeta',
+        goToProject: 'Ves al projecte',
         moveToWorkspaceRoot: "Arrel de l'espai de treball",
         sessionFallbackLabel: 'Session',
         moveSheetTitle: ({ item }: { item: string }) => 'Move ' + item,
@@ -7429,6 +7433,7 @@ deps: {
                 question: 'Claude mostra un diàleg. Obre el terminal per revisar-lo i triar com continuar.',
                 openTerminal: 'Obre el terminal',
                 description: 'Revisa i respon el diàleg al terminal de Claude.',
+                openInHerdr: 'Obre aquesta sessió a Herdr per fer servir el seu terminal.',
                 closedInTerminal: 'Tancat al terminal de Claude',
             },
             multipleQuestions: ({ count }: { count: number }) => `${count} ${plural({ count, singular: 'pregunta', plural: 'preguntes' })}`,

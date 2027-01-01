@@ -79,6 +79,7 @@ export class ClaudeSdkAgentBackend implements AgentBackend {
       permissionHandler: AcpPermissionHandler;
       settingsPath?: string;
       env?: NodeJS.ProcessEnv;
+      unsetEnv?: readonly string[];
     }>,
   ) {
     this.env = this.opts.env ?? {};
@@ -150,6 +151,7 @@ export class ClaudeSdkAgentBackend implements AgentBackend {
       processEnv: prepareClaudeSubprocessEnv({
         baseEnv: process.env,
         envOverlay: { ...this.env, HAPPIER_CLAUDE_PATH: pathToClaudeCodeExecutable },
+        unsetEnv: this.opts.unsetEnv,
       }),
       timeoutMs: resolveClaudeHelpProbeTimeoutMs(),
     })).supportsEffort;
@@ -169,6 +171,7 @@ export class ClaudeSdkAgentBackend implements AgentBackend {
         canCallTool,
         settingsPath: this.opts.settingsPath,
         env: this.env,
+        ...(this.opts.unsetEnv?.length ? { unsetEnv: this.opts.unsetEnv } : {}),
         ...(params.resume ? { resume: params.resume } : {}),
         abort: this.abortController.signal,
         stderr: (data) => {

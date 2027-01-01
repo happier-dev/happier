@@ -84,6 +84,7 @@ describe('applyRefreshedConnectedServiceAuthToTargets', () => {
     })).resolves.toEqual({
       appliedRuntimeIdentityKeys: new Set(),
       restartTargets: [{ target: metadataOnly, reason: 'lifecycle_policy' }],
+      failures: [],
     });
   });
 
@@ -94,14 +95,52 @@ describe('applyRefreshedConnectedServiceAuthToTargets', () => {
       .resolves.toEqual({
         appliedRuntimeIdentityKeys: new Set(),
         restartTargets: [{ target: target('s1', 1), reason: 'lifecycle_policy' }],
+        failures: [],
       });
   });
 
-  it('still fails on a genuine application failure so it is retried', async () => {
-    const applyAuth = vi.fn().mockResolvedValue({ ok: false, errorCode: 'hot_apply_failed' });
+  it('preserves applied and restart dispositions for independent sessions when application fails', async () => {
+    const thrownFailure = new Error('recipient rejected delivery');
+    const restartTarget = target('needs-restart', 4);
+    const applyAuth = vi.fn()
+      .mockResolvedValueOnce({ ok: true, action: 'hot_applied' })
+      .mockResolvedValueOnce({ ok: false, errorCode: 'hot_apply_failed' })
+      .mockRejectedValueOnce(thrownFailure)
+      .mockResolvedValueOnce({ ok: false, errorCode: 'hot_apply_restart_required' })
+      .mockResolvedValueOnce({ ok: true, action: 'hot_applied' });
 
-    await expect(applyRefreshedConnectedServiceAuthToTargets({ event: event([target('s1', 1)]), applyAuth }))
-      .rejects.toThrow('connected_service_refreshed_auth_application_failed:hot_apply_failed');
+    const result = await applyRefreshedConnectedServiceAuthToTargets({
+      event: event([
+        target('applied-before-failure', 1),
+        target('refused', 2),
+        target('threw', 3),
+        restartTarget,
+        target('applied-after-failures', 5),
+      ]),
+      applyAuth,
+    });
+
+    expect(result).toEqual({
+      appliedRuntimeIdentityKeys: new Set(['runtime-applied-before-failure', 'runtime-applied-after-failures']),
+      restartTargets: [{ target: restartTarget, reason: 'lifecycle_policy' }],
+      failures: [
+        expect.objectContaining({ message: 'connected_service_refreshed_auth_application_failed:hot_apply_failed' }),
+        thrownFailure,
+      ],
+    });
+  });
+
+  it('stops before the next recipient when projection delivery is superseded', async () => {
+    const controller = new AbortController();
+    const applyAuth = vi.fn(async () => {
+      controller.abort();
+      return { ok: false, errorCode: 'hot_apply_restart_required' };
+    });
+    const notification = { ...event([target('in-flight', 1), target('later', 2)]), signal: controller.signal };
+
+    await expect(applyRefreshedConnectedServiceAuthToTargets({ event: notification, applyAuth }))
+      .rejects.toMatchObject({ name: 'AbortError' });
+    expect(applyAuth).toHaveBeenCalledOnce();
   });
 
   it('skips sessions on a different profile and sessions without an id', async () => {

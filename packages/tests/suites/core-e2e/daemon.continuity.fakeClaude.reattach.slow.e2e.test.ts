@@ -186,11 +186,12 @@ describe('core e2e: daemon continuity reattaches the existing fake Claude sessio
         });
         // The old daemon has exited. Require a new heartbeat while recovery is
         // still blocked, rather than accepting its retained active flag.
+        // Heartbeats come every 20 s; the server stores one once the last is over 30 s old, in 5 s batches.
         const heartbeatAfter = Date.now();
         await waitFor(async () => {
             const machine = await fetchMachineIdentity({ baseUrl: server!.baseUrl, token: auth.token, machineId });
             return machine.active === true && typeof machine.activeAt === 'number' && machine.activeAt >= heartbeatAfter;
-        }, { timeoutMs: 30_000, context: 'replacement daemon heartbeats before recovered-session access binding settles' });
+        }, { timeoutMs: 60_000, context: 'replacement daemon heartbeats before recovered-session access binding settles' });
         expect(recoveryProxy.entries().some((request) => request.path === blockedRecoveryPath && request.endedAtMs === null)).toBe(true);
         blockedRecoveryPath = null;
         releaseRecoveryRequest();

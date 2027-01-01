@@ -21,10 +21,6 @@ vi.mock('./utils/path', () => ({
   getProjectPath: vi.fn((path: string) => path),
 }));
 
-vi.mock('./utils/systemPrompt', () => ({
-  getClaudeSystemPrompt: () => 'test-system-prompt',
-  systemPrompt: () => 'test-system-prompt',
-}));
 
 vi.mock('./utils/resolveClaudeCliPath', () => ({
   resolveClaudeCliPath: mockResolveClaudeCliPath,

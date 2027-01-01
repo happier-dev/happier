@@ -1,6 +1,11 @@
-import { normalizeHerdrCoreTerminalIdentity } from '@happier-dev/protocol';
+import { normalizeHerdrCoreTerminalIdentity, parseAdoptedSessionName } from '@happier-dev/protocol';
 
 import type { Metadata } from '@/sync/domains/state/storageTypes';
+
+/** A terminal the person started in Herdr. Happier cannot attach to it, only Herdr can show it. */
+export function isAdoptedHerdrCoreTerminal(terminal: Metadata['terminal'] | null | undefined): boolean {
+    return terminal?.mode === 'herdr_core' && parseAdoptedSessionName(terminal.herdrCore?.sessionName ?? '') !== null;
+}
 
 export function getAttachCommandForSession(params: {
     sessionId: string;
@@ -15,7 +20,7 @@ export function getAttachCommandForSession(params: {
     } else if (terminal.mode === 'herdr') {
         if (!terminal.herdr?.sessionName || !terminal.herdr.socketPath || !terminal.herdr.terminalId) return null;
     } else if (terminal.mode === 'herdr_core') {
-        if (!normalizeHerdrCoreTerminalIdentity(terminal.herdrCore)) return null;
+        if (!normalizeHerdrCoreTerminalIdentity(terminal.herdrCore) || isAdoptedHerdrCoreTerminal(terminal)) return null;
     } else if (terminal.mode === 'agent_manager') {
         const identity = terminal.agentManager;
         if (!identity?.sessionName || !identity.socketPath || !identity.terminalId) return null;

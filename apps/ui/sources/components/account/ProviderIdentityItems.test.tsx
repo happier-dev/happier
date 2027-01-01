@@ -68,30 +68,35 @@ vi.mock('@/sync/domains/state/storageStore', () => {
     return { storage, getStorage: () => storage };
 });
 
-vi.mock('@/auth/providers/registry', () => ({
-    normalizeProviderId: (value: unknown) => (typeof value === 'string' && value.trim() ? value.trim().toLowerCase() : null),
-    authProviderRegistry: [{
-        id: 'github',
-        displayName: 'GitHub',
-        badgeIconName: 'logo-github',
-        supportsProfileBadge: true,
-        getExternalAuthUrl: async () => '',
-        getConnectUrl: async () => 'javascript:alert(1)',
-        finalizeConnect: async () => {},
-        cancelConnectPending: async () => {},
-        disconnect: async () => {},
-    }],
+vi.mock('@/sync/http/client', () => ({
+    serverFetch: async () => Response.json({ url: 'javascript:alert(1)' }),
 }));
 
 let itemProps: any[] = [];
+vi.unmock('@/components/ui/icons/Icon');
 vi.mock('@/components/ui/lists/Item', () => ({
     Item: (props: any) => {
         itemProps.push(props);
-        return null;
+        return props.icon ?? null;
     },
 }));
 
 describe('ProviderIdentityItems', () => {
+    it('draws the GitHub mark on the account row without an avatar', async () => {
+        const { ProviderIdentityItems } = await import('./ProviderIdentityItems');
+        const screen = await renderScreen(
+            <ProviderIdentityItems
+                profile={profileDefaults}
+                credentials={null}
+                applyProfile={() => {}}
+                returnTo="/settings/account"
+            />,
+        );
+
+        expect(screen.findAllByType('Path').length).toBeGreaterThan(0);
+        expect(screen.findAllByProps({ name: 'github-logo' }).length).toBeGreaterThan(0);
+    });
+
     it('clears pending connect state and blocks unsafe connect URLs', async () => {
         itemProps = [];
         shared.setPendingExternalConnect.mockClear();

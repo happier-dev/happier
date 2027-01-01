@@ -1,9 +1,12 @@
+import { readSpawnConfigOptionOverrideValue, type AcpConfigOptionOverridesV1 } from '@happier-dev/protocol';
+
 import type { ApiSessionClient } from '@/api/session/sessionClient';
-import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
+import type { ACPMessageData, ACPProvider, SessionEventMessage } from '@/api/session/sessionMessageTypes';
 import type { Metadata, PermissionMode } from '@/api/types';
 import type { AgentBackend, AgentMessage, AgentMessageHandler, SessionId, StartSessionResult } from '@/agent/core';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
 import { createOpenCodeServerRuntime } from '@/backends/opencode/server/runtime';
+import { openCodeThinkingOptionId, readExplicitOpenCodeModelId } from '../modelOptions/openCodeThinkingModelOption';
 import { parseSpecialCommand } from '@/cli/parsers/specialCommands';
 import { createExecutionRunTimeoutError, isExecutionRunTimeoutError } from '@/agent/executionRuns/runtime/executionRunErrors';
 import { readNonBlankOpaqueIdentifier } from '@/utils/opaqueIdentifiers';
@@ -39,6 +42,7 @@ type ExecutionRunSessionAdapter = Pick<ApiSessionClient,
     | 'updateMetadata'
     | 'sendAgentMessage'
     | 'sendAgentMessageCommitted'
+    | 'sendSessionEvent'
 >;
 
 function isOpenCodeProvider(provider: ACPProvider): boolean {
@@ -82,6 +86,9 @@ function normalizeDiagnostics(value: unknown): Readonly<Record<string, unknown>>
 export function createOpenCodeServerExecutionRunBackend(args: Readonly<{
     cwd: string;
     env?: NodeJS.ProcessEnv;
+    modelId?: string;
+    sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
+    sendSessionEvent?: (event: SessionEventMessage) => void;
     permissionMode: PermissionMode;
     permissionHandler?: Readonly<{
         handleToolCall: (toolCallId: string, toolName: string, input: unknown) => Promise<PermissionResult>;
@@ -154,6 +161,7 @@ export function createOpenCodeServerExecutionRunBackend(args: Readonly<{
         getMetadataSnapshot: () => metadataSnapshot,
         getLastObservedMessageSeq: () => lastObservedMessageSeq,
         keepAlive: () => undefined,
+        sendSessionEvent: (event) => args.sendSessionEvent?.(event),
         updateMetadata: async (updater: Parameters<ApiSessionClient['updateMetadata']>[0]) => {
             const next = await updater(metadataSnapshot);
             metadataSnapshot = next ?? metadataSnapshot;
@@ -253,11 +261,19 @@ export function createOpenCodeServerExecutionRunBackend(args: Readonly<{
         };
     };
 
+    const modelId = readExplicitOpenCodeModelId(args.modelId);
+    const reasoningEffort = readSpawnConfigOptionOverrideValue(args.sessionConfigOptionOverrides, openCodeThinkingOptionId);
+    const variant = reasoningEffort == null ? undefined : String(reasoningEffort).trim() || undefined;
+
     const ensureStarted = async (resumeId?: SessionId): Promise<SessionId> => {
         if (sessionId && (!resumeId || resumeId === sessionId)) {
             return sessionId;
         }
-        await runtime.startOrLoad(resumeId ? { resumeId } : {});
+        sessionId = null;
+        await runtime.startOrLoad({
+            ...(resumeId ? { resumeId } : {}),
+            ...(modelId || variant ? { executionRunSelection: { modelId, variant } } : {}),
+        });
         const startedSessionId = runtime.getSessionId();
         if (!startedSessionId) {
             throw new Error('OpenCode server execution run did not return a session id');

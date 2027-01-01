@@ -1,6 +1,18 @@
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { ActionsSettingsV1Schema } from '@happier-dev/protocol';
+import {
+  ActionsSettingsV1Schema,
+  createActionExecutor,
+  ExecutionRunStartRequestSchema,
+  type ActionExecutorDeps,
+} from '@happier-dev/protocol';
 
+import type { AgentBackend, AgentMessage, AgentMessageHandler, SessionId } from '@/agent/core/AgentBackend';
+import { ExecutionRunManager } from '@/agent/executionRuns/runtime/ExecutionRunManager';
+import { reloadConfiguration } from '@/configuration';
+import { withTempDir } from '@/testkit/fs/tempDir';
+
+import { createActionToolExecutorBridge } from './createActionToolExecutorBridge';
 import { listBuiltInHappierTools } from './listBuiltInHappierTools';
 import { dispatchBuiltInHappierTool } from './dispatchBuiltInHappierTool';
 import type { HappierBuiltInToolDispatchResult } from './types';
@@ -755,6 +767,286 @@ describe('built-in Happier tools', () => {
     });
     expect(startExecutionRun).not.toHaveBeenCalled();
   });
+
+  it('delivers or suppresses parent completion notifications end-to-end across built-in tool and action start paths for true, false, and omitted', async () => {
+    await withTempDir('happier-notify-parent-e2e-', async (root) => {
+      vi.stubEnv('HAPPIER_HOME_DIR', join(root, 'happier-home'));
+      reloadConfiguration();
+      try {
+        const createCompletingBackend = (): AgentBackend => {
+          let handler: AgentMessageHandler | null = null;
+          return {
+            async startSession(): Promise<{ sessionId: SessionId }> {
+              return { sessionId: 'child-session-1' as SessionId };
+            },
+            async sendPrompt(): Promise<void> {
+              handler?.({
+                type: 'model-output',
+                fullText: JSON.stringify({ summary: 'done', findings: [], deliverables: [], sections: [] }),
+              } as AgentMessage);
+            },
+            async cancel(): Promise<void> {},
+            onMessage(next: AgentMessageHandler): void {
+              handler = next;
+            },
+            async dispose(): Promise<void> {},
+            async waitForResponseComplete(): Promise<void> {},
+          };
+        };
+
+        const createActionDeps = (
+          manager: ExecutionRunManager,
+          accountDefault: boolean,
+        ): ActionExecutorDeps => ({
+          executionRunStart: async (sessionId, request) => {
+            const parsed = ExecutionRunStartRequestSchema.parse(request);
+            return await manager.start({
+              sessionId,
+              ...parsed,
+              accountSettings: { executionRunsNotifyParentOnCompletionDefault: accountDefault },
+            });
+          },
+          executionRunList: async () => ({}),
+          executionRunGet: async () => ({}),
+          executionRunSend: async () => ({}),
+          executionRunStop: async () => ({}),
+          executionRunAction: async () => ({}),
+          executionRunWait: async () => ({}),
+          sessionOpen: async () => ({}),
+          sessionFork: async () => ({}),
+          sessionRollback: async () => ({}),
+          sessionSpawnNew: async () => ({}),
+          sessionSpawnPicker: async () => ({}),
+          pathsListRecent: async () => ({ items: [] }),
+          machinesList: async () => ({ items: [] }),
+          serversList: async () => ({ items: [] }),
+          reviewEnginesList: async () => ({ items: [] }),
+          agentsBackendsList: async () => ({ items: [] }),
+          agentsModelsList: async () => ({ items: [] }),
+          sessionSendMessage: async () => ({}),
+          sessionPermissionRespond: async () => ({}),
+          sessionUserActionAnswer: async () => ({}),
+          sessionModeSet: async () => ({}),
+          sessionModesList: async () => ({ items: [] }),
+          sessionTargetPrimarySet: async () => ({}),
+          sessionTargetTrackedSet: async () => ({}),
+          sessionList: async () => ({}),
+          sessionActivityGet: async () => ({}),
+          sessionRecentMessagesGet: async () => ({}),
+          daemonMemorySearch: async () => ({ v: 1, ok: true as const, hits: [] }),
+          daemonMemoryGetWindow: async () => ({ v: 1, snippets: [], citations: [] }),
+          daemonMemoryEnsureUpToDate: async () => ({ ok: true }),
+          resetGlobalVoiceAgent: async () => {},
+        });
+
+        const scenarios = [
+          { notifyParentOnCompletion: true, accountDefault: false, expectNotification: true },
+          { notifyParentOnCompletion: false, accountDefault: true, expectNotification: false },
+          { notifyParentOnCompletion: undefined, accountDefault: true, expectNotification: true },
+          { notifyParentOnCompletion: undefined, accountDefault: false, expectNotification: false },
+        ] as const;
+
+        type StartCase = Readonly<{
+          name: string;
+          start: (ctx: Readonly<{
+            manager: ExecutionRunManager;
+            executor: ReturnType<typeof createActionExecutor>;
+            bridge: ReturnType<typeof createActionToolExecutorBridge>;
+            accountDefault: boolean;
+            notifyParentOnCompletion: boolean | undefined;
+          }>) => Promise<string>;
+          checkIntentInputNoLeak?: boolean;
+        }>;
+
+        const cases: ReadonlyArray<StartCase> = [
+          {
+            name: 'execution_run_start (action-backed delegate)',
+            start: async ({ bridge, notifyParentOnCompletion }) => {
+              const res = await dispatchBuiltInHappierTool({
+                toolName: 'execution_run_start',
+                args: {
+                  intent: 'delegate',
+                  backendTarget: { kind: 'builtInAgent', agentId: 'cursor' },
+                  instructions: 'Delegate task.',
+                  ...(notifyParentOnCompletion === undefined ? {} : { notifyParentOnCompletion }),
+                },
+                sessionId: 'sess-1',
+                surface: 'mcp',
+                deps: {
+                  changeTitle: async () => ({ success: true }),
+                  startExecutionRun: async () => unsupported(),
+                  executeActionByToolName: bridge.executeActionByToolName,
+                },
+              });
+              expect(res.ok).toBe(true);
+              if (!res.ok) throw new Error(res.error);
+              const first = (res.result as { results?: Array<{ runId?: string; result?: { runId?: string } }> }).results?.[0];
+              const runId = first?.result?.runId ?? first?.runId;
+              if (!runId) throw new Error(`Missing runId in action-backed result: ${JSON.stringify(res.result)}`);
+              return runId;
+            },
+          },
+          {
+            name: 'execution_run_start (fallback review)',
+            start: async ({ manager, accountDefault, notifyParentOnCompletion }) => {
+              const res = await dispatchBuiltInHappierTool({
+                toolName: 'execution_run_start',
+                args: {
+                  intent: 'review',
+                  backendTarget: { kind: 'builtInAgent', agentId: 'cursor' },
+                  instructions: 'Review task.',
+                  ...(notifyParentOnCompletion === undefined ? {} : { notifyParentOnCompletion }),
+                },
+                sessionId: 'sess-1',
+                surface: 'mcp',
+                deps: {
+                  changeTitle: async () => ({ success: true }),
+                  startExecutionRun: async (sessionId, request) => {
+                    const parsed = ExecutionRunStartRequestSchema.parse(request);
+                    return ok(await manager.start({
+                      sessionId,
+                      ...parsed,
+                      accountSettings: { executionRunsNotifyParentOnCompletionDefault: accountDefault },
+                    }));
+                  },
+                  executeActionByToolName: async () => unsupported(),
+                },
+              });
+              expect(res.ok).toBe(true);
+              if (!res.ok) throw new Error(res.error);
+              return (res.result as { runId: string }).runId;
+            },
+          },
+          {
+            name: 'review.start',
+            checkIntentInputNoLeak: true,
+            start: async ({ executor, notifyParentOnCompletion }) => {
+              const res = await executor.execute(
+                'review.start',
+                {
+                  sessionId: 'sess-1',
+                  engineIds: ['codex'],
+                  instructions: 'Review this.',
+                  ...(notifyParentOnCompletion === undefined ? {} : { notifyParentOnCompletion }),
+                },
+                { defaultSessionId: 'sess-1' },
+              );
+              expect(res.ok).toBe(true);
+              if (!res.ok) throw new Error(res.error);
+              const first = (res.result as { results?: Array<{ runId?: string; result?: { runId?: string } }> }).results?.[0];
+              const runId = first?.result?.runId ?? first?.runId;
+              if (!runId) throw new Error(`Missing runId in action-backed result: ${JSON.stringify(res.result)}`);
+              return runId;
+            },
+          },
+          ...(['subagents.delegate.start', 'subagents.plan.start', 'voice_agent.start'] as const).map((actionId): StartCase => ({
+            name: actionId,
+            checkIntentInputNoLeak: true,
+            start: async ({ executor, notifyParentOnCompletion }) => {
+              const res = await executor.execute(
+                actionId,
+                {
+                  sessionId: 'sess-1',
+                  backendTargetKeys: ['agent:codex'],
+                  instructions: `Run ${actionId}.`,
+                  ...(actionId === 'voice_agent.start' ? { runClass: 'bounded', ioMode: 'request_response' } : {}),
+                  ...(notifyParentOnCompletion === undefined ? {} : { notifyParentOnCompletion }),
+                },
+                { defaultSessionId: 'sess-1' },
+              );
+              expect(res.ok).toBe(true);
+              if (!res.ok) throw new Error(res.error);
+              const first = (res.result as { results?: Array<{ runId?: string; result?: { runId?: string } }> }).results?.[0];
+              const runId = first?.result?.runId ?? first?.runId;
+              if (!runId) throw new Error(`Missing runId in action-backed result: ${JSON.stringify(res.result)}`);
+              return runId;
+            },
+          })),
+          {
+            name: 'execution.run.start',
+            start: async ({ executor, notifyParentOnCompletion }) => {
+              const res = await executor.execute(
+                'execution.run.start',
+                {
+                  sessionId: 'sess-1',
+                  intent: 'delegate',
+                  backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+                  instructions: 'Run direct.',
+                  permissionMode: 'workspace_write',
+                  retentionPolicy: 'ephemeral',
+                  runClass: 'bounded',
+                  ioMode: 'request_response',
+                  ...(notifyParentOnCompletion === undefined ? {} : { notifyParentOnCompletion }),
+                },
+                { defaultSessionId: 'sess-1' },
+              );
+              expect(res.ok).toBe(true);
+              if (!res.ok) throw new Error(res.error);
+              return (res.result as { runId: string }).runId;
+            },
+          },
+        ];
+
+        for (const startCase of cases) {
+          for (const scenario of scenarios) {
+            const parentInputs: Array<{ text: string; meta?: Record<string, unknown> }> = [];
+            const manager = new ExecutionRunManager({
+              parentProvider: 'claude',
+              cwd: root,
+              createBackend: createCompletingBackend,
+              sendAcp: () => {},
+              getNowMs: () => 1_700_000_000_000,
+              enqueueParentSessionInput: async (input) => {
+                parentInputs.push(input);
+              },
+            });
+            try {
+              const executor = createActionExecutor(createActionDeps(manager, scenario.accountDefault));
+              const bridge = createActionToolExecutorBridge({ executor, surface: 'mcp' });
+              const runId = await startCase.start({
+                manager,
+                executor,
+                bridge,
+                accountDefault: scenario.accountDefault,
+                notifyParentOnCompletion: scenario.notifyParentOnCompletion,
+              });
+              expect(typeof runId, `${startCase.name} must return a runId`).toBe('string');
+              await manager.waitForTerminal(runId);
+
+              const runRecord = manager.get(runId);
+              expect(runRecord?.status, `${startCase.name} (${JSON.stringify(scenario)})`).toBe('succeeded');
+              if (startCase.checkIntentInputNoLeak && runRecord?.intentInput && typeof runRecord.intentInput === 'object') {
+                expect(
+                  Object.prototype.hasOwnProperty.call(runRecord.intentInput, 'notifyParentOnCompletion'),
+                  `${startCase.name} intentInput must not leak notifyParentOnCompletion`,
+                ).toBe(false);
+              }
+
+              if (scenario.expectNotification) {
+                expect(parentInputs, `${startCase.name} (${JSON.stringify(scenario)})`).toHaveLength(1);
+                expect(parentInputs[0]?.text).toContain(runId);
+                expect((parentInputs[0]?.meta as { happierStructuredInputV1?: unknown })?.happierStructuredInputV1).toMatchObject({
+                  v: 1,
+                  executionRunCompletion: {
+                    v: 1,
+                    runId,
+                    status: 'succeeded',
+                  },
+                });
+              } else {
+                expect(parentInputs, `${startCase.name} (${JSON.stringify(scenario)})`).toHaveLength(0);
+              }
+            } finally {
+              await manager.dispose();
+            }
+          }
+        }
+      } finally {
+        vi.unstubAllEnvs();
+        reloadConfiguration();
+      }
+    });
+  }, 20_000);
 
   it('dispatches action-backed tools that are direct on the external MCP surface', async () => {
     const executeActionByToolName = vi.fn(async () => ok({ ok: true }));

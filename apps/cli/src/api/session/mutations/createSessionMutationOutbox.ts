@@ -163,9 +163,11 @@ export type SessionMutationOutbox = Readonly<{
         mutation: TranscriptMessageAppendMutationV1,
         options?: Readonly<{ awaitDelivery?: boolean; observeCommitSignal?: AbortSignal }>,
     ): Promise<SessionMutationEnqueueResult & Readonly<{ whenCommitted?: Promise<TranscriptCommit | null> }>>;
-    enqueueLiveTranscriptMessages(batch: readonly LiveTranscriptAdmission[]): Promise<readonly (
-        Promise<TranscriptCommit | null> | undefined
-    )[] | null>;
+    /** onRetained receives commit receipts for the queued observations before their durable save. */
+    enqueueLiveTranscriptMessages(
+        batch: readonly LiveTranscriptAdmission[],
+        onRetained: (commits: readonly (Promise<TranscriptCommit | null> | undefined)[]) => void,
+    ): Promise<boolean>;
     enqueueRecoveredTranscriptMessages(mutations: readonly TranscriptMessageAppendMutationV1[]): Promise<boolean>;
     enqueueRuntimeActivitySnapshot(mutation: RuntimeActivitySnapshotMutationV1): Promise<Readonly<{
         persisted: boolean;
@@ -453,8 +455,8 @@ export function createSessionMutationJournal(params: CreateSessionMutationJourna
             () => sharedEntry.outbox.enqueueTranscriptMessage(mutation, options),
             { persisted: false, delivered: false },
         ),
-        enqueueLiveTranscriptMessages: async (batch) => await enqueueIfOpen(
-            () => sharedEntry.outbox.enqueueLiveTranscriptMessages(batch), null,
+        enqueueLiveTranscriptMessages: async (batch, onRetained) => await enqueueIfOpen(
+            () => sharedEntry.outbox.enqueueLiveTranscriptMessages(batch, onRetained), false,
         ),
         enqueueRecoveredTranscriptMessages: async (mutations) => await enqueueIfOpen(
             () => sharedEntry.outbox.enqueueRecoveredTranscriptMessages(mutations),
@@ -1636,9 +1638,23 @@ function createSessionMutationOutboxInstance(params: CreateSessionMutationJourna
     }
 
     async function admitTranscriptBatch(
-        queued: readonly QueuedTranscriptMessage[], awaitFlush = false,
+        queued: readonly QueuedTranscriptMessage[],
+        awaitFlush = false,
+        onRetained?: () => void,
     ): Promise<SessionMutationEnqueueResult> {
         if (closed) return { persisted: false, delivered: false };
+        if (queued.length === 0) {
+            // A filtered fallback can be the next opportunity to save a retained live batch.
+            if (mutationsNeedPersistBeforeDelivery) {
+                const retained = mutations.find(entry => entry.kind === 'transcript_message_append');
+                if (retained) {
+                    pendingEnqueuePersistenceCount += 1;
+                    await persistAdmission(() => {});
+                    return flushAdmission(retained, awaitFlush);
+                }
+            }
+            return { persisted: true, delivered: false };
+        }
         const inFlight = readInFlightMutations();
         const head = queued[0];
         if (queued.length === 1) {
@@ -1661,9 +1677,10 @@ function createSessionMutationOutboxInstance(params: CreateSessionMutationJourna
             setMutations(mergeOutboxMutations(mutations, queued, true, entry => superseded.push(entry)));
             for (const entry of superseded) retireTranscriptCommit(entry);
         }
-        pendingEnqueuePersistenceCount += 1;
         // These observations have already happened at the provider. Retain them in the
         // outbox if storage temporarily fails so the current process can persist them later.
+        onRetained?.();
+        pendingEnqueuePersistenceCount += 1;
         await persistAdmission(() => { mutationsNeedPersistBeforeDelivery = true; });
         return await flushAdmission(head, awaitFlush);
     }
@@ -1737,22 +1754,24 @@ function createSessionMutationOutboxInstance(params: CreateSessionMutationJourna
                 throw error;
             }
         },
-        async enqueueLiveTranscriptMessages(batch) {
+        async enqueueLiveTranscriptMessages(batch, onRetained) {
             await ready;
             await waitForPendingEnqueuePersistence();
-            if (closed) return null;
-            if (batch.length === 0) return [];
+            if (closed) return false;
             const queued = batch.map(({ mutation }) => createTranscriptAdmission(mutation));
             const observers = queued.map((entry, index) => {
                 const signal = batch[index]?.observeCommitSignal;
                 return signal ? observeTranscriptCommit(entry, signal) : undefined;
             });
+            let retained = false;
             try {
-                await admitTranscriptBatch(queued);
-                return observers.map(observer => observer?.promise);
-            } catch (error) {
-                for (const observer of observers) observer?.cancel();
-                throw error;
+                const result = await admitTranscriptBatch(queued, false, () => {
+                    retained = true;
+                    onRetained(observers.map(observer => observer?.promise));
+                });
+                return result.persisted;
+            } finally {
+                if (!retained) for (const observer of observers) observer?.cancel();
             }
         },
         async enqueueRecoveredTranscriptMessages(batch) {
@@ -1784,15 +1803,6 @@ function createSessionMutationOutboxInstance(params: CreateSessionMutationJourna
                     || entry.payload.messageRole !== live.payload.messageRole
                     || readTranscriptSidechain(entry) !== readTranscriptSidechain(live);
             });
-            if (queued.length === 0) {
-                if (mutationsNeedPersistBeforeDelivery) {
-                    pendingEnqueuePersistenceCount += 1;
-                    await persistAdmission(() => {});
-                    const retained = liveRows.get(batch[0].localId);
-                    if (retained) await flushAdmission(retained, false);
-                }
-                return true;
-            }
             await admitTranscriptBatch(queued);
             return true;
         },

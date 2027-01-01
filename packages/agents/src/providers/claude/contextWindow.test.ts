@@ -44,6 +44,35 @@ describe('claude 1m context facts', () => {
     expect(isClaude1mAlwaysOnModelId('claude-sonnet-4-6')).toBe(false);
   });
 
+  it.each([
+    'claude-opus-5-6',
+    'claude-opus-5-6[1m]',
+    'claude-opus-6',
+    'claude-opus-4-7-20260416',
+    'claude-sonnet-5-6',
+    'claude-fable-5-2',
+    'claude-haiku-5-5',
+  ])('treats %s as always 1M without listing the release', (modelId) => {
+    expect(isClaude1mAlwaysOnModelId(modelId)).toBe(true);
+    expect(isClaude1mContextSupportedModelId(modelId)).toBe(true);
+    expect(isClaude1mContextOptInModelId(modelId)).toBe(false);
+    expect(resolveClaudeContextWindowTokensForModelId(modelId)).toBe(1_000_000);
+  });
+
+  it.each([
+    'claude-opus-4-20250514',
+    'claude-opus-4-1-20250805',
+    'claude-sonnet-4-5-20250929',
+    'claude-haiku-4-5-20251001',
+    'claude-haiku-5-6',
+    'claude-3-opus-20240229',
+    'claude-opus-5-preview',
+    'opus',
+  ])('does not assume 1M for %s', (modelId) => {
+    expect(isClaude1mContextSupportedModelId(modelId)).toBe(false);
+    expect(resolveClaudeContextWindowTokensForModelId(modelId)).toBeNull();
+  });
+
   it('marks only Sonnet 4.6 and Opus 4.6 as 1M opt-in models', () => {
     expect(isClaude1mContextOptInModelId('claude-sonnet-4-6')).toBe(true);
     expect(isClaude1mContextOptInModelId('claude-opus-4-6')).toBe(true);

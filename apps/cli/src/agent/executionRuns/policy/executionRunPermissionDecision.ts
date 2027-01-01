@@ -1,6 +1,7 @@
 import type { AcpPermissionHandler } from '@/agent/acp/AcpBackend';
 import { isDefaultWriteLikeToolName } from '@/agent/permissions/writeLikeToolNameHeuristics';
 import { isTrustedAlwaysAutoApproveToolName } from '@/agent/permissions/alwaysAutoApproveToolName';
+import { resolveAgentRequestKind } from '@/agent/permissions/requestKind';
 import { extractShellCommand } from '@/agent/permissions/permissionToolIdentifier';
 
 import { permissionModeForExecutionRunPolicy } from '@/agent/executionRuns/policy/permissionModeForExecutionRunPolicy';
@@ -49,6 +50,11 @@ export function resolveExecutionRunPermissionDecision(args: Readonly<{
 
   if (shouldAlwaysApproveExecutionRunTool(args.toolName)) return 'approved_for_session';
 
+  // Form-elicitation / question tools require structured answers; never auto-approve them headlessly.
+  if (resolveAgentRequestKind(args.toolName) === 'user_action') {
+    return 'denied';
+  }
+
   if (rawMode === 'no_tools') {
     return 'denied';
   }
@@ -72,17 +78,26 @@ export function createExecutionRunPermissionHandler(args: Readonly<{
   permissionMode: string;
   backendId: string;
   interactiveHandler?: AcpPermissionHandler;
-}>): AcpPermissionHandler {
+}>): AcpPermissionHandler & Readonly<{ canRequestUserInput: boolean }> {
+  const normalizedMode = permissionModeForExecutionRunPolicy(args.permissionMode);
+  const interactiveHandler = normalizedMode === 'default' ? args.interactiveHandler : undefined;
   return {
+    canRequestUserInput: interactiveHandler !== undefined,
     async handleToolCall(toolCallId, toolName, input) {
+      if (resolveAgentRequestKind(toolName) === 'user_action') {
+        if (interactiveHandler) {
+          return interactiveHandler.handleToolCall(toolCallId, toolName, input, { permissionMode: normalizedMode });
+        }
+        return { decision: 'denied' };
+      }
       if (
-        permissionModeForExecutionRunPolicy(args.permissionMode) === 'default'
+        normalizedMode === 'default'
         && !shouldAlwaysApproveExecutionRunTool(toolName)
         && isExecutionRunWriteLikeToolName(toolName)
       ) {
-        if (!args.interactiveHandler) throw createExecutionRunInteractionUnavailableError();
-        return args.interactiveHandler.handleToolCall(toolCallId, toolName, input, {
-          permissionMode: permissionModeForExecutionRunPolicy(args.permissionMode),
+        if (!interactiveHandler) throw createExecutionRunInteractionUnavailableError();
+        return interactiveHandler.handleToolCall(toolCallId, toolName, input, {
+          permissionMode: normalizedMode,
         });
       }
       return {

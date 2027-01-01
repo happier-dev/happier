@@ -36,19 +36,23 @@ export type ApplyRefreshedConnectedServiceAuth = (input: Readonly<{
  * apply, and reports which runtimes accepted it. Failures that mean "this session needs something
  * other than a hot apply" are not errors here: the restart handler that runs after this decides,
  * per provider policy, whether the session restarts or already reads the credential live.
+ * Other failures are returned alongside the successful dispositions so each recipient gets a turn.
  */
 export async function applyRefreshedConnectedServiceAuthToTargets(params: Readonly<{
-  event: Pick<AuthUpdatedEvent, 'binding' | 'affectedTargets' | 'credentialRevision' | 'trigger'>;
+  event: Pick<AuthUpdatedEvent, 'binding' | 'affectedTargets' | 'credentialRevision' | 'trigger' | 'signal'>;
   applyAuth: ApplyRefreshedConnectedServiceAuth;
 }>): Promise<Readonly<{
   appliedRuntimeIdentityKeys: Set<string>;
   restartTargets: readonly DeferredRefreshRestart[];
+  failures: readonly unknown[];
 }>> {
   const { event } = params;
   const attemptedSessionIds = new Set<string>();
   const restartTargets: DeferredRefreshRestart[] = [];
   const appliedRuntimeIdentityKeys = new Set<string>();
+  const failures: unknown[] = [];
   for (const target of event.affectedTargets) {
+    event.signal?.throwIfAborted();
     const sessionId = String(target.sessionId ?? '').trim();
     if (!sessionId || attemptedSessionIds.has(sessionId)) continue;
     const selection = target.selectionsByServiceId.get(event.binding.serviceId);
@@ -59,17 +63,23 @@ export async function applyRefreshedConnectedServiceAuthToTargets(params: Readon
     if (activeProfileId !== event.binding.profileId) continue;
 
     attemptedSessionIds.add(sessionId);
-    const result = await params.applyAuth({
-      sessionId,
-      serviceId: event.binding.serviceId,
-      groupId: selection.kind === 'group' ? selection.groupId : null,
-      activeProfileId,
-      generation: selection.kind === 'group' ? selection.generation : null,
-      credentialRevision: event.credentialRevision,
-      reason: event.trigger,
-      switchReason: 'automatic_runtime_failure',
-      fromProfileId: activeProfileId,
-    });
+    let result: Awaited<ReturnType<ApplyRefreshedConnectedServiceAuth>>;
+    try {
+      result = await params.applyAuth({
+        sessionId,
+        serviceId: event.binding.serviceId,
+        groupId: selection.kind === 'group' ? selection.groupId : null,
+        activeProfileId,
+        generation: selection.kind === 'group' ? selection.generation : null,
+        credentialRevision: event.credentialRevision,
+        reason: event.trigger,
+        switchReason: 'automatic_runtime_failure',
+        fromProfileId: activeProfileId,
+      });
+    } catch (error) {
+      failures.push(error);
+      continue;
+    }
     if (!result.ok) {
       const diagnostics = result.diagnostics;
       const serviceResult = diagnostics && 'serviceResultsByServiceId' in diagnostics
@@ -88,7 +98,8 @@ export async function applyRefreshedConnectedServiceAuthToTargets(params: Readon
         restartTargets.push({ target, reason: 'lifecycle_policy' });
         continue;
       }
-      throw new Error(`connected_service_refreshed_auth_application_failed:${result.errorCode ?? 'unknown'}`);
+      failures.push(new Error(`connected_service_refreshed_auth_application_failed:${result.errorCode ?? 'unknown'}`));
+      continue;
     }
     if (result.action === 'metadata_updated') {
       restartTargets.push({ target, reason: 'lifecycle_policy' });
@@ -104,5 +115,6 @@ export async function applyRefreshedConnectedServiceAuthToTargets(params: Readon
       }
     }
   }
-  return { appliedRuntimeIdentityKeys, restartTargets };
+  event.signal?.throwIfAborted();
+  return { appliedRuntimeIdentityKeys, restartTargets, failures };
 }

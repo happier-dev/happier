@@ -5627,6 +5627,7 @@ export const zhHans: TranslationStructure = {
   session: {
     inputPlaceholder: "输入消息...",
     transcriptNavigation: {
+        loadEarlierTurns: '加载更早的轮次',
       title: "导航",
       modeAll: "全部",
       modePinned: "已固定",
@@ -6310,6 +6311,8 @@ export const zhHans: TranslationStructure = {
           interruptTitle: "立即发送（中断）？",
           body: "这会停止当前轮次并立即发送此消息。",
           resumeBody: "这将恢复会话并立即发送此消息。",
+          takenTitle: '代理未被中断',
+          takenBody: '这条消息此前已在发往代理的途中。要停止代理当前正在做的工作吗？',
         },
         discarded: {
           title: "已丢弃消息",
@@ -6787,6 +6790,7 @@ export const zhHans: TranslationStructure = {
     folderSortMixedDisabledInDateMode: '混合文件夹顺序仅在自定义顺序中可用。',
     filters: '筛选器',
     moveToFolder: '移动到文件夹',
+    goToProject: '转到项目',
     moveToWorkspaceRoot: '工作区根目录',
         sessionFallbackLabel: 'Session',
         moveSheetTitle: ({ item }: { item: string }) => 'Move ' + item,
@@ -7643,6 +7647,7 @@ export const zhHans: TranslationStructure = {
         question: "Claude 正在显示对话框。请打开终端查看并选择如何继续。",
         openTerminal: "打开终端",
         description: "在 Claude 终端中查看并回答该对话框。",
+        openInHerdr: "请在 Herdr 中打开此会话以使用其终端。",
         closedInTerminal: "已在 Claude 终端中关闭",
       },
       multipleQuestions: ({ count }: { count: number }) => `${count} 个问题`,

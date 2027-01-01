@@ -63,6 +63,7 @@ import { NormalizedMessage } from '../typesRaw';
 import { isDebugFlagEnabled } from './helpers/debugFlags';
 import { readStreamSegmentMetaV1 } from './helpers/streamSegmentMeta';
 import { readAcpToolCallSnapshotRevision } from './helpers/toolCallSnapshotRevision';
+import { coerceStreamingToolResultChunk } from './helpers/streamingToolResult';
 
 type OrphanBucket = {
     updatedAt: number;
@@ -123,7 +124,7 @@ export interface TracerState {
     // We dedupe by a composite key that includes the transport id (message.id) plus the first content
     // item type + uuid when present. This allows incremental streaming updates that reuse message.id
     // while still preventing double-application of the same delta.
-    processedIds: Set<string>;
+    processedIds: Map<string, number | null>;
 
     telemetry: {
         orphanBuffered: number;
@@ -142,7 +143,7 @@ export function createTracer(): TracerState {
         promptToTaskId: new Map(),
         uuidToSidechainId: new Map(),
         orphanMessages: new Map(),
-        processedIds: new Set(),
+        processedIds: new Map(),
         telemetry: {
             orphanBuffered: 0,
             orphanFlushed: 0,
@@ -222,7 +223,7 @@ function getMessageUuid(message: NormalizedMessage): string | null {
     return null;
 }
 
-function getProcessedKey(message: NormalizedMessage): string {
+export function getProcessedKey(message: NormalizedMessage): string {
     if (message.role !== 'agent') {
         return `id:${message.id}`;
     }
@@ -259,12 +260,28 @@ function getProcessedKey(message: NormalizedMessage): string {
             const revision = readAcpToolCallSnapshotRevision(first?.input);
             if (revision !== null) return `tool:${revision}`;
         }
+        if (type === 'tool-result') {
+            return coerceStreamingToolResultChunk(first?.content) ? 'result:progress' : 'result:final';
+        }
         return 'v0';
     })();
 
     return uuid
         ? `agent:${message.id}:${type}:${uuid}:${streamFingerprint}`
         : `agent:${message.id}:${type}:${streamFingerprint}`;
+}
+
+function getToolResultSnapshotRevision(message: NormalizedMessage): number | null {
+    const first = message.role === 'agent' ? message.content[0] : undefined;
+    return first?.type === 'tool-result'
+        ? coerceStreamingToolResultChunk(first.content)?.snapshotRevision ?? null
+        : null;
+}
+
+function hasProcessed(state: TracerState, key: string, revision: number | null): boolean {
+    const previous = state.processedIds.get(key);
+    if (previous === undefined) return false;
+    return revision === null || (previous !== null && revision <= previous);
 }
 
 // Extract parent UUID from the first content item of an agent message
@@ -295,9 +312,10 @@ function processOrphans(state: TracerState, parentUuid: string, sidechainId: str
     for (const orphan of bucket.messages) {
         const uuid = getMessageUuid(orphan);
         const key = getProcessedKey(orphan);
+        const revision = getToolResultSnapshotRevision(orphan);
+        if (hasProcessed(state, key, revision)) continue;
         
-        // Mark as processed (dedupe key handles agent id reuse).
-        state.processedIds.add(key);
+        state.processedIds.set(key, revision);
         
         // Assign sidechain ID
         if (uuid) {
@@ -332,9 +350,9 @@ export function traceMessages(state: TracerState, messages: NormalizedMessage[])
         }
         const uuid = getMessageUuid(message);
         const key = getProcessedKey(message);
+        const revision = getToolResultSnapshotRevision(message);
 
-        // Skip if already processed (dedupe key handles agent id reuse).
-        if (state.processedIds.has(key)) continue;
+        if (hasProcessed(state, key, revision)) continue;
         
         // Extract Task tools and index them by message ID for later sidechain matching
         if (message.role === 'agent') {
@@ -399,7 +417,7 @@ export function traceMessages(state: TracerState, messages: NormalizedMessage[])
                     firstType: (message as any)?.content?.[0]?.type,
                 });
             }
-            state.processedIds.add(key);
+            state.processedIds.set(key, revision);
             const tracedMessage: TracedMessage = {
                 ...message
             };
@@ -433,7 +451,7 @@ export function traceMessages(state: TracerState, messages: NormalizedMessage[])
         
         if ((explicitSidechainId || isSidechainRoot) && sidechainId) {
             // This is a sidechain root - mark it and process any waiting orphans
-            state.processedIds.add(key);
+            state.processedIds.set(key, revision);
             if (uuid) {
                 state.uuidToSidechainId.set(uuid, sidechainId);
             }
@@ -455,7 +473,7 @@ export function traceMessages(state: TracerState, messages: NormalizedMessage[])
             
             if (parentSidechainId) {
                 // Parent is known - inherit the same sidechain ID
-                state.processedIds.add(key);
+                state.processedIds.set(key, revision);
                 if (uuid) {
                     state.uuidToSidechainId.set(uuid, parentSidechainId);
                 }
@@ -483,7 +501,7 @@ export function traceMessages(state: TracerState, messages: NormalizedMessage[])
                 state.telemetry.sidechainBufferedByPrompt += 1;
                 addOrphan(state, promptOrphanKey(pendingPromptKey), message);
             } else {
-                state.processedIds.add(key);
+                state.processedIds.set(key, revision);
                 state.telemetry.sidechainDroppedUnlinked += 1;
             }
         }

@@ -104,7 +104,6 @@ describe('reconcileProviderObservedSessionAccount', () => {
             policy: DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V1,
             state: { status: 'ready' }, createdAt: 1, updatedAt: 1, members: [],
           }],
-          resolveCredentialRevision: () => credentialRevision,
           resolveCredentialBoundary: () => ({ status: 'present', revisionSemantics: 'revisioned', credentialRevision }),
         });
       },

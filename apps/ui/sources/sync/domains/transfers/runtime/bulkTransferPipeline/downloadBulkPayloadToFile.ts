@@ -56,6 +56,7 @@ export async function downloadBulkPayloadToFile(params: Readonly<{
     destination: BulkTransferFileDestination;
     init: (request: Readonly<{ recipientPublicKeyBase64: string }>) =>
         Promise<BulkTransferDownloadInitResponse>;
+    onInit?: (init: Readonly<{ name: string; sizeBytes: number }>) => Promise<void | BulkTransferFailureResponse>;
     readChunk: (request: Readonly<{ downloadId: string; index: number }>) =>
         Promise<BulkTransferDownloadChunkResponse>;
     finalize: (request: Readonly<{ downloadId: string }>) => Promise<BulkTransferDownloadFinalizeResponse>;
@@ -81,12 +82,17 @@ export async function downloadBulkPayloadToFile(params: Readonly<{
             };
         }
 
+        const onInit = params.onInit;
         const download = await downloadInChunks<
             BulkTransferDownloadInitResponse,
             BulkTransferDownloadChunkResponse,
             BulkTransferDownloadFinalizeResponse
         >({
             init: async () => init,
+            onInit: onInit ? async ({ sizeBytes }) => {
+                const result = await onInit({ name: init.name, sizeBytes });
+                if (result?.success === false) return result.error;
+            } : undefined,
             readChunk: async (request) => await params.readChunk(request),
             finalize: async (request) => await params.finalize(request),
             abort: params.abort ?? null,

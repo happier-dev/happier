@@ -7,7 +7,13 @@ import type {
     MachineUpdateMetadataResponse,
     SpawnSessionResult,
 } from '@happier-dev/protocol';
-import { BugReportSessionDiagnosticsSchema, type BugReportLogSelection } from '@happier-dev/protocol';
+import {
+    BugReportSessionDiagnosticsSchema,
+    DoctorSnapshotSchema,
+    sanitizeDoctorSnapshotUrls,
+    type BugReportLogSelection,
+    type DoctorSnapshot,
+} from '@happier-dev/protocol';
 import { z } from 'zod';
 import { MACHINE_RPC_POLL_INTERVAL_MS } from './machineRpcPollInterval';
 import {
@@ -1080,23 +1086,57 @@ export async function machinePreviewEnv(
     }
 }
 
+type MachineDiagnosticsOptions = {
+    timeoutMs?: number;
+    serverId?: string | null;
+    accountId?: string | null;
+    sessionId?: string;
+    logSelection?: BugReportLogSelection;
+};
+
+async function requestBugReportDiagnostics(
+    machineId: string,
+    options?: MachineDiagnosticsOptions,
+): Promise<BugReportCollectDiagnosticsResult | null> {
+    const response = await machineRpcWithServerScope<unknown, { sessionId?: string; logSelection?: BugReportLogSelection }>({
+        machineId,
+        method: RPC_METHODS.BUGREPORT_COLLECT_DIAGNOSTICS,
+        payload: { ...(options?.sessionId ? { sessionId: options.sessionId } : {}), ...(options?.logSelection ? { logSelection: options.logSelection } : {}) },
+        serverId: options?.serverId ?? null,
+        accountId: options?.accountId ?? null,
+        timeoutMs: options?.timeoutMs,
+    });
+    const parsed = BugReportCollectDiagnosticsResultSchema.safeParse(response);
+    return parsed.success ? parsed.data : null;
+}
+
 export async function machineCollectBugReportDiagnostics(
     machineId: string,
-    options?: { timeoutMs?: number; serverId?: string | null; accountId?: string | null; sessionId?: string; logSelection?: BugReportLogSelection },
+    options?: MachineDiagnosticsOptions,
 ): Promise<BugReportCollectDiagnosticsResult | null> {
     try {
-        const response = await machineRpcWithServerScope<unknown, { sessionId?: string; logSelection?: BugReportLogSelection }>({
-            machineId,
-            method: RPC_METHODS.BUGREPORT_COLLECT_DIAGNOSTICS,
-            payload: { ...(options?.sessionId ? { sessionId: options.sessionId } : {}), ...(options?.logSelection ? { logSelection: options.logSelection } : {}) },
-            serverId: options?.serverId ?? null,
-            accountId: options?.accountId ?? null,
-            timeoutMs: options?.timeoutMs,
-        });
-        const parsed = BugReportCollectDiagnosticsResultSchema.safeParse(response);
-        return parsed.success ? parsed.data : null;
+        return await requestBugReportDiagnostics(machineId, options);
     } catch {
         return null;
+    }
+}
+
+export async function machineCollectDoctorSnapshot(
+    machineId: string,
+    options: Pick<MachineDiagnosticsOptions, 'timeoutMs' | 'serverId'>,
+): Promise<
+    | { status: 'ready'; snapshot: DoctorSnapshot }
+    | { status: 'error'; messageKey: 'common.unavailable' | 'errors.connectionTimeout' | 'diagnosis.machine.invalidDoctorSnapshot' }
+> {
+    try {
+        const diagnostics = await requestBugReportDiagnostics(machineId, options);
+        if (diagnostics?.doctorSnapshot == null) return { status: 'error', messageKey: 'common.unavailable' };
+        const parsed = DoctorSnapshotSchema.safeParse(diagnostics.doctorSnapshot);
+        if (!parsed.success) return { status: 'error', messageKey: 'diagnosis.machine.invalidDoctorSnapshot' };
+        return { status: 'ready', snapshot: sanitizeDoctorSnapshotUrls(parsed.data) };
+    } catch (error) {
+        const timedOut = isSocketIoAckTimeoutError(error) || isMachineRpcTimeoutError(error);
+        return { status: 'error', messageKey: timedOut ? 'errors.connectionTimeout' : 'common.unavailable' };
     }
 }
 

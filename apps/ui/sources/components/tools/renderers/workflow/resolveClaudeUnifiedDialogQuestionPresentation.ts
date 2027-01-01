@@ -38,6 +38,12 @@ export function hasClaudeUnifiedOpenTerminalSecondaryAction(value: unknown): boo
     return supportedEnvelope && dialog.secondaryAction === 'open_terminal';
 }
 
+export function hasClaudeUnifiedTerminalOnlyOptions(value: unknown): boolean {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+    const dialog = value as Record<string, unknown>;
+    return dialog.kind === 'recognized' && dialog.hasTerminalOnlyOptions === true;
+}
+
 export function resolveClaudeUnifiedDialogQuestionPresentation<T extends ClaudeUnifiedDialogQuestionInput>(
     input: T,
     translate: (key: ClaudeUnifiedDialogNoticeTranslationKey) => string,

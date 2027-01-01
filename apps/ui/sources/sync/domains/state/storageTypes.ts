@@ -386,6 +386,10 @@ const AgentStateObjectSchema = z.object({
             (value) => value === true ? true : undefined,
             z.literal(true).optional(),
         ),
+        delegatedQuestionAnswersV1Supported: z.preprocess(
+            (value) => value === true ? true : undefined,
+            z.literal(true).optional(),
+        ),
         inFlightSteer: z.boolean().optional(),
         inFlightSteerSupported: z.boolean().optional(),
         inFlightSteerAvailable: z.boolean().optional(),

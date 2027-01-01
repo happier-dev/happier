@@ -72,6 +72,8 @@ They can appear in:
 
 This means you do not need to remember raw commands once the backend is configured.
 
+In development builds, interactive Custom ACP sessions show questions sent through ACP form elicitation as question cards. Choose an option or enter an answer when the form allows it. Happier sends your answer back to the agent.
+
 ## Models, modes, and defaults
 
 When the underlying ACP CLI supports it, Happier can probe a configured backend directly for:
@@ -110,6 +112,17 @@ If delivery is uncertain, the message stays visible in Pending for you to review
 Start a new session to use the updated declaration. An older app can drop the
 setting when it saves the backend, so check the switch after editing from
 another device. See [Steering & interrupting](/sessions/steering) for send options.
+
+## Images from the agent
+
+In development source, Happier saves the images a custom backend sends in its
+messages and shows them in the session. There is no switch for it. The agent sends
+each one as an ACP `image` content block of an assistant message. An image that it
+only names by path in its Markdown text is not shown.
+
+This needs a session whose transcript Happier stores. In a
+[Direct session](/sessions/session-resume#resume-vs-direct-sessions)
+(`HAPPIER_TRANSCRIPT_STORAGE=direct`), images are not saved.
 
 ## Authentication
 

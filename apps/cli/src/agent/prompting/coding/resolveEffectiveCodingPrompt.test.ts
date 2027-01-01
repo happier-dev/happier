@@ -100,6 +100,42 @@ describe('resolveEffectiveCodingPromptText', () => {
     expect(ongoing).toContain('change_title');
   });
 
+  it.each([
+    { providerId: 'claude', responseOptions: 'agent', optionsBlock: true, questionTool: true },
+    { providerId: 'codex', responseOptions: 'agent', optionsBlock: true, questionTool: false },
+    { providerId: 'claude', responseOptions: 'disabled', optionsBlock: false, questionTool: false },
+  ])('resolves $providerId response guidance with response options $responseOptions', async (scenario) => {
+    const prompt = await resolveEffectiveCodingPromptText({
+      credentials: createCredentials(),
+      settings: { codingPromptBehaviorV1: { responseOptions: scenario.responseOptions } },
+      profileId: null,
+      providerId: scenario.providerId,
+      memoryRecallGuidanceEnabled: false,
+    });
+    expect(prompt.includes('<options>')).toBe(scenario.optionsBlock);
+    expect(prompt.includes('# Asking the user')).toBe(scenario.questionTool);
+    if (scenario.questionTool) {
+      expect(prompt).toMatch(/if .*AskUserQuestion.*available/i);
+      expect(prompt).toMatch(/optional next steps/i);
+      expect(prompt).not.toContain('Always prefer to use the options mode');
+    }
+  });
+
+  it('leaves tool availability to the actual Claude runtime', async () => {
+    const input = {
+      credentials: createCredentials(),
+      settings: {},
+      profileId: null,
+      providerId: 'claude',
+      memoryRecallGuidanceEnabled: false,
+    };
+    const defaultPrompt = await resolveEffectiveCodingPromptText(input);
+    await expect(resolveEffectiveCodingPromptText({
+      ...input,
+      settings: { claudeRemoteAdvancedOptionsJson: JSON.stringify({ tools: [] }) },
+    })).resolves.toBe(defaultPrompt);
+  });
+
   it('decrypts referenced prompt docs and caches artifact bodies across calls', async () => {
     const credentials = createCredentials();
 
@@ -473,8 +509,8 @@ describe('resolveEffectiveCodingPromptText', () => {
       fetchPromptArtifactRecord: async () => null,
     });
 
-    // Global default responseOptions is 'agent' => options block present.
-    expect(out).toContain('# Options');
+    // Global default responseOptions is 'agent' => Claude gets its question-tool guidance.
+    expect(out).toContain('# Asking the user');
     expect(out).toContain('<options>');
   });
 
@@ -503,9 +539,9 @@ describe('resolveEffectiveCodingPromptText', () => {
       fetchPromptArtifactRecord: async () => null,
     });
 
-    // Override wins only for title; options inherit the global default.
+    // Override wins only for title; response options inherit the global default.
     expect(out).not.toContain('# Session title');
-    expect(out).toContain('# Options');
+    expect(out).toContain('# Asking the user');
     expect(out).toContain('<options>');
   });
 });

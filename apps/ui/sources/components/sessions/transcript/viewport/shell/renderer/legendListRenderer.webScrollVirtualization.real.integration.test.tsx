@@ -7,6 +7,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { LegendList } from '@legendapp/list/react-native';
 
+import { NavigationList } from '@/components/sessions/transcript/navigation/NavigationList.web';
+import { buildTranscriptNavigationTimelineRows } from '@/components/sessions/transcript/navigation/buildTranscriptNavigationTimelineRows';
+import type { TranscriptNavigationEntry } from '@/components/sessions/transcript/navigation/transcriptNavigationTypes';
 import { createWebDomScrollObservation } from '@/components/sessions/transcript/viewport/driver/webDomObservation';
 import { resolveMainTranscriptListShellFrame } from '../transcriptListShellCapabilities';
 import { legendListRenderer } from './legendListRenderer';
@@ -237,6 +240,41 @@ describe('Legend web transcript re-virtualizes from real scroller movement', () 
         vi.useRealTimers();
     });
 
+
+    it('holds a Navigate turn below a stationary day heading but lets the top follow new turns', async () => {
+        const showTurns = async (count: number) => {
+            const entries = Array.from({ length: count }, (_, index): TranscriptNavigationEntry => ({
+                id: String(count - index), sessionId: 'session', seq: count - index, routeMessageId: null,
+                transcriptBlockIndex: null, kind: 'user-turn', role: 'user', label: 'Turn', promptPreview: null,
+                responsePreview: null, createdAtMs: Date.UTC(2026, 1, index === count - 1 ? 1 : 2),
+                pinned: false, pinnedAtMs: null, loaded: true,
+            }));
+            await act(async () => {
+                root.render(
+                    <div id="virt-legend-host" style={{ height: 772 }}>
+                        <NavigationList
+                            data={buildTranscriptNavigationTimelineRows(entries)}
+                            keyExtractor={item => item.id}
+                            renderItem={({ item, index }) => renderRow({ item: { id: item.id, height: item.kind === 'day' ? 32 : 50, index } })}
+                            style={{ flex: 1 }}
+                            contentContainerStyle={{}}
+                            extraData={null}
+                        />
+                    </div>,
+                );
+            });
+            await flushLegendWork();
+        };
+
+        await showTurns(60);
+        const scroll = findScrollElement();
+        await showTurns(61);
+        expect(scroll.scrollTop).toBe(0);
+        await userScrollTo(scroll, 5);
+        await flushLegendWork();
+        await showTurns(62);
+        expect(scroll.scrollTop).toBeCloseTo(55, 0);
+    });
 
     // CONTROL: the installed Legend web build with no transcript adapter in the path. Isolates
     // "does Legend re-virtualize from a DOM scroll event" from "does the adapter let it".

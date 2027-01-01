@@ -1253,6 +1253,12 @@ export async function claudeUnifiedTerminalLauncher(
         }
       },
       onPromptTurnTerminal: surfacePromptTurnTerminal,
+      onPendingDeliveryDelayed: () => {
+        session.client.sendSessionEvent({
+          type: 'message',
+          message: "Happier is still waiting for Claude's terminal to finish handling a message. Pending delivery may be delayed. Check the terminal before retrying.",
+        });
+      },
       onTerminalInjectionFailure: surfaceGenerationTerminalRuntimeIssue,
       onTerminalHostReady: async ({ handle, lifecycle, terminal, stopTerminalHostForExplicitStop }) => {
         if (lifecycle === 'owned' && handle.attachmentId) {

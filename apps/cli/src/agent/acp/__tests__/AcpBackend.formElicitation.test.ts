@@ -3,10 +3,17 @@ import { describe, expect, it } from 'vitest';
 
 import { readFileEventually, writeAcpTestAgentScript } from '../testkit/subprocessHarness';
 import { AcpBackend, buildInitializeRequest, type AcpPermissionHandler } from '../AcpBackend';
-import { createCatalogDefinedAcpBackend } from '../catalog/createCatalogDefinedAcpBackend';
+import { createConfiguredAcpBackend } from '../catalog/configured/createConfiguredAcpBackend';
+import { createConfiguredAcpRuntime } from '../catalog/configured/createConfiguredAcpRuntime';
+import type { ResolvedConfiguredAcpBackend } from '../catalog/configured/resolveConfiguredAcpBackendFromAccountSettings';
+import { createCatalogDefinedAcpBackend, type CatalogDefinedAcpBackendOptions } from '../catalog/createCatalogDefinedAcpBackend';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/ProviderEnforcedPermissionHandler';
+import { requireCatalogEntry } from '@/backends/catalog';
+import { createMessageBufferFixture, createSessionProviderInputConsumerFixture } from '@/testkit/backends/catalogAcpRuntime';
 import { FakePermissionSession } from '@/testkit/backends/permissionHandler';
+import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { createCatalogProviderAcpRuntime } from '../runtime/createCatalogProviderAcpRuntime';
 
 type Decision = Awaited<ReturnType<AcpPermissionHandler['handleToolCall']>> & {
   answers?: Readonly<Record<string, readonly string[]>>;
@@ -121,6 +128,7 @@ function writeElicitingAgent(
           }
           if (msg.method === 'initialize') {
             initCapabilities = msg.params.clientCapabilities;
+            fs.writeFileSync(${JSON.stringify(`${resultFile}.initialize`)}, JSON.stringify(initCapabilities));
             send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, authMethods: [] } });
           } else if (msg.method === 'session/new') {
             send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'test-session' } });
@@ -144,6 +152,19 @@ function writeElicitingAgent(
       });
     `,
   });
+}
+
+function configuredElicitingAgent(dir: string, resultFile: string): ResolvedConfiguredAcpBackend {
+  return {
+    backendId: 'review-bot', name: 'review-bot', title: 'Review Bot',
+    command: process.execPath, args: [writeElicitingAgent(dir, resultFile)],
+    env: {}, transportProfile: 'generic',
+    capabilities: {
+      supportsLoadSession: false,
+      supportsModes: 'unknown', supportsModels: 'unknown',
+      supportsConfigOptions: 'unknown', promptImageSupport: 'unknown',
+    },
+  };
 }
 
 describe('AcpBackend form elicitation', () => {
@@ -246,6 +267,83 @@ describe('AcpBackend form elicitation', () => {
       } finally {
         await backend.dispose();
         permissionHandler.reset();
+      }
+    });
+  });
+
+  it.each(['configured', 'catalog'] as const)('returns form answers from an interactive Custom ACP session (%s)', async (launchKind) => {
+    await withTempDir('happier-configured-acp-elicitation-', async (dir) => {
+      const resultFile = join(dir, 'result.json');
+      const permissionSession = new FakePermissionSession();
+      const permissionHandler = new ProviderEnforcedPermissionHandler(permissionSession.asApiSessionClient(), {
+        logPrefix: '[custom-acp-fixture]',
+      });
+      const backend = configuredElicitingAgent(dir, resultFile);
+      const session = createMutableApiSessionClientFixture();
+      const common = {
+        loggerLabel: 'CustomAcpTest',
+        directory: dir,
+        session,
+        messageBuffer: createMessageBufferFixture(),
+        mcpServers: {},
+        permissionHandler,
+        onThinkingChange: () => {},
+        providerInputConsumer: createSessionProviderInputConsumerFixture(),
+      };
+      const resolveCatalogOptions = await requireCatalogEntry('customAcp').getAcpRuntimeBackendOptionsResolver?.();
+      const runtime = launchKind === 'configured'
+        ? createConfiguredAcpRuntime({ ...common, backend, launchEnv: {} })
+        : createCatalogProviderAcpRuntime<CatalogDefinedAcpBackendOptions>({
+            ...common,
+            provider: 'customAcp',
+            sessionIdentity: { kind: 'runtime-only', reason: 'vendor-resume-unsupported' },
+            backendOptions: {
+              ...resolveCatalogOptions?.({ session }),
+              launch: { command: backend.command, args: backend.args },
+            },
+          });
+      const toolCallId = AGY_ELICITATION.toolCallId;
+      try {
+        await runtime.startOrLoad({});
+        expect(JSON.parse(await readFileEventually(`${resultFile}.initialize`, { timeoutMs: 5_000 })))
+          .toMatchObject({ elicitation: { form: {} } });
+        const prompt = runtime.sendPrompt('ask me');
+        void prompt.catch(() => undefined);
+        await expect.poll(() => permissionSession.snapshot().requests?.[toolCallId], { timeout: 5_000 })
+          .toMatchObject({
+            tool: 'AskUserQuestion',
+            arguments: { questions: [expect.objectContaining({ id: 'q1', options: expect.arrayContaining([
+              expect.objectContaining({ label: 'Green' }),
+            ]) })] },
+          });
+        await permissionSession.rpcHandlerManager.dispatchPermission({
+          id: toolCallId, approved: true, structuredAnswersV1: { q1: ['Green'] },
+        });
+        const result = JSON.parse(await readFileEventually(resultFile, { timeoutMs: 5_000 }));
+        expect(result.response.result).toEqual({ action: 'accept', content: { q1: '2' } });
+        await prompt;
+      } finally {
+        await runtime.reset();
+        permissionHandler.reset();
+      }
+    });
+  });
+
+  it('omits form support for a configured background backend with a permission handler', async () => {
+    await withTempDir('happier-configured-acp-headless-', async (dir) => {
+      const resultFile = join(dir, 'result.json');
+      const backend = createConfiguredAcpBackend({
+        cwd: dir,
+        backend: configuredElicitingAgent(dir, resultFile),
+        launchEnv: {},
+        permissionHandler: { async handleToolCall() { return { decision: 'denied' }; } },
+      });
+      try {
+        await backend.startSession();
+        expect(JSON.parse(await readFileEventually(`${resultFile}.initialize`, { timeoutMs: 5_000 })))
+          .not.toHaveProperty('elicitation');
+      } finally {
+        await backend.dispose();
       }
     });
   });

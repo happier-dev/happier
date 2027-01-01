@@ -201,6 +201,8 @@ export interface QueryOptions {
     abort?: AbortSignal
     /** Environment variables to merge into the spawned Claude Code process. */
     env?: NodeJS.ProcessEnv
+    /** Environment variable names to remove from the inherited process environment before applying `env`. */
+    unsetEnv?: readonly string[]
     /**
      * Raw CLI args to forward to the Claude Code subprocess.
      * Use this for flags that Happier does not model explicitly (for example: `--mcp-config`).

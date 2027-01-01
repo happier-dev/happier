@@ -6,7 +6,7 @@ import {
     type SpawnOptions as AgentSdkSpawnOptions,
     type SpawnedProcess as AgentSdkSpawnedProcess,
 } from '@anthropic-ai/claude-agent-sdk';
-import { redactBugReportSensitiveText } from '@happier-dev/protocol';
+import { redactBugReportSensitiveText, type TranscriptRawUsageDataV1 } from '@happier-dev/protocol';
 
 import { configuration } from '@/configuration';
 import { parseSpecialCommand } from '@/cli/parsers/specialCommands';
@@ -15,7 +15,8 @@ import { PushableAsyncIterable } from '@/utils/PushableAsyncIterable';
 import { recordToolTraceEvent } from '@/agent/tools/trace/toolTrace';
 
 import type { EnhancedMode } from '@/backends/claude/loop';
-import { mapToClaudeMode, resolveClaudeSdkPermissionModeFromEnhancedMode, shouldAllowClaudePermissionBypass } from '@/backends/claude/utils/permissionMode';
+import { getToolDescriptor } from '@/backends/claude/utils/getToolDescriptor';
+import { mapToClaudeMode, readClaudeSetModeUpdate, resolveClaudePermissionReplyUpdates, resolveClaudeSdkPermissionModeFromEnhancedMode, shouldAllowClaudePermissionBypass } from '@/backends/claude/utils/permissionMode';
 import { resolveClaudeSettingSources } from '@/backends/claude/utils/resolveClaudeSettingSources';
 import type { ClaudeRemotePermissionOptions } from '@/backends/claude/utils/permissionHandler';
 import { getDefaultClaudeCodePathForAgentSdk } from '@/backends/claude/sdk/utils';
@@ -88,6 +89,7 @@ import {
 } from '@/backends/claude/workState/claudeWorkState';
 import {
     buildClaudeCompactBoundaryEventIdentity,
+    readClaudeSdkCompactBoundaryMetadata,
     buildClaudeCompactionCompletedEvent,
     buildClaudeCompactionLifecycleId,
     buildClaudeCompactionStartedEvent,
@@ -212,6 +214,7 @@ export async function claudeRemoteAgentSdk(opts: {
     onBeforeProviderPrompt?: () => void | Promise<void>;
     onProviderPromptStarted?: (promptMode?: EnhancedMode) => void | Promise<void>;
     onMessage: (message: SDKMessage) => void;
+    onMainStreamEvent?: (event: unknown) => void;
     /** Live provider ingress, before transcript filtering or buffering. */
     onProviderEvent?: () => void;
     /** Explicit query launch controls acknowledged by the provider's successful init. */
@@ -344,31 +347,6 @@ export async function claudeRemoteAgentSdk(opts: {
             ...(typeof params?.tokenCountBefore === 'number' ? { tokenCountBefore: params.tokenCountBefore } : {}),
             ...(params?.tokenCountSource ? { tokenCountSource: params.tokenCountSource } : {}),
         }));
-    };
-    const readCompactBoundaryMetadata = (system: Record<string, unknown>) => {
-        const metadata = system.compact_metadata;
-        const record = metadata && typeof metadata === 'object' && !Array.isArray(metadata)
-            ? metadata as Record<string, unknown>
-            : {};
-        const rawTrigger = record.trigger;
-        const trigger: 'manual' | 'auto' | 'threshold' | 'overflow' | 'unknown' | undefined =
-            rawTrigger === 'manual' ||
-                rawTrigger === 'auto' ||
-                rawTrigger === 'threshold' ||
-                rawTrigger === 'overflow' ||
-                rawTrigger === 'unknown'
-                ? rawTrigger
-                : undefined;
-        const rawPreTokens = record.pre_tokens;
-        const tokenCountBefore = typeof rawPreTokens === 'number' && Number.isFinite(rawPreTokens)
-            ? rawPreTokens
-            : undefined;
-        return {
-            ...(trigger ? { trigger } : {}),
-            ...(typeof tokenCountBefore === 'number'
-                ? { tokenCountBefore, tokenCountSource: 'claude-compact-metadata.pre_tokens' }
-                : {}),
-        };
     };
     const readCompactBoundaryEventIdentity = (system: Record<string, unknown>) => buildClaudeCompactBoundaryEventIdentity({
         providerSessionId: typeof system.session_id === 'string' ? system.session_id : null,
@@ -593,7 +571,7 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
         const result = await opts.canCallTool(toolName, input, resolvedMode, options);
 
         const normalizedToolName = typeof toolName === 'string' ? toolName.trim() : '';
-        const isExitPlanMode = normalizedToolName === 'ExitPlanMode' || normalizedToolName === 'exit_plan_mode';
+        const isExitPlanMode = getToolDescriptor(normalizedToolName).exitPlan;
         if (isExitPlanMode && result.behavior === 'allow') {
             // Claude starts in permissionMode=plan when agentModeId=plan.
             // Exiting plan mode happens inside the same assistant turn, before the next user message
@@ -617,7 +595,15 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
             }
         }
 
-        return result;
+        if (result.behavior !== 'allow' || !readClaudeSetModeUpdate(result.updatedPermissions)) return result;
+        await runtimeSettingsUpdate;
+        const updatedPermissions = resolveClaudePermissionReplyUpdates(
+            lastAppliedRuntimeSettings.permissionMode, normalizedToolName, result.updatedPermissions,
+        );
+        // Claude changes its own mode from this reply, so a later choice must be compared with that mode.
+        const permissionMode = readClaudeSetModeUpdate(updatedPermissions);
+        if (permissionMode) lastAppliedRuntimeSettings = { ...lastAppliedRuntimeSettings, permissionMode };
+        return { ...result, updatedPermissions };
     };
 
     const canUseTool = (
@@ -683,6 +669,7 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
             ...(needsUuidPatch ? { uuid: nextUuid } : null),
             ...(needsModelPatch
                 ? {
+                    hasRequestedModelFallback: true,
                     message: {
                         ...(message as any).message,
                         model: preferredModelId,
@@ -696,7 +683,18 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
         const normalized = normalizeClaudeToolUseNamesInSdkMessage(message);
         publishTodoWriteWorkStateFromMessage(normalized);
         publishTaskToolWorkStateFromMessage(normalized);
-        opts.onMessage(normalizeSdkMessageForUiCompatibility(normalized, hints));
+        const outgoing = normalizeSdkMessageForUiCompatibility(normalized, hints);
+        const assistant = outgoing.type === 'assistant' && isRecordObject(outgoing.message) ? outgoing.message : null;
+        if (assistant && isRecordObject(assistant.usage)) {
+            // The result projects context occupancy. Keep these counters for per-message accounting.
+            const contextScope: TranscriptRawUsageDataV1['context_usage_scope'] = 'accounting_only';
+            opts.onMessage({
+                ...outgoing,
+                message: { ...assistant, usage: { ...assistant.usage, context_usage_scope: contextScope } },
+            });
+        } else {
+            opts.onMessage(outgoing);
+        }
     };
 
     const buildSystemPrompt = (): any => {
@@ -2000,6 +1998,7 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                     && providerActivityLedger.isOwnedSessionId(message.session_id)
                 );
                 const streamEventType = message.event?.type;
+                if (isLiveOwnedRootStreamEvent) opts.onMainStreamEvent?.(message.event);
                 if (isLiveOwnedRootStreamEvent && !foregroundTurn && streamEventType === 'message_start') {
                     await reopenForegroundTurn();
                 }
@@ -2319,7 +2318,8 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                         }
                     }
 
-                    if (subtype === 'init' || subtype === 'compact_boundary') {
+                    if (subtype === 'init' || (subtype === 'compact_boundary'
+                        && isLivePrimaryClaudeProviderMessage(message, providerActivityLedger.isOwnedSessionId))) {
                         if (system.session_id) {
                             const transcriptPath = latestClaudeSessionId === system.session_id ? latestTranscriptPath : null;
                             logger.debug(
@@ -2347,7 +2347,7 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                                 source: 'provider-event',
                                 ...(providerEventId ? { providerEventId } : {}),
                                 providerSessionId: typeof system.session_id === 'string' ? system.session_id : undefined,
-                                ...readCompactBoundaryMetadata(system as Record<string, unknown>),
+                                ...readClaudeSdkCompactBoundaryMetadata(system.compact_metadata),
                             });
                             activeCompactionLifecycleId = null;
                             isCompactCommand = false;

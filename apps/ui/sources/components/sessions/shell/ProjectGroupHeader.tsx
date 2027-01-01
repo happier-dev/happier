@@ -19,12 +19,15 @@ import {
     buildSessionAppearanceColorMenuItem,
     resolveSessionAppearanceColorMenuChoice,
 } from './appearance/sessionAppearanceColorMenu';
+import { JumpAttentionRing } from '@/components/sessions/transcript/navigation/TranscriptJumpHighlightOverlay';
+import { useSessionListHeaderHighlightToken, type SessionListHeaderHighlight } from './scroll/sessionListHeaderHighlight';
 
 const WORKSPACE_COLOR_MENU_ID = 'workspace-color';
 const WORKSPACE_COLOR_DOT_SIZE = 8;
 
 const WORKSPACE_FAVICON_SIZE = 16;
 const WORKSPACE_FAVICON_RADIUS = 4;
+const PROJECT_HEADER_ROW_RADIUS = 8;
 const workspaceFaviconImageStyle = {
     width: WORKSPACE_FAVICON_SIZE,
     height: WORKSPACE_FAVICON_SIZE,
@@ -44,7 +47,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         flexDirection: 'row' as const,
         alignItems: 'center' as const,
         justifyContent: 'space-between' as const,
-        borderRadius: 8,
+        borderRadius: PROJECT_HEADER_ROW_RADIUS,
         borderWidth: 1,
         borderColor: 'transparent',
     },
@@ -151,6 +154,8 @@ export const ProjectGroupHeader = React.memo(function ProjectGroupHeader(props: 
     collapsed: boolean;
     onToggleCollapse: () => void;
     headerTestId: string;
+    /** Marks the header "Go to project" just scrolled to. */
+    highlight?: SessionListHeaderHighlight;
 }>) {
     const styles = stylesheet;
     const { theme } = useUnistyles();
@@ -168,6 +173,7 @@ export const ProjectGroupHeader = React.memo(function ProjectGroupHeader(props: 
         onToggleCollapse,
         headerTestId,
     } = props;
+    const highlightToken = useSessionListHeaderHighlightToken(props.highlight, item);
     const [isRowHovered, setIsRowHovered] = React.useState(false);
     const [isActionsHovered, setIsActionsHovered] = React.useState(false);
     const [menuOpen, setMenuOpen] = React.useState(false);
@@ -295,6 +301,7 @@ export const ProjectGroupHeader = React.memo(function ProjectGroupHeader(props: 
                 onPointerEnter={isWeb ? () => setIsRowHovered(true) : undefined}
                 onPointerLeave={isWeb ? () => setIsRowHovered(false) : undefined}
             >
+                {highlightToken !== null ? <JumpAttentionRing key={highlightToken} radius={PROJECT_HEADER_ROW_RADIUS} /> : null}
                 <Pressable
                     style={styles.content}
                     onPress={onToggleCollapse}

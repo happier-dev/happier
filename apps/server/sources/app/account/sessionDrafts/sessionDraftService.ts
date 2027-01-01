@@ -16,13 +16,15 @@ import {
 import { markAccountChanged } from '@/app/changes/markAccountChanged';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import { eventRouter } from '@/app/events/eventRouter';
-import { mutateAccountScopedKvRowsInTx, type AccountScopedKvRow } from '@/app/kv/accountScopedKv';
+import { AccountScopedKvWriteConflictError, mutateAccountScopedKvRowsInTx, type AccountScopedKvRow } from '@/app/kv/accountScopedKv';
 import {
     ACCOUNT_SCOPED_KV_MAX_PERSISTED_KEY_UTF8_BYTES,
     ACCOUNT_SESSION_DRAFT_KV_PREFIX,
 } from '@/app/kv/reservedAccountScopedKvRow';
+import { inSessionWriteTx } from '@/app/session/inSessionWriteTx';
 import { db } from '@/storage/db';
 import { afterTx, inTx, type Tx } from '@/storage/inTx';
+import { readTransactionState } from '@/storage/transactionState';
 import { sessionDraftContentMatchesAddress } from './sessionDraftAddressBinding';
 
 export type SessionDraftMutationServiceResult = SessionDraftMutateResponseV1
@@ -313,13 +315,20 @@ export async function listSessionDrafts(params: Readonly<{
     return { items, ...(nextAfter ? { nextAfter } : {}) };
 }
 
+class SessionDraftAccountModeChangedError extends Error {}
+
+/**
+ * Existing-session saves take the Session lock first. New-session saves write the draft
+ * before locking the Account for publication, matching Account-mode migration.
+ * Write-time conflicts and mode changes abort the transaction before becoming responses.
+ */
 export async function mutateSessionDraft(params: Readonly<{
     accountId: string;
     address: SessionDraftAddressV1;
     expectedRevision: SessionDraftExpectedRevisionV1;
     content: SessionDraftStoredContentEnvelopeV1 | null;
 }>): Promise<SessionDraftMutationServiceResult> {
-    return await inTx(async (tx) => {
+    const write = async (tx: Tx): Promise<SessionDraftMutationServiceResult> => {
         const mode = await resolveAddressMode(tx, params.accountId, params.address);
         if (!mode) return { status: 'sessionUnavailable' };
         if (!contentMatchesMode(params.content, mode)) return { status: 'invalidContentMode' };
@@ -342,6 +351,29 @@ export async function mutateSessionDraft(params: Readonly<{
 
         const record = mapRow(mutation.rows[0]!, params.address);
         await publishDraftMutationInTx(tx, { accountId: params.accountId, address: params.address, record });
+        // Account-mode migration also writes drafts before the Account cursor. Once publication
+        // owns that cursor lock, verify the mode against any migration that committed while we waited.
+        if (params.address.kind === 'newSession' && params.content !== null && readTransactionState(tx)?.postgresReadCommitted) {
+            if (await resolveAddressMode(tx, params.accountId, params.address) !== mode) {
+                throw new SessionDraftAccountModeChangedError('Account mode changed before draft publication');
+            }
+        }
         return { status: 'updated', record };
-    });
+    };
+
+    try {
+        if (params.address.kind === 'session') {
+            return await inSessionWriteTx(params.address.sessionId, write, {
+                postgresIsolationLevel: 'ReadCommitted',
+                sharedWriterAccountId: params.accountId,
+            });
+        }
+        return await inTx(write, { postgresIsolationLevel: 'ReadCommitted' });
+    } catch (error) {
+        if (error instanceof SessionDraftAccountModeChangedError) return { status: 'invalidContentMode' };
+        if (!(error instanceof AccountScopedKvWriteConflictError)) throw error;
+
+        const current = await readSessionDraft(params);
+        return { status: 'conflict', current: current.status === 'absent' ? current : current.record };
+    }
 }

@@ -4,10 +4,8 @@ import { createCatalogProviderAcpRuntime } from '@/agent/acp/runtime/createCatal
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { PermissionMode } from '@/api/types';
 import type { CursorBackendOptions } from '@/backends/cursor/acp/backend';
-import {
-  resolveCursorSessionConfigOptionUpdate,
-  resolveCursorSessionModelConfigUpdate,
-} from '@/backends/cursor/acp/cursorModelConfig';
+import { cursorAcpRuntimeSessionModelAdapter } from '@/backends/cursor/acp/cursorModelConfig';
+import { buildCursorRuntimeEnv, type CursorRuntimeEnvOptions } from '@/backends/cursor/utils/cursorRuntimeEnv';
 import type { MessageBuffer } from '@/ui/ink/messageBuffer';
 import type { SessionProviderInputConsumer } from '@/agent/runtime/sessionInput/types';
 
@@ -24,9 +22,12 @@ export function createCursorAcpRuntime(params: {
   memoryRecallGuidanceEnabled?: boolean;
   getPermissionMode?: () => PermissionMode | null | undefined;
   env?: NodeJS.ProcessEnv;
+  cursorSettings?: CursorRuntimeEnvOptions;
   startupOverrides?: Parameters<typeof createCatalogProviderAcpRuntime>[0]['startupOverrides'];
   providerInputConsumer: SessionProviderInputConsumer<unknown, unknown>;
 }) {
+  const overrides = params.cursorSettings ? buildCursorRuntimeEnv(params.cursorSettings) : {};
+  const env = Object.keys(overrides).length > 0 ? { ...params.env, ...overrides } : params.env;
   return createCatalogProviderAcpRuntime<CursorBackendOptions>({
     provider: 'cursor',
     loggerLabel: 'CursorACP',
@@ -36,7 +37,7 @@ export function createCursorAcpRuntime(params: {
     mcpServers: params.mcpServers,
     permissionHandler: params.permissionHandler,
     sessionIdentity: { kind: 'manifest-metadata' },
-    processEnv: params.env,
+    processEnv: env,
     onThinkingChange: params.onThinkingChange,
     memoryRecallGuidance: {
       enabled: params.memoryRecallGuidanceEnabled === true,
@@ -45,13 +46,10 @@ export function createCursorAcpRuntime(params: {
     startupOverrides: params.startupOverrides,
     getPermissionMode: params.getPermissionMode,
     providerInputConsumer: params.providerInputConsumer,
-    resolveSessionModelConfigUpdate: resolveCursorSessionModelConfigUpdate,
-    // CursorAcpBackend alone publishes the merged standard/proprietary catalog.
-    deriveSessionModelsFromConfigOptions: () => null,
-    resolveSessionConfigOptionUpdate: resolveCursorSessionConfigOptionUpdate,
+    ...cursorAcpRuntimeSessionModelAdapter,
     sessionMediaProviderRoots: [resolveCursorGeneratedMediaRoot({
       directory: params.directory,
-      env: params.env,
+      env,
     })],
   });
 }

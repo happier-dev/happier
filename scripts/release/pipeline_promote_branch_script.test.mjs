@@ -259,3 +259,11 @@ test('refuses an exact source that differs from the authorized candidate', () =>
   assert.notEqual(res.status, 0);
   assert.ok(!calls.some((call) => call.includes('-X')));
 });
+
+test('promote-branch leaves a target deleted during promotion absent', () => {
+  const { res, calls } = runPromoteBranch({ patchOutcome: 'not_found' });
+  assert.ok(calls.some(call => call.includes('PATCH')));
+  assert.ok(!calls.some(call => call.includes('POST')), 'must not recreate the deleted target');
+  assert.equal(res.status, 1);
+  assert.match(res.stderr, /Failed to update.*404/s);
+});

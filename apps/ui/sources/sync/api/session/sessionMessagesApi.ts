@@ -78,12 +78,14 @@ export async function fetchSessionMessagesPage(params: Readonly<{
     return parseSessionMessagesResponseJson(await response.json());
 }
 
-/** Only the server's explicit exact-message misses establish absence. */
-export async function fetchAbsentSessionTranscriptLocalIds(params: Readonly<{
+type SessionTranscriptLocalIdLookup = Readonly<{
     request: (path: string, init?: RequestInit) => Promise<Response>;
     sessionId: string;
     localIds: readonly string[];
-}>): Promise<ReadonlySet<string>> {
+}>;
+
+/** A successful exact lookup lists misses; an unavailable lookup proves neither presence nor absence. */
+async function fetchSessionTranscriptLocalIdMisses(params: SessionTranscriptLocalIdLookup): Promise<ReadonlySet<string> | null> {
     const path = `/v2/sessions/${encodeURIComponent(params.sessionId)}/messages/by-local-id`;
     let response: Response;
     try {
@@ -95,12 +97,24 @@ export async function fetchAbsentSessionTranscriptLocalIds(params: Readonly<{
         });
     } catch (error) {
         if (isTerminalAuthError(error)) throw error;
-        return new Set();
+        return null;
     }
     throwAuthenticationResponseErrorIfNeeded(response.status);
-    if (!response.ok) return new Set();
+    if (!response.ok) return null;
     const parsed = SessionMessagePresenceResponseSchema.safeParse(await response.json().catch(() => null));
-    return new Set(parsed.success ? parsed.data.absentLocalIds : []);
+    return parsed.success ? new Set(parsed.data.absentLocalIds) : null;
+}
+
+/** Only the server's explicit exact-message misses establish absence. */
+export async function fetchAbsentSessionTranscriptLocalIds(params: SessionTranscriptLocalIdLookup): Promise<ReadonlySet<string>> {
+    return await fetchSessionTranscriptLocalIdMisses(params) ?? new Set();
+}
+
+export async function fetchSessionTranscriptLocalIdPresence(
+    { localId, ...owner }: Omit<SessionTranscriptLocalIdLookup, 'localIds'> & { localId: string },
+): Promise<boolean> {
+    const misses = await fetchSessionTranscriptLocalIdMisses({ ...owner, localIds: [localId] });
+    return misses !== null && !misses.has(localId);
 }
 
 export { serializeTranscript, type TranscriptExportFormat } from './serializeTranscript';

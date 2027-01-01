@@ -12,9 +12,36 @@ import {
     SESSION_ACTION_STOP_ID,
 } from '@/components/sessions/actions/sessionActionIds';
 
-import { buildSessionRowMoreMenuItems } from './buildSessionRowActionMenuItems';
+import { buildSessionRowMoreMenuItems, SESSION_PROJECT_GO_MENU_ID } from './buildSessionRowActionMenuItems';
 
 describe('buildSessionRowMoreMenuItems', () => {
+    it('offers going to the project only when the row can navigate there', () => {
+        const target = createSessionActionTarget({
+            session: { id: 'session_1', active: false, createdAt: 1, metadata: null,
+                seq: 0, updatedAt: 1, activeAt: 1, metadataVersion: 1, agentStateVersion: 1,
+                thinking: false, thinkingAt: 0, presence: 1 },
+            serverId: 'server_1', currentUserId: null, isConnected: true, isPinned: false,
+        });
+        const menuIds = (params: Partial<Parameters<typeof buildSessionRowMoreMenuItems>[0]> = {}) =>
+            buildSessionRowMoreMenuItems({ target, iconColor: '#999', ...params }).map((item) => item.id);
+
+        expect(menuIds()).not.toContain(SESSION_PROJECT_GO_MENU_ID);
+        expect(menuIds({ canGoToProject: false })).not.toContain(SESSION_PROJECT_GO_MENU_ID);
+
+        expect(menuIds({ canGoToProject: true })).toContain(SESSION_PROJECT_GO_MENU_ID);
+
+        const withTrailing = menuIds({
+            canGoToProject: true,
+            trailingItems: [{ id: 'custom.trailing', title: 'Trailing' }],
+        });
+        expect(withTrailing.slice(-2)).toEqual([SESSION_PROJECT_GO_MENU_ID, 'custom.trailing']);
+
+        const goItem = buildSessionRowMoreMenuItems({ target, iconColor: '#999', canGoToProject: true })
+            .find((item) => item.id === SESSION_PROJECT_GO_MENU_ID);
+        expect(goItem?.title).toBeTruthy();
+        expect(goItem?.icon).toBeTruthy();
+    });
+
     it('allows an on-demand move picker without precomputed destination menu items', () => {
         const target = createSessionActionTarget({
             session: { id: 'session_1', active: false, createdAt: 1, metadata: null,

@@ -538,19 +538,26 @@ export class ApiMachineClient {
                     connectedServiceCredentialRevisionsV1: profile.connectedServiceCredentialRevisionsV1,
                 };
             })();
+        let retryableFailure: { error: unknown } | undefined;
         for (const listener of this.connectedServicesProjectionChangeListeners) {
+            notification.signal.throwIfAborted();
             try {
-                await Promise.resolve(listener(resolvedNotification));
+                await listener(resolvedNotification);
             } catch (error) {
+                notification.signal.throwIfAborted();
+                if (isAuthenticationError(error)) throw error;
                 if (!isConnectedServiceGenerationReconciliationNotAcknowledgeableError(error)) {
-                    throw error;
+                    // Report the failure after independent consumers have had a chance to apply the projection.
+                    retryableFailure ??= { error };
+                    continue;
                 }
                 logger.debug('[API MACHINE] Connected-services generation reconciliation awaits another domain event', {
                     source: notification.source,
                 });
             }
-            notification.signal.throwIfAborted();
         }
+        notification.signal.throwIfAborted();
+        if (retryableFailure) throw retryableFailure.error;
     }
 
     onMachineTransferEnvelope(listener: (payload: MachineTransferReceiveEnvelope) => void): () => void {

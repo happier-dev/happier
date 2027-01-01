@@ -1,4 +1,5 @@
 import { providers } from '@happier-dev/agents';
+import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol';
 
 import type { OpenCodeModelRef } from './types';
 import { asRecord, normalizeString } from './openCodeParsing';
@@ -45,6 +46,13 @@ export function parseOpenCodeModelId(raw: string): OpenCodeModelRef | null {
   const idx = trimmed.indexOf('/');
   if (idx <= 0 || idx === trimmed.length - 1) return null;
   return { providerID: trimmed.slice(0, idx), modelID: trimmed.slice(idx + 1) };
+}
+
+export function readOpenCodeV2SessionModel(session: unknown): OpenCodeModelRef | null {
+  const model = asRecord(asRecord(session)?.model);
+  const providerID = readNonBlankOpaqueIdentifier(model?.providerID);
+  const modelID = readNonBlankOpaqueIdentifier(model?.id);
+  return providerID && modelID ? { providerID, modelID } : null;
 }
 
 export function resolveOpenCodeDefaultProviderIdFromModelId(modelId: string): string {

@@ -221,9 +221,12 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
+  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
   # Speed up CI: UI postinstall vendors large web-only assets (Monaco/Kokoro/Skia web).
   # Tests and native builds do not require these assets.
   HAPPIER_UI_VENDOR_WEB_ASSETS: "0"
+  HAPPIER_CI_REUSE_INSTALLED_PACKAGES: "1"
 
 jobs:
   ci_plan:
@@ -537,6 +540,7 @@ jobs:
         if: ${{ !inputs.select_jobs_explicitly }}
         env:
           DEV_PUSH: ${{ github.event_name == 'push' && github.ref_name == 'dev' }}
+          PULL_REQUEST: ${{ github.event_name == 'pull_request' }}
           CLI_ONLY_HOTFIX: ${{ github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/') && steps.unmatched.outputs.cli_only == 'true' }}
           CHANGED_PATHS_JSON: ${{ steps.changes.outputs.changed_files || '[]' }}
           WORKSPACE_UI_CHANGED: ${{ steps.unmatched.outputs.ui }}
@@ -800,6 +804,9 @@ jobs:
           sqlite3 --version
 
       - name: Run UI E2E
+        env:
+          # The core journeys and the changed area's tests run one after the other and share the built App.
+          HAPPIER_E2E_UI_WEB_EXPORT_NAMESPACE: ci
         run: |
           set -euo pipefail
           if [ "$UI_E2E_SMOKE" = "true" ]; then
@@ -3643,6 +3650,7 @@ jobs:
         with:
           ref: ${{ inputs.checkout_sha || github.sha }}
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:

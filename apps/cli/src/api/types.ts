@@ -852,6 +852,7 @@ export type AgentState = {
     modelScopedConfigTombstonesV1?: boolean | null | undefined
     askUserQuestionAnswersInPermission?: boolean | null | undefined
     structuredQuestionAnswersV1Supported?: boolean | null | undefined
+    delegatedQuestionAnswersV1Supported?: boolean | null | undefined
     inFlightSteer?: boolean | null | undefined
     inFlightSteerSupported?: boolean | null | undefined
     inFlightSteerAvailable?: boolean | null | undefined

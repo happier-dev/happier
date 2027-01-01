@@ -393,6 +393,7 @@ export class UsageLimitRecoveryScheduler {
     issueFingerprint: string;
     armedAtMs: number;
     runtimeAuthRecoveryAttemptId?: string;
+    proofKind?: ProviderOutcomeProofKind;
   }>): Promise<UsageLimitRecoveryCancelExactResult> {
     const observed = this.read(input.sessionId);
     if (!observed) return { status: 'missing' };
@@ -400,7 +401,8 @@ export class UsageLimitRecoveryScheduler {
       sessionId: input.sessionId,
       recoveryKey: input.sessionId,
       intent: { ...observed, status: 'cancelled', nextCheckAtMs: null },
-      expectedCurrent: (current) => hasSameUsageLimitRecoveryIdentity(current, input),
+      expectedCurrent: (current) => hasSameUsageLimitRecoveryIdentity(current, input)
+        && (input.proofKind === undefined || isRecoveredProviderOutcomeProof(input.proofKind, current.resumePromptMode)),
       merge: (current) => ({ ...current, status: 'cancelled', nextCheckAtMs: null }),
     });
     if (settlement.status === 'settled') {
@@ -421,7 +423,7 @@ export class UsageLimitRecoveryScheduler {
     observedAtMs?: number;
   }>): Promise<UsageLimitRecoveryIntent | null> {
     const intent = this.read(input.sessionId);
-    if (!intent || !isRecoveredProviderOutcomeProof(input.proofKind)) return intent;
+    if (!intent || !isRecoveredProviderOutcomeProof(input.proofKind, intent.resumePromptMode)) return intent;
     if (!isPendingUsageLimitRecoveryStatus(intent.status)) return intent;
     if (
       typeof input.observedAtMs === 'number'
@@ -452,6 +454,7 @@ export class UsageLimitRecoveryScheduler {
       sessionId: input.sessionId,
       issueFingerprint: intent.issueFingerprint,
       armedAtMs: intent.armedAtMs,
+      proofKind: input.proofKind,
       ...(intent.runtimeAuthRecoveryAttemptId
         ? { runtimeAuthRecoveryAttemptId: intent.runtimeAuthRecoveryAttemptId }
         : {}),

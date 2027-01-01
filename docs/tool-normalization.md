@@ -65,6 +65,13 @@ At the **CLI boundary** (before events become “session messages”), tool call
 
 This is the **preferred** normalization path.
 
+Pi RPC sends the current Bash output snapshot in each progress event. A snapshot can be a
+rolling tail. The ACP publisher upserts one progress row with an increasing
+`_acp.snapshotRevision`, and the transcript reducer replaces the visible output when it
+receives a newer revision. The publisher writes the authoritative completion separately
+so both live delivery and transcript replay can finish the same tool call. Append-style
+tool output continues to use the existing chunk handling.
+
 ### Codex local-control: where tool events come from
 
 Codex local-control is intentionally different from Claude local-control:

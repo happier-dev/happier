@@ -19,6 +19,11 @@ const stylesheet = StyleSheet.create((theme) => ({
         marginBottom: 7,
         gap: 8,
     },
+    // A horizontal ScrollView grows by default. In the content-sized user bubble that adds the
+    // message text's own height again, so the bubble would paint over its neighbouring rows.
+    strip: {
+        flexGrow: 0,
+    },
     row: {
         flexDirection: 'row',
         gap: 8,
@@ -89,7 +94,12 @@ export const AttachmentsMessageRow = React.memo(function AttachmentsMessageRow(p
 
     return (
         <View testID="message-attachments-row" style={styles.container}>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.row}>
+            <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                style={styles.strip}
+                contentContainerStyle={styles.row}
+            >
                 {props.attachments.map((a, index) => {
                     const content = (
                         <>

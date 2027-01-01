@@ -4,6 +4,7 @@ import type { AgentId, AgentToolsDelivery, AgentToolsSupportLevel } from './type
 export type AgentToolsCapability = Readonly<{
   delivery: AgentToolsDelivery;
   support: AgentToolsSupportLevel;
+  nativeQuestionTool?: 'AskUserQuestion';
 }>;
 
 export function getAgentToolsCapability(agentId: AgentId): AgentToolsCapability {

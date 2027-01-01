@@ -187,4 +187,30 @@ describe('createActionExecutor (review.start)', () => {
     });
     expect(executionRunStart).not.toHaveBeenCalled();
   });
+
+  it('does not leak notifyParentOnCompletion into inline review input for current_session reviews', async () => {
+    for (const value of [true, false, undefined] as const) {
+      const executionRunStart = vi.fn(async () => ({ runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' }));
+      const reviewStartInline = vi.fn(async () => ({ ok: true, reviewTurnId: 'turn_1' }));
+      const executor = createActionExecutor(createDeps({ executionRunStart, reviewStartInline }));
+
+      const res = await executor.execute(
+        'review.start',
+        {
+          sessionId: 's1',
+          engineIds: ['codex'],
+          instructions: 'Review inline.',
+          runLocation: 'current_session',
+          ...(value === undefined ? {} : { notifyParentOnCompletion: value }),
+        },
+        { defaultSessionId: 's1' },
+      );
+
+      expect(res.ok).toBe(true);
+      expect(executionRunStart).not.toHaveBeenCalled();
+      const [inlineParams] = reviewStartInline.mock.calls[0] as [Record<string, unknown>];
+      const inlineInput = inlineParams.input as Record<string, unknown>;
+      expect(Object.prototype.hasOwnProperty.call(inlineInput, 'notifyParentOnCompletion')).toBe(false);
+    }
+  });
 });

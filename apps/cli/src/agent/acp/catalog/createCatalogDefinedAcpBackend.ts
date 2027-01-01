@@ -6,6 +6,7 @@ import type { PermissionMode } from '@/api/types';
 import { createAcpBackend } from '@/agent/acp/createAcpBackend';
 import type { AgentBackend, AgentFactoryOptions, AgentSessionOpenOptions, McpServerConfig, SessionId, StartSessionResult } from '@/agent/core';
 import { requireProviderCliLaunchSpec } from '@/runtime/managedTools/requireProviderCliLaunchSpec';
+import { buildEffectiveProcessEnv } from '@/runtime/isolation/effectiveProcessEnv';
 import { SessionControlApplyError } from '@/agent/runtime/sessionControlApplyError';
 import { resolveAcpCatalogTransportHandler } from './transport/resolveAcpCatalogTransportHandler';
 
@@ -20,6 +21,8 @@ export type CatalogDefinedAcpBackendOptions = AgentFactoryOptions & Readonly<{
   mcpServers?: Record<string, McpServerConfig>;
   happierSessionId?: string;
   permissionHandler?: AcpPermissionHandler;
+  cancelTurnOnPermissionDenied?: AcpBackendOptions['cancelTurnOnPermissionDenied'];
+  formElicitation?: boolean;
   permissionMode?: PermissionMode;
   getPermissionMode?: () => PermissionMode | null | undefined;
   prepareProcessLaunch?: AcpBackendOptions['prepareProcessLaunch'];
@@ -49,7 +52,9 @@ export function createCatalogDefinedAcpBackend(
     throw new Error(`Agent '${agentId}' is not a built-in generic ACP agent`);
   }
   const resolveDefaultLaunch = (): CatalogLaunch => {
-    const launch = requireProviderCliLaunchSpec(agentId, { processEnv: { ...process.env, ...options.env } });
+    const launch = requireProviderCliLaunchSpec(agentId, {
+      processEnv: buildEffectiveProcessEnv(process.env, options.env, options.unsetEnv),
+    });
     return { command: launch.command, args: [...launch.args, ...config.launcher.args] };
   };
   const prepareLaunch = typeof options.launch === 'function' ? options.launch : undefined;
@@ -103,7 +108,8 @@ export function createCatalogDefinedAcpBackend(
     initialSessionModeId: options.initialSessionModeId,
     mcpServers: config.mcpServers === 'drop' ? undefined : options.mcpServers,
     permissionHandler: options.permissionHandler,
-    formElicitation: config.formElicitation === true,
+    cancelTurnOnPermissionDenied: options.cancelTurnOnPermissionDenied,
+    formElicitation: options.formElicitation ?? (config.formElicitation === true),
     permissionMode: options.permissionMode,
     getPermissionMode: options.getPermissionMode,
     providerTurnSource: options.providerTurnSource,

@@ -4,9 +4,7 @@ import Constants from 'expo-constants';
 import { useRouter } from 'expo-router';
 import { useUnistyles } from 'react-native-unistyles';
 import {
-  DoctorSnapshotSchema,
   sanitizeBugReportUrl,
-  sanitizeDoctorSnapshotUrls,
   type DoctorSnapshot,
 } from '@happier-dev/protocol';
 
@@ -33,7 +31,7 @@ import {
   useRealtimeStatus,
   useSocketStatus,
 } from '@/sync/domains/state/storage';
-import { machineCollectBugReportDiagnostics } from '@/sync/ops/machines';
+import { machineCollectDoctorSnapshot } from '@/sync/ops/machines';
 import { t } from '@/text';
 import { isMachineOnline } from '@/utils/sessions/machineUtils';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -140,21 +138,20 @@ export const SystemStatusView = React.memo(function SystemStatusView() {
       [params.machineId]: { status: 'loading' },
     }));
 
-    const diagnostics = await machineCollectBugReportDiagnostics(params.machineId, { timeoutMs: params.timeoutMs });
-    const fetchedAt = Date.now();
-
-    const rawDoctorSnapshot = (diagnostics as { doctorSnapshot?: unknown } | null)?.doctorSnapshot;
-    const parsed = DoctorSnapshotSchema.safeParse(rawDoctorSnapshot);
-    if (!parsed.success) {
+    const result = await machineCollectDoctorSnapshot(params.machineId, {
+      serverId: params.serverId,
+      timeoutMs: params.timeoutMs,
+    });
+    if (result.status === 'error') {
       setDoctorFetchByMachineId((prev) => ({
         ...prev,
-        [params.machineId]: { status: 'error', detail: t('systemStatus.machine.fetchDoctorSnapshot.invalid') },
+        [params.machineId]: { status: 'error', detail: t(result.messageKey) },
       }));
       return;
     }
 
-    const snapshot = sanitizeDoctorSnapshotUrls(parsed.data);
-    const cachedAt = fetchedAt;
+    const { snapshot } = result;
+    const cachedAt = Date.now();
     writeCachedMachineDoctorSnapshot({ serverId: params.serverId, machineId: params.machineId, cachedAt, snapshot });
 
     setDoctorFetchByMachineId((prev) => ({

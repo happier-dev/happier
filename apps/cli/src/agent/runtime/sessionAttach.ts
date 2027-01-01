@@ -1,11 +1,10 @@
-import { decodeBase64 } from '@/api/encryption';
 import {
   assertSessionAttachFilePathWithinBaseDir,
   HAPPIER_DAEMON_INITIAL_TITLE_FILE_ENV_KEY,
   resolveInitialSessionTitleBaseDir,
   resolveSessionAttachBaseDir,
 } from '@/agent/runtime/sessionAttachPaths';
-import { SessionAttachPayloadSchema } from '@/agent/runtime/sessionAttachPayload';
+import { decodeSessionAttachEncryptionContext, SessionAttachPayloadSchema } from '@/agent/runtime/sessionAttachPayload';
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
 import { expandHomeDirPath } from '@/utils/path/expandHomeDirPath';
@@ -77,18 +76,10 @@ export async function readSessionAttachFromEnv(): Promise<SessionAttachSecret | 
     ...(lastObservedMessageSeq !== undefined ? { lastObservedMessageSeq } : {}),
     ...(initialTranscriptAfterSeq !== undefined ? { initialTranscriptAfterSeq } : {}),
   };
-  if ('encryptionMode' in payload && payload.encryptionMode === 'plain') {
-    return { encryptionMode: 'plain', ...cursorFields };
-  }
-
-  const key = decodeBase64(payload.encryptionKeyBase64, 'base64');
-  if (key.length !== 32) throw new Error('Invalid session encryption key length');
-  return {
-    encryptionMode: 'e2ee',
-    encryptionKey: key,
-    encryptionVariant: payload.encryptionVariant,
-    ...cursorFields,
-  };
+  const encryptionContext = decodeSessionAttachEncryptionContext(payload);
+  return encryptionContext.encryptionVariant === 'plain'
+    ? { encryptionMode: 'plain', ...cursorFields }
+    : { encryptionMode: 'e2ee', ...encryptionContext, ...cursorFields };
 }
 
 export async function readInitialSessionTitleFromEnv(env: NodeJS.ProcessEnv): Promise<string | null> {

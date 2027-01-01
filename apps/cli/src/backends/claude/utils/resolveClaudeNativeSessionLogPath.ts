@@ -3,9 +3,12 @@ import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 import { readJsonlFileForward } from '@/api/directSessions/filePaging/jsonlForwardReader';
 import {
+  listClaudeDirectSessionFiles,
+  readProjectlessClaudeDirectSessionSource,
   readRecordedClaudeDirectSessionSource,
   resolveClaudeDirectSessionFile,
 } from '../directSessions/resolveClaudeDirectSessionFile';
+import { resolveClaudeConfigDir } from '../directSessions/resolveClaudeConfigDir';
 import { resolveClaudeSessionTranscriptPath } from './claudeCheckSession';
 import { resolveConfiguredClaudeConfigDir } from './resolveConfiguredClaudeConfigDir';
 import { readClaudeTranscriptRecordSessionId } from './readClaudeTranscriptRecordSessionId';
@@ -85,6 +88,41 @@ export async function resolveProvenClaudeNativeTranscriptFile(input: Readonly<{
   return path && await hasClaudeTranscriptSessionProof({ ...input, path }) ? path : null;
 }
 
+function readRecordedClaudeTranscriptPath(metadata: Record<string, unknown>, sessionId: string): string {
+  return (metadata.claudeSessionId == null || metadata.claudeSessionId === sessionId)
+    && typeof metadata.claudeTranscriptPath === 'string' ? metadata.claudeTranscriptPath.trim() : '';
+}
+
+/**
+ * For a link without a project, verify the recorded path and then search the linked config directory.
+ * Undefined means the metadata has no such link. Null means no transcript proved this conversation.
+ */
+export async function resolveProjectlessLinkedClaudeTranscript(input: Readonly<{
+  sessionId: string;
+  metadata: Record<string, unknown>;
+  configDir?: string;
+  env?: NodeJS.ProcessEnv;
+}>): Promise<string | null | undefined> {
+  const { sessionId, metadata, env = process.env } = input;
+  const source = readProjectlessClaudeDirectSessionSource(metadata, sessionId);
+  if (!source) return undefined;
+  const linkedConfigDir = resolve(resolveClaudeConfigDir({ source, env }));
+  const prove = (candidate: string) => resolveProvenClaudeNativeTranscriptFile({
+    sessionId, candidate, configDir: input.configDir ?? linkedConfigDir, allowIncompleteTail: true,
+  });
+  const recordedPath = readRecordedClaudeTranscriptPath(metadata, sessionId);
+  if (recordedPath) {
+    const proven = await prove(recordedPath);
+    if (proven) return proven;
+  }
+  for (const file of await listClaudeDirectSessionFiles({ configDir: linkedConfigDir, remoteSessionId: sessionId })) {
+    if (file.filePath === recordedPath) continue;
+    const proven = await prove(file.filePath);
+    if (proven) return proven;
+  }
+  return null;
+}
+
 /** Undefined means there is no recorded transcript for this identity. Null means its file is unavailable. */
 export async function resolveRecordedClaudeResumeTranscript(input: Readonly<{
   sessionId: string;
@@ -94,8 +132,7 @@ export async function resolveRecordedClaudeResumeTranscript(input: Readonly<{
 }>): Promise<string | null | undefined> {
   const { sessionId, metadata, configDir, importedHandoffProjectId } = input;
   const linkedSource = readRecordedClaudeDirectSessionSource(metadata.directSessionV1, sessionId, metadata.claudeSessionId);
-  const recordedPath = (metadata.claudeSessionId == null || metadata.claudeSessionId === sessionId)
-    && typeof metadata.claudeTranscriptPath === 'string' ? metadata.claudeTranscriptPath.trim() : '';
+  const recordedPath = readRecordedClaudeTranscriptPath(metadata, sessionId);
   const importedSource = recordedPath ? null : readRecordedClaudeDirectSessionSource(metadata.externalHistoryImportV1, sessionId, metadata.claudeSessionId);
   // Target import owns the exact project until the handoff publishes the new binding.
   const source = importedHandoffProjectId !== undefined
@@ -108,10 +145,11 @@ export async function resolveRecordedClaudeResumeTranscript(input: Readonly<{
       sessionId, candidate: resolve(file.filePath), configDir, allowIncompleteTail: true,
     });
   }
-  if (!recordedPath) return undefined;
-  return await resolveProvenClaudeNativeTranscriptFile({
+  const projectless = await resolveProjectlessLinkedClaudeTranscript({ sessionId, metadata, configDir });
+  if (projectless !== undefined) return projectless;
+  return recordedPath ? await resolveProvenClaudeNativeTranscriptFile({
     sessionId, candidate: recordedPath, configDir, allowIncompleteTail: true,
-  });
+  }) : undefined;
 }
 
 export async function resolveClaudeNativeSessionLogPath(input: Readonly<{

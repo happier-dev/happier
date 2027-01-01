@@ -760,14 +760,18 @@ export class ConnectedServiceQuotasCoordinator {
     const existing = this.failureStateByBindingKey.get(params.key);
     const consecutiveFailures = Math.min((existing?.consecutiveFailures ?? 0) + 1, 30);
     const retryAfterMs = readFiniteNonNegativeMs(params.retryAfterMs);
+    const retained = {
+      ...(existing?.inconclusiveRefreshProbeCount !== undefined
+        ? { inconclusiveRefreshProbeCount: existing.inconclusiveRefreshProbeCount }
+        : {}),
+      ...(existing?.awaitingQuotaAfterCredentialRefresh ? { awaitingQuotaAfterCredentialRefresh: true as const } : {}),
+    };
     if (retryAfterMs !== null) {
       const floorMs = readFiniteNonNegativeMs(params.retryAfterBackoffMinMs) ?? 0;
       this.failureStateByBindingKey.set(params.key, {
         consecutiveFailures,
         nextAllowedAt: params.now + Math.max(retryAfterMs, floorMs, 1),
-        ...(existing?.inconclusiveRefreshProbeCount !== undefined
-          ? { inconclusiveRefreshProbeCount: existing.inconclusiveRefreshProbeCount }
-          : {}),
+        ...retained,
       });
       return;
     }
@@ -784,9 +788,7 @@ export class ConnectedServiceQuotasCoordinator {
       consecutiveFailures,
       nextAllowedAt: params.now + jitteredMs,
       ...(suspended ? { suspended: true as const } : {}),
-      ...(existing?.inconclusiveRefreshProbeCount !== undefined
-        ? { inconclusiveRefreshProbeCount: existing.inconclusiveRefreshProbeCount }
-        : {}),
+      ...retained,
     });
   }
 
@@ -2847,6 +2849,8 @@ export class ConnectedServiceQuotasCoordinator {
     credentialExpired?: boolean;
     error: unknown;
     now: number;
+    retryAfterBackoffMinMs?: number;
+    suspendAtCap?: boolean;
     signal?: AbortSignal;
   }>): Promise<Readonly<{
     status: ConnectedServiceCredentialHealthV1['status'];
@@ -2865,7 +2869,17 @@ export class ConnectedServiceQuotasCoordinator {
     let health = buildQuotaAuthFailureCredentialHealth(input.error, input.now, {
       consecutiveFailuresBeforeCurrent: existingFailureState?.consecutiveFailures ?? 0,
     });
-    if (shouldProbeCredentialRefreshForQuotaFailure(input.error, {
+    if (existingFailureState?.awaitingQuotaAfterCredentialRefresh && !input.credentialExpired) {
+      // Renewal proved the credential could rotate. A refusal of the follow-up
+      // usage read belongs to quota, and must pass through its existing backoff.
+      const { awaitingQuotaAfterCredentialRefresh: _awaitingQuota, ...failure } = existingFailureState;
+      this.failureStateByBindingKey.set(bindingKey, failure);
+      this.applyFailureBackoff({
+        now: this.now(), key: bindingKey, retryAfterMs: readQuotaRetryAfterMs(input.error),
+        retryAfterBackoffMinMs: input.retryAfterBackoffMinMs, suspendAtCap: input.suspendAtCap,
+      });
+      if (!health.reconnectRequired) return null;
+    } else if (shouldProbeCredentialRefreshForQuotaFailure(input.error, {
       consecutiveFailures,
       credentialExpired: input.credentialExpired === true,
     })) {
@@ -2879,7 +2893,7 @@ export class ConnectedServiceQuotasCoordinator {
               profileId: input.profileId,
               force: true,
               reason: 'auth_failure',
-              ...(input.credentialExpired === true && input.expectedCredentialRevision
+              ...(input.expectedCredentialRevision
                 ? { expectedCredentialRevision: input.expectedCredentialRevision }
                 : {}),
             }),
@@ -2910,7 +2924,14 @@ export class ConnectedServiceQuotasCoordinator {
         // The refresh owner already persisted connected health for the newly
         // committed revision. The quota failure belongs to the predecessor
         // credential and must not overwrite that successful refresh result.
-        this.failureStateByBindingKey.delete(bindingKey);
+        const retryAfterMs = readQuotaRetryAfterMs(input.error);
+        if (retryAfterMs !== null) {
+          this.applyFailureBackoff({ now: this.now(), key: bindingKey,
+            retryAfterMs, retryAfterBackoffMinMs: input.retryAfterBackoffMinMs });
+        }
+        const { inconclusiveRefreshProbeCount: _inconclusive, ...quotaFailure } =
+          this.failureStateByBindingKey.get(bindingKey) ?? { consecutiveFailures: 0, nextAllowedAt: input.now };
+        this.failureStateByBindingKey.set(bindingKey, { ...quotaFailure, awaitingQuotaAfterCredentialRefresh: true });
         return { status: 'connected' };
       }
       const providerStatus = isRecord(input.error) ? input.error.status : undefined;
@@ -3373,6 +3394,7 @@ export class ConnectedServiceQuotasCoordinator {
             credentialExpired,
             error,
             now,
+            retryAfterBackoffMinMs: fetcher.pollPolicy?.retryAfterBackoffMinMs,
             signal: deadlineAtMs === null ? undefined : deadlineController.signal,
           }).catch(() => false);
           if (deadlineExceeded()) return;
@@ -5307,6 +5329,8 @@ export class ConnectedServiceQuotasCoordinator {
             credentialExpired,
             error,
             now,
+            retryAfterBackoffMinMs: fetcher?.pollPolicy?.retryAfterBackoffMinMs,
+            suspendAtCap: true,
           }).catch(() => {
             logger.infoFile('[ConnectedServices] Quota credential health persistence unavailable', { serviceId, profileId });
             return null;

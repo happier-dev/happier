@@ -462,6 +462,8 @@ const IntentStartCommonSchema = lazySchema(() => z.object({
   // Optional per-target override keyed by backend target key (e.g. { "agent:codex": "openai-codex:team" }).
   // A per-target entry wins over the blanket `connectedServices` for that target.
   connectedServicesByBackendTargetKey: z.record(z.string().min(1), z.unknown()).optional(),
+  // Omit to inherit accountSettings.executionRunsNotifyParentOnCompletionDefault.
+  notifyParentOnCompletion: z.boolean().optional(),
   waitForCompletion: z.boolean().optional(),
   waitTimeoutSeconds: z.number().int().min(1).max(MAX_EXECUTION_RUN_OBSERVATION_TIMEOUT_SECONDS).optional(),
 }).passthrough());
@@ -520,6 +522,8 @@ const ExecutionRunStartInputSchema = lazySchema(() => z.object({
   // at the action boundary. Omit to use the account's configured default exactly as stored (literal:
   // a profile default binds to that profile, a pool default binds to that pool — no silent upgrade).
   connectedServices: z.unknown().optional(),
+  // Omit to inherit accountSettings.executionRunsNotifyParentOnCompletionDefault.
+  notifyParentOnCompletion: z.boolean().optional(),
   waitForCompletion: z.boolean().optional(),
   waitTimeoutSeconds: z.number().int().min(1).max(MAX_EXECUTION_RUN_OBSERVATION_TIMEOUT_SECONDS).optional(),
 }).passthrough());

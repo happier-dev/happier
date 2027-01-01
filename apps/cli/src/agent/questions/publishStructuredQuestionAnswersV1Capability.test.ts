@@ -7,7 +7,7 @@ describe('publishStructuredQuestionAnswersV1Capability', () => {
         const update = publishStructuredQuestionAnswersV1Capability({ requests: {}, capabilities: { inFlightSteer: true } });
         expect(update).toEqual({
             requests: {},
-            capabilities: { inFlightSteer: true, structuredQuestionAnswersV1Supported: true },
+            capabilities: { inFlightSteer: true, structuredQuestionAnswersV1Supported: true, delegatedQuestionAnswersV1Supported: true },
         });
     });
 });

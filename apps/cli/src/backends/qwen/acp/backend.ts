@@ -10,6 +10,7 @@ import type { AgentBackend, AgentFactoryOptions, McpServerConfig } from '@/agent
 import { qwenTransport } from '@/backends/qwen/acp/transport';
 import type { PermissionMode } from '@/api/types';
 import { requireProviderCliLaunchSpec } from '@/runtime/managedTools/requireProviderCliLaunchSpec';
+import { buildEffectiveProcessEnv } from '@/runtime/isolation/effectiveProcessEnv';
 import { buildQwenAcpArgs } from './approvalMode';
 
 export interface QwenBackendOptions extends AgentFactoryOptions {
@@ -19,7 +20,7 @@ export interface QwenBackendOptions extends AgentFactoryOptions {
 }
 
 export function createQwenBackend(options: QwenBackendOptions): AgentBackend {
-  const processEnv = { ...process.env, ...options.env };
+  const processEnv = buildEffectiveProcessEnv(process.env, options.env, options.unsetEnv);
   const launch = requireProviderCliLaunchSpec('qwen', { processEnv });
 
   const backendOptions: AcpBackendOptions = {
@@ -33,6 +34,7 @@ export function createQwenBackend(options: QwenBackendOptions): AgentBackend {
       NODE_ENV: 'production',
       DEBUG: '',
     },
+    ...(options.unsetEnv?.length ? { unsetEnv: options.unsetEnv } : {}),
     mcpServers: options.mcpServers,
     permissionHandler: options.permissionHandler,
     transportHandler: qwenTransport,

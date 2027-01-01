@@ -47,13 +47,14 @@ export function TranscriptJumpAttention(props: Readonly<{
     });
     return (
         <View {...(props.viewProps ?? null)} style={props.style}>
-            {token != null ? <TranscriptJumpAttentionRing key={token} radius={props.radius} /> : null}
+            {token != null ? <JumpAttentionRing key={token} radius={props.radius} /> : null}
             {props.children}
         </View>
     );
 }
 
-const TranscriptJumpAttentionRing = React.memo(function TranscriptJumpAttentionRing(props: Readonly<{ radius: number }>) {
+/** The "you arrived here" ring on its own, for landing targets outside the transcript. Mount it as the first child of the target. */
+export const JumpAttentionRing = React.memo(function JumpAttentionRing(props: Readonly<{ radius: number }>) {
     const reducedMotion = useReducedMotionPreference();
     const opacityRef = React.useRef<Animated.Value | null>(null);
     const scaleRef = React.useRef<Animated.Value | null>(null);

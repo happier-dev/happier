@@ -20,6 +20,7 @@ import {
 } from '@/components/sessions/transcript/webTranscriptScrollMetrics';
 import type { TranscriptListShellPlatformInteractionProps } from '@/components/sessions/transcript/viewport/shell/TranscriptListShell';
 import type { WebDomScrollObservation } from '@/components/sessions/transcript/viewport/driver/webDomObservation';
+import { isNativeTranscriptScrollable } from '@/components/sessions/transcript/scroll/isNativeTranscriptScrollable';
 import type { WebScrollMovementFact } from '@/components/sessions/transcript/scroll/resolveWebGenuineScrollMovement';
 import {
     applyTranscriptLifecycleScrollObservationPlan,
@@ -284,7 +285,6 @@ export type TranscriptScrollObservationHostDeps = Readonly<{
     usesNativeFlashListBottomMaintenance: boolean;
     viewportCommandController: Readonly<{ activeOwner(): TranscriptViewportOwner }>;
     wantsPinnedRef: MutableRef<boolean>;
-    composerInsetHeightRef: MutableRef<number>;
     routeJumpSeq: number | null;
     requestAutomaticLiveTailPin(
         previousWebMetrics: WebTranscriptScrollMetrics | null,
@@ -1599,7 +1599,7 @@ export function useTranscriptScrollObservationHost(
             : params.distanceFromBottom;
         const scrollable = usesWebDomMetrics
             ? isWebTranscriptScrollable(params.webMetrics!, 16)
-            : layoutHeight > 0 && contentHeight > layoutHeight + 16;
+            : isNativeTranscriptScrollable({ contentHeight, layoutHeight });
         const followGateOpen = deps.platformOS === 'web'
             ? !(deps.wantsPinnedRef.current && distanceFromBottom <= deps.pinThresholdPx)
             : deps.bottomFollowModeStateRef.current.mode !== 'following' && !deps.wantsPinnedRef.current;
@@ -1899,6 +1899,11 @@ export function useTranscriptScrollObservationHost(
         commitLayoutHeight: (height: number) => {
             deps.listLayoutHeightRef.current = height;
             deps.setListLayoutHeight(height);
+            // The same content can stop (or start) filling a resized viewport.
+            const contentHeight = deps.listContentHeightRef.current;
+            if (deps.shouldCommitContentHeightState(contentHeight)) {
+                deps.setListContentHeight(contentHeight);
+            }
         },
         observeMountSettleMetrics: () => {
             deps.observeMountSettleMetrics({
@@ -1925,6 +1930,7 @@ export function useTranscriptScrollObservationHost(
     }), [
         deps.captureNativeBottomFollowPreviousFollow,
         deps.captureWebBottomFollowPreviousMetrics,
+        deps.listContentHeightRef,
         deps.listLayoutHeightRef,
         deps.lastPinOffsetForIntentRef,
         deps.observeMountSettleMetrics,
@@ -1936,7 +1942,9 @@ export function useTranscriptScrollObservationHost(
         deps.requestAutomaticLiveTailPin,
         deps.resolveViewportTelemetryMode,
         deps.runEntryRestoreAttempt,
+        deps.setListContentHeight,
         deps.setListLayoutHeight,
+        deps.shouldCommitContentHeightState,
         deps.verifyNativeSliceEntryRestoreTransaction,
     ]);
     const contentSizeObservationApplierEffects = React.useMemo<TranscriptContentSizeObservationApplierEffects<WebTranscriptScrollMetrics>>(() => ({
@@ -2072,7 +2080,6 @@ export function useTranscriptScrollObservationHost(
     ]);
     const onContentSizeChange = React.useCallback((_: number, h: number) => {
         const contentSizeObservation = deps.measurementHost.observeContentSizeChange({
-            composerInsetHeight: deps.composerInsetHeightRef.current,
             latestCommittedActivityKey: deps.latestCommittedActivityKey ?? null,
             platform: deps.platformOS === 'web' ? 'web' : 'native',
             previousMeasuredContentHeight: deps.listContentHeightRef.current,
@@ -2088,7 +2095,6 @@ export function useTranscriptScrollObservationHost(
             shouldRestoreNativeEntry: deps.sessionEntryViewportRef.current?.shouldFollowBottom === false,
         }, contentSizeObservationApplierEffects);
     }, [
-        deps.composerInsetHeightRef,
         continuousFollowOwner,
         deps.latestCommittedActivityKey,
         deps.listContentHeightRef,

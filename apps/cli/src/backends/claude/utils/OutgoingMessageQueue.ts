@@ -37,6 +37,7 @@ export class OutgoingMessageQueue {
         toolCallIds?: string[],
         releaseToolCallIds?: string[],
         meta?: Record<string, unknown>,
+        sidechainSource?: ClaudeTranscriptObservation['sidechainSource'],
     }) {
         void this.lock.inLock(async () => {
             if (options?.releaseToolCallIds && options.releaseToolCallIds.length > 0) {
@@ -58,7 +59,11 @@ export class OutgoingMessageQueue {
             const item: QueueItem = {
                 id: this.nextId++,
                 kind: 'observation',
-                observation: { message, meta: options?.meta },
+                observation: {
+                    message,
+                    meta: options?.meta,
+                    ...(options?.sidechainSource ? { sidechainSource: options.sidechainSource } : {}),
+                },
                 toolCallIds: options?.toolCallIds,
                 released: !options?.delay,
             };

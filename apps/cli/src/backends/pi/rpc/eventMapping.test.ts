@@ -94,7 +94,7 @@ describe('mapPiRpcEventToAgentMessages', () => {
     ]);
   });
 
-  it('maps tool execution updates to streaming tool-result chunks', () => {
+  it('maps cumulative tool execution updates to streaming tool-result snapshots', () => {
     const output = mapPiRpcEventToAgentMessages({
       type: 'tool_execution_update',
       toolCallId: 'call-1',
@@ -104,7 +104,7 @@ describe('mapPiRpcEventToAgentMessages', () => {
     });
 
     expect(output).toEqual([
-      { type: 'tool-result', callId: 'call-1', toolName: 'bash', result: { _stream: true, stdoutChunk: 'hi\\n' } },
+      { type: 'tool-result', callId: 'call-1', toolName: 'bash', result: { _stream: true, _streamSnapshot: true, stdoutChunk: 'hi\\n' } },
     ]);
   });
 

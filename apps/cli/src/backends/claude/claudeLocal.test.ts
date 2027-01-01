@@ -69,10 +69,6 @@ vi.mock('./utils/path', () => ({
     getProjectPath: vi.fn((path: string) => path)
 }));
 
-vi.mock('./utils/systemPrompt', () => ({
-    getClaudeSystemPrompt: () => 'test-system-prompt',
-    systemPrompt: () => 'test-system-prompt',
-}));
 
 vi.mock('./utils/resolveClaudeCliPath', () => ({
     resolveClaudeCliPath: mockResolveClaudeCliPath,
@@ -596,7 +592,6 @@ describe('claudeLocal --continue handling', () => {
         const appendIndex = spawnArgs.indexOf('--append-system-prompt');
         expect(appendIndex).toBeGreaterThan(-1);
         expect(spawnArgs[appendIndex + 1]).toBe('CENTRALIZED_EFFECTIVE_PROMPT');
-        expect(spawnArgs).not.toContain('test-system-prompt');
     });
 
 
@@ -616,7 +611,8 @@ describe('claudeLocal --continue handling', () => {
         expect(appendIndex).toBeGreaterThan(-1);
         const appendText = String(spawnArgs[appendIndex + 1] ?? '');
         expect(appendText).toContain('# Session title');
-        expect(appendText).toContain('test-system-prompt');
+        expect(appendText).toMatch(/if .*AskUserQuestion.*available/i);
+        expect(appendText).toContain('<options>');
     });
 
     it('should spawn the Node launcher using process.execPath when running under Node', async () => {

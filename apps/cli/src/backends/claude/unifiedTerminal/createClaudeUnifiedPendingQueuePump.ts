@@ -48,6 +48,34 @@ export function createClaudeUnifiedPendingQueuePump<Mode = unknown>(opts: Readon
   let runPromise: Promise<void> | null = null;
   let pausedWaitAbortController: AbortController | null = null;
 
+  const drainWhileObservingPendingUpdates = async (abortSignal: AbortSignal): Promise<void> => {
+    const pending = opts.pendingDeliveryState;
+    if (!pending?.reconcilePendingQueueState) {
+      await opts.arbiter.drainWhenSafe();
+      return;
+    }
+
+    // A staging write can wait for Claude's next redraw. Keep consuming exact Pending
+    // state changes during that wait, without starting another drain or claiming a row.
+    const drainLifetime = new AbortController();
+    const signal = AbortSignal.any([abortSignal, drainLifetime.signal]);
+    const reconcile = async (): Promise<void> => {
+      let changed = pending.waitForPendingEligibilityUpdate(signal);
+      while (await changed && !signal.aborted) {
+        changed = pending.waitForPendingEligibilityUpdate(signal);
+        await pending.reconcilePendingQueueState?.();
+      }
+    };
+    try {
+      await Promise.all([
+        reconcile(),
+        opts.arbiter.drainWhenSafe().finally(() => drainLifetime.abort()),
+      ]);
+    } finally {
+      drainLifetime.abort();
+    }
+  };
+
   const pumpOnceDetailed = async (pumpOpts: { abortSignal: AbortSignal }): Promise<PumpOnceResult> => {
     if (disposed || pumpOpts.abortSignal.aborted) {
       return { kind: 'stopped' };
@@ -83,7 +111,7 @@ export function createClaudeUnifiedPendingQueuePump<Mode = unknown>(opts: Readon
         ...(batch.pendingRequestedAction ? { pendingRequestedAction: batch.pendingRequestedAction } : {}),
         ...(batch.providerAcceptancePending === true ? { providerAcceptancePending: true } : {}),
       });
-      await opts.arbiter.drainWhenSafe();
+      await drainWhileObservingPendingUpdates(pumpOpts.abortSignal);
     } catch (error) {
       if (error instanceof PendingQueueMaterializationAuthError) {
         throw error;
@@ -132,7 +160,7 @@ export function createClaudeUnifiedPendingQueuePump<Mode = unknown>(opts: Readon
           const changed = Promise.race(stateChanges);
           if (opts.pendingDeliveryState) {
             await opts.pendingDeliveryState.reconcilePendingQueueState?.();
-            await opts.arbiter.drainWhenSafe();
+            await drainWhileObservingPendingUpdates(waitAbortController.signal);
           }
           keepGoing = await changed;
         } finally {

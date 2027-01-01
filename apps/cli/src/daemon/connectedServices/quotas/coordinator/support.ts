@@ -586,6 +586,7 @@ export type FailureState = Readonly<{
   /** Background polling stopped at the backoff cap; resumes on the account's next use or a forced refresh. */
   suspended?: true;
   inconclusiveRefreshProbeCount?: number;
+  awaitingQuotaAfterCredentialRefresh?: true;
 }>;
 
 export type CredentialRefreshReason = 'near_expiry' | 'auth_failure' | 'provider_context';

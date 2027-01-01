@@ -13,7 +13,7 @@ import { createProviderAccountUsagePersistenceScheduler } from '../accountUsage/
 import { createProviderAccountUsageStore } from '../accountUsage/store';
 
 import { ConnectedServiceQuotasCoordinator } from './ConnectedServiceQuotasCoordinator';
-import type { ConnectedServiceQuotaFetcher } from './types';
+import { ConnectedServiceQuotaFetchError, type ConnectedServiceQuotaFetcher } from './types';
 
 type QuotaApi = ConstructorParameters<typeof ConnectedServiceQuotasCoordinator>[0]['api'];
 
@@ -21,6 +21,99 @@ describe('ConnectedServiceQuotasCoordinator startup current-source refresh sched
   afterEach(() => {
     vi.unstubAllGlobals();
     invalidateConnectedServiceAccountMode();
+  });
+
+  it.each([
+    { daemonCount: 1, retryAfterMs: undefined },
+    { daemonCount: 4, retryAfterMs: undefined },
+    { daemonCount: 1, retryAfterMs: 30_000 },
+  ])('stops quota auth recovery when usage still refuses the renewed credential ($daemonCount daemons, Retry-After=$retryAfterMs)', async ({ daemonCount, retryAfterMs }) => {
+    let now = 1_000_000;
+    let revision = 0;
+    let refusesUsage = true;
+    const source = { serviceId: 'claude-subscription', profileId: 'work', bindingKind: 'profile' } as const;
+    const buildRecord = () => buildConnectedServiceCredentialRecord({
+      now, serviceId: source.serviceId, profileId: source.profileId, kind: 'oauth', expiresAt: now + 3_600_000,
+      oauth: { accessToken: `access-${revision}`, refreshToken: 'refresh', idToken: null, scope: null,
+        tokenType: null, providerAccountId: 'quota-account', providerEmail: null,
+        raw: { claudeAiOauth: { organizationUuid: 'quota-org' } } },
+    });
+    let record = buildRecord();
+    const credentialRevision = () => `csr_${String(revision).padStart(22, '0')}`;
+    const api = {
+      getAccountEncryptionMode: async () => 'plain' as const,
+      getConnectedServiceQuotaSnapshotPlain: async () => null,
+      getConnectedServiceCredentialPlain: async () => ({ revisionSemantics: 'revisioned' as const,
+        credentialRevision: credentialRevision(), content: { t: 'plain' as const, v: record } }),
+      getConnectedServiceQuotaSnapshotSealed: async () => null,
+      getConnectedServiceCredentialSealed: async () => null,
+      updateConnectedServiceCredentialHealth: vi.fn(async () => {}),
+      registerProviderAccountUsageSnapshotPlain: vi.fn(async () => {}),
+    } satisfies QuotaApi;
+    const coordinators: ConnectedServiceQuotasCoordinator[] = [];
+    const refresh = vi.fn(async () => {
+      revision += 1;
+      record = buildRecord();
+      for (const coordinator of coordinators) coordinator.scheduleCurrentSourceRefresh([source]);
+      return { record, credentialRevision: credentialRevision(), reauthRequired: false };
+    });
+    const fetch = vi.fn(async (): Promise<ConnectedServiceQuotaSnapshotV1> => {
+      if (refusesUsage) {
+        throw new ConnectedServiceQuotaFetchError('usage refused', {
+          status: 403, quotaFetchErrorCode: 'auth_failure', ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
+        });
+      }
+      return { v: 1, serviceId: source.serviceId, profileId: source.profileId, providerId: 'claude',
+        activeAccountId: 'quota-account', providerOrganizationId: 'quota-org', fetchedAt: now, staleAfterMs: 300_000,
+        planLabel: null, accountLabel: null, meters: [] };
+    });
+    for (let index = 0; index < daemonCount; index++) {
+      const coordinator = new ConnectedServiceQuotasCoordinator({
+        api, credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+        quotaFetchers: [{ serviceId: source.serviceId, fetch }],
+        accountUsageStore: createProviderAccountUsageStore(),
+        discoveryEnabled: false, now: () => now, randomBytes,
+        failureBackoffMinMs: 10_000, failureBackoffJitterPct: 0,
+        refreshConnectedServiceCredentialForQuota: refresh,
+      });
+      coordinator.registerSpawnTarget({ pid: index + 1, connectedServicesBindingsRaw: {
+        v: 1, bindingsByServiceId: { [source.serviceId]: { source: 'connected', profileId: source.profileId } },
+      } });
+      coordinators.push(coordinator);
+      coordinator.scheduleCurrentSourceRefresh([source]);
+    }
+
+    for (let round = 0; round < 6; round++) {
+      for (const coordinator of coordinators) await coordinator.tickOnce();
+    }
+    if (retryAfterMs !== undefined) {
+      expect(fetch).toHaveBeenCalledTimes(daemonCount);
+      now += retryAfterMs;
+      for (const coordinator of coordinators) await coordinator.tickOnce();
+    }
+    expect(refresh).toHaveBeenCalledTimes(daemonCount);
+    expect(refresh).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      reason: 'auth_failure', expectedCredentialRevision: 'csr_' + '0'.repeat(22),
+    }));
+    expect(fetch).toHaveBeenCalledTimes(2 * daemonCount);
+    expect(api.updateConnectedServiceCredentialHealth).not.toHaveBeenCalled();
+
+    // A second credential wake during quota backoff still cannot call the provider.
+    for (const coordinator of coordinators) {
+      coordinator.scheduleCurrentSourceRefresh([source]);
+      await coordinator.tickOnce();
+    }
+    expect(fetch).toHaveBeenCalledTimes(2 * daemonCount);
+
+    // The active profile can observe recovery when the existing backoff expires.
+    now += 60_000;
+    refusesUsage = false;
+    for (const coordinator of coordinators) await coordinator.tickOnce();
+    expect(fetch).toHaveBeenCalledTimes(3 * daemonCount);
+    expect(refresh).toHaveBeenCalledTimes(daemonCount);
+    expect(api.registerProviderAccountUsageSnapshotPlain).toHaveBeenCalledWith(expect.objectContaining({
+      source, metadata: expect.objectContaining({ fetchedAt: now, status: 'ok' }),
+    }));
   });
 
   it.each([false, true])('retains source repair until credential identity authorizes a link (scheduler=%s)', async (scheduler) => {

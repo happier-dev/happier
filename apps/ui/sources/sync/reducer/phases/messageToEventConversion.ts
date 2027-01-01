@@ -91,7 +91,13 @@ export function runMessageToEventConversion({
         state.latestTodos = { todos: [], timestamp: msg.createdAt };
       }
       if (resetContext || completedCompaction) {
-        processUsageData(state, { input_tokens: 0, output_tokens: 0 }, msg);
+        const postTokens = msg.content.type === 'context-compaction' ? msg.content.tokenCountAfter : undefined;
+        const measuredCompaction = typeof postTokens === 'number' && Number.isFinite(postTokens) && postTokens >= 0;
+        processUsageData(state, {
+          input_tokens: 0,
+          output_tokens: 0,
+          ...(measuredCompaction ? { context_only: true, context_used_tokens: postTokens } : {}),
+        }, msg);
       }
     }
 

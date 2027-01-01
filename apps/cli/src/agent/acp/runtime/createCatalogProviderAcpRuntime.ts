@@ -8,11 +8,11 @@ import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { PermissionMode } from '@/api/types';
 import type { MessageBuffer } from '@/ui/ink/messageBuffer';
 import { logger } from '@/ui/logger';
-import { createAgentSessionMediaPersister } from '@/session/sessionMedia/createAgentSessionMediaPersister';
-import { createSessionMediaAccessPolicy } from '@/session/sessionMedia/createSessionMediaAccessPolicy';
-import { AGENTS_CORE, isAgentMediaCapabilitySupported, getAgentRuntimeInputCapability, supportsAgentInFlightSteer } from '@happier-dev/agents';
+import { AGENTS_CORE, getAgentRuntimeInputCapability, supportsAgentInFlightSteer } from '@happier-dev/agents';
 import type { SessionProviderInputConsumer } from '@/agent/runtime/sessionInput/types';
 import { createVendorResumeIdMetadataPublisher } from '@/session/metadata/createVendorResumeIdMetadataPublisher';
+
+import { createAcpSessionMediaPersister } from './createAcpSessionMediaPersister';
 
 export type CatalogProviderSessionIdentityPublication =
   | Readonly<{ kind: 'manifest-metadata' }>
@@ -72,9 +72,6 @@ type CatalogAcpProviderRuntimeParams<TBackendOptions extends object> = {
 export function createCatalogProviderAcpRuntime<TBackendOptions extends object = Record<string, never>>(
   params: CatalogAcpProviderRuntimeParams<TBackendOptions>,
 ) {
-  const shouldPersistSessionMedia =
-    process.env.HAPPIER_TRANSCRIPT_STORAGE !== 'direct' &&
-    isAgentMediaCapabilitySupported(params.provider, 'emitsSessionMedia');
   const sessionIdentity = (() => {
     if (params.sessionIdentity.kind === 'manifest-metadata') {
       const publisher = createVendorResumeIdMetadataPublisher({
@@ -134,18 +131,12 @@ export function createCatalogProviderAcpRuntime<TBackendOptions extends object =
       drainDuringTurn: true,
       inputConsumer: params.providerInputConsumer,
     },
-    ...(shouldPersistSessionMedia
-      ? {
-          sessionMedia: createAgentSessionMediaPersister({
-            workingDirectory: params.directory,
-            sessionId: params.session.sessionId,
-            accessPolicy: createSessionMediaAccessPolicy({
-              workingDirectory: params.directory,
-              providerMediaRoots: params.sessionMediaProviderRoots,
-            }),
-          }),
-        }
-      : {}),
+    sessionMedia: createAcpSessionMediaPersister({
+      agentId: params.provider,
+      workingDirectory: params.directory,
+      sessionId: params.session.sessionId,
+      providerMediaRoots: params.sessionMediaProviderRoots,
+    }),
     ensureBackend: async () => {
       const permissionModeRaw = getPermissionMode();
       const permissionMode = typeof permissionModeRaw === 'string' ? permissionModeRaw : undefined;

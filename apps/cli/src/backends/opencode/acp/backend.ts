@@ -17,6 +17,7 @@ import type { PermissionMode } from '@/api/types';
 import { buildOpenCodeFamilyPermissionEnv } from '@/backends/openCodeFamily/permission/openCodeFamilyPermissionEnv';
 import { resolveOpenCodeFamilyPermissionConfig } from '@/backends/openCodeFamily/permission/openCodeFamilyPermissionPolicy';
 import { resolveOpenCodeCliLaunchSpec } from '@/backends/opencode/utils/resolveOpenCodeCliCommand';
+import { buildEffectiveProcessEnv } from '@/runtime/isolation/effectiveProcessEnv';
 import { parseBooleanEnv } from '@happier-dev/protocol';
 import { parse as parseJsonc, type ParseError } from 'jsonc-parser';
 
@@ -60,17 +61,21 @@ function withPermissionRules(configContent: string | undefined, permissionMode: 
 }
 
 export function createOpenCodeBackend(options: OpenCodeBackendOptions): AgentBackend {
-  const mergedEnv: Record<string, string> = {
-    // Pass through the parent process environment by default so users can configure
-    // OpenCode using standard env vars (including OPENCODE_CONFIG_CONTENT).
-    ...Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => typeof entry[1] === 'string')),
-    // Isolation/runner env should override the parent environment.
-    ...options.env,
-    ...buildOpenCodeFamilyPermissionEnv(options.permissionMode),
-    // Keep output clean; ACP must own stdout.
-    NODE_ENV: 'production',
-    DEBUG: '',
-  };
+  const effectiveEnv = buildEffectiveProcessEnv(
+    process.env,
+    {
+      // Isolation/runner env should override the parent environment.
+      ...options.env,
+      ...buildOpenCodeFamilyPermissionEnv(options.permissionMode),
+      // Keep output clean; ACP must own stdout.
+      NODE_ENV: 'production',
+      DEBUG: '',
+    },
+    options.unsetEnv,
+  );
+  const mergedEnv: Record<string, string> = Object.fromEntries(
+    Object.entries(effectiveEnv).filter((entry): entry is [string, string] => typeof entry[1] === 'string'),
+  );
   mergedEnv.OPENCODE_CONFIG_CONTENT = withPermissionRules(mergedEnv.OPENCODE_CONFIG_CONTENT, options.permissionMode);
 
   const shouldPrintLogs = parseBooleanEnv(mergedEnv['HAPPIER_OPENCODE_ACP_PRINT_LOGS'], true);
@@ -91,6 +96,7 @@ export function createOpenCodeBackend(options: OpenCodeBackendOptions): AgentBac
       ...(logLevel ? ['--log-level', logLevel] : []),
     ],
     env: mergedEnv,
+    ...(options.unsetEnv?.length ? { unsetEnv: options.unsetEnv } : {}),
     mcpServers: options.mcpServers,
     permissionHandler: options.permissionHandler,
     transportHandler: openCodeTransport,

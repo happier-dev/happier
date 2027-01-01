@@ -196,6 +196,78 @@ describe('SessionWorkflowRunPanel', () => {
         expect(tree.root.findAllByProps({ testID: 'workflow-run-large-show-more' })).toHaveLength(0);
     });
 
+    it('opens a long run on the agent still working, not on the ones that finished first', async () => {
+        const agents = Array.from({ length: 60 }, (_unused, index) => ({
+            id: `agent-${index}`,
+            title: `Agent ${index}`,
+            status: index === 58 ? 'active' as const : 'complete' as const,
+            updatedAt: index,
+        }));
+        const tree = await render({
+            runId: 'long',
+            snapshot: snapshot({ runId: 'long', totalAgents: 60, completedAgents: 59, agents }),
+            detailState: 'loaded',
+        });
+
+        const text = collectHostText(tree);
+        expect(text).toContain('Agent 58');
+        expect(text.indexOf('Agent 58')).toBeLessThan(text.indexOf('Agent 0'));
+        expect(text).not.toContain('Agent 59');
+    });
+
+    it('shows working agents from both phases before expanding a long run', async () => {
+        const agents = Array.from({ length: 60 }, (_unused, index) => ({
+            id: `agent-${index}`,
+            title: `Agent ${index}`,
+            status: index === 0 || index === 59 ? 'active' as const : 'complete' as const,
+            updatedAt: index,
+        }));
+        const tree = await render({
+            runId: 'overlapping',
+            snapshot: snapshot({
+                runId: 'overlapping', totalAgents: 60, completedAgents: 58, agents,
+                phases: [
+                    { id: 'early', title: 'Early phase', order: 1, agentIds: agents.slice(0, 59).map(({ id }) => id) },
+                    { id: 'late', title: 'Late phase', order: 2, agentIds: ['agent-59'] },
+                ],
+            }),
+            detailState: 'loaded',
+        });
+
+        const text = collectHostText(tree);
+        expect(text).toContain('Agent 0');
+        expect(text).toContain('Late phase');
+        expect(text).toContain('Agent 59');
+        expect(text).not.toContain('Agent 21');
+
+        await pressTestInstanceAsync(tree.root.findByProps({ testID: 'workflow-run-overlapping-show-more' }));
+        expect(collectHostText(tree)).toContain('Agent 21');
+        expect(collectHostText(tree)).toContain('Agent 59');
+    });
+
+    it('reveals more phase headers on each page even when most phases have no agents yet', async () => {
+        const runId = 'planned';
+        const tree = await render({
+            runId,
+            snapshot: snapshot({
+                runId,
+                totalAgents: 1,
+                phases: Array.from({ length: 49 }, (_unused, index) => ({
+                    id: `phase-${index}`, title: `Plan phase ${index}`, order: index,
+                    agentIds: index === 0 ? ['working'] : [],
+                })),
+                agents: [{ id: 'working', title: 'Working agent', status: 'active', updatedAt: 1 }],
+            }),
+            detailState: 'loaded',
+        });
+
+        expect(collectHostText(tree)).toContain('Plan phase 22');
+        expect(collectHostText(tree)).not.toContain('Plan phase 23');
+        await pressTestInstanceAsync(tree.root.findByProps({ testID: `workflow-run-${runId}-show-more` }));
+        expect(collectHostText(tree)).toContain('Plan phase 46');
+        expect(collectHostText(tree)).not.toContain('Plan phase 47');
+    });
+
     it('stays memoized when a parent rebuilds the same values, and re-renders when one changes', async () => {
         const runA = headlineRun({ runId: 'a', title: 'Build', totalAgents: 2, completedAgents: 1 });
         const snapA = snapshot({ runId: 'a', totalAgents: 2, completedAgents: 1 });

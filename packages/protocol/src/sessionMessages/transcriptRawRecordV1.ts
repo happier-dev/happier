@@ -21,6 +21,7 @@ const UsageDataSchema = lazySchema(() => z
     cache_creation_input_tokens: z.number().optional(),
     cache_read_input_tokens: z.number().optional(),
     output_tokens: z.number(),
+    context_usage_scope: z.enum(['turn_aggregate', 'accounting_only']).optional().catch(undefined),
     // Some upstream providers emit `service_tier: null` in error payloads.
     // Treat null as “unknown” so we don't drop the whole message.
     service_tier: z.string().nullish(),

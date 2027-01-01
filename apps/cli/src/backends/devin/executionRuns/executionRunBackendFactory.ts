@@ -15,6 +15,7 @@ export const executionRunBackendFactory: ExecutionRunBackendFactory = (options) 
   const backend = createDevinBackend({
     cwd: options.cwd,
     env: options.isolation?.env,
+    ...(options.isolation?.unsetEnv?.length ? { unsetEnv: options.isolation.unsetEnv } : {}),
     permissionHandler: options.permissionHandler,
     permissionMode: permissionModeForExecutionRunPolicy(options.permissionMode),
     ...(options.resolveMcpServers ? { resolveMcpServers: options.resolveMcpServers } : {}),

@@ -254,15 +254,15 @@ describe('ConnectedServiceAuthGroupGenerationConsumer', () => {
   });
 
   it.each([
-    ['unsupported', 'generation_application_scope_unsupported'],
-    ['unavailable', 'generation_application_scope_unavailable'],
-  ] as const)('fails %s live application scope closed without acknowledging', async (status, errorCode) => {
+    ['runtime_recovery', 'unsupported', 'generation_application_scope_unsupported'],
+    ['passive_projection', 'unavailable', 'generation_application_scope_unavailable'],
+  ] as const)('fails %s with %s live application scope without acknowledging', async (executionAuthority, status, errorCode) => {
     const applyCommittedGeneration = vi.fn();
     const result = await convergedConsumer({
       applyCommittedGeneration,
       resolveGenerationApplicationScope: async () => ({ status, errorCode }),
     }).consume({
-      executionAuthority: 'passive_projection',
+      executionAuthority,
       committedGeneration: generation,
       switchReason: 'manual',
       sessions: [{ sessionId: 'live', activity: 'live' }],

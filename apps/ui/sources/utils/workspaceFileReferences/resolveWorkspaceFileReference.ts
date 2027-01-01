@@ -16,27 +16,31 @@ export type ResolvedWorkspaceFileReference = Readonly<{
 }>;
 
 const LOOPBACK_HTTP_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '0:0:0:0:0:0:0:1']);
+const SANDBOX_ARTIFACT_ROOT = '/mnt/data/';
 
 function normalizeRelativePath(value: string): string {
     return value.trim().replace(/\\/g, '/').replace(/^\.\/+/, '').replace(/\/{2,}/g, '/');
 }
 
-function splitLineSuffix(value: string): Readonly<{
+function splitLineSuffix(value: string, decodeFragment = false): Readonly<{
     path: string;
     line?: number;
     endLine?: number;
     column?: number;
 }> {
-    const hashMatch = /^(.*?)#L([1-9]\d*)(?:-L?([1-9]\d*))?$/i.exec(value);
-    if (hashMatch?.[1] && hashMatch[2]) {
-        const line = Number.parseInt(hashMatch[2], 10);
-        const endLine = hashMatch[3] ? Number.parseInt(hashMatch[3], 10) : undefined;
+    const hashIndex = value.lastIndexOf('#');
+    const hash = hashIndex < 0 ? '' : value.slice(hashIndex);
+    const hashMatch = /^#L([1-9]\d*)(?:-L?([1-9]\d*))?$/i.exec(decodeFragment ? decodeURIComponent(hash) : hash);
+    if (hashIndex > 0 && hashMatch?.[1]) {
+        const path = value.slice(0, hashIndex);
+        const line = Number.parseInt(hashMatch[1], 10);
+        const endLine = hashMatch[2] ? Number.parseInt(hashMatch[2], 10) : undefined;
         if (!Number.isSafeInteger(line) || line <= 0) return { path: value };
         if (typeof endLine === 'number') {
             if (!Number.isSafeInteger(endLine) || endLine < line) return { path: value };
-            return { path: hashMatch[1], line, endLine };
+            return { path, line, endLine };
         }
-        return { path: hashMatch[1], line };
+        return { path, line };
     }
 
     const rangeMatch = /^(.*?):([1-9]\d*)-([1-9]\d*)$/.exec(value);
@@ -82,52 +86,50 @@ function withOptionalAnchor(
     };
 }
 
-function readUrlPath(rawUrl: string): string | null {
+function readPathLocation(encodedPath: string, strict: boolean): ReturnType<typeof splitLineSuffix> | null {
+    // Decode an explicit fragment independently so filename punctuation stays escaped during anchor parsing.
+    try {
+        const location = splitLineSuffix(encodedPath, true);
+        return { ...location, path: decodeURIComponent(location.path) };
+    } catch {
+        return strict ? null : splitLineSuffix(encodedPath);
+    }
+}
+
+function readUrlLocation(rawUrl: string): ReturnType<typeof splitLineSuffix> | null {
     const trimmed = String(rawUrl ?? '').trim();
     if (!trimmed) return null;
 
-    if (/^file:\/\//i.test(trimmed)) {
+    const sandbox = /^sandbox:\/{1,3}mnt\/data\/([^?#]+(?:#[^?]*)?)$/.exec(trimmed);
+    if (sandbox) {
+        const location = readPathLocation(sandbox[1], true);
+        if (!location || !isSafeWorkspaceRelativePath(location.path)) return null;
+        return { ...location, path: SANDBOX_ARTIFACT_ROOT + location.path };
+    }
+
+    if (/^(?:file|https?):\/\//i.test(trimmed)) {
         try {
             const parsed = new URL(trimmed);
-            const pathname = decodeURIComponent(parsed.pathname);
-            const hash = parsed.hash ? decodeURIComponent(parsed.hash) : '';
-            if (parsed.host) {
-                return `//${parsed.host}${pathname}${hash}`;
+            if (parsed.protocol !== 'file:') {
+                const hostname = parsed.hostname.replace(/^\[(.*)\]$/, '$1').toLowerCase();
+                if (!LOOPBACK_HTTP_HOSTS.has(hostname)) return null;
             }
-            return `${pathname}${hash}`;
+            const host = parsed.protocol === 'file:' && parsed.host ? `//${parsed.host}` : '';
+            return readPathLocation(`${host}${parsed.pathname}${parsed.hash}`, true);
         } catch {
             return null;
         }
     }
 
-    if (/^https?:\/\//i.test(trimmed)) {
-        try {
-            const parsed = new URL(trimmed);
-            const hostname = parsed.hostname.replace(/^\[(.*)\]$/, '$1').toLowerCase();
-            if (!LOOPBACK_HTTP_HOSTS.has(hostname)) {
-                return null;
-            }
-            return `${decodeURIComponent(parsed.pathname)}${parsed.hash ? decodeURIComponent(parsed.hash) : ''}`;
-        } catch {
-            return null;
-        }
-    }
-
-    try {
-        return decodeURIComponent(trimmed);
-    } catch {
-        return trimmed;
-    }
+    return readPathLocation(trimmed, false);
 }
 
 export function resolveWorkspaceFileReference(params: Readonly<{
     url: string;
     workspacePath: string | null | undefined;
 }>): ResolvedWorkspaceFileReference | null {
-    const rawPath = readUrlPath(params.url);
-    if (!rawPath) return null;
-
-    const parsed = splitLineSuffix(rawPath);
+    const parsed = readUrlLocation(params.url);
+    if (!parsed) return null;
     if (/^[a-z][a-z0-9+.-]*:/i.test(parsed.path) && !/^[a-z]:[\\/]/i.test(parsed.path)) return null;
     const normalizedCandidate = normalizeLocalPathForComparison(parsed.path);
     if (!normalizedCandidate || /[\u0000-\u001f\u007f]/.test(normalizedCandidate)) return null;

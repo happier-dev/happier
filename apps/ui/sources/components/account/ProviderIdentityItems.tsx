@@ -19,6 +19,7 @@ import { authProviderRegistry, normalizeProviderId } from '@/auth/providers/regi
 import { useOAuthProviderConfigured } from '@/hooks/server/useOAuthProviderConfigured';
 import { isSafeExternalAuthUrl } from '@/auth/providers/externalAuthUrl';
 import { Icon } from '@/components/ui/icons/Icon';
+import { asIconName } from '@/components/ui/icons/asIconName';
 
 type ProviderIdentityItemsProps = Readonly<{
     profile: Profile;
@@ -132,7 +133,7 @@ function ProviderIdentityItem(props: Readonly<{
         }
     };
 
-    const iconName = props.provider.badgeIconName ?? 'key-outline';
+    const iconName = asIconName(props.provider.badgeIconName) ?? 'key';
     const iconColor = theme.colors.text.secondary;
     const icon =
         identity?.avatarUrl ? (
@@ -144,7 +145,7 @@ function ProviderIdentityItem(props: Readonly<{
                 cachePolicy="memory-disk"
             />
         ) : (
-            <Icon name={iconName as any} size={29} color={iconColor} />
+            <Icon name={iconName} size={29} color={iconColor} />
         );
 
     if (!identity) {

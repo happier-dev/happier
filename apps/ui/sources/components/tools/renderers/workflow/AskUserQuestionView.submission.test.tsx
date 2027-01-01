@@ -17,12 +17,22 @@ installWorkflowRendererCommonModuleMocks({ storage: (importOriginal) => importOr
 
 const initialStorageState = storage.getState();
 
-async function renderQuestion() {
+async function renderQuestion(editor?: { modern: boolean; restrictedDialog?: boolean }) {
     storage.getState().applySessions([createSessionFixture({
         id: 's1',
         metadata: null,
         agentState: {
-            requests: { toolu_1: { tool: 'AskUserQuestion', kind: 'user_action', arguments: {}, createdAt: 1 } },
+            ...(editor?.modern ? { capabilities: {
+                structuredQuestionAnswersV1Supported: true,
+                delegatedQuestionAnswersV1Supported: true,
+            } } : {}),
+            requests: { toolu_1: {
+                tool: 'AskUserQuestion', kind: 'user_action', createdAt: 1,
+                ...(editor?.restrictedDialog ? { source: 'claude_unified_terminal_dialog_choice' } : {}),
+                arguments: editor?.restrictedDialog ? {
+                    happierDialog: { kind: 'recognized', dialogId: 'trust_folder' },
+                } : {},
+            } },
         },
     })]);
     const { AskUserQuestionView } = await import('./AskUserQuestionView');
@@ -40,9 +50,17 @@ async function renderQuestion() {
     });
     const screen = await renderScreen(
         <AppPaneProvider>
-            <AskUserQuestionView {...makeToolViewProps(tool, { sessionId: 's1' })} />
+            <AskUserQuestionView {...makeToolViewProps(tool, {
+                sessionId: 's1',
+                ...(editor ? { interaction: {
+                    canSendMessages: true,
+                    canApprovePermissions: false,
+                    permissionDisabledReason: 'notGranted',
+                } } : {}),
+            })} />
         </AppPaneProvider>,
     );
+    if (editor && (!editor.modern || editor.restrictedDialog)) return screen;
     await screen.pressByTestIdAsync('ask-user-question.option:0:0');
     await act(async () => {
         screen.changeTextByTestId('ask-user-question.freeform:1', 'Keep this answer');
@@ -70,6 +88,28 @@ describe('AskUserQuestionView submission acknowledgment', () => {
     beforeEach(() => {
         sessionRPC.mockReset();
         storage.setState(initialStorageState, true);
+    });
+
+    it('sends an editor’s answer via the conversational route without granting dismissal', async () => {
+        sessionRPC.mockResolvedValueOnce({ ok: true });
+        const screen = await renderQuestion({ modern: true });
+
+        expect(screen.findByTestId('ask-user-question.dismiss')).toBeNull();
+        const submission = await startSubmission(screen);
+        await submission.finish();
+
+        expect(sessionRPC).toHaveBeenCalledWith('s1', 'session.userQuestion.answer.v1', {
+            id: 'toolu_1', structuredAnswersV1: { 'Pick one': ['A'], 'What else?': ['Keep this answer'] },
+        }, expect.any(Object));
+    });
+
+    it.each([
+        { modern: true, restrictedDialog: true },
+        { modern: false },
+    ])('keeps a requested editor answer unavailable for $modern/$restrictedDialog', async (editor) => {
+        const screen = await renderQuestion(editor);
+        expect(screen.findByTestId('ask-user-question.submit')).toBeNull();
+        expect(sessionRPC).not.toHaveBeenCalled();
     });
 
     it('keeps answers visible and locked while pending, then shows submitted answers after CLI acceptance', async () => {

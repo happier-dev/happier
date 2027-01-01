@@ -408,6 +408,16 @@ describe('effort change confirmation dialog (incident cmq8y3nlx, L6)', () => {
     expect(await readFile(settingsPath, 'utf8')).toBe(original);
   });
 
+  it('leaves the effort dialog open if no confirmation action can be verified', async () => {
+    const dialog = EFFORT_DIALOG.replace('Yes, switch to high', 'Show effort preferences');
+    const port = createFakeControlPort({ captures: [dialog] });
+    const { guard } = await makeGuard();
+
+    await expect(applyEffortControl(contextFor(port, guard), 'high')).rejects.toThrow('selection_unavailable');
+    expect(port.sentKeys).toEqual([]);
+    expect(port.sentLiteral).toEqual([]);
+  });
+
   it('answers a dialog that renders late in the verification poll (L2 composition)', async () => {
     const port = createFakeControlPort({ captures: [IDLE, IDLE, IDLE, IDLE, EFFORT_DIALOG, EFFORT_SET_HIGH] });
     const { guard } = await makeGuard();

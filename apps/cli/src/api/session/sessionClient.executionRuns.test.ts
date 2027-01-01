@@ -139,6 +139,41 @@ describe('ApiSessionClient execution-run backend wiring', () => {
     await client.close();
   });
 
+  it.each([
+    ['delegate', true],
+    ['memory_hints', false],
+  ] as const)('respects the %s transcript policy for execution-run configuration notices', async (intent, visible) => {
+    const { ApiSessionClient } = await import('./sessionClient');
+    const client = new ApiSessionClient('tok', createPlainSessionFixture({ id: 's1', metadata: createTestMetadata({ path: '/tmp/project' }) }));
+    const sendSessionEvent = vi.spyOn(client, 'sendSessionEvent').mockImplementation(() => {});
+    const notice = {
+      type: 'runtime-config-outcome',
+      runtime: 'test',
+      status: 'unsupported',
+      reason: 'model_not_selected',
+      message: 'Effort was not applied.',
+    } as const;
+    try {
+      sessionSocketStubState.executionRunHandlerContext.createBackend({
+        runId: 'run-1',
+        backendId: 'opencode',
+        permissionMode: 'read_only',
+        start: { intent },
+      });
+      const backendArgs = sessionSocketStubState.createExecutionRunBackendMock.mock.calls.at(-1)?.[0];
+      backendArgs.sendSessionEvent?.({ type: 'ready' });
+      backendArgs.sendSessionEvent?.(notice);
+
+      if (visible) {
+        expect(sendSessionEvent).toHaveBeenCalledExactlyOnceWith(notice, 'execution-run:run-1:runtime-config-outcome:model_not_selected');
+      } else {
+        expect(sendSessionEvent).not.toHaveBeenCalled();
+      }
+    } finally {
+      await client.close();
+    }
+  });
+
   it('sends the canonical permission notification for an interactive execution-run request', async () => {
     const { ApiClient } = await import('../api');
     const api = await ApiClient.create({

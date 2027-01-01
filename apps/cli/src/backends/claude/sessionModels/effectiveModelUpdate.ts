@@ -1,8 +1,10 @@
 import { formatSessionModelChangedMessage } from '@/agent/runtime/session/formatSessionModelChangedMessage';
 import type { reconcileClaudeSessionModelsState } from './reconcileClaudeSessionModelsState';
 import type { Metadata } from '@/api/types';
+import type { SDKResultMessage } from '@/backends/claude/sdk';
 import { updateMetadataBestEffort } from '@/api/session/sessionWritesBestEffort';
 
+import { readClaudeSdkResultWindowForModel } from '../utils/sdkResultUsageTelemetry';
 import { buildClaudeSessionModelsMetadataWithCurrentModelId } from '../remote/buildClaudeSessionModelsMetadataFromSupportedModels';
 
 export type ClaudeEffectiveModelUpdateSource = 'statusline' | 'transcript' | 'sdk' | 'control';
@@ -15,6 +17,8 @@ type ClaudeEffectiveModelUpdateClient = Readonly<{
 }>;
 
 type EffectiveModelState = {
+  /** Last window Claude reported per exact model id, so returning to a model does not lose it. */
+  reportedWindowByModelId: Map<string, number>;
   lastSeenModelId: string | null;
   lastMetadataRequestKey: string | null;
   lastEmittedTransitionKey: string | null;
@@ -26,6 +30,7 @@ function stateFor(client: object): EffectiveModelState {
   const existing = stateByClient.get(client);
   if (existing) return existing;
   const created: EffectiveModelState = {
+    reportedWindowByModelId: new Map(),
     lastSeenModelId: null,
     lastMetadataRequestKey: null,
     lastEmittedTransitionKey: null,
@@ -131,7 +136,9 @@ export function applyClaudeEffectiveModelUpdate(params: Readonly<{
   if (!modelId) return;
 
   const displayName = readString(params.displayName);
-  const contextWindowTokens = readPositiveTokens(params.contextWindowTokens);
+  const reportedWindow = readPositiveTokens(params.contextWindowTokens);
+  if (reportedWindow !== null) state.reportedWindowByModelId.set(modelId, reportedWindow);
+  const contextWindowTokens = reportedWindow ?? state.reportedWindowByModelId.get(modelId) ?? null;
   const reasoningEffort = readString(params.reasoningEffort);
   const metadataSnapshot = readMetadataSnapshot(params.client);
   const previousModelId = readActiveClaudeModelId(metadataSnapshot) ?? state.lastSeenModelId;
@@ -199,4 +206,24 @@ export function applyClaudeEffectiveModelUpdate(params: Readonly<{
   }
 
   state.lastSeenModelId = modelId;
+}
+
+/**
+ * Save the context window a finished turn reported for the main model.
+ *
+ * The usage row carries the same number, but a client that has not loaded that row would have to
+ * guess it from the model id. Exact ids only: subagent models and `[1m]` variants share `modelUsage`.
+ */
+export function applyClaudeResultContextWindow(params: Readonly<{
+  client: ClaudeEffectiveModelUpdateClient;
+  reconcileModels?: typeof reconcileClaudeSessionModelsState;
+  modelId: string | null;
+  modelUsage: SDKResultMessage['modelUsage'];
+  logPrefix: string;
+}>): void {
+  const { modelUsage, modelId, ...target } = params;
+  if (!modelId) return;
+  const contextWindowTokens = readClaudeSdkResultWindowForModel(modelUsage, modelId);
+  if (contextWindowTokens === undefined) return;
+  applyClaudeEffectiveModelUpdate({ ...target, modelId, contextWindowTokens, source: 'sdk' });
 }

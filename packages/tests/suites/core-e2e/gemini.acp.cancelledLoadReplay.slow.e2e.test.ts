@@ -85,10 +85,6 @@ function messageTreeContainsTaskComplete(messages: unknown[]): boolean {
   return decodedMessagesContain(messages, (record) => record.type === 'task_complete');
 }
 
-function messageTreeContainsTurnCancelled(messages: unknown[]): boolean {
-  return decodedMessagesContain(messages, (record) => record.type === 'turn_cancelled');
-}
-
 describe('core e2e: Gemini ACP cancelled stopReason and load replay', () => {
   let server: StartedServer | null = null;
 
@@ -326,8 +322,8 @@ await connection.closed;
         return snap.latestTurnStatus === 'cancelled' && snap.lastRuntimeIssue === null;
       }, { timeoutMs: 60_000, intervalMs: 500, context: 'cancelled Gemini turn surfaced' });
 
+      // The turn status carries the cancellation; the transcript must not call the turn complete.
       const afterCancelledMessages = await decryptSessionMessages({ baseUrl: server.baseUrl, token: auth.token, sessionId, secret });
-      expect(messageTreeContainsTurnCancelled(afterCancelledMessages)).toBe(true);
       expect(messageTreeContainsTaskComplete(afterCancelledMessages)).toBe(false);
 
       const followupLocalId = `pending-${randomUUID()}`;

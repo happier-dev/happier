@@ -29,6 +29,8 @@ export type RelayMachineRpcCall = {
 
 export type RelayMachineRpcTap = Readonly<{
     calls: () => readonly RelayMachineRpcCall[];
+    /** Hold one real relay reply until the test calls the returned release function. */
+    holdNextResponse: (method: string) => Promise<() => void>;
     /** Answer every call whose method is `<machineId>:<method>` as an unresponsive machine; `null` disarms. */
     setUnresponsiveMethod: (method: string | null) => void;
     /** Answer one exact RPC route at the relay boundary; encrypted routes supply an encrypted result. */
@@ -76,6 +78,7 @@ function safeJsonArray(raw: string): unknown[] | null {
 /** Attach before the first navigation: a route applies to WebSockets the page opens afterwards. */
 export async function attachRelayMachineRpcTap(page: Page): Promise<RelayMachineRpcTap> {
     const calls: RelayMachineRpcCall[] = [];
+    let hold: { method: string; resolve: (release: () => void) => void } | null = null;
     let unresponsiveMethod: string | null = null;
     let methodResponse: Readonly<{ method: string; ack: RelayRpcAck }> | null = null;
     const matchesUnresponsive = (method: string) => unresponsiveMethod !== null && method.endsWith(`:${unresponsiveMethod}`);
@@ -110,6 +113,11 @@ export async function attachRelayMachineRpcTap(page: Page): Promise<RelayMachine
             if (acked && record) {
                 record.ack = acked.ack;
                 pending.delete(acked.ackId);
+                if (hold && record.method.endsWith(`:${hold.method}`)) {
+                    hold.resolve(() => ws.send(message));
+                    hold = null;
+                    return;
+                }
             }
             ws.send(message);
         });
@@ -117,6 +125,7 @@ export async function attachRelayMachineRpcTap(page: Page): Promise<RelayMachine
 
     return {
         calls: () => calls,
+        holdNextResponse: (method) => new Promise((resolve) => { hold = { method, resolve }; }),
         setUnresponsiveMethod: (method) => {
             unresponsiveMethod = method;
         },

@@ -946,19 +946,19 @@ else writeFileSync(join(process.argv.at(-1), 'ci-summary.json'), JSON.stringify(
       }, () => undefined);
       const steps = await admitPlacement(inputs);
       assert.equal(evaluate(job.if, inputs, {}), true);
-      for (const action of ['enable-corepack-yarn', 'install-yarn-dependencies']) {
+      for (const [action, runs] of [['enable-corepack-yarn', true], ['install-yarn-dependencies', profile === undefined]]) {
         const step = job.steps.find(({ uses }) => uses?.endsWith(action));
         assert.ok(step);
-        assert.ok(!step.if || Boolean(evaluate(step.if, inputs, {}, {}, steps)), `${id} / ${action}`);
+        assert.equal(!step.if || Boolean(evaluate(step.if, inputs, {}, {}, steps)), runs, `${id} / ${action}`);
       }
       assert.equal(signingDependencyProfile(id), profile, `${id} control dependencies`);
     }
   });
   await t.test('release notes and the detached iOS coordinator skip Yarn while mobile submission and publication keep it', async () => {
     const job = workflow.jobs.release_node_linux_release_shared;
-    for (const [id, needsYarn] of [
-      ['release-notes:publish', false], ['mobile:dev-ios', false],
-      ['mobile:submit-ios', true], ['mobile:publish-ota', true], ['cli:publish', true],
+    for (const [id, needsYarn, restoresDownloads] of [
+      ['release-notes:publish', false, false], ['mobile:dev-ios', false, false],
+      ['mobile:submit-ios', true, true], ['mobile:publish-ota', true, true], ['cli:publish', true, false],
     ]) {
       const dev = id === 'mobile:dev-ios';
       const inputs = projectHostedReleaseNodeInputs([RELEASE_NODES.find((node) => node.id === id)], {
@@ -968,10 +968,10 @@ else writeFileSync(join(process.argv.at(-1), 'ci-summary.json'), JSON.stringify(
       }, () => undefined);
       const steps = await admitPlacement(inputs);
       assert.equal(evaluate(job.if, inputs, {}), true);
-      for (const action of ['enable-corepack-yarn', 'install-yarn-dependencies']) {
+      for (const [action, runs] of [['enable-corepack-yarn', needsYarn], ['install-yarn-dependencies', restoresDownloads]]) {
         const step = job.steps.find(({ uses }) => uses?.endsWith(action));
         assert.ok(step);
-        assert.equal(!step.if || Boolean(evaluate(step.if, inputs, {}, {}, steps)), needsYarn, `${id} / ${action}`);
+        assert.equal(!step.if || Boolean(evaluate(step.if, inputs, {}, {}, steps)), runs, `${id} / ${action}`);
       }
     }
   });

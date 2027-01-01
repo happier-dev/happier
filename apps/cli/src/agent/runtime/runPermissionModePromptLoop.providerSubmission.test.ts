@@ -379,4 +379,81 @@ describe('runPermissionModePromptLoop provider submission phase ownership', () =
     expect(runtime.sendPromptWithMeta).toHaveBeenCalledTimes(1);
     expect(blockPendingMessageDelivery).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { releasedToProviderTurn: true, expectedReadyCalls: 0 },
+    { releasedToProviderTurn: false, expectedReadyCalls: 1 },
+  ] as const)(
+    'gates sendReady on flushTurn releasedToProviderTurn=$releasedToProviderTurn while keeping the loop active through the Ready check',
+    async ({ releasedToProviderTurn, expectedReadyCalls }) => {
+      const queue = createModeQueue();
+      queue.push(
+        { text: 'steered during active provider turn', localId: `local-provider-turn-${releasedToProviderTurn}` },
+        { permissionMode: 'default' },
+        { userMessageLocalId: `local-provider-turn-${releasedToProviderTurn}` },
+      );
+
+      const session = Object.assign(createApiSessionClientFixture({ metadata: createTestMetadata() }), {
+        sendAgentMessage: vi.fn(),
+        waitForPendingEligibilityUpdate: () => new Promise<void>(() => {}),
+      });
+      const stop = new AbortController();
+      const sendReady = vi.fn();
+      const runtime = {
+        beginTurn: vi.fn(),
+        startOrLoad: vi.fn(async () => undefined),
+        sendPrompt: vi.fn(async () => undefined),
+        sendPromptWithMeta: vi.fn(async () => {
+          throw new ProviderPromptSubmissionRejectedBeforeEffectError(
+            'provider_rejected_before_acceptance',
+            new Error('steer refused'),
+          );
+        }),
+        failTurn: vi.fn(async () => false),
+        flushTurn: vi.fn(async () => (
+          releasedToProviderTurn
+            ? { assistantText: null, releasedToProviderTurn: true }
+            : { assistantText: 'settled output' }
+        )),
+        reset: vi.fn(async () => undefined),
+        getSessionId: vi.fn(() => 'test-session'),
+      };
+
+      await runPermissionModePromptLoop({
+        providerName: 'Test ACP',
+        providerId: 'agy',
+        agentMessageType: 'agy',
+        explicitPermissionMode: 'default',
+        session,
+        messageQueue: queue,
+        permissionHandler: new ProviderEnforcedPermissionHandler(session, { logPrefix: '[Test]' }),
+        runtime,
+        createOverrideSynchronizer: () => ({
+          syncFromMetadata: () => {},
+          flushPendingAfterStart: async () => {},
+        }),
+        messageBuffer: new MessageBuffer(),
+        shouldExit: () => stop.signal.aborted,
+        getAbortSignal: () => stop.signal,
+        keepAlive: () => {
+          // Abort on the next microtask so shouldExit stays false during the synchronous Ready check.
+          queueMicrotask(() => stop.abort());
+        },
+        setThinking: () => {},
+        sendReady,
+        currentPermissionModeUpdatedAt: 0,
+        setCurrentPermissionMode: () => {},
+        setCurrentPermissionModeUpdatedAt: () => {},
+        formatPromptErrorMessage: (error) => String(error),
+      });
+
+      expect(runtime.flushTurn).toHaveBeenCalledTimes(1);
+      expect(sendReady).toHaveBeenCalledTimes(expectedReadyCalls);
+      if (expectedReadyCalls === 1) {
+        expect(sendReady).toHaveBeenCalledWith(expect.objectContaining({
+          turnResult: { assistantText: 'settled output' },
+        }));
+      }
+    },
+  );
 });

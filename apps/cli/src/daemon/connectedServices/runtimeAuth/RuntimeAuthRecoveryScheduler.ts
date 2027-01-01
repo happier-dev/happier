@@ -1148,20 +1148,18 @@ function mergeRuntimeAuthRecoveryWakeWrite(input: Readonly<{
   };
 }
 
-/** A usage-limit wait that may end before its reset. A user who turned continuation off keeps the wait. */
-function isParkedUsageLimitIntent(intent: RuntimeAuthRecoveryIntent): boolean {
-  return intent.status === 'waiting' && Boolean(intent.attemptId)
-    && intent.classification.kind === 'usage_limit' && intent.resumePromptMode !== 'off';
+function isWaitingForContinuation(intent: RuntimeAuthRecoveryIntent): boolean {
+  return intent.status === 'waiting' && Boolean(intent.attemptId) && intent.resumePromptMode !== 'off';
 }
 
-/**
- * A parked wait that another member of the pool can end. Without a deadline the first attempt still
- * runs: it probes and switches the pool itself, so those events must not start it a second time.
- */
-function isParkedPoolIntent(
+function isParkedUsageLimitIntent(intent: RuntimeAuthRecoveryIntent): boolean {
+  return intent.classification.kind === 'usage_limit' && isWaitingForContinuation(intent);
+}
+
+function isScheduledPoolContinuation(
   intent: RuntimeAuthRecoveryIntent,
 ): intent is RuntimeAuthRecoveryIntent & Readonly<{ groupId: string }> {
-  return intent.groupId !== null && intent.nextRetryAtMs !== null && isParkedUsageLimitIntent(intent);
+  return intent.groupId !== null && intent.nextRetryAtMs !== null && isWaitingForContinuation(intent);
 }
 
 function isRuntimeAuthDurableWaitIntent(intent: RuntimeAuthRecoveryIntent): boolean {
@@ -1943,7 +1941,7 @@ export class RuntimeAuthRecoveryScheduler {
         const source = intent.classification;
         const sourceOrganizationId = source.sourceProviderOrganizationId ?? null;
         if (!isParkedUsageLimitIntent(intent) || input.fetchedAtMs <= intent.armedAtMs) return false;
-        if (isParkedPoolIntent(intent) && input.matchesRecoveredPoolMember?.(source)) return true;
+        if (isScheduledPoolContinuation(intent) && input.matchesRecoveredPoolMember?.(source)) return true;
         if (!input.matchesAllowance(source.providerLimitId ?? null)) return false;
         if (intent.groupId === null) return Boolean(this.deps.continueAfterUsageLimitReset && input.matchesProfile?.(source));
         return input.providerAccountId !== null && source.sourceProviderAccountId === input.providerAccountId
@@ -1959,7 +1957,7 @@ export class RuntimeAuthRecoveryScheduler {
   listParkedUsageLimitPools(): ReadonlyArray<Readonly<{ serviceId: string; groupId: string }>> {
     const pools = new Map<string, Readonly<{ serviceId: string; groupId: string }>>();
     for (const intent of this.scheduler.list()) {
-      if (!isParkedPoolIntent(intent)) continue;
+      if (!isScheduledPoolContinuation(intent) || intent.classification.kind !== 'usage_limit') continue;
       const pool = { serviceId: intent.serviceId, groupId: intent.groupId };
       pools.set(JSON.stringify([pool.serviceId, pool.groupId]), pool);
     }
@@ -1976,9 +1974,16 @@ export class RuntimeAuthRecoveryScheduler {
   }>): Promise<void> {
     await this.scheduler.wakeMatching({
       reason: 'pool_switched',
-      matches: (intent, sessionId) => sessionId === input.sessionId && isParkedPoolIntent(intent)
-        && intent.serviceId === input.target.serviceId && intent.groupId === input.target.groupId
-        && intent.profileId !== input.target.profileId,
+      matches: (intent, sessionId) => {
+        if (sessionId !== input.sessionId || !isScheduledPoolContinuation(intent)
+          || intent.serviceId !== input.target.serviceId || intent.groupId !== input.target.groupId
+          || intent.profileId === input.target.profileId) return false;
+        if (intent.classification.kind === 'usage_limit') return true;
+        // An applied account can end a pool wait, while ordinary provider backoff still belongs to the provider.
+        if (intent.classification.kind !== 'capacity' || intent.lastError !== 'no_eligible_member') return false;
+        const retryAfterMs = resolveClassifiedFailureRetryAfterMs({ classification: intent.classification, nowMs: intent.armedAtMs });
+        return retryAfterMs === undefined || intent.armedAtMs + retryAfterMs <= this.deps.nowMs();
+      },
       isSameAttempt: (observed, current) => observed.attemptId === current.attemptId,
     });
   }
@@ -2174,19 +2179,21 @@ export class RuntimeAuthRecoveryScheduler {
   private async clearSucceededByKey(
     recoveryKey: string,
     expectedAttemptId?: string,
+    proofApplies?: (current: RuntimeAuthRecoveryIntent) => boolean,
   ): Promise<RuntimeAuthRecoveryIntent | null> {
     const intent = this.readByKey(recoveryKey);
     if (!intent) return null;
     if (expectedAttemptId && intent.attemptId !== expectedAttemptId) return null;
+    if (proofApplies && !proofApplies(intent)) return intent;
     if (intent.status === 'cancelled' || intent.status === 'exhausted' || intent.status === 'recovered') return intent;
     const recovered = buildRecoveredRuntimeAuthIntent(intent, this.deps.nowMs());
     const settlement = await this.scheduler.upsertSettledByKey({
       sessionId: recovered.sessionId,
       recoveryKey,
       intent: recovered,
-      expectedCurrent: (current) => expectedAttemptId
+      expectedCurrent: (current) => (!proofApplies || proofApplies(current)) && (expectedAttemptId
         ? current.attemptId === expectedAttemptId
-        : hasSameRuntimeAuthRecoverySettlementEpoch(current, intent),
+        : hasSameRuntimeAuthRecoverySettlementEpoch(current, intent)),
     });
     if (settlement.status === 'stale') return expectedAttemptId ? null : settlement.intent;
     this.record({
@@ -2218,16 +2225,17 @@ export class RuntimeAuthRecoveryScheduler {
   private async resolveDeadLetterByProviderOutcomeProof(
     recoveryKey: string,
     intent: RuntimeAuthRecoveryIntent,
-    expectedAttemptId?: string,
+    expectedAttemptId: string | undefined,
+    proofApplies: (current: RuntimeAuthRecoveryIntent) => boolean,
   ): Promise<RuntimeAuthRecoveryIntent | null> {
     const recovered = buildRecoveredRuntimeAuthIntent(intent, this.deps.nowMs());
     const settlement = await this.scheduler.upsertSettledByKey({
       sessionId: recovered.sessionId,
       recoveryKey,
       intent: recovered,
-      expectedCurrent: (current) => expectedAttemptId
+      expectedCurrent: (current) => proofApplies(current) && (expectedAttemptId
         ? current.attemptId === expectedAttemptId
-        : hasSameRuntimeAuthRecoverySettlementEpoch(current, intent),
+        : hasSameRuntimeAuthRecoverySettlementEpoch(current, intent)),
     });
     if (settlement.status === 'stale') return expectedAttemptId ? null : settlement.intent;
     const reason = 'dead_letter_resolved_by_provider_outcome_proof';
@@ -2260,24 +2268,25 @@ export class RuntimeAuthRecoveryScheduler {
     expectedAttemptId?: string;
     observedAtMs?: number;
   }>): Promise<RuntimeAuthRecoveryIntent | null> {
-    if (isRecoveredProviderOutcomeProof(input.proofKind)) {
-      const intent = this.readByKey(input.recoveryKey);
-      if (input.expectedAttemptId && intent?.attemptId !== input.expectedAttemptId) return null;
+    const intent = this.readByKey(input.recoveryKey);
+    if (input.expectedAttemptId && intent?.attemptId !== input.expectedAttemptId) return null;
+    const proofApplies = (current: RuntimeAuthRecoveryIntent) =>
+      isRecoveredProviderOutcomeProof(input.proofKind, current.resumePromptMode);
+    if (intent && proofApplies(intent)) {
       if (
-        intent
-        && typeof input.observedAtMs === 'number'
+        typeof input.observedAtMs === 'number'
         && Number.isFinite(input.observedAtMs)
         && input.observedAtMs < intent.armedAtMs
       ) return intent;
       if (
         input.proofKind === 'quota_probe_fresh'
-        && intent?.classification.kind !== 'usage_limit'
-        && intent?.classification.kind !== 'rate_limit'
+        && intent.classification.kind !== 'usage_limit'
+        && intent.classification.kind !== 'rate_limit'
       ) return intent;
-      if (intent?.status === 'exhausted') {
-        return await this.resolveDeadLetterByProviderOutcomeProof(input.recoveryKey, intent, input.expectedAttemptId);
+      if (intent.status === 'exhausted') {
+        return await this.resolveDeadLetterByProviderOutcomeProof(input.recoveryKey, intent, input.expectedAttemptId, proofApplies);
       }
-      return await this.clearSucceededByKey(input.recoveryKey, input.expectedAttemptId);
+      return await this.clearSucceededByKey(input.recoveryKey, input.expectedAttemptId, proofApplies);
     }
     if (isTerminalProviderOutcomeProof(input.proofKind)) {
       return await this.markTerminalByKey({

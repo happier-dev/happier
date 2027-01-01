@@ -12,10 +12,13 @@ export type SessionPermissionRpcConsumerOutcome =
   | boolean
   | Readonly<{ status: 'handled' | 'unhandled' | 'expired' }>;
 
+export type StructuredQuestionResponseScope = 'all_questions' | 'user_question';
+
 export type SessionPermissionRpcConsumer = {
   name: string;
   tryHandlePermissionRpc: (
     payload: SessionPermissionRpcPayload,
+    scope: StructuredQuestionResponseScope,
   ) => SessionPermissionRpcConsumerOutcome | Promise<SessionPermissionRpcConsumerOutcome>;
 };
 
@@ -48,25 +51,30 @@ export class SessionPermissionRpcRouter {
       }
       return this.dispatch(parsed.data);
     });
-    this.rpcHandlerManager.registerHandler(SESSION_RPC_METHODS.SESSION_STRUCTURED_QUESTION_RESPOND_V1, async (payload) => {
-      const parsed = StructuredQuestionResponseV1Schema.safeParse(payload);
-      if (!parsed.success) {
-        throw new PublicRpcHandlerError(PUBLIC_RPC_HANDLER_ERROR_CODES.STRUCTURED_QUESTION_INVALID);
-      }
-      const result = await this.dispatch({
-        id: parsed.data.id,
-        occurrenceId: parsed.data.occurrenceId,
-        approved: true,
-        structuredAnswersV1: parsed.data.structuredAnswersV1,
-      });
-      if (!result.ok) {
-        // A live receiver can fail before or after sending: neither proves ownership was lost.
-        throw new PublicRpcHandlerError(result.errorCode === 'permission_response_failed'
-          ? PUBLIC_RPC_HANDLER_ERROR_CODES.STRUCTURED_QUESTION_SUBMISSION_UNCONFIRMED
-          : PUBLIC_RPC_HANDLER_ERROR_CODES.STRUCTURED_QUESTION_RECEIVER_NOT_OWNER);
-      }
-      return result;
-    });
+    this.rpcHandlerManager.registerHandler(SESSION_RPC_METHODS.SESSION_STRUCTURED_QUESTION_RESPOND_V1, (payload) =>
+      this.respondToStructuredQuestion(payload, 'all_questions'));
+    this.rpcHandlerManager.registerHandler(SESSION_RPC_METHODS.SESSION_USER_QUESTION_ANSWER_V1, (payload) =>
+      this.respondToStructuredQuestion(payload, 'user_question'));
+  }
+
+  private async respondToStructuredQuestion(payload: unknown, scope: StructuredQuestionResponseScope) {
+    const parsed = StructuredQuestionResponseV1Schema.safeParse(payload);
+    if (!parsed.success) {
+      throw new PublicRpcHandlerError(PUBLIC_RPC_HANDLER_ERROR_CODES.STRUCTURED_QUESTION_INVALID);
+    }
+    const result = await this.dispatch({
+      id: parsed.data.id,
+      occurrenceId: parsed.data.occurrenceId,
+      approved: true,
+      structuredAnswersV1: parsed.data.structuredAnswersV1,
+    }, scope);
+    if (!result.ok) {
+      // A live receiver can fail before or after sending; neither proves ownership was lost.
+      throw new PublicRpcHandlerError(result.errorCode === 'permission_response_failed'
+        ? PUBLIC_RPC_HANDLER_ERROR_CODES.STRUCTURED_QUESTION_SUBMISSION_UNCONFIRMED
+        : PUBLIC_RPC_HANDLER_ERROR_CODES.STRUCTURED_QUESTION_RECEIVER_NOT_OWNER);
+    }
+    return result;
   }
 
   registerConsumer(consumer: SessionPermissionRpcConsumer): () => void {
@@ -78,7 +86,10 @@ export class SessionPermissionRpcRouter {
     };
   }
 
-  private async dispatch(payload: SessionPermissionRpcPayload): Promise<SessionPermissionRpcRouterResult> {
+  private async dispatch(
+    payload: SessionPermissionRpcPayload,
+    scope: StructuredQuestionResponseScope = 'all_questions',
+  ): Promise<SessionPermissionRpcRouterResult> {
     const requestId = typeof payload?.id === 'string' ? payload.id : '';
     if (!requestId) {
       return { ok: false, errorCode: 'permission_request_not_found', errorMessage: 'permission_request_not_found', requestId };
@@ -87,7 +98,7 @@ export class SessionPermissionRpcRouter {
     let failedConsumer: string | null = null;
     for (const consumer of this.consumers.values()) {
       try {
-        const outcome = normalizeConsumerOutcome(await consumer.tryHandlePermissionRpc(payload));
+        const outcome = normalizeConsumerOutcome(await consumer.tryHandlePermissionRpc(payload, scope));
         if (outcome === 'handled') return { ok: true };
         if (outcome === 'expired') {
           return { ok: false, errorCode: 'permission_request_expired', errorMessage: 'permission_request_expired', requestId };

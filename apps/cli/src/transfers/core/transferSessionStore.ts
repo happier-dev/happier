@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { mkdir, open, rm, stat } from 'fs/promises';
+import { mkdir, open, rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 
@@ -17,6 +17,7 @@ type UploadSession = {
   nextIndex: number;
   chunkSizeBytes: number;
   expiresAt: number;
+  activeOperations: number;
   sha256Expected?: string;
   recipientSecretKeySeed?: Uint8Array;
   recipientPublicKeyBase64?: string;
@@ -33,6 +34,7 @@ type DownloadSession = {
   nextIndex: number;
   chunkSizeBytes: number;
   expiresAt: number;
+  activeOperations: number;
   recipientPublicKeyBase64?: string;
   file: Awaited<ReturnType<typeof open>>;
 };
@@ -46,6 +48,8 @@ export class TransferSessionStore {
   private readonly downloads = new Map<string, DownloadSession>();
   private readonly tempRoot: string;
   private readonly ttlMs: number;
+  private expiryTimer: Readonly<{ handle: ReturnType<typeof setTimeout>; deadline: number }> | null = null;
+  private readonly expiryClosures = new Set<Promise<void>>();
   private disposed = false;
   private disposePromise: Promise<void> | null = null;
 
@@ -69,19 +73,62 @@ export class TransferSessionStore {
     if (this.disposed) return;
 
     for (const [uploadId, session] of this.uploads) {
-      if (session.expiresAt > now) continue;
-      this.uploads.delete(uploadId);
-      session.file.close().catch(() => undefined);
-      rm(session.tempPath, { force: true }).catch(() => undefined);
+      if (session.expiresAt <= now && session.activeOperations === 0) {
+        this.trackExpiryClosure(this.abortUploadSession(uploadId));
+      }
     }
 
     for (const [downloadId, session] of this.downloads) {
-      if (session.expiresAt > now) continue;
-      this.downloads.delete(downloadId);
-      session.file.close().catch(() => undefined);
-      if (session.deleteFileOnClose) {
-        rm(session.filePath, { force: true }).catch(() => undefined);
+      if (session.expiresAt <= now && session.activeOperations === 0) {
+        this.trackExpiryClosure(this.closeDownloadSession(downloadId));
       }
+    }
+    this.scheduleExpirySweep();
+  }
+
+  private trackExpiryClosure(closure: Promise<void>): void {
+    this.expiryClosures.add(closure);
+    const remove = () => { this.expiryClosures.delete(closure); };
+    void closure.then(remove, remove);
+  }
+
+  private scheduleExpirySweep(): void {
+    if (this.disposed) return;
+
+    let nextExpiry = Infinity;
+    for (const session of this.uploads.values()) {
+      if (session.activeOperations === 0) nextExpiry = Math.min(nextExpiry, session.expiresAt);
+    }
+    for (const session of this.downloads.values()) {
+      if (session.activeOperations === 0) nextExpiry = Math.min(nextExpiry, session.expiresAt);
+    }
+    if (!Number.isFinite(nextExpiry)) {
+      this.clearExpiryTimer();
+      return;
+    }
+    if (this.expiryTimer && this.expiryTimer.deadline <= nextExpiry) return;
+
+    this.clearExpiryTimer();
+    const handle = setTimeout(() => {
+      this.expiryTimer = null;
+      this.cleanupExpiredBestEffort();
+    }, Math.max(0, nextExpiry - Date.now()));
+    handle.unref();
+    this.expiryTimer = { handle, deadline: nextExpiry };
+  }
+
+  private clearExpiryTimer(): void {
+    if (this.expiryTimer) clearTimeout(this.expiryTimer.handle);
+    this.expiryTimer = null;
+  }
+
+  async withSessionOperation<T>(session: UploadSession | DownloadSession, operation: () => Promise<T>): Promise<T> {
+    session.activeOperations += 1;
+    try {
+      return await operation();
+    } finally {
+      session.activeOperations -= 1;
+      this.scheduleExpirySweep();
     }
   }
 
@@ -115,6 +162,7 @@ export class TransferSessionStore {
       nextIndex: 0,
       chunkSizeBytes: input.chunkSizeBytes,
       expiresAt: Date.now() + this.ttlMs,
+      activeOperations: 0,
       sha256Expected: input.sha256Expected,
       recipientSecretKeySeed: input.recipientSecretKeySeed,
       recipientPublicKeyBase64: input.recipientPublicKeyBase64,
@@ -122,6 +170,7 @@ export class TransferSessionStore {
       file,
     };
     this.uploads.set(uploadId, session);
+    this.scheduleExpirySweep();
     return session;
   }
 
@@ -161,27 +210,41 @@ export class TransferSessionStore {
   async createDownloadSession(input: Readonly<{
     filePath: string;
     deleteFileOnClose: boolean;
+    sizeBytes: number;
     chunkSizeBytes: number;
     recipientPublicKeyBase64?: string;
   }>): Promise<DownloadSession> {
-    this.assertOpen();
-    const stats = await stat(input.filePath);
-    const downloadId = randomUUID();
-    const file = await open(input.filePath, 'r');
-    const session: DownloadSession = {
-      downloadId,
-      filePath: input.filePath,
-      deleteFileOnClose: input.deleteFileOnClose,
-      sizeBytes: stats.size,
-      offset: 0,
-      nextIndex: 0,
-      chunkSizeBytes: input.chunkSizeBytes,
-      expiresAt: Date.now() + this.ttlMs,
-      recipientPublicKeyBase64: input.recipientPublicKeyBase64,
-      file,
-    };
-    this.downloads.set(downloadId, session);
-    return session;
+    let file: Awaited<ReturnType<typeof open>> | undefined;
+    try {
+      this.assertOpen();
+      file = await open(input.filePath, 'r');
+      const stats = await file.stat();
+      if (!stats.isFile() || !Number.isSafeInteger(input.sizeBytes) || input.sizeBytes < 0 || stats.size < input.sizeBytes) {
+        throw new Error('Download source no longer matches the admitted size');
+      }
+      this.assertOpen();
+      const downloadId = randomUUID();
+      const session: DownloadSession = {
+        downloadId,
+        filePath: input.filePath,
+        deleteFileOnClose: input.deleteFileOnClose,
+        sizeBytes: input.sizeBytes,
+        offset: 0,
+        nextIndex: 0,
+        chunkSizeBytes: input.chunkSizeBytes,
+        expiresAt: Date.now() + this.ttlMs,
+        activeOperations: 0,
+        recipientPublicKeyBase64: input.recipientPublicKeyBase64,
+        file,
+      };
+      this.downloads.set(downloadId, session);
+      this.scheduleExpirySweep();
+      return session;
+    } catch (error) {
+      await file?.close().catch(() => undefined);
+      if (input.deleteFileOnClose) await rm(input.filePath, { force: true }).catch(() => undefined);
+      throw error;
+    }
   }
 
   getDownloadSession(downloadId: string): DownloadSession | null {
@@ -211,13 +274,15 @@ export class TransferSessionStore {
     }
 
     this.disposed = true;
+    this.clearExpiryTimer();
     const uploads = [...this.uploads.values()];
     const downloads = [...this.downloads.values()];
     this.uploads.clear();
     this.downloads.clear();
 
     this.disposePromise = (async () => {
-      await Promise.all([
+      await Promise.allSettled([
+        ...this.expiryClosures,
         ...uploads.map(async (session) => {
           await session.file.close().catch(() => undefined);
           await rm(session.tempPath, { force: true }).catch(() => undefined);

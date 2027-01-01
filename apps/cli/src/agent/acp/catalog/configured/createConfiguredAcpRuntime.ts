@@ -5,6 +5,7 @@ import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { PermissionMode } from '@/api/types';
 import type { MessageBuffer } from '@/ui/ink/messageBuffer';
 import { logger } from '@/ui/logger';
+import { createAcpSessionMediaPersister } from '@/agent/acp/runtime/createAcpSessionMediaPersister';
 import type { SessionProviderInputConsumer } from '@/agent/runtime/sessionInput/types';
 
 import { createConfiguredAcpBackend } from './createConfiguredAcpBackend';
@@ -25,6 +26,7 @@ type CreateConfiguredAcpRuntimeParams = Readonly<{
   onSessionIdChange?: (nextSessionId: string | null) => void;
   memoryRecallGuidance?: Parameters<typeof createAcpRuntime>[0]['memoryRecallGuidance'];
   providerInputConsumer: SessionProviderInputConsumer<unknown, unknown>;
+  onProviderTurnCompleted?: Parameters<typeof createAcpRuntime>[0]['onProviderTurnCompleted'];
 }>;
 
 export function createConfiguredAcpRuntime(params: CreateConfiguredAcpRuntimeParams) {
@@ -41,6 +43,7 @@ export function createConfiguredAcpRuntime(params: CreateConfiguredAcpRuntimePar
     mcpServers: params.mcpServers,
     permissionHandler: params.permissionHandler,
     onThinkingChange: params.onThinkingChange,
+    onProviderTurnCompleted: params.onProviderTurnCompleted,
     sessionIdentity: params.backend.capabilities.supportsLoadSession
       ? {
           kind: 'persist-bound',
@@ -63,6 +66,11 @@ export function createConfiguredAcpRuntime(params: CreateConfiguredAcpRuntimePar
       drainDuringTurn: supportsInFlightSteer,
       inputConsumer: params.providerInputConsumer,
     },
+    sessionMedia: createAcpSessionMediaPersister({
+      agentId: 'customAcp',
+      workingDirectory: params.directory,
+      sessionId: params.session.sessionId,
+    }),
     ensureBackend: async () => {
       const permissionMode = params.getPermissionMode?.() ?? undefined;
       const backend = createConfiguredAcpBackend({
@@ -73,6 +81,7 @@ export function createConfiguredAcpRuntime(params: CreateConfiguredAcpRuntimePar
         happierSessionId: params.session.sessionId,
         mcpServers: params.mcpServers,
         permissionHandler: params.permissionHandler,
+        formElicitation: true,
         ...(permissionMode ? { permissionMode } : {}),
       });
       activeBackend = backend;

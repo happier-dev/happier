@@ -116,7 +116,7 @@ describe('ExecutionRunManager execution-run registry integration', () => {
     expect(typeof marker?.updatedAtMs).toBe('number');
   });
 
-  it('updates lastActivityAtMs for long-lived sends (best-effort)', async () => {
+  it('keeps parent reporting in the running marker after recording activity', async () => {
     const { ExecutionRunManager } = await import('./ExecutionRunManager');
     const { listExecutionRunMarkers } = await import('@/daemon/executionRunRegistry');
 
@@ -135,9 +135,10 @@ describe('ExecutionRunManager execution-run registry integration', () => {
       backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
       instructions: '',
       permissionMode: 'read_only',
-      retentionPolicy: 'ephemeral',
+      retentionPolicy: 'resumable',
       runClass: 'long_lived',
       ioMode: 'request_response',
+      notifyParentOnCompletion: true,
     });
 
     nowMs = 1_700_000_000_500;
@@ -149,6 +150,7 @@ describe('ExecutionRunManager execution-run registry integration', () => {
     expect(marker).not.toBeNull();
     expect(marker?.status).toBe('running');
     expect(marker?.permissionMode).toBe('read_only');
+    expect(marker?.notifyParentOnCompletion).toBe(true);
     expect(marker?.lastActivityAtMs).toBe(nowMs);
     expect(marker?.updatedAtMs).toBe(nowMs);
   });

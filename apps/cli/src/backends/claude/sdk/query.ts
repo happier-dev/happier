@@ -30,6 +30,7 @@ import { createManagedChildProcess } from '@/subprocess/supervision/managedChild
 import { resolveJavaScriptRuntimeExecutable } from '@/runtime/js/resolveJavaScriptRuntimeExecutable'
 import { buildMissingJavaScriptRuntimeMessage } from '@/runtime/js/buildMissingJavaScriptRuntimeMessage'
 import { prepareClaudeSubprocessEnv } from '@/backends/claude/spawn/buildClaudeSubprocessEnv'
+import { applyEnvVarOverrides, buildEffectiveProcessEnv } from '@/runtime/isolation/effectiveProcessEnv'
 import { resolveClaudeLaunchSettingsOverlayArg } from '@/backends/claude/utils/resolveClaudeLaunchSettingsOverlay'
 import { spawnBackgroundSync, resolveWindowsCommandInvocation } from '@happier-dev/cli-common/process'
 import { resolveExistingManagedJavaScriptRuntimeCommand } from '@happier-dev/cli-common/providers'
@@ -343,6 +344,7 @@ export function query(config: {
 	            settingsOverlayPath,
 	            extraArgs,
 	            env,
+	            unsetEnv,
 	            stderr,
 	        } = {}
 	    } = config
@@ -350,7 +352,7 @@ export function query(config: {
     const envOverlay = env ?? {}
     const isCommandOnly = pathToClaudeCodeExecutable === 'claude'
     const baseEnv = isCommandOnly ? getCleanEnv() : process.env
-    const spawnEnv = prepareClaudeSubprocessEnv({ baseEnv, envOverlay })
+    const spawnEnv = prepareClaudeSubprocessEnv({ baseEnv, envOverlay, unsetEnv })
 
     // Build command arguments
     const args = ['--output-format', 'stream-json', '--verbose']
@@ -394,7 +396,7 @@ export function query(config: {
             overlayPath: settingsOverlayPath,
             launchSettings: {},
             cwd: cwd,
-            env: { ...baseEnv, ...envOverlay, ...spawnEnv },
+            env: applyEnvVarOverrides(buildEffectiveProcessEnv(baseEnv, envOverlay, unsetEnv), spawnEnv),
         })
 	    if (settingsOverlay) args.push('--settings', settingsOverlay)
 

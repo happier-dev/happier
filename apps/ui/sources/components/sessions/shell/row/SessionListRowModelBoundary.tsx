@@ -68,6 +68,9 @@ export type SessionListRowModelBoundaryProps = Readonly<{
         sourceLabel: string;
         sourceRowId: string;
     }>) => SessionListRowMoveActionHandlers;
+    /** The list shows a header for this row's project, so the row can offer to go there. */
+    canGoToProject?: boolean;
+    getRowGoToProjectHandler?: (sessionKey: string) => () => void;
     getRowNativeContextMenuOpenChangeHandler: (sessionKey: string) => (next: boolean) => void;
     /** Absent on surfaces whose rows cannot be tagged (the archived screen). */
     getRowSetTagsHandler?: (sessionKey: string) => (newTags: string[]) => void;
@@ -293,6 +296,9 @@ const SessionListRowModelBoundaryContent = React.memo(function SessionListRowMod
     const onSetTags = sessionKey && props.getRowSetTagsHandler
         ? props.getRowSetTagsHandler(sessionKey)
         : null;
+    const onGoToProject = props.canGoToProject === true && sessionKey && props.getRowGoToProjectHandler
+        ? props.getRowGoToProjectHandler(sessionKey)
+        : undefined;
     const isIos = Platform.OS === 'ios';
     const isNativeMobile = isIos || Platform.OS === 'android';
     const nativeContextMenuOpen = isNativeMobile && sessionKey != null && props.nativeContextMenuSessionKey === sessionKey;
@@ -353,6 +359,7 @@ const SessionListRowModelBoundaryContent = React.memo(function SessionListRowMod
             variant={rowModel.variant ?? undefined}
             folderDepth={rowModel.folder.depth}
             forkActionContext={props.forkActionContext}
+            onGoToProject={onGoToProject}
             onMoveToFolder={props.folderActionsEnabled ? moveActionHandlers.onMoveToFolder : undefined}
             onMoveToWorkspaceRoot={props.folderActionsEnabled ? moveActionHandlers.onMoveToWorkspaceRoot : undefined}
             onMoveUp={props.folderViewEnabled ? moveActionHandlers.onMoveUp : undefined}

@@ -220,6 +220,27 @@ describe('applyPermissionModeControl — in_flight_steer window (lane Q, probe Q
     expect(port.sentKeys).toHaveLength(0);
   });
 
+  it('does not send ShiftTab into a clipped chooser after a quoted permission question', async () => {
+    const capture = [
+      '● The permission question was:',
+      '  Do you want to proceed?',
+      '────────────────────',
+      '  ❯ Continue now',
+      '',
+      '  esc to interrupt',
+      '  ⏵⏵ accept edits on (shift+tab to cycle)',
+    ].join('\n');
+    const port = createFakeControlPort({ captures: [capture] });
+
+    const result = await applyPermissionModeControl(
+      { ...ctxFor(port), window: 'in_flight_steer' },
+      { permissionMode: 'plan' },
+    );
+
+    expect(result).toMatchObject({ kind: 'scheduled', reason: 'selection_list' });
+    expect(port.sentKeys).toEqual([]);
+  });
+
   it('keeps non-permission prompt blockers deferred in the mode-cycle window with exact reasons', async () => {
     const GENERATING_TRUST_PROMPT = [
       '✶ Forging… (10s · esc to interrupt)',

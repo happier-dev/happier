@@ -38,13 +38,16 @@ export function readBoundStoreNotes({ bundlePath, sourceSha, releaseId, appVersi
       bundle.release?.id !== releaseId || bundle.release?.sourceSha !== sourceSha ||
       bundle.release?.components?.ui !== appVersion) throw invalidBinding();
   const projection = platform === 'ios' ? 'appStore' : 'playStore';
+  let whatsNew;
   try {
-    return validateApprovedProjection(bundle.projections?.[projection]?.whatsNew, `${projection}.whatsNew`, APPROVED_PROJECTION_MAX_LENGTHS[projection]);
+    whatsNew = validateApprovedProjection(bundle.projections?.[projection]?.whatsNew, `${projection}.whatsNew`, APPROVED_PROJECTION_MAX_LENGTHS[projection]);
   } catch {
     throw Object.assign(new Error(`Production publication requires approved ${projection}.whatsNew in the bound projection.`), {
       code: 'missing_store_release_notes',
     });
   }
+  if (platform === 'ios') checkAppStoreProductNames(whatsNew);
+  return whatsNew;
 }
 
 const APPROVED_PROJECTION_MARKER = '<!-- happier-release-note-projections:v1';
@@ -54,6 +57,37 @@ const PROJECT_RELEASE_ID_PATTERN = /^[a-z0-9][a-z0-9._-]*$/u;
 
 function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+// The v0.2 Agent catalog imports workspace runtime code. Release tooling runs before that build.
+const THIRD_PARTY_PRODUCT_NAMES = [
+  'Antigravity', 'Anthropic', 'Auggie', 'ChatGPT', 'Claude', 'CodeBuddy', 'Codex', 'Copilot',
+  'Devin', 'FX', 'Gemini', 'GitHub', 'Google', 'GPT', 'Grok', 'Kimi', 'Kiro', 'OpenAI',
+  'OpenCode', 'Qwen',
+];
+
+// These product spellings also occur as ordinary words.
+const CASE_SENSITIVE_PRODUCT_NAMES = ['Cursor', 'Droid', 'Goose', 'Kilo', 'Muse', 'Pi'];
+
+function wholeProductNames(names, flags) {
+  const words = names.map(escapeRegExp).join('|');
+  return new RegExp(`(?<![\\p{L}\\p{M}\\p{N}_])(?:${words})(?![\\p{L}\\p{M}\\p{N}_])`, flags);
+}
+
+/** @param {string} whatsNew */
+function checkAppStoreProductNames(whatsNew) {
+  const exactNames = wholeProductNames(CASE_SENSITIVE_PRODUCT_NAMES, 'u');
+  const ordinaryWords = wholeProductNames(CASE_SENSITIVE_PRODUCT_NAMES, 'iu');
+  const otherNames = wholeProductNames(
+    THIRD_PARTY_PRODUCT_NAMES.filter((name) => !ordinaryWords.test(name)),
+    'iu',
+  );
+  const match = whatsNew.match(exactNames) ?? whatsNew.match(otherNames);
+  if (match) {
+    throw Object.assign(new Error(
+      `App Store text names only Happier and Apple products. Reword appStore.whatsNew to remove "${match[0]}".`,
+    ), { code: 'third_party_app_store_product_name' });
+  }
 }
 
 function normalizeRequiredValue(value, label) {
@@ -226,10 +260,18 @@ function normalizeReleaseInput(input) {
   return { releaseId, sourceSha, componentVersions: normalizedComponents };
 }
 
-export function buildReleaseNotesBundle(changelog, input) {
+/** Validate the structure and binding inputs of a changelog section for the CI history scan. */
+export function validateReleaseNotesStructure(changelog, input) {
   const release = normalizeReleaseInput(input);
   const section = parseReleaseNoteSection(changelog, release.releaseId);
-  const approved = parseApprovedProjections(section.markdown);
+  return { release, date: section.date, approved: parseApprovedProjections(section.markdown) };
+}
+
+export function buildReleaseNotesBundle(changelog, input) {
+  const { release, date, approved } = validateReleaseNotesStructure(changelog, input);
+  if (approved.projections.appStore) {
+    checkAppStoreProductNames(approved.projections.appStore.whatsNew);
+  }
 
   return {
     schemaVersion: 2,
@@ -240,7 +282,7 @@ export function buildReleaseNotesBundle(changelog, input) {
       components: release.componentVersions,
     },
     changelog: {
-      date: section.date,
+      date,
     },
     projections: {
       github: { markdown: approved.markdown },

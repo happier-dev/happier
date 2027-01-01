@@ -535,13 +535,13 @@ describe('native prompts through the existing terminal dialog owner', () => {
     const occurrenceId = request && typeof request === 'object' && 'occurrenceId' in request ? request.occurrenceId : null;
     if (typeof occurrenceId !== 'string') throw new Error('expected published occurrence identity');
     expect(occurrenceId).not.toBe('toolu-native-1');
-    const respond = client.rpcHandlerManager.getHandler(SESSION_RPC_METHODS.SESSION_PERMISSION_RESPOND_TO_OCCURRENCE_V1)!;
-    await expect(respond({ id: 'toolu-native-1', occurrenceId: 'toolu-native-1', approved: true,
+    const respond = client.rpcHandlerManager.getHandler<StructuredQuestionResponseV1>(SESSION_RPC_METHODS.SESSION_USER_QUESTION_ANSWER_V1)!;
+    await expect(respond({ id: 'toolu-native-1', occurrenceId: 'toolu-native-1',
       structuredAnswersV1: { 'Which probe color?': ['Blue'] },
     })).rejects.toMatchObject({ publicErrorCode: PUBLIC_RPC_HANDLER_ERROR_CODES.STRUCTURED_QUESTION_RECEIVER_NOT_OWNER });
     expect(port.sentKeys).toEqual([]);
     await expect(respond({
-      id: 'toolu-native-1', occurrenceId, approved: true, structuredAnswersV1: { 'Which probe color?': ['Blue'] },
+      id: 'toolu-native-1', occurrenceId, structuredAnswersV1: { 'Which probe color?': ['Blue'] },
     })).resolves.toEqual({ ok: true });
     expect(port.sentKeys).toEqual(['ArrowDown', 'Enter']);
     expect(client.agentState.requests['toolu-native-1']).toBeUndefined();

@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { sync } from '@/sync/sync';
+import { isNativeTranscriptScrollable } from '@/components/sessions/transcript/scroll/isNativeTranscriptScrollable';
 import type { TranscriptLifecycleHost } from '@/components/sessions/transcript/viewport/lifecycle/lifecycleHost';
 import type { SessionOpenLatch } from '@/components/sessions/transcript/viewport/sessionOpen/sessionOpenLatch';
 import {
@@ -11,6 +12,8 @@ type MutableRef<T> = { current: T };
 
 export function useTranscriptNativeMountSettleLifecycle(params: Readonly<{
     closeEntryViewportOwnership: (outcome: 'deadline') => void;
+    /** Content height last handed to React state; lags `listContentHeightRef` while commits are withheld. */
+    committedContentHeightRef: Readonly<MutableRef<number>>;
     composerInsetHeightRef: MutableRef<number>;
     flushPendingNativeMountSettleBottomPin: () => void;
     jumpToSeqActive: boolean;
@@ -30,6 +33,7 @@ export function useTranscriptNativeMountSettleLifecycle(params: Readonly<{
 }>) {
     const {
         closeEntryViewportOwnership,
+        committedContentHeightRef,
         composerInsetHeightRef,
         flushPendingNativeMountSettleBottomPin,
         jumpToSeqActive,
@@ -183,11 +187,20 @@ export function useTranscriptNativeMountSettleLifecycle(params: Readonly<{
         scheduleNativePaintReleaseForEntryRestore();
     }, [lifecycleHost, observeMountSettleMetrics, scheduleNativePaintReleaseForEntryRestore, sessionId]);
 
-    const shouldCommitContentHeightState = React.useCallback(() => {
+    // After the initial fill, native height changes stay out of React state so streaming does not
+    // re-render the list on every measurement. A change in scrollability is the exception: the
+    // underfill recovery and the explicit "Earlier messages" action both derive from it.
+    const shouldCommitContentHeightState = React.useCallback((contentHeight: number) => {
         if (platformOS === 'web') return true;
         if (sessionOpenLatch.initialFillStatus() !== 'done') return true;
-        return jumpToSeqActive;
-    }, [jumpToSeqActive, platformOS, sessionOpenLatch]);
+        if (jumpToSeqActive) return true;
+        const layoutHeight = listLayoutHeightRef.current;
+        return isNativeTranscriptScrollable({ contentHeight, layoutHeight })
+            !== isNativeTranscriptScrollable({
+                contentHeight: committedContentHeightRef.current,
+                layoutHeight,
+            });
+    }, [committedContentHeightRef, jumpToSeqActive, listLayoutHeightRef, platformOS, sessionOpenLatch]);
 
     return {
         observeMountSettleMetrics,

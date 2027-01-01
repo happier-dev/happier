@@ -6085,6 +6085,7 @@ localTailscale: {
   session: {
     inputPlaceholder: "メッセージを入力...",
     transcriptNavigation: {
+        loadEarlierTurns: '以前のターンを読み込む',
       title: "ナビゲート",
       modeAll: "すべて",
       modePinned: "ピン留め",
@@ -6775,6 +6776,8 @@ localTailscale: {
           interruptTitle: "今すぐ送信（中断）しますか？",
           body: "現在のターンを停止し、このメッセージをすぐに送信します。",
           resumeBody: "セッションを再開し、このメッセージをすぐに送信します。",
+          takenTitle: 'エージェントは中断されていません',
+          takenBody: 'このメッセージはすでにエージェントへ送られていました。現在の作業を停止しますか？',
         },
         discarded: {
           title: "破棄されたメッセージ",
@@ -7260,6 +7263,7 @@ localTailscale: {
     folderSortMixedDisabledInDateMode: 'フォルダーの混在順はカスタム順で利用できます。',
     filters: 'フィルター',
     moveToFolder: 'フォルダーへ移動',
+    goToProject: 'プロジェクトへ移動',
     moveToWorkspaceRoot: 'ワークスペースのルート',
         sessionFallbackLabel: 'Session',
         moveSheetTitle: ({ item }: { item: string }) => 'Move ' + item,
@@ -8063,6 +8067,7 @@ localTailscale: {
         question: "Claude がダイアログを表示しています。ターミナルを開いて内容を確認し、続行方法を選択してください。",
         openTerminal: "ターミナルを開く",
         description: "Claude のターミナルでダイアログを確認して回答します。",
+        openInHerdr: "このセッションのターミナルを使うには、Herdr で開いてください。",
         closedInTerminal: "Claude のターミナルで閉じられました",
       },
       multipleQuestions: ({ count }: { count: number }) => `${count}件の質問`,

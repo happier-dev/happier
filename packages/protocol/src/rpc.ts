@@ -302,6 +302,7 @@ export const SESSION_RPC_METHODS = {
   SESSION_PERMISSION_RESPOND_LEGACY: 'permission',
   SESSION_PERMISSION_RESPOND_TO_OCCURRENCE_V1: 'session.permission.respondToOccurrence.v1',
   SESSION_STRUCTURED_QUESTION_RESPOND_V1: 'session.structuredQuestion.respond.v1',
+  SESSION_USER_QUESTION_ANSWER_V1: 'session.userQuestion.answer.v1',
   SESSION_USER_MESSAGE_SEND: 'session.userMessage.send',
   SESSION_PENDING_QUEUE_MATERIALIZE_NEXT: 'session.pendingQueue.materializeNext',
   SESSION_PENDING_QUEUE_WAKE_CAPABILITY_GET_V1: 'session.pendingQueue.wakeCapability.v1.get',
@@ -340,10 +341,21 @@ export const SESSION_RPC_METHODS = {
   EPHEMERAL_TASK_RUN: 'ephemeral.task.run',
 } as const;
 
+export function resolveDelegatedSessionRpcAccess(methodSuffix: string): 'approve_permissions' | 'send_messages' | null {
+  switch (methodSuffix) {
+    case SESSION_RPC_METHODS.SESSION_PERMISSION_RESPOND_LEGACY:
+    case SESSION_RPC_METHODS.SESSION_PERMISSION_RESPOND_TO_OCCURRENCE_V1:
+    case SESSION_RPC_METHODS.SESSION_STRUCTURED_QUESTION_RESPOND_V1:
+      return 'approve_permissions';
+    case SESSION_RPC_METHODS.SESSION_USER_QUESTION_ANSWER_V1:
+      return 'send_messages';
+    default:
+      return null;
+  }
+}
+
 export function isDelegatedSessionApprovalRpcMethod(methodSuffix: string): boolean {
-  return methodSuffix === SESSION_RPC_METHODS.SESSION_PERMISSION_RESPOND_LEGACY
-    || methodSuffix === SESSION_RPC_METHODS.SESSION_PERMISSION_RESPOND_TO_OCCURRENCE_V1
-    || methodSuffix === SESSION_RPC_METHODS.SESSION_STRUCTURED_QUESTION_RESPOND_V1;
+  return resolveDelegatedSessionRpcAccess(methodSuffix) === 'approve_permissions';
 }
 
 export function isRpcMethodNotFoundResult(value: unknown): value is { error: string; errorCode?: string } {

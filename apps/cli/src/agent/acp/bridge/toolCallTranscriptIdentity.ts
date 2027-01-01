@@ -16,7 +16,7 @@ export function createToolCallTranscriptIdentity(params: Readonly<{
   provider: string;
   namespace: ToolCallTranscriptNamespace;
   toolCallId: string;
-  message: 'call' | 'result';
+  message: 'call' | 'progress' | 'result';
 }>): string {
   const hash = createHash('sha256');
   appendLengthPrefixed(hash, 'happier-acp-tool-transcript-v1');
@@ -26,5 +26,5 @@ export function createToolCallTranscriptIdentity(params: Readonly<{
   appendLengthPrefixed(hash, params.toolCallId);
   appendLengthPrefixed(hash, params.message);
   const digest = hash.digest('base64url');
-  return `acp_t${params.message === 'call' ? 'c' : 'r'}_v1_${digest}`;
+  return `acp_t${params.message[0]}_v1_${digest}`;
 }

@@ -18,6 +18,7 @@ import { buildReviewGuidanceBlock } from '@/agent/reviews/prompt/buildStandardRe
 import { logger } from '@/ui/logger';
 import { disposeExecutionRunBackendController, settleExecutionRunControllerOccurrence } from './settleExecutionRunControllerOccurrence';
 import { recoverFailedExecutionRunTurn, readExecutionRunFailureClassification, type ExecutionRunRecoveryContext } from './recoverFailedTurn';
+import { assertExecutionRunTurnSucceeded } from './assertExecutionRunTurnSucceeded';
 
 function stripTrailingJsonObjectFromText(text: string): string {
   const trimmed = String(text ?? '');
@@ -109,9 +110,19 @@ export async function executeBoundedBackendRun(args: Readonly<{
 
     async function waitForTurnComplete(sendPromptPromise: Promise<void>): Promise<void> {
       await sendPromptPromise;
-      if (backendCtrl.backend.waitForResponseComplete) {
-        await backendCtrl.backend.waitForResponseComplete();
-      }
+      if (backendCtrl.cancelled) return;
+      const outcome = backendCtrl.backend.waitForResponseComplete
+        ? await backendCtrl.backend.waitForResponseComplete()
+        : undefined;
+      if (backendCtrl.cancelled) return;
+      await assertExecutionRunTurnSucceeded({
+        backend: backendCtrl.backend,
+        outcome,
+        text: backendCtrl.modelOutputSegmentSnapshot ?? backendCtrl.buffer,
+        lastMessageText: backendCtrl.lastModelOutputText,
+        turnText: backendCtrl.buffer,
+        providerSessionId: backendCtrl.childSessionId,
+      });
     }
 
     async function runTurnWithExternalMessages(turnPrompt: string): Promise<void> {

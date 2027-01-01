@@ -1,4 +1,5 @@
 import { Platform } from 'react-native';
+import type { OlderSessionMessagesResult } from '@/sync/sync';
 import type { TranscriptPrependHost } from './useTranscriptPrependHost';
 
 type MutableRef<T> = { current: T };
@@ -9,11 +10,7 @@ export type TranscriptPrependOlderLoadOptions = Readonly<{
     showLoadingIndicator?: boolean;
 }>;
 
-export type TranscriptPrependOlderLoadResult = Readonly<{
-    loaded: number;
-    hasMore: boolean;
-    status: 'loaded' | 'no_more' | 'not_ready' | 'in_flight';
-}>;
+export type TranscriptPrependOlderLoadResult = OlderSessionMessagesResult;
 
 export type TranscriptPrependOlderLoadSyncOptions = Readonly<{
     limit: number;
@@ -42,7 +39,8 @@ export async function runTranscriptPrependOlderLoad(params: Readonly<{
         if (params.loadOlderInFlight.current && showLoadingIndicator && options.loadingIndicatorDelayMs === 0) {
             params.showOlderLoadSpinner();
         }
-        return null;
+        // Busy, not finished: callers that fill until sufficient wait for the current load.
+        return { loaded: 0, hasMore: true, status: 'in_flight' };
     }
     params.loadOlderInFlight.current = true;
     const loadingIndicatorDelayMs = typeof options.loadingIndicatorDelayMs === 'number' && Number.isFinite(options.loadingIndicatorDelayMs)

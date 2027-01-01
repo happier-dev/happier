@@ -163,6 +163,8 @@ export type AgentRuntimeInputConfig = Readonly<{
 export type AgentToolsConfig = Readonly<{
     delivery: AgentToolsDelivery;
     support: AgentToolsSupportLevel;
+    /** The agent's own tool for asking the user a structured question, when Happier renders it. */
+    nativeQuestionTool?: 'AskUserQuestion';
 }>;
 
 export type AgentMediaCapabilities = Readonly<Record<AgentMediaCapabilityKey, AgentMediaCapabilitySupportLevel>>;

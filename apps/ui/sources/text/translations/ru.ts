@@ -5929,6 +5929,7 @@ export const ru: TranslationStructure = {
     folderSortMixedDisabledInDateMode: 'Смешанный порядок папок доступен в пользовательском порядке.',
     filters: 'Фильтры',
     moveToFolder: 'Переместить в папку',
+    goToProject: 'Перейти к проекту',
     moveToWorkspaceRoot: 'Корень рабочей области',
         sessionFallbackLabel: 'Session',
         moveSheetTitle: ({ item }: { item: string }) => 'Move ' + item,
@@ -6369,6 +6370,7 @@ export const ru: TranslationStructure = {
   session: {
     inputPlaceholder: "Введите сообщение...",
     transcriptNavigation: {
+        loadEarlierTurns: 'Загрузить предыдущие ходы',
       title: "Навигация",
       modeAll: "Все",
       modePinned: "Закрепленные",
@@ -7058,6 +7060,8 @@ export const ru: TranslationStructure = {
           interruptTitle: "Отправить сейчас (прервать)?",
           body: "Это остановит текущий ход и отправит сообщение немедленно.",
           resumeBody: "Это возобновит сеанс и немедленно отправит сообщение.",
+          takenTitle: 'Работа агента не прервана',
+          takenBody: 'Это сообщение уже было на пути к агенту. Остановить то, чем агент занят сейчас?',
         },
         discarded: {
           title: "Отброшенные сообщения",
@@ -7858,6 +7862,7 @@ export const ru: TranslationStructure = {
         question: "Claude показывает диалог. Откройте терминал, чтобы проверить его и выбрать, как продолжить.",
         openTerminal: "Открыть терминал",
         description: "Проверьте диалог и ответьте на него в терминале Claude.",
+        openInHerdr: "Откройте эту сессию в Herdr, чтобы использовать её терминал.",
         closedInTerminal: "Закрыто в терминале Claude",
       },
       multipleQuestions: ({ count }: { count: number }) =>

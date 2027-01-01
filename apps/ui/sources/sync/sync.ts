@@ -1,6 +1,7 @@
 import Constants from 'expo-constants';
 import { parsePermissionIntentAlias, resolvePermissionIntentFromSessionMetadata } from '@happier-dev/agents';
 import { apiSocket } from '@/sync/api/session/apiSocket';
+import { fetchSessionTranscriptLocalIdPresence } from '@/sync/api/session/sessionMessagesApi';
 import { ensureSessionRuntimeForPendingInput } from '@/sync/ops';
 import { isThemeProfileCleanupCheckpoint } from '@/theme/profiles/themeProfileMigrationEdits';
 import { shouldDelegatePendingActivationToDaemon } from '@/sync/domains/session/input/pendingActivationWakeDecision';
@@ -162,6 +163,20 @@ import {
 
 type LoadOlderMessagesOptions = Readonly<{
     limit?: number;
+}>;
+
+type SettledOlderSessionMessagesResult = Readonly<{
+    loaded: number;
+    hasMore: boolean;
+    status: 'loaded' | 'no_more' | 'not_ready' | 'retryable_error';
+}>;
+
+export type OlderSessionMessagesResult = SettledOlderSessionMessagesResult | Readonly<{
+    loaded: number;
+    hasMore: boolean;
+    status: 'in_flight';
+    /** The page already being loaded for this transcript scope, when one is available. */
+    pending?: Promise<SettledOlderSessionMessagesResult>;
 }>;
 
 class PendingOutboxSessionNotHydratedError extends Error {}
@@ -1061,7 +1076,7 @@ class Sync {
       private sessionMessagesHasMoreOlderByKey = new Map<string, boolean>();
       private sessionMessagesFetchLatestInFlightByKey = new Set<string>();
       private sessionMessagesFetchedLatestByKey = new Set<string>();
-      private sessionMessagesLoadingOlderByKey = new Set<string>();
+      private sessionMessagesLoadingOlderByKey = new Map<string, Promise<SettledOlderSessionMessagesResult>>();
       private sessionMessagesLoadingNewerByKey = new Set<string>();
       private deferredMessagesFetchSessionIds = new Set<string>();
       private sessionMessagesPaginationSupportedByKey = new Map<string, boolean>();
@@ -3340,6 +3355,16 @@ class Sync {
             reason: `The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.`
             },
         });
+    }
+
+    async hasCommittedPendingMessage(sessionId: string, localId: string): Promise<boolean> {
+        try {
+            const { request, isCurrent } = await this.resolvePendingQueueOwnerContext(sessionId);
+            return await fetchSessionTranscriptLocalIdPresence({ request, sessionId, localId }) && await isCurrent();
+        } catch (error) {
+            log.log('Failed to verify a retired Pending message in the transcript: ' + String(error));
+            return false;
+        }
     }
 
     async updatePendingRequestedAction(
@@ -5914,7 +5939,7 @@ class Sync {
 
     private hasUserOlderLoadInFlight(sessionId: string): boolean {
         const prefix = `${sessionId}:`;
-        for (const key of this.sessionMessagesLoadingOlderByKey) {
+        for (const key of this.sessionMessagesLoadingOlderByKey.keys()) {
             if (key.startsWith(prefix)) {
                 return true;
             }
@@ -6324,7 +6349,7 @@ class Sync {
                   this.sessionMessagesFetchedLatestByKey.delete(key);
               }
           }
-          for (const key of [...this.sessionMessagesLoadingOlderByKey]) {
+          for (const key of [...this.sessionMessagesLoadingOlderByKey.keys()]) {
               if (key.startsWith(prefix)) {
                   this.sessionMessagesLoadingOlderByKey.delete(key);
               }
@@ -6829,17 +6854,28 @@ class Sync {
           );
       }
 
+      private trackOlderMessagesPage(
+          key: string,
+          sessionId: string,
+          load: () => Promise<SettledOlderSessionMessagesResult>,
+      ): Promise<SettledOlderSessionMessagesResult> {
+          const pending = Promise.resolve().then(load).finally(() => {
+              const active = this.sessionMessagesLoadingOlderByKey.get(key);
+              if (active && active !== pending) return;
+              this.sessionMessagesLoadingOlderByKey.delete(key);
+              this.replayDeferredMessagesFetch(sessionId);
+          });
+          this.sessionMessagesLoadingOlderByKey.set(key, pending);
+          return pending;
+      }
+
       private async loadOlderMessagesForChain(params: Readonly<{
           sessionId: string;
           scope: SessionMessagesScope;
           sidechainId?: string | null;
           beforeSeqOverride?: number;
           limit?: number;
-      }>): Promise<{
-          loaded: number;
-          hasMore: boolean;
-          status: 'loaded' | 'no_more' | 'not_ready' | 'in_flight';
-      }> {
+      }>): Promise<OlderSessionMessagesResult> {
           if (params.scope === 'main') {
               const session = storage.getState().sessions[params.sessionId] ?? null;
               const directSessionLink = readDirectSessionLink(session?.metadata);
@@ -6852,109 +6888,106 @@ class Sync {
                       return { loaded: 0, hasMore: this.directSessionHasMoreOlderBySessionId.get(params.sessionId) ?? true, status: 'not_ready' };
                   }
                   const loadingKey = `${params.sessionId}:direct`;
-                  if (this.sessionMessagesLoadingOlderByKey.has(loadingKey)) {
+                  const pending = this.sessionMessagesLoadingOlderByKey.get(loadingKey);
+                  if (pending) {
                       return {
                           loaded: 0,
                           hasMore: this.directSessionHasMoreOlderBySessionId.get(params.sessionId) ?? true,
                           status: 'in_flight',
+                          pending,
                       };
                   }
 
-                  const knownHasMore = this.directSessionHasMoreOlderBySessionId.get(params.sessionId);
-                  const recordedGap = this.sessionMessagesTailDiscontinuityBySessionId.get(params.sessionId);
-                  const opaqueGap = recordedGap?.kind === 'opaque' ? recordedGap : null;
-                  if (opaqueGap ? opaqueGap.walkCursor === null : knownHasMore === false) {
+                  const { opaqueGap, hasMore, cursor, knownHasMore } = this.readDirectSessionOlderPaging(params.sessionId);
+                  if (hasMore === false) {
                       return { loaded: 0, hasMore: false, status: 'no_more' };
                   }
 
-                  const cursor = opaqueGap?.walkCursor ?? this.directSessionOlderCursorBySessionId.get(params.sessionId) ?? null;
                   if (!cursor) {
-                      return { loaded: 0, hasMore: knownHasMore ?? false, status: 'not_ready' };
+                      return { loaded: 0, hasMore: hasMore ?? false, status: 'not_ready' };
                   }
 
-                  this.sessionMessagesLoadingOlderByKey.add(loadingKey);
-                  try {
-                      const shouldContinue = this.createSessionTranscriptSourceGuard(params.sessionId, directSessionLink);
-                      const acceptedWindow = this.directSessionTailStateBySessionId.get(params.sessionId);
-                      const requestedLimit =
-                          typeof params.limit === 'number' && Number.isFinite(params.limit)
-                              ? this.getSessionMessagesPageSize({ limit: params.limit })
-                              : null;
-                      const page = await machineDirectSessionTranscriptPage({
-                          machineId: directSessionLink.machineId,
-                          providerId: directSessionLink.providerId,
-                          remoteSessionId: directSessionLink.remoteSessionId,
-                          source: directSessionLink.source,
-                          direction: 'older',
-                          cursor,
-                          ...(requestedLimit !== null ? { maxItems: requestedLimit } : {}),
-                      }, { serverId: this.getDirectSessionServerScope(params.sessionId) });
-                      if (!shouldContinue() || this.directSessionTailStateBySessionId.get(params.sessionId) !== acceptedWindow) {
-                          return { loaded: 0, hasMore: knownHasMore ?? true, status: 'not_ready' };
-                      }
-
-                      if (!page.ok) {
-                          throw new Error(page.error);
-                      }
-
-                      const pageContinuation = resolveDirectTranscriptContinuation(page);
-                      if (pageContinuation === 'source_discontinuity') {
-                          this.requireDirectSessionTranscriptRefresh(params.sessionId);
-                          if (this.isDirectSessionLiveTail(params.sessionId)) {
-                              await this.fetchDirectSessionMessages(params.sessionId, directSessionLink, { mode: 'replace' });
+                  const shouldContinue = this.createSessionTranscriptSourceGuard(params.sessionId, directSessionLink);
+                  const acceptedWindow = this.directSessionTailStateBySessionId.get(params.sessionId);
+                  return this.trackOlderMessagesPage(loadingKey, params.sessionId, async () => {
+                      try {
+                          const requestedLimit =
+                              typeof params.limit === 'number' && Number.isFinite(params.limit)
+                                  ? this.getSessionMessagesPageSize({ limit: params.limit })
+                                  : null;
+                          const page = await machineDirectSessionTranscriptPage({
+                              machineId: directSessionLink.machineId,
+                              providerId: directSessionLink.providerId,
+                              remoteSessionId: directSessionLink.remoteSessionId,
+                              source: directSessionLink.source,
+                              direction: 'older',
+                              cursor,
+                              ...(requestedLimit !== null ? { maxItems: requestedLimit } : {}),
+                          }, { serverId: this.getDirectSessionServerScope(params.sessionId) });
+                          if (!shouldContinue() || this.directSessionTailStateBySessionId.get(params.sessionId) !== acceptedWindow) {
+                              return { loaded: 0, hasMore: knownHasMore ?? true, status: 'not_ready' };
                           }
+
+                          if (!page.ok) {
+                              throw new Error(page.error);
+                          }
+
+                          const pageContinuation = resolveDirectTranscriptContinuation(page);
+                          if (pageContinuation === 'source_discontinuity') {
+                              this.requireDirectSessionTranscriptRefresh(params.sessionId);
+                              if (this.isDirectSessionLiveTail(params.sessionId)) {
+                                  await this.fetchDirectSessionMessages(params.sessionId, directSessionLink, { mode: 'replace' });
+                              }
+                              return {
+                                  loaded: 0,
+                                  hasMore:
+                                      this.directSessionHasMoreOlderBySessionId.get(params.sessionId)
+                                      ?? knownHasMore
+                                      ?? true,
+                                  status: 'not_ready',
+                              };
+                          }
+
+                          if (opaqueGap && page.hasMore === true && page.nextCursor === cursor
+                              && applyTailDiscontinuityOpaqueOlderPage({
+                                  prev: opaqueGap,
+                                  pageMessageIds: page.items.map((item) => item.id),
+                                  pageMaterializedMessageIds: [],
+                                  nextCursor: cursor,
+                              }) !== null) {
+                              console.error('Failed to load older direct session messages: page cursor did not advance');
+                              return { loaded: 0, hasMore: true, status: 'not_ready' };
+                          }
+                          const normalizedMessages = normalizeDirectTranscriptMessages(page.items);
+                          let changedMessageIds: readonly string[] = [];
+                          if (normalizedMessages.length > 0) {
+                              changedMessageIds = this.applyMessages(params.sessionId, normalizedMessages, { notifyVoice: false }).changed;
+                          }
+                          if (opaqueGap) {
+                              const nextGap = applyTailDiscontinuityOpaqueOlderPage({
+                                  prev: opaqueGap,
+                                  pageMessageIds: page.items.map((item) => item.id),
+                                  pageMaterializedMessageIds: this.readDirectSessionPageMaterializedIds(params.sessionId, page.items, changedMessageIds),
+                                  nextCursor: page.hasMore ? page.nextCursor ?? null : null,
+                              });
+                              this.commitSessionTailDiscontinuity(params.sessionId, nextGap);
+                              const hasMore = nextGap ? nextGap.walkCursor !== null : knownHasMore ?? false;
+                              return { loaded: normalizedMessages.length, hasMore, status: hasMore ? 'loaded' : 'no_more' };
+                          }
+
+                          this.directSessionOlderCursorBySessionId.set(params.sessionId, page.nextCursor ?? null);
+                          this.directSessionHasMoreOlderBySessionId.set(params.sessionId, page.hasMore === true);
+
                           return {
-                              loaded: 0,
-                              hasMore:
-                                  this.directSessionHasMoreOlderBySessionId.get(params.sessionId)
-                                  ?? knownHasMore
-                                  ?? true,
-                              status: 'not_ready',
+                              loaded: normalizedMessages.length,
+                              hasMore: page.hasMore === true,
+                              status: page.hasMore === true ? 'loaded' : 'no_more',
                           };
+                      } catch (error) {
+                          console.error('Failed to load older direct session messages:', error);
+                          return { loaded: 0, hasMore: knownHasMore ?? true, status: 'retryable_error' };
                       }
-
-                      if (opaqueGap && page.hasMore === true && page.nextCursor === cursor
-                          && applyTailDiscontinuityOpaqueOlderPage({
-                              prev: opaqueGap,
-                              pageMessageIds: page.items.map((item) => item.id),
-                              pageMaterializedMessageIds: [],
-                              nextCursor: cursor,
-                          }) !== null) {
-                          console.error('Failed to load older direct session messages: page cursor did not advance');
-                          return { loaded: 0, hasMore: true, status: 'not_ready' };
-                      }
-                      const normalizedMessages = normalizeDirectTranscriptMessages(page.items);
-                      let changedMessageIds: readonly string[] = [];
-                      if (normalizedMessages.length > 0) {
-                          changedMessageIds = this.applyMessages(params.sessionId, normalizedMessages, { notifyVoice: false }).changed;
-                      }
-                      if (opaqueGap) {
-                          const nextGap = applyTailDiscontinuityOpaqueOlderPage({
-                              prev: opaqueGap,
-                              pageMessageIds: page.items.map((item) => item.id),
-                              pageMaterializedMessageIds: this.readDirectSessionPageMaterializedIds(params.sessionId, page.items, changedMessageIds),
-                              nextCursor: page.hasMore ? page.nextCursor ?? null : null,
-                          });
-                          this.commitSessionTailDiscontinuity(params.sessionId, nextGap);
-                          const hasMore = nextGap ? nextGap.walkCursor !== null : knownHasMore ?? false;
-                          return { loaded: normalizedMessages.length, hasMore, status: hasMore ? 'loaded' : 'no_more' };
-                      }
-
-                      this.directSessionOlderCursorBySessionId.set(params.sessionId, page.nextCursor ?? null);
-                      this.directSessionHasMoreOlderBySessionId.set(params.sessionId, page.hasMore === true);
-
-                      return {
-                          loaded: normalizedMessages.length,
-                          hasMore: page.hasMore === true,
-                          status: page.hasMore === true ? 'loaded' : 'no_more',
-                      };
-                  } catch (error) {
-                      console.error('Failed to load older direct session messages:', error);
-                      return { loaded: 0, hasMore: knownHasMore ?? true, status: 'loaded' };
-                  } finally {
-                      this.sessionMessagesLoadingOlderByKey.delete(loadingKey);
-                      this.replayDeferredMessagesFetch(params.sessionId);
-                  }
+                  });
               }
           }
 
@@ -6964,11 +6997,13 @@ class Sync {
               sidechainId: params.sidechainId,
           });
 
-          if (this.sessionMessagesLoadingOlderByKey.has(pagingKey)) {
+          const pending = this.sessionMessagesLoadingOlderByKey.get(pagingKey);
+          if (pending) {
               return {
                   loaded: 0,
                   hasMore: this.sessionMessagesHasMoreOlderByKey.get(pagingKey) ?? true,
                   status: 'in_flight',
+                  pending,
               };
           }
 
@@ -6987,18 +7022,7 @@ class Sync {
               ? this.sessionMessagesTailDiscontinuityBySessionId.get(params.sessionId) ?? null
               : null;
           const tailDiscontinuity = recordedDiscontinuity?.kind === 'seq' ? recordedDiscontinuity : null;
-          if (
-              knownHasMore === false
-              && (
-                  normalizedBeforeSeqOverride === null
-                  || (typeof recordedBeforeSeq === 'number' && recordedBeforeSeq <= normalizedBeforeSeqOverride)
-              )
-          ) {
-              return { loaded: 0, hasMore: false, status: 'no_more' };
-          }
-
-          const supported = this.sessionMessagesPaginationSupportedByKey.get(pagingKey);
-          if (supported === false) {
+          if (!this.canLoadOlderHostedPage(pagingKey, normalizedBeforeSeqOverride, recordedBeforeSeq)) {
               return { loaded: 0, hasMore: false, status: 'no_more' };
           }
 
@@ -7009,131 +7033,121 @@ class Sync {
               return { loaded: 0, hasMore: knownHasMore ?? true, status: 'not_ready' };
           }
 
-          this.sessionMessagesLoadingOlderByKey.add(pagingKey);
           const requestMessages = this.createSessionMessagesRequest(params.sessionId);
           const session = storage.getState().sessions[params.sessionId] ?? null;
           const sessionEncryptionMode = session?.encryptionMode === 'plain' ? 'plain' : 'e2ee';
           const shouldContinue = this.createSessionTranscriptSourceGuard(params.sessionId);
-          try {
-              const result = await fetchAndApplyOlderMessages({
-                  sessionId: params.sessionId,
-                  shouldContinue,
-                  sessionEncryptionMode,
-                  beforeSeq,
-                  limit: this.getSessionMessagesPageSize({ limit: params.limit }),
-                  scope: params.scope,
-                  sidechainId: params.sidechainId ?? null,
-                  getSessionEncryption: (id) => this.encryption.getSessionEncryption(id),
-                  isSessionKnown: (id) => this.isSessionKnownOnResolvedOwnerServer(id),
-                  request: requestMessages,
-                  sessionReceivedMessages: this.sessionReceivedMessages,
-                  applyMessages: (sid, messages) => this.applyMessages(sid, messages, { notifyVoice: false }),
-                  ...this.getMessageDecryptBatchOptions(),
-                  log,
-              });
+          return this.trackOlderMessagesPage(pagingKey, params.sessionId, async () => {
+              try {
+                  const result = await fetchAndApplyOlderMessages({
+                      sessionId: params.sessionId,
+                      shouldContinue,
+                      sessionEncryptionMode,
+                      beforeSeq,
+                      limit: this.getSessionMessagesPageSize({ limit: params.limit }),
+                      scope: params.scope,
+                      sidechainId: params.sidechainId ?? null,
+                      getSessionEncryption: (id) => this.encryption.getSessionEncryption(id),
+                      isSessionKnown: (id) => this.isSessionKnownOnResolvedOwnerServer(id),
+                      request: requestMessages,
+                      sessionReceivedMessages: this.sessionReceivedMessages,
+                      applyMessages: (sid, messages) => this.applyMessages(sid, messages, { notifyVoice: false }),
+                      ...this.getMessageDecryptBatchOptions(),
+                      log,
+                  });
 
-              if (!shouldContinue()) return { loaded: 0, hasMore: true, status: 'not_ready' };
-              if (result.page.messages.length === 0) {
+                  if (!shouldContinue()) return { loaded: 0, hasMore: true, status: 'not_ready' };
+                  if (result.page.messages.length === 0) {
+                      this.updateSessionMessagesPaginationFromPage(
+                          params.sessionId,
+                          { scope: params.scope, sidechainId: params.sidechainId ?? null },
+                          result.page,
+                          { allowHasMoreInference: true },
+                      );
+                      if (tailDiscontinuity !== null) {
+                          const nextDiscontinuity = applyTailDiscontinuityOlderPage({
+                              prev: tailDiscontinuity,
+                              pageMinSeq: null,
+                              nextBeforeSeq: typeof result.page.nextBeforeSeq === 'number'
+                                  ? result.page.nextBeforeSeq
+                                  : null,
+                          });
+                          // Terminal network exhaustion does not make the stale prefix
+                          // contiguous. Keep the canonical discontinuity record (and its
+                          // deepest prefix authority) while hasMore=false stops this walk.
+                          // A later tail reset can then restart from a new island without
+                          // forgetting the still-disconnected prefix.
+                          if (
+                              nextDiscontinuity !== null
+                              || typeof result.page.nextBeforeSeq === 'number'
+                          ) {
+                              this.commitSessionTailDiscontinuity(params.sessionId, nextDiscontinuity);
+                          }
+                          if (nextDiscontinuity !== null) {
+                              return { loaded: 0, hasMore: true, status: 'loaded' };
+                          }
+                      }
+                      if (normalizedBeforeSeqOverride !== null) {
+                          const currentBeforeSeq = this.sessionMessagesBeforeSeqByKey.get(pagingKey);
+                          this.sessionMessagesBeforeSeqByKey.set(
+                              pagingKey,
+                              typeof currentBeforeSeq === 'number'
+                                  ? Math.min(currentBeforeSeq, normalizedBeforeSeqOverride)
+                                  : normalizedBeforeSeqOverride,
+                          );
+                      }
+                      const hasMore = this.sessionMessagesHasMoreOlderByKey.get(pagingKey) ?? false;
+                      return {
+                          loaded: 0,
+                          hasMore,
+                          status: hasMore ? 'loaded' : 'no_more',
+                      };
+                  }
+
                   this.updateSessionMessagesPaginationFromPage(
                       params.sessionId,
                       { scope: params.scope, sidechainId: params.sidechainId ?? null },
                       result.page,
                       { allowHasMoreInference: true },
                   );
+
                   if (tailDiscontinuity !== null) {
+                      let pageMinSeq: number | null = null;
+                      for (const message of result.page.messages) {
+                          if (typeof message.seq === 'number' && Number.isFinite(message.seq)) {
+                              pageMinSeq = pageMinSeq === null ? message.seq : Math.min(pageMinSeq, message.seq);
+                          }
+                      }
                       const nextDiscontinuity = applyTailDiscontinuityOlderPage({
                           prev: tailDiscontinuity,
-                          pageMinSeq: null,
-                          nextBeforeSeq: typeof result.page.nextBeforeSeq === 'number'
-                              ? result.page.nextBeforeSeq
-                              : null,
+                          pageMinSeq,
+                          nextBeforeSeq: typeof result.page.nextBeforeSeq === 'number' ? result.page.nextBeforeSeq : null,
                       });
-                      // Terminal network exhaustion does not make the stale prefix
-                      // contiguous. Keep the canonical discontinuity record (and its
-                      // deepest prefix authority) while hasMore=false stops this walk.
-                      // A later tail reset can then restart from a new island without
-                      // forgetting the still-disconnected prefix.
-                      if (
-                          nextDiscontinuity !== null
-                          || typeof result.page.nextBeforeSeq === 'number'
-                      ) {
-                          this.commitSessionTailDiscontinuity(params.sessionId, nextDiscontinuity);
-                      }
+                      this.commitSessionTailDiscontinuity(params.sessionId, nextDiscontinuity);
                       if (nextDiscontinuity !== null) {
-                          return { loaded: 0, hasMore: true, status: 'loaded' };
+                          // The hole is still open: more older content exists by construction.
+                          return { loaded: result.applied, hasMore: true, status: 'loaded' };
                       }
                   }
-                  if (normalizedBeforeSeqOverride !== null) {
-                      const currentBeforeSeq = this.sessionMessagesBeforeSeqByKey.get(pagingKey);
-                      this.sessionMessagesBeforeSeqByKey.set(
-                          pagingKey,
-                          typeof currentBeforeSeq === 'number'
-                              ? Math.min(currentBeforeSeq, normalizedBeforeSeqOverride)
-                              : normalizedBeforeSeqOverride,
-                      );
-                  }
+
                   const hasMore = this.sessionMessagesHasMoreOlderByKey.get(pagingKey) ?? false;
-                  return {
-                      loaded: 0,
-                      hasMore,
-                      status: hasMore ? 'loaded' : 'no_more',
-                  };
-              }
-
-              this.updateSessionMessagesPaginationFromPage(
-                  params.sessionId,
-                  { scope: params.scope, sidechainId: params.sidechainId ?? null },
-                  result.page,
-                  { allowHasMoreInference: true },
-              );
-
-              if (tailDiscontinuity !== null) {
-                  let pageMinSeq: number | null = null;
-                  for (const message of result.page.messages) {
-                      if (typeof message.seq === 'number' && Number.isFinite(message.seq)) {
-                          pageMinSeq = pageMinSeq === null ? message.seq : Math.min(pageMinSeq, message.seq);
-                      }
+                  if (hasMore === false) {
+                      return { loaded: result.applied, hasMore: false, status: 'no_more' };
                   }
-                  const nextDiscontinuity = applyTailDiscontinuityOlderPage({
-                      prev: tailDiscontinuity,
-                      pageMinSeq,
-                      nextBeforeSeq: typeof result.page.nextBeforeSeq === 'number' ? result.page.nextBeforeSeq : null,
-                  });
-                  this.commitSessionTailDiscontinuity(params.sessionId, nextDiscontinuity);
-                  if (nextDiscontinuity !== null) {
-                      // The hole is still open: more older content exists by construction.
-                      return { loaded: result.applied, hasMore: true, status: 'loaded' };
-                  }
-              }
 
-              const hasMore = this.sessionMessagesHasMoreOlderByKey.get(pagingKey) ?? false;
-              if (hasMore === false) {
-                  return { loaded: result.applied, hasMore: false, status: 'no_more' };
+                  return { loaded: result.applied, hasMore, status: 'loaded' };
+              } catch (error) {
+                  console.error('Failed to load older messages:', error);
+                  return { loaded: 0, hasMore: knownHasMore ?? true, status: 'retryable_error' };
               }
-
-              return { loaded: result.applied, hasMore, status: 'loaded' };
-          } catch (error) {
-              console.error('Failed to load older messages:', error);
-              return { loaded: 0, hasMore: knownHasMore ?? true, status: 'loaded' };
-          } finally {
-              this.sessionMessagesLoadingOlderByKey.delete(pagingKey);
-              this.replayDeferredMessagesFetch(params.sessionId);
-          }
+          });
       }
 
-      public async loadOlderMessages(sessionId: string, options?: LoadOlderMessagesOptions): Promise<{
-          loaded: number;
-          hasMore: boolean;
-          status: 'loaded' | 'no_more' | 'not_ready' | 'in_flight';
-      }> {
+      public async loadOlderMessages(sessionId: string, options?: LoadOlderMessagesOptions): Promise<OlderSessionMessagesResult> {
           return this.loadOlderMessagesForChain({ sessionId, scope: 'main', limit: options?.limit });
       }
 
-      public async loadOlderMessagesFromCursor(sessionId: string, beforeSeq: number, options?: LoadOlderMessagesOptions): Promise<{
-          loaded: number;
-          hasMore: boolean;
-          status: 'loaded' | 'no_more' | 'not_ready' | 'in_flight';
-      }> {
+      public async loadOlderMessagesFromCursor(sessionId: string, beforeSeq: number, options?: LoadOlderMessagesOptions): Promise<OlderSessionMessagesResult> {
           return this.loadOlderMessagesForChain({ sessionId, scope: 'main', beforeSeqOverride: beforeSeq, limit: options?.limit });
       }
 
@@ -7319,11 +7333,7 @@ class Sync {
           }
       }
 
-      public async loadOlderSidechainMessages(sessionId: string, sidechainId: string): Promise<{
-          loaded: number;
-          hasMore: boolean;
-          status: 'loaded' | 'no_more' | 'not_ready' | 'in_flight';
-      }> {
+      public async loadOlderSidechainMessages(sessionId: string, sidechainId: string): Promise<OlderSessionMessagesResult> {
           const normalizedSessionId = typeof sessionId === 'string' ? sessionId.trim() : '';
           const normalizedSidechainId = typeof sidechainId === 'string' ? sidechainId.trim() : '';
           if (!normalizedSessionId || !normalizedSidechainId) {
@@ -7358,15 +7368,8 @@ class Sync {
           });
       }
 
-        public async loadOlderMessagesForkAware(childSessionId: string, options?: LoadOlderMessagesOptions): Promise<{
-            loaded: number;
-            hasMore: boolean;
-            status: 'loaded' | 'no_more' | 'not_ready' | 'in_flight';
-        }> {
-            const fork = getForkedTranscriptSnapshotCached(storage.getState() as any, childSessionId);
-            if (!fork) return this.loadOlderMessages(childSessionId, options);
-
-            const request = resolveNextForkedTranscriptLoadOlderRequest({
+        private resolveNextForkedTranscriptOlderPage(fork: NonNullable<ReturnType<typeof getForkedTranscriptSnapshotCached>>) {
+            return resolveNextForkedTranscriptLoadOlderRequest({
                 fork,
                 getHasMoreOlder: (id) => {
                     const key = this.buildSessionMessagesPaginationKey({ sessionId: id, scope: 'main' });
@@ -7377,6 +7380,42 @@ class Sync {
                     return this.sessionMessagesBeforeSeqByKey.get(key);
                 },
             });
+        }
+
+        private readDirectSessionOlderPaging(sessionId: string) {
+            const gap = this.sessionMessagesTailDiscontinuityBySessionId.get(sessionId);
+            const opaqueGap = gap?.kind === 'opaque' ? gap : null;
+            const knownHasMore = this.directSessionHasMoreOlderBySessionId.get(sessionId);
+            return {
+                opaqueGap,
+                knownHasMore,
+                cursor: opaqueGap ? opaqueGap.walkCursor : this.directSessionOlderCursorBySessionId.get(sessionId),
+                hasMore: opaqueGap ? opaqueGap.walkCursor !== null : knownHasMore,
+            };
+        }
+
+        private canLoadOlderHostedPage(pagingKey: string, beforeSeqOverride: number | null, recordedBeforeSeq: number | null): boolean {
+            if (this.sessionMessagesPaginationSupportedByKey.get(pagingKey) === false) return false;
+            return this.sessionMessagesHasMoreOlderByKey.get(pagingKey) !== false
+                || (beforeSeqOverride !== null && (recordedBeforeSeq === null || recordedBeforeSeq > beforeSeqOverride));
+        }
+
+        public getSessionTranscriptHasOlder(sessionId: string): boolean {
+            const state = storage.getState();
+            const fork = getForkedTranscriptSnapshotCached(state, sessionId);
+            if (fork) return this.resolveNextForkedTranscriptOlderPage(fork) !== null;
+            if (readDirectSessionLink(state.sessions[sessionId]?.metadata)) {
+                return this.readDirectSessionOlderPaging(sessionId).hasMore !== false;
+            }
+            const key = this.buildSessionMessagesPaginationKey({ sessionId, scope: 'main' });
+            return this.canLoadOlderHostedPage(key, null, null);
+        }
+
+        public async loadOlderMessagesForkAware(childSessionId: string, options?: LoadOlderMessagesOptions): Promise<OlderSessionMessagesResult> {
+            const fork = getForkedTranscriptSnapshotCached(storage.getState() as any, childSessionId);
+            if (!fork) return this.loadOlderMessages(childSessionId, options);
+
+            const request = this.resolveNextForkedTranscriptOlderPage(fork);
             if (!request) {
                 return { loaded: 0, hasMore: false, status: 'no_more' };
             }

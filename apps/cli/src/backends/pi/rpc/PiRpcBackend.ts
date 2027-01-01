@@ -24,6 +24,7 @@ import { TERMINAL_INPUT_BUSY_TURN_FALLBACK_WAKE_MS } from '@/agent/runtime/termi
 import { materializeProtectedTempTextArtifact, type ProtectedTempTextArtifact } from '@/utils/fs/protectedTempTextArtifact';
 import { PI_BRIDGE_CONFIG_PATH_FLAG } from '@/backends/pi/bridgeExtension/piBridgeExtensionEnv';
 import { logger } from '@/ui/logger';
+import { buildEffectiveProcessEnv } from '@/runtime/isolation/effectiveProcessEnv';
 import { materializePiModelDiscoveryExtension, parsePiModelDiscoveryLine } from '../models/piModelDiscoveryExtension';
 import {
   HAPPIER_CONNECTED_SERVICE_TARGET_MATERIALIZED_ROOT_ENV_KEY,
@@ -659,6 +660,7 @@ export type PiRpcSpawnOptions = {
   command: string;
   args: string[];
   env?: Record<string, string>;
+  unsetEnv?: readonly string[];
   happierSessionId?: string | null;
   /**
    * Residual system-prompt content appended to pi's prompt via `--append-system-prompt`.
@@ -686,6 +688,7 @@ export class PiRpcBackend implements AgentBackend {
     command: string;
     args: string[];
     env: Record<string, string>;
+    unsetEnv: readonly string[];
     happierSessionId: string | null;
     appendSystemPromptText: string | null;
     toolsBridgeConfigText: string | null;
@@ -777,6 +780,7 @@ export class PiRpcBackend implements AgentBackend {
       command: options.command,
       args: [...options.args],
       env: { ...(options.env ?? {}) },
+      unsetEnv: [...(options.unsetEnv ?? [])],
       happierSessionId: asNonEmptyString(options.happierSessionId) ?? null,
       appendSystemPromptText:
         typeof options.appendSystemPromptText === 'string' && options.appendSystemPromptText.trim().length > 0
@@ -1822,10 +1826,7 @@ export class PiRpcBackend implements AgentBackend {
       command: this.options.command,
       args: params.args,
       cwd: this.options.cwd,
-      env: {
-        ...process.env,
-        ...this.options.env,
-      },
+      env: buildEffectiveProcessEnv(process.env, this.options.env, this.options.unsetEnv),
     }, lifecycle, params.expectedSession);
     if (this.disposed) {
       await channel.close();

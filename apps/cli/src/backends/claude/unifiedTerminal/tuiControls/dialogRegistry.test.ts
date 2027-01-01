@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { parseClaudeScreenState } from './screenState';
 import {
-  buildClaudeUnifiedDialogQuestionInput,
+  buildClaudeUnifiedDialogQuestion,
   CLAUDE_UNIFIED_RECOGNIZED_DIALOG_REGISTRY,
   getClaudeUnifiedDialogIdentity,
   resolveClaudeUnifiedVisibleDialog,
@@ -100,6 +100,36 @@ describe('Claude unified recognized dialog registry', () => {
     expect(new Set(CLAUDE_UNIFIED_RECOGNIZED_DIALOG_REGISTRY.map((entry) => entry.detectorStateKey)).size).toBe(6);
   });
 
+  it('offers only the proven action when the visible switch confirmation is missing', () => {
+    const screen = parseClaudeScreenState([
+      'Switch model?',
+      '❯ 1. No, go back',
+      '  2. Open model preferences',
+    ].join('\n'));
+    const dialog = resolveClaudeUnifiedVisibleDialog(screen);
+
+    const question = buildClaudeUnifiedDialogQuestion(dialog!);
+    expect(question.options).toMatchObject([
+      { choice: 'cancel', answer: { kind: 'literal', text: '1' } },
+    ]);
+    expect(question.input).toMatchObject({
+      questions: [{ options: [{ choice: 'cancel' }] }],
+    });
+  });
+
+  it('opens the terminal when no option on a recognized confirmation can be verified', () => {
+    const dialog = resolveClaudeUnifiedVisibleDialog(parseClaudeScreenState([
+      'Switch model?',
+      '❯ 1. Show model details',
+      '  2. Open model preferences',
+    ].join('\n')));
+
+    expect(buildClaudeUnifiedDialogQuestion(dialog!)).toMatchObject({
+      input: { happierDialog: { action: 'open_terminal' } },
+      options: [],
+    });
+  });
+
   it('derives effort choices and answer recipes from parsed screen state without re-matching text', () => {
     const visible = resolveClaudeUnifiedVisibleDialog(parseClaudeScreenState(EFFORT_DIALOG));
 
@@ -157,7 +187,7 @@ describe('Claude unified recognized dialog registry', () => {
         { choice: '2', label: 'No, go back', answer: { kind: 'literal', text: '2' } },
       ],
     });
-    expect(buildClaudeUnifiedDialogQuestionInput(dialog!)).toMatchObject({
+    expect(buildClaudeUnifiedDialogQuestion(dialog!).input).toMatchObject({
       happierDialog: {
         kind: 'unrecognized',
         mode: 'generic',
@@ -211,7 +241,27 @@ describe('Claude unified recognized dialog registry', () => {
     const dialog = resolveClaudeUnifiedVisibleDialog(parseClaudeScreenState(ambiguous));
 
     expect(dialog).toMatchObject({ kind: 'unrecognized', mode: 'notice', options: [] });
-    expect(buildClaudeUnifiedDialogQuestionInput(dialog!)).toMatchObject({
+    expect(buildClaudeUnifiedDialogQuestion(dialog!).input).toMatchObject({
+      happierDialog: { kind: 'unrecognized', mode: 'notice', action: 'open_terminal' },
+      questions: [{ options: [] }],
+    });
+  });
+
+  it('asks for the terminal instead of offering a choice that could never be sent', () => {
+    // Without numbers, choices are matched by label. Here Claude's confirm label is not one we know.
+    const dialog = resolveClaudeUnifiedVisibleDialog(parseClaudeScreenState([
+      'Change effort level?',
+      'Switching to high means the full history gets re-read before Claude can continue.',
+      '❯ Use high from now on',
+      '  Leave it as it is',
+      '',
+      'Enter to confirm · Esc to cancel',
+    ].join('\n')));
+    expect(dialog).toMatchObject({
+      dialogId: 'effort_change',
+      options: [{ choice: 'confirm', answer: { kind: 'unavailable' } }, { choice: 'cancel', answer: { kind: 'unavailable' } }],
+    });
+    expect(buildClaudeUnifiedDialogQuestion(dialog!).input).toMatchObject({
       happierDialog: { kind: 'unrecognized', mode: 'notice', action: 'open_terminal' },
       questions: [{ options: [] }],
     });
@@ -322,9 +372,9 @@ describe('Claude unified recognized dialog registry', () => {
       choices,
     ].join('\n')));
 
-    expect(dialog).toMatchObject({ kind: 'unrecognized', mode: 'notice', options: [] });
-    expect(buildClaudeUnifiedDialogQuestionInput(dialog!)).toMatchObject({
-      happierDialog: { action: 'open_terminal' },
+    expect(buildClaudeUnifiedDialogQuestion(dialog!)).toMatchObject({
+      input: { happierDialog: { action: 'open_terminal' } },
+      options: [],
     });
   });
 
@@ -338,9 +388,9 @@ describe('Claude unified recognized dialog registry', () => {
       ` ${footer}`,
     ].join('\n')));
 
-    expect(dialog).toMatchObject({ kind: 'unrecognized', mode: 'notice', options: [] });
-    expect(buildClaudeUnifiedDialogQuestionInput(dialog!)).toMatchObject({
-      happierDialog: { action: 'open_terminal' },
+    expect(buildClaudeUnifiedDialogQuestion(dialog!)).toMatchObject({
+      input: { happierDialog: { action: 'open_terminal' } },
+      options: [],
     });
   });
 });

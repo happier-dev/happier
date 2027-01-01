@@ -2,6 +2,8 @@ import type { McpServerConfig } from '@/agent';
 import type { AgentBackend } from '@/agent/core';
 import type { AcpPermissionHandler } from '@/agent/acp/AcpBackend';
 import { createAcpRuntime } from '@/agent/acp/runtime/createAcpRuntime';
+import { createAcpSessionMediaPersister } from '@/agent/acp/runtime/createAcpSessionMediaPersister';
+import { readSessionTranscriptStorage } from '@/agent/runtime/readSessionTranscriptStorage';
 import type { SessionProviderInputConsumer } from '@/agent/runtime/sessionInput/types';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { MessageBuffer } from '@/ui/ink/messageBuffer';
@@ -12,8 +14,6 @@ import { createCodexAcpBackend, type CodexAcpBackendOptions, type CodexAcpBacken
 import { publishCodexSessionIdMetadata } from '@/backends/codex/utils/codexSessionIdMetadata';
 import type { PermissionMode } from '@/api/types';
 import { buildCodexAcpEnvOverrides } from '@/backends/codex/acp/env';
-import { createAgentSessionMediaPersister } from '@/session/sessionMedia/createAgentSessionMediaPersister';
-import { createSessionMediaAccessPolicy } from '@/session/sessionMedia/createSessionMediaAccessPolicy';
 import { resolveConfiguredCodexHome } from '@/backends/codex/utils/resolveConfiguredCodexHome';
 
 export function createCodexAcpRuntime(params: {
@@ -53,7 +53,7 @@ export function createCodexAcpRuntime(params: {
           operation: event.operation,
           getCodexThreadId: () => event.vendorSessionId,
           backendMode: 'acp',
-          transcriptStorage: process.env.HAPPIER_TRANSCRIPT_STORAGE === 'direct' ? 'direct' : 'persisted',
+          transcriptStorage: readSessionTranscriptStorage(),
           codexHome: process.env.CODEX_HOME ?? null,
           activeServerDir: configuration.activeServerDir,
           processEnv: process.env,
@@ -75,18 +75,12 @@ export function createCodexAcpRuntime(params: {
       drainDuringTurn: true,
       inputConsumer: params.providerInputConsumer,
     },
-    ...(process.env.HAPPIER_TRANSCRIPT_STORAGE === 'direct'
-      ? {}
-      : {
-          sessionMedia: createAgentSessionMediaPersister({
-            workingDirectory: params.directory,
-            sessionId: params.session.sessionId,
-            accessPolicy: createSessionMediaAccessPolicy({
-              workingDirectory: params.directory,
-              providerMediaRoots: [resolveConfiguredCodexHome(process.env)],
-            }),
-          }),
-        }),
+    sessionMedia: createAcpSessionMediaPersister({
+      agentId: 'codex',
+      workingDirectory: params.directory,
+      sessionId: params.session.sessionId,
+      providerMediaRoots: [resolveConfiguredCodexHome(process.env)],
+    }),
     ensureBackend: async () => {
       const permissionModeRaw = params.getPermissionMode?.() ?? params.permissionMode;
       const permissionMode = typeof permissionModeRaw === 'string' ? permissionModeRaw : undefined;

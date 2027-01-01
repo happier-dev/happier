@@ -59,6 +59,18 @@ function makeSource(): SessionListViewItem[] {
     ];
 }
 
+function buildPinnedProjection(source: ReadonlyArray<SessionListViewItem>) {
+    const sourceIndex = buildSessionListIndexFromViewData(source) as SessionListIndexItem[];
+    const pinnedSession = sourceIndex[2] as Extract<SessionListIndexItem, { type: 'session' }>;
+    const index: SessionListIndexItem[] = [
+        { type: 'header', title: 'Pinned', headerKind: 'pinned', groupKey: 'pinned-v1' },
+        { ...pinnedSession, pinned: true, groupKey: 'pinned-v1', groupKind: 'pinned' },
+        sourceIndex[0]!,
+        sourceIndex[1]!,
+    ];
+    return { index, sourceIndex };
+}
+
 describe('buildSessionListViewDataFromIndex', () => {
     it('preserves both APP headings through projection with 29 active sessions and an inactive group', () => {
         const sessions = [
@@ -251,19 +263,72 @@ describe('buildSessionListViewDataFromIndex', () => {
         ))).toBe(true);
     });
 
-    describe('previous-row identity', () => {
-        function buildPinnedProjection(source: ReadonlyArray<SessionListViewItem>) {
-            const sourceIndex = buildSessionListIndexFromViewData(source) as SessionListIndexItem[];
-            const pinnedSession = sourceIndex[2] as Extract<SessionListIndexItem, { type: 'session' }>;
-            const index: SessionListIndexItem[] = [
-                { type: 'header', title: 'Pinned', headerKind: 'pinned', groupKey: 'pinned-v1' },
-                { ...pinnedSession, pinned: true, groupKey: 'pinned-v1', groupKind: 'pinned' },
-                sourceIndex[0]!,
-                sourceIndex[1]!,
-            ];
-            return { index, sourceIndex };
-        }
+    describe('home group of lifted rows', () => {
+        const SOURCE_GROUP_KEY = 'server:server-a:day:2026-05-04';
 
+        it('keeps the group a placement lifted a row out of, and adds nothing to rows that stay in theirs', () => {
+            const source = makeSource();
+            const { index, sourceIndex } = buildPinnedProjection(source);
+
+            const result = buildSessionListViewDataFromIndex({ index, source, sourceIndex }) as SessionListViewItem[];
+
+            const lifted = result[1] as Extract<SessionListViewItem, { type: 'session' }>;
+            expect(lifted.groupKind).toBe('pinned');
+            expect(lifted.groupKey).toBe('pinned-v1');
+            expect(lifted.homeGroupKey).toBe(SOURCE_GROUP_KEY);
+            // A row that keeps its group is the source row itself, untouched.
+            expect(result[3]).toBe(source[1]);
+            expect('homeGroupKey' in (result[3] as object)).toBe(false);
+        });
+
+        it('keeps one home group across rebuilds for as long as the source files the session under it', () => {
+            const source = makeSource();
+            const first = buildPinnedProjection(source);
+            const previous = buildSessionListViewDataFromIndex({
+                index: first.index,
+                source,
+                sourceIndex: first.sourceIndex,
+            }) as SessionListViewItem[];
+
+            const nextSource = source.map((item) => ({ ...item }));
+            const second = buildPinnedProjection(nextSource);
+            const result = buildSessionListViewDataFromIndex({
+                index: second.index,
+                source: nextSource,
+                sourceIndex: second.sourceIndex,
+                previous,
+            });
+
+            expect(result).toBe(previous);
+        });
+
+        it('replaces a previous lifted row once the source files its session under another group', () => {
+            const source = makeSource();
+            const first = buildPinnedProjection(source);
+            const previous = buildSessionListViewDataFromIndex({
+                index: first.index,
+                source,
+                sourceIndex: first.sourceIndex,
+            }) as SessionListViewItem[];
+
+            // The same session objects, regrouped (for example when worktree grouping is switched).
+            const regrouped: SessionListViewItem[] = source.map((item) => (
+                item.type === 'session' ? { ...item, groupKey: 'server:server-a:day:2026-05-05' } : item
+            ));
+            const second = buildPinnedProjection(regrouped);
+            const result = buildSessionListViewDataFromIndex({
+                index: second.index,
+                source: regrouped,
+                sourceIndex: second.sourceIndex,
+                previous,
+            }) as SessionListViewItem[];
+
+            expect(result[1]).not.toBe(previous[1]);
+            expect(result[1]?.type === 'session' ? result[1].homeGroupKey : null).toBe('server:server-a:day:2026-05-05');
+        });
+    });
+
+    describe('previous-row identity', () => {
         it('returns the previous view data when every rebuilt row is field-identical', () => {
             const source = makeSource();
             const first = buildPinnedProjection(source);

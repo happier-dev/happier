@@ -1,5 +1,6 @@
 import type { AgentState, PermissionMode } from '@/api/types';
 import { logger } from '@/ui/logger';
+import { publishStructuredQuestionAnswersV1Capability } from '@/agent/questions/publishStructuredQuestionAnswersV1Capability';
 import { updateAgentStateBestEffort } from '@/api/session/sessionWritesBestEffort';
 import { randomUUID } from 'node:crypto';
 import { resolveAgentRequestKind } from '@/agent/permissions/requestKind';
@@ -9,9 +10,10 @@ import type { PermissionRequestCoordinatorContext, PermissionRequestCoordinatorS
 
 import type { Session } from '../session';
 import type { PermissionHookData, PermissionHookResponse, SessionHookData } from '../utils/startHookServer';
+import type { StructuredQuestionResponseScope } from '@/agent/permissions/sessionPermissionRpcRouter';
 import type { PermissionRpcConsumerOutcome } from '../utils/permissionRpcRouter';
 import { buildClaudePermissionHookResponse } from '../utils/buildClaudePermissionHookResponse';
-import { mapToClaudeMode } from '../utils/permissionMode';
+import { mapToClaudeMode, resolveClaudePermissionReplyUpdates } from '../utils/permissionMode';
 import { deepEqual } from '@/utils/deterministicJson';
 import type { PermissionRpcPayload } from '../utils/permissionRpc';
 import { isToolAllowedForSession } from '@/agent/permissions/permissionToolIdentifier';
@@ -52,6 +54,8 @@ type PendingPermissionRequest = {
     toolName: string;
     toolInput: unknown;
     hookEventName: ClaudePermissionHookEventName;
+    /** The mode Claude was in when it asked. It can differ from the mode Happier last recorded. */
+    claudeMode: string | undefined;
     sidechainAgentId: string | null;
     createdAt: number;
     /**
@@ -158,7 +162,7 @@ export class ClaudeLocalPermissionBridge {
         this.retireStaleSourceOwnedRequests();
         this.session.getOrCreatePermissionRpcRouter().registerConsumer({
             name: 'claude-local-permission-bridge',
-            tryHandlePermissionRpc: (payload) => this.tryHandlePermissionRpc(payload),
+            tryHandlePermissionRpc: (payload, scope) => this.tryHandlePermissionRpc(payload, scope),
         });
         this.seedAllowlistFromAgentState();
         this.syncPermissionModeFromMetadataSnapshot();
@@ -308,6 +312,7 @@ export class ClaudeLocalPermissionBridge {
                 toolName,
                 toolInput,
                 hookEventName,
+                claudeMode: data.permission_mode ?? data.permissionMode,
                 sidechainAgentId: readSessionHookSidechainAgentId(data),
                 createdAt,
                 expiresAt: this.computeProviderHookExpiry(createdAt),
@@ -478,12 +483,11 @@ export class ClaudeLocalPermissionBridge {
                 this.requestStore.publishRequest({
                     ...params,
                     source: CLAUDE_LOCAL_PERMISSION_BRIDGE_REQUEST_SOURCE,
-                    updateState: (state) => ({
+                    updateState: (state) => publishStructuredQuestionAnswersV1Capability({
                         ...state,
                         capabilities: {
                             ...(state.capabilities ?? {}),
                             askUserQuestionAnswersInPermission: true,
-                            structuredQuestionAnswersV1Supported: true,
                             localPermissionBridgeInLocalMode: true,
                             permissionsInUiWhileLocal: true,
                         },
@@ -691,7 +695,10 @@ export class ClaudeLocalPermissionBridge {
         return true;
     }
 
-    private async tryHandlePermissionRpc(payload: PermissionRpcPayload): Promise<PermissionRpcConsumerOutcome> {
+    private async tryHandlePermissionRpc(
+        payload: PermissionRpcPayload,
+        scope: StructuredQuestionResponseScope,
+    ): Promise<PermissionRpcConsumerOutcome> {
         const requestId = typeof payload?.id === 'string' ? payload.id : '';
         if (!requestId) {
             return false;
@@ -700,6 +707,7 @@ export class ClaudeLocalPermissionBridge {
             && !this.permissionCoordinator.getResponseContext(requestId, payload.occurrenceId)) return false;
 
         const pending = this.pendingRequests.get(requestId);
+        if (scope === 'user_question' && !isAskUserQuestionToolName(pending?.toolName)) return false;
         if (pending && this.isProviderHookExpired(pending)) {
             await this.expirePendingRequest(pending);
             return { status: 'expired' };
@@ -749,6 +757,7 @@ export class ClaudeLocalPermissionBridge {
         const updatedPermissions = this.resolveResponseUpdatedPermissions({
             payload: normalizedPayload,
             toolName: context.toolName,
+            claudeMode: this.pendingRequests.get(requestId)?.claudeMode ?? mapToClaudeMode(this.permissionMode),
             resolvedMode,
         });
         const hookResponse = this.buildHookResponse({
@@ -800,15 +809,17 @@ export class ClaudeLocalPermissionBridge {
      *
      * For an approved ExitPlanMode answer with no caller-provided `updatedPermissions`, synthesize a
      * `setMode` update so Claude applies the follow-up permission mode through the hook channel instead of
-     * TUI keystrokes. A caller-provided `updatedPermissions` is always respected as-is.
+     * TUI keystrokes. A caller-provided `updatedPermissions` is respected, except that a tool approval
+     * never moves a session out of Auto.
      */
     private resolveResponseUpdatedPermissions(params: {
         payload: PermissionRpcPayload;
         toolName: string;
+        claudeMode: string;
         resolvedMode: PermissionMode | string | undefined;
     }): unknown {
         if (typeof params.payload.updatedPermissions !== 'undefined') {
-            return params.payload.updatedPermissions;
+            return resolveClaudePermissionReplyUpdates(params.claudeMode, params.toolName, params.payload.updatedPermissions);
         }
         if (params.payload.approved && getToolDescriptor(params.toolName).exitPlan) {
             const followupMode = mapToClaudeMode(this.resolveFollowupPermissionMode(params.resolvedMode));

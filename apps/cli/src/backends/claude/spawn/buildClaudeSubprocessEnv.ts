@@ -15,13 +15,17 @@ import { isWindowsSystemEnvKey } from '@/utils/env/windowsSystemEnv';
 import { resolveClaudeConfigDirEnvOverlay } from '../utils/resolveClaudeConfigDirEnvOverlay';
 import { isolateClaudeRuntimeAuthEnv } from './isolateClaudeRuntimeAuthEnv';
 import { resolveClaudeExternalSandboxEnv } from './resolveClaudeExternalSandboxEnv';
+import { buildEffectiveProcessEnv } from '@/runtime/isolation/effectiveProcessEnv';
 import { stripNestedSessionDetectionEnv } from '@/utils/processEnv/stripNestedSessionDetectionEnv';
 
 export function prepareClaudeSubprocessEnv(params: Readonly<{
   baseEnv: NodeJS.ProcessEnv;
   envOverlay?: Readonly<NodeJS.ProcessEnv>;
+  unsetEnv?: readonly string[];
 }>): NodeJS.ProcessEnv {
-  const env = stripNestedSessionDetectionEnv({ ...params.baseEnv, ...params.envOverlay });
+  const env = stripNestedSessionDetectionEnv(
+    buildEffectiveProcessEnv(params.baseEnv, params.envOverlay, params.unsetEnv),
+  );
   if (typeof params.envOverlay?.CLAUDE_CODE_ENTRYPOINT === 'string') {
     env.CLAUDE_CODE_ENTRYPOINT = params.envOverlay.CLAUDE_CODE_ENTRYPOINT;
   }

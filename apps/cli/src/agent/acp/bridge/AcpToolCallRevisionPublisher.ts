@@ -29,7 +29,7 @@ export type AcpToolCallRevisionPublisher = Readonly<{
 }>;
 
 /** A streamed chunk (`_stream`) keeps its tool call open; any other result closes it. */
-export function isStreamingToolResultOutput(output: unknown): boolean {
+export function isStreamingToolResultOutput(output: unknown): output is { _stream: true; _streamSnapshot?: unknown; _acp?: unknown } {
   return !!output
     && typeof output === 'object'
     && !Array.isArray(output)
@@ -45,6 +45,7 @@ export function createAcpToolCallRevisionPublisher(params: Readonly<{
   const activeCallIds = new Map<string, number | null>();
   const finalizedCallIds = new Map<string, number | null>();
   const maxFinalizedCalls = Math.max(1, Math.trunc(params.maxFinalizedCalls ?? 1_000));
+  let snapshotRevision = 0;
   let disposed = false;
 
   const rememberFinalized = (callId: string, revision: number | null): void => {
@@ -134,18 +135,31 @@ export function createAcpToolCallRevisionPublisher(params: Readonly<{
           ...(result.sidechainId ? { sidechainId: result.sidechainId } : {}),
         });
       }
+      const { output } = result;
+      const streaming = isStreamingToolResultOutput(output);
+      const isSnapshot = streaming && output._streamSnapshot === true;
       const localId = createToolCallTranscriptIdentity({
         provider: params.provider,
         namespace: params.namespace,
         toolCallId: result.callId,
-        message: 'result',
+        // Keep completion distinct from progress, including for readers that dedupe by row ID.
+        message: isSnapshot ? 'progress' : 'result',
       });
+      const publishedOutput = isSnapshot
+        ? {
+            ...output,
+            _acp: {
+              ...(output._acp && typeof output._acp === 'object' && !Array.isArray(output._acp) ? output._acp : {}),
+              snapshotRevision: ++snapshotRevision,
+            },
+          }
+        : output;
       params.sendAcp(
         params.provider,
         {
           type: 'tool-result',
           callId: result.callId,
-          output: result.output,
+          output: publishedOutput,
           id: localId,
           ...(result.isError !== undefined ? { isError: result.isError } : {}),
           ...(result.sidechainId ? { sidechainId: result.sidechainId } : {}),
@@ -155,7 +169,7 @@ export function createAcpToolCallRevisionPublisher(params: Readonly<{
           ...(result.meta ? { meta: result.meta } : {}),
         },
       );
-      if (!isStreamingToolResultOutput(result.output)) {
+      if (!streaming) {
         activeCallIds.delete(result.callId);
         rememberFinalized(result.callId, activeRevision);
       }
