@@ -153,7 +153,9 @@ export function createTriageRunConfiguredActionHandler() {
                 const { targetedContributions } = await readConfiguredSourceContext(context);
                 if (context.signal.aborted || targetedContributions === null) return null;
                 const entries = await Promise.all(
-                    selected.map((entry) => readTriageEntrySessionFactsV1(host, entry, targetedContributions, context.signal)),
+                    selected.map((entry) => readTriageEntrySessionFactsV1(
+                        host, entry, targetedContributions, context.signal, context.accountScope?.accountId,
+                    )),
                 );
                 const resolved: TriageEntrySessionFactsV1[] = [];
                 for (const facts of entries) {

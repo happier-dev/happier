@@ -5,6 +5,7 @@ import type { TriageActionV1 } from '../settings/actions.js';
 import { readTriageInvestigationAgentV1 } from './agentTarget.js';
 import { readTriageActionProfileV1, type TriageActionResolutionHostV1 } from './actionResolution.js';
 import type { TriageForgeIdentityV1 } from './launchPlacement.js';
+import { readTriageExistingSessionWorkspaceQueryV1, type TriageOwnedTaskProjectV1 } from './existingSessionEligibility.js';
 
 export type TriageEntrySessionStartChoicesHostV1 = TriageActionResolutionHostV1;
 
@@ -39,15 +40,15 @@ export async function selectTriageSendRecipientV1(
     eligibility: Readonly<{
         action: Pick<TriageActionV1, 'workspaceMode'> | null;
         repository?: TriageForgeIdentityV1;
+        ownedTaskProject?: TriageOwnedTaskProjectV1;
     }>,
     options?: PluginCancellationOptions,
 ): Promise<SelectActionInputResult> {
     if (options?.signal?.aborted || eligibility.action === null) return { kind: 'cancelled' };
     return await host.selectActionInput({
         hostAction: { action: 'session.transcript.get', projection: 'sessionAddress' },
-        sessionCandidateQuery: eligibility.action.workspaceMode === 'reference_only' ? { workspace: 'any' } : {
-            workspace: 'accepted',
-            ...(eligibility.repository === undefined ? {} : { repository: eligibility.repository }),
-        },
+        sessionCandidateQuery: readTriageExistingSessionWorkspaceQueryV1(
+            eligibility.action.workspaceMode, eligibility.repository, eligibility.ownedTaskProject,
+        ),
     }, options);
 }

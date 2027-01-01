@@ -67,6 +67,7 @@ import { isOutsideTaskSubjectV1 } from '../../internalTasks/identity.js';
 import { INTERNAL_TASK_STATES_V1, internalTaskRef, type IssueFixBlock, type IssueTaskWork } from '../../internalTasks/source.js';
 import { projectTriageEntrySessionLinkDisplay } from '../../sessions/entrySessionLinks.js';
 import { selectTriageSendRecipientV1 } from '../../sessions/entryStartChoices.js';
+import { readTriageOwnedTaskProjectV1 } from '../../sessions/existingSessionEligibility.js';
 import { useTriageLinkEntryOnly } from './useLinkEntryOnly.js';
 import { useDetailTaskLinks } from './useDetailTaskLinks.js';
 import { useLinkedSessionOpen } from './useLinkedSessionOpen.js';
@@ -188,7 +189,7 @@ import { useTriagePluralCount } from '../pluralCount.js';
 import { readTriageTaskWaitLabelV1 } from './job/jobWords.js';
 import { jobInventoryTaskKey } from './job/jobModel.js';
 import { TaskWriteNotice } from './TaskWriteNotice.js';
-import { internalTaskLocalRefV1, isPersonalTaskReferenceV1 } from '../../internalTasks/identity.js';
+import { internalTaskLocalRefV1 } from '../../internalTasks/identity.js';
 import { readTaskGiveClaimV1, readTaskGiveRefusalV1, TaskBaseNotice, TaskGiveNotice } from './taskGive.js';
 import { buildTriageTaskHandoverFactsV1, readTriageReturnedTaskReviewOnPress } from '../../internalTasks/handover.js';
 import { mergeAbortSignals } from '@happier-dev/plugin-sdk/async';
@@ -506,6 +507,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
   snapshot?: TriageSourceEntrySnapshotV1;
   display: TriageEntrySessionStartRequestV1['display'];
   startWorkspaceRefId?: string;
+  ownedTaskProject?: TriageEntrySessionStartRequestV1['ownedTaskProject'];
   presentation: TriageEntrySessionStartRequestV1['presentation'];
   lastKnownLocator?: NonNullable<TriageEntrySessionStartRequestV1['lastKnownLocator']>;
   repository?: NonNullable<TriageEntrySessionStartRequestV1['repository']>;
@@ -800,6 +802,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
       ...(isInternalTaskReferenceV1(request.entryRef) ? {
         pageOwned: true as const,
         ...(props.startWorkspaceRefId === undefined ? {} : { startWorkspaceRefId: props.startWorkspaceRefId }),
+        ...(props.ownedTaskProject === undefined ? {} : { ownedTaskProject: props.ownedTaskProject }),
         taskDefaultInstruction: text('happier.plugin-ui.newSession.taskInstructionsDefault') || undefined,
       } : workflowSubject === 'issue' || workflowSubject === 'errorIssue' ? { pageOwned: readTriageActionFieldHeadV1({
         action, entryRef: request.entryRef, workflowSubject, presentation: props.presentation,
@@ -942,7 +945,9 @@ function TriageEntryScopedActionRegion(props: Readonly<{
       }, options);
     }
     // The displayed action narrows the chooser. Resolve the executable action only once a person picks.
-    const selected = await selectTriageSendRecipientV1(host, { action: request.action, repository: props.repository }, options)
+    const selected = await selectTriageSendRecipientV1(host, {
+      action: request.action, repository: props.repository, ownedTaskProject: props.ownedTaskProject,
+    }, options)
       .catch((error: unknown) => ({ kind: 'unavailable' as const, ...(isPluginError(error) ? { failure: error } : {}) }));
     if (options.signal.aborted || !mounted.current || selected.kind === 'cancelled') return null;
     if (selected.kind === 'unavailable') return selected;
@@ -2015,8 +2020,8 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   const startDisabledReason = taskStartBlock === 'on_hold'
     ? text('plugins.triage.tasks.hold.startDisabled', 'New work is paused') : waitingLabel;
   const [pausedHereKey, setPausedHereKey] = React.useState<string | null>(null);
-  const ownsTask = taskReview !== null && (taskReview.access === 'owner'
-    || isPersonalTaskReferenceV1(row.entryRef, context.accountScope?.accountId));
+  const ownedTaskProject = readTriageOwnedTaskProjectV1(row.entryRef, taskReview, context.accountScope?.accountId);
+  const ownsTask = ownedTaskProject !== undefined;
   const canWriteTask = ownsTask || taskReview?.access === 'edit' || taskReview?.access === 'admin';
   const canStartEntryWork = !isInternalTaskReferenceV1(row.entryRef) || canWriteTask;
   const canAllowTask = canWriteTask && (pause?.taskId === row.entryRef.entryId || ownsTask
@@ -2871,6 +2876,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           target={props.target}
           actions={props.actions}
           canStartWork={canStartEntryWork}
+          {...(ownedTaskProject === undefined ? {} : { ownedTaskProject })}
           {...(taskReview?.startWorkspaceRefId === undefined ? {} : { startWorkspaceRefId: taskReview.startWorkspaceRefId })}
           workflowSubject={workflowSubject}
           {...(snapshot === undefined ? {} : { snapshot })}

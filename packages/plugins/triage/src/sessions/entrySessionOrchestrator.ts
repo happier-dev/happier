@@ -781,7 +781,8 @@ const MODE_MISMATCH_REJECTION_V1 = Object.freeze({
  * intent label and the entry's workflow subject.
  *
  * An existing Session may satisfy the requirement through its canonical
- * accepted workspace projection. This never chooses or changes its directory.
+ * accepted workspace projection, or the handoff's admitted workspace-independent
+ * placement. This never chooses or changes the Session's directory.
  */
 function rejectionFor(
     request: TriageSessionStartRequestV1,
@@ -794,7 +795,7 @@ function rejectionFor(
         if (reason !== null) return reason;
     }
     if (destination.kind === 'existing') {
-        if (request.workspaceMode === 'reference_only') return null;
+        if (request.workspaceMode === 'reference_only' || destination.workspace?.kind === 'referenceOnly') return null;
         return (destination.workspace?.kind === 'selectedProject'
             && (request.workspaceMode === 'repository' || destination.verifiedReviewWorkspace === true))
             || destination.workspace?.kind === 'preparedReviewWorkspace'

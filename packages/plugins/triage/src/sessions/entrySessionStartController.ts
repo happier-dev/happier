@@ -92,6 +92,7 @@ import { readTriageEntrySessionFactsV1, type TriageEntrySessionSourceFactsV1 } f
 import { resolveTriageSourcePrepareReviewWorkspaceOperationV1 } from '../ui/detail/sourceSurface.js';
 import { buildTriageEntrySessionHandoffV1 } from './entrySessionHandoff.js';
 import { selectTriageSendRecipientV1 } from './entryStartChoices.js';
+import type { TriageOwnedTaskProjectV1 } from './existingSessionEligibility.js';
 import { projectTriageNewSessionFailureV1 } from '../ui/header/newSessionSeedCommand.js';
 import {
     submitTriageEntrySessionStart,
@@ -148,6 +149,7 @@ export type TriageEntrySessionStartRequestV1 = Readonly<{
     workflowSubject?: TriageSourceWorkflowSubjectV1 | null;
     taskVersion?: number;
     startWorkspaceRefId?: string;
+    ownedTaskProject?: TriageOwnedTaskProjectV1;
     /** The observed attempt this press explicitly replaces. */
     replaceAttempt?: Extract<TriageStartEntrySessionInputV1['take'], { expectedVersion: number }>['replaceAttempt'];
     /**
@@ -1625,9 +1627,7 @@ export function createTriageEntrySessionStartController(
                 && (previous !== undefined || configuredOutcomeUnknown);
             let session = selectedSession ?? (retryingTask ? previousRecipient : undefined);
             if (session === undefined && request.destinationChoice === 'existingSession') {
-                const choice = await selectTriageSendRecipientV1(host, {
-                    action: request.action, ...(request.repository === undefined ? {} : { repository: request.repository }),
-                }, options);
+                const choice = await selectTriageSendRecipientV1(host, request, options);
                 if (options.signal.aborted || retired.current) { cancel(); return null; }
                 if (choice.kind === 'cancelled') { cancel(); return null; }
                 if (choice.kind !== 'sessionAddress') {

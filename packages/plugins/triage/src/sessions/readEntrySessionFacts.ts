@@ -16,6 +16,8 @@ import { TRIAGE_ENTRY_ABSENT_V1, triageExactReadContentWithheldError } from '../
 import { projectTriageNewSessionFailureV1, type TriageNewSessionFailureV1 } from '../ui/header/newSessionSeedCommand.js';
 import { projectTriageEntrySessionLinkDisplay } from './entrySessionLinks.js';
 import { observedReviewWorkspacePreparationFor } from './entrySessionWorkspace.js';
+import { readInternalTaskDetailDataV1 } from '../internalTasks/detailData.js';
+import { readTriageOwnedTaskProjectV1, type TriageOwnedTaskProjectV1 } from './existingSessionEligibility.js';
 
 export type TriageEntrySessionSourceFactsV1 = SurfaceContext['targetedContributions'] | Readonly<{
     kind: 'admittedSources';
@@ -66,6 +68,7 @@ export function readTriageRetainedEntrySessionFactsV1(
 }
 
 export type TriageEntrySessionFactsV1 = TriageBulkSelectedEntryV1 & Pick<TriageBulkEntrySelectionV1, 'workflowSubject'> & Readonly<{
+    ownedTaskProject?: TriageOwnedTaskProjectV1;
     admittedReviewWorkspace?: Readonly<{
         operation: TriagePrepareReviewWorkspaceOperationV1;
         preparation: TriageReviewWorkspacePreparationV1;
@@ -78,6 +81,7 @@ export async function readTriageEntrySessionFactsV1(
     selected: Readonly<{ entryRef: TriageEntryRefV1; sourceInstanceId: string; lastKnownLocator?: TriageEntryLocatorV1 }>,
     contributions: TriageEntrySessionSourceFactsV1,
     signal: AbortSignal,
+    viewerAccountId?: string,
 ): Promise<TriageEntrySessionFactsV1 | TriageNewSessionFailureV1 | null> {
     const [rawObserved, rawDetail] = await Promise.all([
         host.executeAction(
@@ -103,6 +107,9 @@ export async function readTriageEntrySessionFactsV1(
     const facts = sourceFacts(contributions, selected.entryRef);
     const operation = facts.operation;
     const preparation = observedReviewWorkspacePreparationFor(detail.instance, selected.entryRef, observation);
+    const ownedTaskProject = isInternalTaskReferenceV1(selected.entryRef)
+        ? readTriageOwnedTaskProjectV1(selected.entryRef, readInternalTaskDetailDataV1(observed.detailData), viewerAccountId)
+        : undefined;
     return {
         key: triageEntryRowKey(selected.entryRef), entryRef: selected.entryRef,
         sourceInstance: { source: selected.entryRef.source, sourceInstanceId: selected.sourceInstanceId },
@@ -115,6 +122,7 @@ export async function readTriageEntrySessionFactsV1(
         ...(observed.investigationDefaults === undefined ? {} : { investigationDefaults: observed.investigationDefaults }),
         workflowSubject: facts.workflowSubject,
         ...(present.repository === undefined ? {} : { repository: present.repository }),
+        ...(ownedTaskProject === undefined ? {} : { ownedTaskProject }),
         ...(facts.admittedOperation === undefined || preparation === undefined ? {} : {
             admittedReviewWorkspace: { operation: facts.admittedOperation, preparation },
         }),

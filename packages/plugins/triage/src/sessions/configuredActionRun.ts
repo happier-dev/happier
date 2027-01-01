@@ -38,7 +38,7 @@ import type { TriageHandoffRunConfiguredActionResultV1, TriageHandoffStartRecove
 import { readTriageProjectRegistryV1 } from './projectCandidates.js';
 import { TRIAGE_VERIFY_EXISTING_REVIEW_WORKSPACE_ACTION_LOCAL_ID_V1, TriageVerifyExistingReviewWorkspaceResultV1Schema } from '../actions/entrySessionProtocol.js';
 import { readTriageHealthAlertHandoffV1 } from './healthAlertHandoff.js';
-import { evaluateTriageExistingSessionWorkspaceV1 } from './existingSessionEligibility.js';
+import { evaluateTriageExistingSessionWorkspaceV1, readTriageExistingSessionWorkspaceQueryV1 } from './existingSessionEligibility.js';
 
 type HandoffHost = Omit<TriageConfiguredActionRunHostV1, 'context' | 'selectActionInput'>
     & Pick<PluginClientActionUi, 'context' | 'selectActionInput'>
@@ -545,13 +545,20 @@ export async function runTriageConfiguredHandoffV1(
             || retained.state.input.destination.kind !== 'existing'
             || retained.state.input.destination.sessionId !== existing.sessionId)))) return unavailable('scopeMismatch');
     if (existing !== undefined) {
-        const status = host.readSession ? null : await host.readSessionStatus?.(existing, cancellation).catch(() => null);
-        const state = host.readSession ? await host.readSession(existing.sessionId, cancellation).catch(() => null)
+        const query = readTriageExistingSessionWorkspaceQueryV1(action.workspaceMode, repository, primary?.ownedTaskProject);
+        const workspaceIndependentRepositoryAction = action.workspaceMode === 'repository' && query.workspace === 'any';
+        const readSession = workspaceIndependentRepositoryAction ? undefined : host.readSession;
+        const status = readSession ? null : await host.readSessionStatus?.(existing, cancellation).catch(() => null);
+        // The Home projects the same input capability as the picker. Read it
+        // before Take when the accepted workspace no longer limits this Action.
+        if (workspaceIndependentRepositoryAction && (!status || !('session' in status)
+            || status.session.effectiveAccess?.capabilities.submitAgentInput !== true)) return unavailable('sessionUnavailable');
+        const state = readSession ? await readSession(existing.sessionId, cancellation).catch(() => null)
             : status && 'session' in status ? { sessionId: status.session.id, serverId: existing.serverId,
                 agentTarget: status.agentTarget, acceptedWorkspace: status.acceptedWorkspace,
                 workspace: status.session.machineId ? { machineId: status.session.machineId } : undefined } : null;
         if (state == null || state.serverId !== existing.serverId || state.sessionId !== existing.sessionId) return unavailable('sessionUnavailable');
-        const eligibility = evaluateTriageExistingSessionWorkspaceV1(action.workspaceMode, repository, state.acceptedWorkspace);
+        const eligibility = evaluateTriageExistingSessionWorkspaceV1(query, state.acceptedWorkspace);
         if (eligibility.kind === 'unsupportedWorkspace') return targetUnavailable('existing_session_workspace_missing', eligibility.cause);
         if (action.workspaceMode !== 'reference_only' && health && (state.serverId !== health.machine.serverId || state.workspace?.machineId !== health.machine.machineId)) return unavailable('scopeMismatch');
         const checkout = state.acceptedWorkspace?.checkout;
@@ -559,6 +566,7 @@ export async function runTriageConfiguredHandoffV1(
             && (!checkout || !('machineId' in checkout) || !sameWorkspace(health.workspace, checkout))) return unavailable('scopeMismatch');
         if (eligibility.kind === 'unavailable') return eligibility.reason === 'repositoryMismatch'
             ? unavailable(eligibility.reason) : targetUnavailable(eligibility.reason);
+        if (workspaceIndependentRepositoryAction && eligibility.kind === 'referenceOnly') existingWorkspace = eligibility;
         if (eligibility.kind === 'workspace') {
             const accepted = eligibility.workspace;
             if (suppliedWorkspace !== undefined && !sameWorkspace(suppliedWorkspace, accepted.checkout)) return unavailable('scopeMismatch');
@@ -792,7 +800,7 @@ export async function runTriageConfiguredHandoffV1(
         } };
     let result: TriageEntrySessionStartResultV1;
     try {
-        if (retainedDirectFix !== undefined && knownSession !== null && existingWorkspace !== undefined) {
+        if (retainedDirectFix !== undefined && knownSession !== null && existingWorkspace?.kind === 'selectedProject') {
             result = await resumeEntrySessionStart(deps, {
                 pending: { type: 'openPending', sessionId: knownSession.sessionId,
                     disposition: retainedDirectFix.pending.disposition, workspace: existingWorkspace },

@@ -2273,10 +2273,13 @@ re-reads the configured record and admits the real target before effects.
 In development source, native **Send to Session** explicitly requests `send`
 through the shared entry handoff builder, including when the catalog defaults
 to `compose`. New-Session authoring and contributed handoffs requesting
-`configured` retain the catalog's delivery choice. An unbound entry can use the
-chosen Session's accepted workspace; a repository-bound entry must match that
-workspace's repository. Workspace-less recipients still receive the typed
-`existing_session_workspace_missing` refusal.
+`configured` retain the catalog's delivery choice. A Task you own with no Project
+or repository can be sent to any Session that accepts input, including a Session
+in the Home folder. Send still takes the Task and delivers its text and chip.
+For repository Actions on shared Tasks, Tasks with a Project, and outside entries,
+the Session still needs an accepted workspace. A repository-bound entry must
+match that workspace's repository. The typed refusal for a missing workspace is
+`existing_session_workspace_missing`.
 
 The native recent-recipient menu and Find a Session consume the same existing
 workspace eligibility decision as configured handoff admission. Find reads every

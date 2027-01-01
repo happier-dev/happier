@@ -2,7 +2,7 @@ import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { Modal } from '@/modal';
 import { createDeferred, createSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
-import { createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { readSessionListAcceptedWorkspaceRef } from '@/sync/domains/session/sessionAcceptedWorkspace';
 import * as sessionPages from '@/sync/domains/session/listing/sessionListQueryRuntime';
@@ -29,7 +29,8 @@ afterEach(() => {
     vi.restoreAllMocks();
 });
 
-it('opens Send before any exact read and keeps the first eligible page selectable while the next is pending', async () => {
+it.each(['repository', 'own Task without a Project'] as const)(
+    'opens Send and keeps the first eligible page selectable while the next is pending (%s)', async (mode) => {
     const controller = new AbortController();
     const repository = { kind: 'github', deployment: 'https://github.com', repository: 'happier-dev/triage-qa-sandbox' } as const;
     const scope = { serverId: 'server-a', accountId: 'account-a' };
@@ -42,20 +43,26 @@ it('opens Send before any exact read and keeps the first eligible page selectabl
             repositoryIdentity: { ...repository, repository: 'happier-dev/another-repo' } }],
         relationships: [], organizations: [], revisionsByPhysicalKey: {},
     });
-    function row(id: string, name: string, path: string, viewOnly = false) {
+    function row(id: string, name: string, path: string, level: 'owner' | 'edit' | 'view' = 'owner') {
+        const owner = level === 'owner';
+        const capabilities = projectSessionAccessCapabilitiesV1({
+            owner, grants: level === 'owner' ? [] : [{ accessLevel: level, canApprovePermissions: false }],
+        });
         return buildSessionListRenderableFromSession(createSessionFixture({ id, serverId: scope.serverId,
-            ownerAccountId: scope.accountId, access: createSessionAccessFixture(viewOnly ? 'view' : 'owner'),
+            ownerAccountId: owner ? scope.accountId : 'account-b', access: { role: owner ? 'owner' : 'recipient', level, capabilities },
             metadata: { name, path, host: 'qa', machineId: 'machine-a', workspaceId: path === '/qa' ? 'checkout' : 'wrong' },
         }));
     }
     const rows = {
         first: row('first', 'Eligible first Session', '/qa'),
         wrong: row('wrong', 'Wrong repository Session', '/wrong'),
-        viewer: row('viewer', 'View-only Session', '/qa', true),
+        steerer: row('steerer', 'Shared Can steer Session', '/qa', 'edit'),
+        viewer: row('viewer', 'Shared Can view Session', '/qa', 'view'),
     };
     expect(readSessionListAcceptedWorkspaceRef(rows.first, scope, storage.getState())).toEqual(checkout);
+    expect(readSessionListAcceptedWorkspaceRef(rows.steerer, scope, storage.getState())).toBeNull();
     storage.setState({ sessionListRowsByServerId: { [scope.serverId]: rows } });
-    const pageOne = { current: true, source: 'v2', sessionIds: ['first', 'wrong', 'viewer'],
+    const pageOne = { current: true, source: 'v2', sessionIds: ['first', 'wrong', 'steerer', 'viewer'],
         nextCursor: 'next', hasNext: true, attentionHasNext: false, attentionNextCursor: null } as const;
     const lastPage = { ...pageOne, sessionIds: [], hasNext: false, nextCursor: null };
     const firstPage = createDeferred<Awaited<ReturnType<typeof sessionPages.fetchSessionListQueryPageForHome>>>();
@@ -82,7 +89,8 @@ it('opens Send before any exact read and keeps the first eligible page selectabl
         readSession: exactRead,
         selectActionInput: async (payload: PluginUiSelectActionInputRequestV1) => select({ ...request, payload }),
     } as unknown as Parameters<typeof selectTriageSendRecipientV1>[0];
-    const pending = selectTriageSendRecipientV1(host, { action: { workspaceMode: 'repository' }, repository },
+    const task = { action: { workspaceMode: 'repository' as const }, ownedTaskProject: {} };
+    const pending = selectTriageSendRecipientV1(host, mode === 'repository' ? { ...task, repository } : task,
         { signal: controller.signal });
     try {
         const chooser = await Promise.race([shown.promise, pending.then(() => {
@@ -97,7 +105,12 @@ it('opens Send before any exact read and keeps the first eligible page selectabl
             expect.objectContaining({ hydration: 'inline', cursor: null })));
         await React.act(async () => firstPage.resolve({ ...pageOne, sessionIds: [...pageOne.sessionIds] }));
         expect(screen.getTextContent()).toContain('Eligible first Session');
-        expect(screen.getTextContent()).not.toMatch(/Wrong repository Session|View-only Session/);
+        expect(screen.getTextContent()).not.toContain('Shared Can view Session');
+        if (mode === 'repository') {
+            expect(screen.getTextContent()).not.toMatch(/Wrong repository Session|Shared Can steer Session/);
+        } else {
+            expect(screen.getTextContent()).toContain('Shared Can steer Session');
+        }
         await React.act(async () => viewport.reachEnd?.());
         expect(pageReads).toHaveBeenCalledTimes(2);
         expect(exactRead).not.toHaveBeenCalled();
