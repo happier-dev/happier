@@ -465,11 +465,14 @@ export function useWorkflowTriggerEditing(params: Readonly<{
         }
         if (outcome.kind === 'failed') {
             const { remaining } = outcome;
-            const failedId = remaining.removes[0] ?? Object.keys(remaining.updates)[0];
-            const failedTrigger = failedId === undefined ? remaining.adds[0]?.trigger
-                : remaining.updates[failedId]?.trigger ?? captured.set?.triggers.find(row => row.id === failedId);
+            const updateIds = Object.keys(remaining.updates);
+            const remainingTriggerSummaries = [...remaining.removes, ...updateIds].flatMap(id => {
+                const trigger = remaining.updates[id]?.trigger ?? captured.set?.triggers.find(row => row.id === id);
+                return trigger === undefined ? [] : [formatTriggerSummary(trigger)];
+            });
+            remainingTriggerSummaries.push(...remaining.adds.map(({ trigger }) => formatTriggerSummary(trigger)));
             const exactTurnError = formatExactTurnAutomationError(outcome.error);
-            const failedAdd = failedId === undefined ? remaining.adds[0] : undefined;
+            const failedAdd = remaining.removes.length === 0 && updateIds.length === 0 ? remaining.adds[0] : undefined;
             const recovery = exactTurnError?.kind === 'stale' && failedAdd && isExactTurnWorkflowTrigger(failedAdd.trigger)
                 && scopedLifetime
                 ? {
@@ -489,9 +492,9 @@ export function useWorkflowTriggerEditing(params: Readonly<{
             return { kind: 'failed',
                 ...(recovery === undefined ? {} : { recovery }),
                 ...(outcome.error instanceof WorkflowActionError && outcome.error.code !== null ? { code: outcome.error.code } : {}),
-                message: changedSet && failedTrigger !== undefined
-                    ? t('workflows.triggers.editor.someTriggersSaved', { trigger: formatTriggerSummary(failedTrigger), cause })
-                    : t('workflows.triggers.editor.partialSaveBecause', { cause }) };
+                message: changedSet && remainingTriggerSummaries.length > 0
+                    ? t('workflows.triggers.editor.someTriggersSaved', { trigger: joinHappierFacts(...remainingTriggerSummaries), cause })
+                    : joinHappierFacts(t('workflows.triggers.editor.partialSaveBecause', { cause }), ...remainingTriggerSummaries) };
         }
         return outcome.kind;
     }, [params.accountLifetime, params.onSaved, params.scheduleEnvironment, params.shareDeployTrigger, acknowledge, adoptSavedAdditions, hasInvalidInputText]);

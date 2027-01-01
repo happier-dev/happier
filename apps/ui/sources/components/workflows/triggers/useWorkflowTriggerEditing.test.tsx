@@ -60,6 +60,7 @@ const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, p
     await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
 const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
 const { useWorkflowTriggerEditing } = await import('./useWorkflowTriggerEditing');
+const { formatTriggerSummary } = await import('./formatTriggerSummary');
 const { editWorkflowTriggerDraft } = await import('./workflowTriggerDraft');
 const { commitWorkflowTriggerWhen } = await import('./workflowTriggerStarts');
 const { useWorkflowTriggerSets } = await import('./useWorkflowTriggerSets');
@@ -613,6 +614,33 @@ describe('workflow trigger editing lifetime', () => {
         await act(async () => { hook.getCurrent().restoreSnapshot(changedSnapshot); });
         expect(hook.getCurrent().dirty).toBe(false);
         expect(writes).toHaveLength(2);
+    });
+
+    it('identifies every unacknowledged schedule after a partial Save and saves them on the next press', async () => {
+        const hook = await renderHook(() => useWorkflowTriggerEditing({ definitionId, sourceKey: 'schedule-retry', projectTarget }));
+        await vi.waitFor(() => expect(hook.getCurrent().status).toBe('ready'));
+        const schedules = [9, 10, 11, 12, 13].map(hour => ({
+            ...trigger, schedule: { ...trigger.schedule, scheduleExpr: `0 ${hour} * * *` },
+        }));
+        await act(async () => {
+            const draft = schedules.reduce((next, schedule, index) => editWorkflowTriggerDraft(next,
+                { kind: 'add', clientId: String(index), trigger: schedule }), hook.getCurrent().draft);
+            hook.getCurrent().setDraft(draft);
+        });
+        refuseWrite = () => writes.length === 3 ? { status: 409, body: { error: 'invalid_request', code: 'target_unavailable' } } : undefined;
+        await act(async () => {
+            const outcome = await hook.getCurrent().save(definitionId, () => true);
+            expect(outcome).toMatchObject({ kind: 'failed' });
+            const message = typeof outcome === 'object' ? outcome.message : '';
+            for (const saved of schedules.slice(0, 2)) expect(message).not.toContain(formatTriggerSummary(saved));
+            for (const left of schedules.slice(2)) expect(message).toContain(formatTriggerSummary(left));
+        });
+        expect(rows[0]?.triggers).toHaveLength(2);
+        expect(hook.getCurrent().draft.adds.map(add => add.trigger)).toEqual(schedules.slice(2));
+        refuseWrite = undefined;
+        await act(async () => { expect(await hook.getCurrent().save(definitionId, () => true)).toBe('saved'); });
+        expect(rows[0]?.triggers.map(row => row.kind === 'schedule' ? row.schedule : undefined)).toEqual(schedules.map(schedule => schedule.schedule));
+        expect(hook.getCurrent().dirty).toBe(false);
     });
 
     it('retries only the unacknowledged private Event after a partial Save', async () => {

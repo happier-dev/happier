@@ -16,9 +16,8 @@ import { Text } from '@/components/ui/text/Text';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createRepositoryWorkflowEditorRoute } from '@/sync/domains/workflows/workflowRepositoryEditorSeed';
 import { isWorkflowProjectTarget, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
-import { projectWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { useWorkspaceScmSnapshotController } from '@/hooks/workspaces/scm/useWorkspaceScmSnapshotController';
-import { resolveWorkspaceRefById } from '@/sync/domains/workspaces/workspaceRefs';
+import { resolveWorkspaceRefProjectKeyById } from '@/sync/domains/workspaces/workspaceRefs';
 import { useProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
 import { useIsMachineListSettled, useMachineListForServerSelection, useServerScopedMachine } from '@/sync/store/hooks';
 import type { Machine } from '@/sync/domains/state/storageTypes';
@@ -144,10 +143,8 @@ export function WorkflowRepositorySection(props: Readonly<{
     const { project, needsProject } = useWorkflowCheckoutProject(checkout, scope, presented);
     const catalog = useRepositoryWorkflowCatalog(project, props.lifetime, presented);
     // A file's Runs are remembered by its Project, branch and name, so each row shows what this checkout's branch last did.
-    const projectIdentity = useProjectAccountRows(rows => {
-        const found = project && rows ? resolveWorkspaceRefById(rows.workspaceRefs, project.workspaceRefId) : null;
-        return found?.kind === 'resolved' ? projectWorkspaceRefV1(found.ref).projectKey : null;
-    }, presented && project !== null);
+    const projectIdentity = useProjectAccountRows(rows => project && rows
+        ? resolveWorkspaceRefProjectKeyById(rows.workspaceRefs, project.workspaceRefId) : null, presented && project !== null);
     const checkoutScope = React.useMemo(() => project && scope
         ? { serverId: scope.serverId, machineId: project.machineId, rootPath: project.directory } : null, [project, scope]);
     const { snapshot } = useWorkspaceScmSnapshotController(checkoutScope, { detail: 'summary' });

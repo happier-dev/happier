@@ -32,10 +32,13 @@ import { retryServerCredentialAccountScope } from '@/sync/domains/scope/serverCr
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { useMachinePresenceSummaries } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import { useProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
+import { resolveWorkspaceRefProjectKeyById } from '@/sync/domains/workspaces/workspaceRefs';
 
 import { useAccountWorkflowEditor } from './useAccountWorkflowEditor';
 import { projectAccountTriggerRows, projectAlsoRunsHereRows, type AccountTriggerRow, type TriggerSubject } from './accountTriggerRows';
 import { useWorkflowTriggerSets } from './useWorkflowTriggerSets';
+import { readRepositoryTriggerFile } from './sessionTriggerGroups';
 import { useSessionWorkflowContext, type SessionWorkflowContextRead } from './useSessionWorkflowContext';
 import { useSessionPullRequestTriggerSelection } from './useSessionPullRequestTriggerSelection';
 import { useTriggerThenOptions } from './useTriggerThenOptions';
@@ -52,6 +55,8 @@ import { buildActionWorkflowTriggerStartOptions, buildResourceWorkflowTriggerSta
 
 const NO_SHARED_AUDIENCE: readonly PrincipalRefV1[] = [];
 const EMPTY_ROWS: readonly AccountTriggerRow[] = [];
+const EMPTY_SETS: readonly WorkflowTriggerSetV1[] = [];
+const ACCOUNT_ALL = { scope: 'account_all' } as const;
 const EMPTY_WHEN_OPTIONS: readonly ResourceWorkflowTriggerStartOption[] = Object.freeze([]);
 
 type ResourceAutomationLinkInput = Exclude<Parameters<typeof addWorkflowTrigger>[0], Readonly<{ observationOnly: unknown }>>;
@@ -131,21 +136,29 @@ type SessionEditorContext = Readonly<{ sessionId: string; sets: readonly Workflo
 function useSelectedAutomationRows(sets: readonly WorkflowTriggerSetV1[], attachedPage: ReturnType<typeof useWorkflowTriggerSets>['attachedPage'],
     accountLifetime: ServerAccountScopeLifetime | null | undefined,
     { resolveWorkflowTitle, isWorkflowTitlePending }: Pick<ReturnType<typeof useTriggerThenOptions>,
-        'resolveWorkflowTitle' | 'isWorkflowTitlePending'>, setsPending = false) {
+        'resolveWorkflowTitle' | 'isWorkflowTitlePending'>, setsPending = false,
+    repositorySets: readonly WorkflowTriggerSetV1[] = EMPTY_SETS) {
     const accountId = accountLifetime?.scope.accountId;
     const pausedTriggers = usePausedTriggerIds(accountLifetime);
-    return React.useMemo(() => attachedPage ? projectAccountTriggerRows({
-        sets, attachedPage, accountId, resolveWorkflowTitle, isWorkflowTitlePending, setsPending, pausedTriggers,
-    }) : EMPTY_ROWS, [sets, attachedPage, accountId, resolveWorkflowTitle, isWorkflowTitlePending, setsPending, pausedTriggers]);
+    return React.useMemo(() => {
+        const options = { accountId, resolveWorkflowTitle, isWorkflowTitlePending, setsPending, pausedTriggers };
+        const attached = attachedPage ? projectAccountTriggerRows({ ...options, sets, attachedPage }) : EMPTY_ROWS;
+        if (repositorySets.length === 0) return attached;
+        const attachedKey = (row: AccountTriggerRow) => JSON.stringify([row.automationId, row.triggerId]);
+        const attachedKeys = new Set(attached.map(attachedKey));
+        const repositoryRows = projectAccountTriggerRows({ ...options, sets: repositorySets });
+        return [...attached, ...repositoryRows.filter(row => !attachedKeys.has(attachedKey(row)))];
+    }, [sets, attachedPage, accountId, resolveWorkflowTitle, isWorkflowTitlePending, setsPending, pausedTriggers, repositorySets]);
 }
 
 function useSelectedAutomationsProjection(read: ReturnType<typeof useWorkflowTriggerSets>,
-    accountLifetime: ServerAccountScopeLifetime | null | undefined, session?: SessionEditorContext): SelectedAutomationsSectionRead {
-    const sets = session ? session.sets : read.sets;
-    const editor = useAccountWorkflowEditor({ read: session ? { ...read, sets } : read, accountLifetime,
+    accountLifetime: ServerAccountScopeLifetime | null | undefined, session?: SessionEditorContext,
+    repositorySets: readonly WorkflowTriggerSetV1[] = EMPTY_SETS): SelectedAutomationsSectionRead {
+    const sets = session?.sets ?? read.sets;
+    const editor = useAccountWorkflowEditor({ read: { ...read, sets }, accountLifetime,
         ...(session ? { lifetimeSessionId: session.sessionId } : {}) });
-    const projected = useSelectedAutomationRows(sets, read.attachedPage, accountLifetime, editor, session?.pending);
-    const rows = React.useMemo(() => projected.filter(row => row.attachment?.relation === 'direct'), [projected]);
+    const projected = useSelectedAutomationRows(sets, read.attachedPage, accountLifetime, editor, session?.pending, repositorySets);
+    const rows = React.useMemo(() => projected.filter(row => row.attachment?.relation !== 'context'), [projected]);
     const also = React.useMemo(() => projectAlsoRunsHereRows(projected.filter(row => row.attachment?.relation === 'context')), [projected]);
     const skippedNotSharedCount = read.attachedPage?.skippedNotSharedCount ?? 0;
     return React.useMemo(
@@ -318,10 +331,41 @@ export function useResourceAutomationsSectionDeferred(
     const scoped = useSessionPullRequestTriggerSelection({ scope: pullRequestScope, attachments: read.attachedPage,
         sessionRead: sessionContext.read, lifetime: accountLifetime, demanded });
     const scopedRetry = useEventCallback(() => { read.retry(); scoped.retry(); });
-    const selected = useSelectedAutomationsProjection(pullRequestScope ? { ...read, attachedPage: scoped.page,
-        status: read.status === 'ready' ? scoped.status : read.status, failure: read.failure ?? scoped.failure,
-        retry: scopedRetry } : read, accountLifetime,
-        subject?.kind === 'session' ? { sessionId: subject.sessionId, sets: sessionContext.sets, pending: sessionContext.read.status === 'loading' } : undefined);
+    const projectKey = subject?.kind === 'project' ? subject.projectKey : undefined;
+    // The Workflows library's Account read opens file recipes and their saved checkout.
+    const repositoryRead = useWorkflowTriggerSets(projectKey === undefined ? null : ACCOUNT_ALL, accountLifetime, { demanded });
+    const accountScope = accountLifetime?.scope;
+    const workspaceRefs = useProjectAccountRows(rows => rows && areServerAccountScopesEqual(rows.scope, accountScope)
+        ? rows.workspaceRefs : undefined, demanded && projectKey !== undefined);
+    const repositorySets = React.useMemo(() => {
+        if (projectKey === undefined || !workspaceRefs) return EMPTY_SETS;
+        return accountWorkflowTriggerSets(repositoryRead.sets).filter(set => {
+            const workspaceRefId = set.project?.workspaceRefId;
+            return workspaceRefId !== undefined && readRepositoryTriggerFile(set) !== null
+                && set.triggers.length > 0
+                && resolveWorkspaceRefProjectKeyById(workspaceRefs, workspaceRefId, accountScope?.serverId) === projectKey;
+        });
+    }, [projectKey, workspaceRefs, repositoryRead.sets, accountScope?.serverId]);
+    const projectSets = React.useMemo(() => {
+        if (projectKey === undefined || repositoryRead.sets.length === 0) return read.sets;
+        // The subject page supplies attachment summaries. The Account read also has their full sets.
+        const attachedIds = new Set(read.attachedPage?.attached.map(row => row.automationId));
+        const sets = new Map(repositorySets.map(set => [set.automationId, set]));
+        for (const set of repositoryRead.sets) {
+            if (attachedIds.has(set.automationId)) sets.set(set.automationId, set);
+        }
+        for (const set of read.sets) sets.set(set.automationId, set);
+        return [...sets.values()];
+    }, [projectKey, read.attachedPage, read.sets, repositoryRead.sets, repositorySets]);
+    const retryProject = useEventCallback(() => { read.retry(); repositoryRead.retry(); });
+    const selectedRead = pullRequestScope ? { ...read, attachedPage: scoped.page,
+        status: read.status === 'ready' ? scoped.status : read.status, failure: read.failure ?? scoped.failure, retry: scopedRetry }
+        : projectKey !== undefined ? { ...read, sets: projectSets, status: read.status === 'ready' ? repositoryRead.status : read.status,
+            failure: read.failure ?? repositoryRead.failure, retry: retryProject }
+        : read;
+    const selected = useSelectedAutomationsProjection(selectedRead, accountLifetime,
+        subject?.kind === 'session' ? { sessionId: subject.sessionId, sets: sessionContext.sets, pending: sessionContext.read.status === 'loading' } : undefined,
+        repositorySets);
     const { editor } = selected;
     const legacyMachineId = legacySubject?.machineId;
     const project = React.useMemo(() => props.executionContext ?? (legacyMachineId ? { machineId: legacyMachineId, directory: '~' } : undefined),

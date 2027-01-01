@@ -451,6 +451,173 @@ describe('Account trigger HTTP read failure and recovery', () => {
         await vi.waitFor(() => expect(reads).toBeGreaterThan(0));
         await screen.unmount();
     });
+    async function renderProjectAutomations(options: Readonly<{
+        scheduleCount?: number;
+        includePullRequests?: boolean;
+        attachSchedule?: boolean;
+        attachFileSchedule?: boolean;
+        repositoryRead?: () => Promise<Response>;
+    }> = {}) {
+        await loadSyncSingletonForTests();
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { createPlainProjectAccountRowListFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+        const { readCurrentProjectAccountRows } = await import('@/sync/store/domains/projectAccountRows');
+        const { projectWorkspaceRefV1 } = await import('@happier-dev/protocol/workspaces/workspaceRefResolutionV1');
+        const { AutomationDefinitionDetailSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
+        const { WorkflowRepositoryDefinitionGetRequestV1Schema } = await import('@happier-dev/protocol/workflows/actionsV1');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { createArtifactStoreBoundary, createPlainArtifactHttpFixture } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+        const { createAccountTokenForTests } = await import('@/dev/testkit/fixtures/accountToken');
+        const { createWorkflowDefinitionFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+        const { ModalProvider } = await import('@/modal');
+        const automations = createWorkflowAutomationHttpBoundary();
+        const workflow = 'repo:.happier/workflows/nightly.yaml';
+        const definitionId = '10000000-0000-4000-8000-000000000001';
+        const definition = createWorkflowDefinitionFixture({ blocks: [{ kind: 'wait', id: 'review',
+            document: { text: 'Review', references: [], attachments: [] } }] });
+        const home = { serverUrl: `https://project-triggers-${crypto.randomUUID()}.test`, serverIdentityId: 'srv_project_triggers',
+            accountId: 'project-triggers' };
+        const project = { id: 'suite-checkout', serverId: home.serverIdentityId, machineId: 'machine-1', rootPath: '/work/suite', createdAtMs: 1 };
+        const other = { ...project, id: 'other-checkout', rootPath: '/work/other' };
+        function detail(id: string, workflowDefinitionId: string, checkout: typeof project) {
+            const row = createWorkflowAutomationDetailFixture({ id, revision: 1, workflowDefinitionId });
+            return AutomationDefinitionDetailSchema.parse({ ...row,
+                executionRecipe: { v: 2, templateVersion: 1, workflow: { t: 'plain', v: {
+                    workspace: { directory: checkout.rootPath, workspaceRefId: checkout.id },
+                    executionTarget: { kind: 'session' }, workflowTarget: { workflowDefinitionId,
+                        owner: workflowDefinitionId === definitionId ? { kind: 'account', accountId: home.accountId } : null },
+                } }, triggerEvidence: null },
+            });
+        }
+        const schedule = (id: string, trigger: string, everyMs: number) => createWorkflowAutomationTriggerDetailFixture(id, {
+            triggerId: AutomationTriggerIdSchema.parse(trigger),
+            trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'interval', everyMs, scheduleExpr: null, timezone: null } },
+        });
+        const suite = { ...detail('suite', workflow, project), triggers: Array.from({ length: options.scheduleCount ?? 5 },
+            (_, index) => schedule('suite', `suite-${index + 1}`, 86400000)) };
+        automations.rows.set(suite.id, suite);
+        automations.rows.set('other', { ...detail('other', workflow, other), triggers: [schedule('other', 'other-1', 86400000)] });
+        if (options.includePullRequests) {
+            const eventRef = { pluginId: GITHUB_CONNECTED_ACCOUNT_SERVICE.pluginId, localId: GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 };
+            const id = 'pull-requests';
+            automations.rows.set(id, { ...detail(id, 'repo:.happier/workflows/preview.yaml', project),
+                triggers: [createWorkflowAutomationTriggerDetailFixture(id, {
+                    triggerId: AutomationTriggerIdSchema.parse('preview'),
+                    trigger: { kind: 'pluginEvent', enabled: true, eventRef, sourceInstanceId: 'github:repository:327',
+                        sourceContractVersion: 1, sourceConfig: { v: 1, repository: { repositoryId: '327', nameWithOwner: 'Acme/Widgets' } },
+                        displayLabel: 'Acme/Widgets', filter: null, maximumObservationAgeMs: null,
+                        observationTransport: { kind: 'checkpointedPull',
+                            watcherMaterializationRef: { pluginId: eventRef.pluginId, machineId: 'observer', materializationId: 'preview' } },
+                    },
+                })],
+            });
+        }
+        const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => home.accountId, encryptionMode: 'plain' });
+        const accountSchedule = { ...detail('saved', definitionId, project), triggers: [schedule('saved', 'saved-1', 3600000)] };
+        if (options.attachSchedule) {
+            automations.rows.set(accountSchedule.id, accountSchedule);
+            artifacts.replaceStoredRow(createPlainArtifactHttpFixture({ id: definitionId, isDecrypted: true, title: 'Saved Account Workflow',
+                headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+                rawHeader: { kind: 'workflow-definition.v1', definitionId, revision: { headerVersion: 1, bodyVersion: 1 },
+                    metadata: { title: 'Saved Account Workflow' } },
+                body: JSON.stringify({ kind: 'workflow-definition.v1', definition }),
+            }, home.accountId));
+        }
+        const attach = (row: typeof accountSchedule) => {
+            const summary = summarizeWorkflowTriggerInputsV1(row).triggers[0]!;
+            return { automationId: row.id, triggerId: summary.triggerId, relation: 'direct', workflowDefinitionId: row.workflowDefinitionId,
+                revision: row.triggers[0]!.revision, summary, enabled: summary.enabled,
+                setUpBy: { accountId: home.accountId, displayName: null } };
+        };
+        const attachments = { automations: [], attached: [
+            ...(options.attachSchedule ? [attach(accountSchedule)] : []),
+            ...(options.attachFileSchedule ? [attach(suite)] : []),
+        ], nextCursor: null, skippedNotSharedCount: 0 };
+        const repository = await createExternalActionAccountHttpBoundary({ ...home, machineId: 'machine-1',
+            actionId: 'workflow.definition.get', tokenEpoch: 0, requesterInvocation: 'optional',
+            execute: input => {
+                const { workflow } = WorkflowRepositoryDefinitionGetRequestV1Schema.parse(input);
+                return { workflow, path: workflow.slice('repo:'.length), digest: 'a'.repeat(64), consent: 'trusted',
+                    yaml: 'version: 1\n', document: { kind: 'happier.workflow', version: 1, definition } };
+            },
+        });
+        const fallback = homeRequest(async () => json(attachments));
+        const token = createAccountTokenForTests(home.accountId, { currentAccount: true });
+        const account = await restoreServerAccountForTest({ ...home, credentials: { token }, request: async (url, init) => {
+            const parsed = new URL(String(url));
+            if (parsed.pathname === '/v1/account/project-rows/list') return json(createPlainProjectAccountRowListFixture({ workspaceRefs: [project, other] }));
+            if (parsed.pathname === '/v3/automations/query') {
+                const query = JSON.parse(String(init?.body));
+                if ('subject' in query) return json(attachments);
+                if (query.details === true && options.repositoryRead) return options.repositoryRead();
+            }
+            // The held Account page and its details answer. This test Home can't serve a redundant single-set read.
+            if (parsed.pathname === '/v3/automations/saved' || parsed.pathname === '/v3/automations/suite') {
+                return json({ error: 'temporarily_unavailable' }, 503);
+            }
+            return await automations.handle(parsed, init) ?? await artifacts.handle(parsed.pathname + parsed.search, init)
+                ?? await repository.handle(parsed, init) ?? await fallback(url, init);
+        } });
+        disposals.push(() => account.dispose());
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the Project Account lifetime');
+        const { serverId } = lifetime.scope;
+        await waitForHomeGovernance(() => {
+            expect(readCurrentProjectAccountRows(storage.getState())?.workspaceRefs.map(ref => ref.id).sort()).toEqual([other.id, project.id]);
+        });
+        const restorePopoverGlobals = withPopoverWebGlobals();
+        disposals.unshift(async () => restorePopoverGlobals());
+        const screen = await renderScreen(<ModalProvider><PluginSurfaceFocusEligibilityProvider active>
+            <SubjectTriggersSection subject={{ kind: 'project', serverId, projectKey: projectWorkspaceRefV1(project).projectKey }}
+                accountLifetime={lifetime} subjectName="Suite" presentation="widget" />
+        </PluginSurfaceFocusEligibilityProvider></ModalProvider>);
+        disposals.push(() => screen.unmount());
+        return screen;
+    }
+
+    it('shows all five schedules and a pull request trigger for this Project, deduplicating the attached schedule', async () => {
+        const { TriggerRow } = await import('./TriggerRow');
+        const screen = await renderProjectAutomations({ includePullRequests: true, attachFileSchedule: true });
+        await waitForHomeGovernance(() => {
+            for (let index = 1; index <= 5; index++) expect(screen.findByTestId(`subject-triggers:suite:suite-${index}`)).not.toBeNull();
+        });
+        expect(screen.findByTestId('subject-triggers:pull-requests:preview')).not.toBeNull();
+        expect(screen.findByTestId('subject-triggers:other:other-1')).toBeNull();
+        expect(screen.findAllByType(TriggerRow).filter(row => row.props.testID === 'subject-triggers:suite:suite-1')).toHaveLength(1);
+    });
+
+    it('opens both a saved Account schedule attached to the Project and a repository file schedule', async () => {
+        const { TriggerPopover } = await import('./TriggerPopover');
+        const screen = await renderProjectAutomations({ scheduleCount: 1, attachSchedule: true });
+        await waitForHomeGovernance(() => expect(screen.findByTestId('subject-triggers:suite:suite-1')).not.toBeNull());
+        for (const [id, everyMs] of [['saved:saved-1', 3600000], ['suite:suite-1', 86400000]] as const) {
+            await screen.pressByTestIdAsync(`subject-triggers:${id}`);
+            await waitForHomeGovernance(() => expect(screen.findAllByType(TriggerPopover).map(node => node.props.initial?.when), id)
+                .toMatchObject([{ kind: 'schedule', everyMs }]));
+            await act(async () => screen.findByType(TriggerPopover).props.onRequestClose());
+        }
+    });
+
+    it('keeps the attached Project schedule visible during the repository read and beside its failure', async () => {
+        const started = createDeferred<void>();
+        const finish = createDeferred<void>();
+        const screen = await renderProjectAutomations({ attachSchedule: true, repositoryRead: async () => {
+            started.resolve();
+            await finish.promise;
+            return json({ error: 'temporarily_unavailable' }, 503);
+        } });
+        await started.promise;
+        const attachedId = 'subject-triggers:saved:saved-1';
+        await waitForHomeGovernance(() => expect(screen.findByTestId(attachedId)).not.toBeNull());
+        expect(screen.findByTestId('subject-triggers-read')).toBeNull();
+
+        await act(async () => finish.resolve());
+        await waitForHomeGovernance(() => expect(screen.findByTestId('subject-triggers-read-action')).not.toBeNull());
+        expect(screen.findByTestId(attachedId)).not.toBeNull();
+        expect(screen.findByTestId('subject-triggers:suite:suite-1')).toBeNull();
+    });
+
     it('resource attachment reads follow the layout presentation owner without an active prop', async () => {
         await loadSyncSingletonForTests();
         let reads = 0;

@@ -139,6 +139,11 @@ export function resolveWorkspaceRefById(workspaceRefs: readonly WorkspaceRefV1[]
     return resolveWorkspaceRefV1(workspaceRefs, { id, ...(serverId !== undefined ? { serverId } : {}) }, workspaceRefResolutionContextV1());
 }
 
+export function resolveWorkspaceRefProjectKeyById(workspaceRefs: readonly WorkspaceRefV1[], id: string, serverId?: string): string | null {
+    const result = resolveWorkspaceRefById(workspaceRefs, id, serverId);
+    return result.kind === 'resolved' ? projectWorkspaceRefV1(result.ref).projectKey : null;
+}
+
 export function resolveWorkspaceRefByAddress(workspaceRefs: readonly WorkspaceRefV1[], address: WorkspaceAddressV2) {
     return resolveWorkspaceRefV1(workspaceRefs, address, workspaceRefResolutionContextV1());
 }

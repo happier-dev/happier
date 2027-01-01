@@ -961,15 +961,24 @@ describe('one Inbox row projection', () => {
         expect(rows[0]).toMatchObject({ view: 'mentions', type: 'mention', read: true });
     });
 
-    it('retains the Automation attention owner Home instead of the ambient Account Home', async () => {
+    it('routes a schedule refused for approval to Updates on its Automation attention Home', async () => {
         const { createAutomationRunFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
-        const run = createAutomationRunFixture({ id: 'run-1', automationId: 'automation-1', state: 'failed' });
+        const { AutomationRunCauseSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
+        const { deriveAutomationOccurrenceKeyV1 } = await import('@happier-dev/protocol/automations/automationOccurrenceV1');
+        const { AutomationTriggerIdSchema } = await import('@happier-dev/protocol/automations/automationTriggerIdentity');
+        const triggerId = AutomationTriggerIdSchema.parse('daily-suite');
+        const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId, triggerRevision: 1,
+            occurredAt: 1, evidence: { scheduledFor: 1 },
+            occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { kind: 'schedule', v: 1, scheduledFor: 1 } }) });
+        const run = createAutomationRunFixture({ id: 'run-1', automationId: 'automation-1', state: 'failed', triggerId, cause,
+            errorCode: 'approval_required' });
         const row = { id: run.id, revision: run.revision, updatedAt: run.updatedAt, summary: null, metadata: null, automation: run };
         const rows = buildInboxItems({ ...emptyInput, workGroups: [{ key: 'automation:served-home:automation-1',
             root: { kind: 'automation', automationId: run.automationId, serverId: 'served-home', runId: run.id },
             items: [{ kind: 'automation_run', key: 'automation-run:run-1', row }],
         }] });
-        expect(rows[0]).toMatchObject({ source: { serverId: 'served-home' }, focus: { serverId: 'served-home' } });
+        expect(rows[0]).toMatchObject({ type: 'update', view: 'updates',
+            source: { serverId: 'served-home' }, focus: { serverId: 'served-home' } });
         expect(rows[0]?.pageRoute).toBe('/workflows/runs/run-1?target=occurrence&automationId=automation-1&serverId=served-home');
     });
     it('carries the current question handler and continue assumption from the same live request', async () => {
