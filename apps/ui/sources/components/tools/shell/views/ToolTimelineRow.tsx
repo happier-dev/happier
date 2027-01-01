@@ -36,7 +36,7 @@ import { TranscriptJumpAttention } from '@/components/sessions/transcript/naviga
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { ToolRowPinAction } from '@/components/sessions/transcript/toolCalls/ToolCallPinAction';
 import { useEnsureSidechainsLoaded } from '@/hooks/session/useEnsureSidechainsLoaded';
-import { resolveToolTranscriptSidechainId } from './resolveToolTranscriptSidechainId';
+import { hasLoadableToolTranscriptSidechain, resolveToolTranscriptSidechainId } from './resolveToolTranscriptSidechainId';
 import {
     SidechainHydrationInlineStatus,
     shouldShowSidechainHydrationInlineStatus,
@@ -321,11 +321,12 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
     );
     const isSubAgentTranscriptTool = isSubAgentTranscriptToolName(normalizedToolName);
 
+    const hasLoadableSidechain = hasLoadableToolTranscriptSidechain(normalizedToolName, toolForRendering);
     const sidechainHydration = useEnsureSidechainsLoaded({
         enabled:
             effectiveIsExpanded &&
             transcriptSource.loadSidechain !== null &&
-            isSubAgentTranscriptTool,
+            hasLoadableSidechain,
         sessionId: props.sessionId,
         loadSidechain: transcriptSource.loadSidechain,
         sidechainIds,
@@ -336,12 +337,13 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
         : sidechainHydration.status;
     const showSidechainHydrationStatus =
         effectiveIsExpanded &&
-        isSubAgentTranscriptTool &&
+        hasLoadableSidechain &&
         shouldShowSidechainHydrationInlineStatus({
             messageCount: toolMessages.length,
             sidechainId: transcriptSidechainId,
             status: sidechainHydrationStatus,
             toolFinished: props.tool.state !== 'running',
+            normalizedToolName,
         });
 
     const effectiveDetailLevel = effectiveIsExpanded ? (findBodyReveal ? 'full' : expandedDetailLevel) : collapsedDetailLevel;

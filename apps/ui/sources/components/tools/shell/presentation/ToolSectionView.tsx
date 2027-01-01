@@ -14,11 +14,13 @@ interface ToolSectionViewProps {
     children: React.ReactNode;
 }
 
-type ToolSectionSpacing = 'default' | 'compact';
+/** `page`: a tool's details page, where section titles start at the page's text edge. */
+type ToolSectionSpacing = 'default' | 'compact' | 'page';
 
 const TOOL_SECTION_BOTTOM_SPACING: Record<ToolSectionSpacing, number> = {
     default: 12,
     compact: 8,
+    page: 12,
 };
 
 const ToolSectionSpacingContext = React.createContext<ToolSectionSpacing>('default');
@@ -42,7 +44,7 @@ export const ToolSectionView = React.memo<ToolSectionViewProps>(({ title, titleF
             { marginBottom: TOOL_SECTION_BOTTOM_SPACING[spacing] },
             fullWidth && styles.fullWidthSection,
         ]}>
-            {title && <Text style={styles.sectionTitle}>{titleFindRanges?.length ? <FindHighlightedText text={title} ranges={titleFindRanges} /> : title}</Text>}
+            {title && <Text style={[styles.sectionTitle, spacing === 'page' && !fullWidth ? styles.pageSectionTitle : null]}>{titleFindRanges?.length ? <FindHighlightedText text={title} ranges={titleFindRanges} /> : title}</Text>}
             <View style={fullWidth ? styles.fullWidthContent : undefined}>
                 {children}
             </View>
@@ -66,5 +68,8 @@ const styles = StyleSheet.create((theme) => ({
         marginBottom: theme.space.s6,
         marginHorizontal: theme.space.s12, // Add padding back for title when full width
         textTransform: 'uppercase',
+    },
+    pageSectionTitle: {
+        marginHorizontal: 0,
     },
 }));
