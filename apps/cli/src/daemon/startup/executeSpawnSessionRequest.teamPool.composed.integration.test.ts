@@ -1981,8 +1981,8 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
             try {
               const refused = await start();
               expect(refused, JSON.stringify(refused)).toMatchObject({
-                ok: false, errorCode: 'spawn_failed',
-                details: { type: 'error', code: 'spawn_failed', launchError: { code: 'resource_unavailable' } },
+                ok: false, errorCode: 'session_team_credential_binding_rejected',
+                details: { type: 'error', code: 'session_team_credential_binding_rejected', reason: 'access_removed' },
               });
               expect(requests).toHaveLength(nativeBefore);
               expect(os.observed).toHaveLength(processesBefore);
