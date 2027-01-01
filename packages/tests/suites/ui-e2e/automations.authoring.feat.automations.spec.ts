@@ -1325,6 +1325,7 @@ test.describe('ui e2e: automations authoring', () => {
             if (!serverId) throw new Error('Home identity is unavailable');
             const actorId = readAccountIdFromToken(actor.token);
             const authorId = readAccountIdFromToken(author.token);
+            if (!actorId || !authorId) throw new Error('Missing authoring fixture account identity');
             const teamReply = await invokeP04Action(author, 'f8-team', 'teams.create', {
                 v: 1, name: 'Shared check eligibility', requestKey: randomUUID(),
             });
@@ -1634,8 +1635,11 @@ test.describe('ui e2e: automations authoring', () => {
                 token: manager.token, path: '/v1/features' }));
             const serverId = features.capabilities.serverIdentity.serverIdentityId;
             if (!serverId) throw new Error('Home identity is unavailable');
-            const memberPrincipal = { kind: 'account' as const, accountId: readAccountIdFromToken(member.token) };
-            const managerPrincipal = { kind: 'account' as const, accountId: readAccountIdFromToken(manager.token) };
+            const memberId = readAccountIdFromToken(member.token);
+            const managerId = readAccountIdFromToken(manager.token);
+            if (!memberId || !managerId) throw new Error('Missing project fixture account identity');
+            const memberPrincipal = { kind: 'account' as const, accountId: memberId };
+            const managerPrincipal = { kind: 'account' as const, accountId: managerId };
             const createdTeam = await invokeP04Action(manager, 'f9-team', 'teams.create', {
                 v: 1, initialOwnerAccountId: managerPrincipal.accountId, name: 'Defaults project team', requestKey: randomUUID(),
             });

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
@@ -27,7 +28,7 @@ afterEach(async () => {
 describe('serverFetch write timeout', () => {
     it('aborts a stalled mutating request with a retryable timeout without declaring the Home unreachable', async () => {
         process.env.EXPO_PUBLIC_HAPPIER_SERVER_WRITE_TIMEOUT_MS = '50';
-        const stalledWrite = Promise.withResolvers<void>();
+        const stalledWrite = createDeferred<void>();
         setRuntimeFetch(async (input, init) => {
             const url = typeof input === 'string' ? input : String(input);
             if (url.endsWith('/health') || url.endsWith('/v1/auth/ping')) {

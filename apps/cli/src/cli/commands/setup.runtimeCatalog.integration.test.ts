@@ -1061,7 +1061,7 @@ function withoutAgentCliPathOverrides(): () => void {
         };
       }
       const nativeFetch = globalThis.fetch;
-      vi.stubGlobal('fetch', async (...[input, init]: Parameters<typeof fetch>) => {
+      vi.stubGlobal('fetch', async (...[input, init]: Parameters<typeof nativeFetch>) => {
         const request = new Request(input, init);
         const url = new URL(request.url);
         if (url.protocol === 'data:') return await nativeFetch(input, init);
