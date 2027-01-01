@@ -286,7 +286,7 @@ describe('requestSessionStop', () => {
       if (stopIntent === 'lifecycle_control') {
         expect(stopDaemonSessionMock).toHaveBeenCalledWith(sessionId, { stopIntent });
       } else {
-        expect(stopDaemonSessionMock).toHaveBeenCalledWith(sessionId);
+        expect(stopDaemonSessionMock).toHaveBeenCalledWith(sessionId, { stoppedByPerson: true });
       }
     } else {
       expect(result).toMatchObject({ ok: true, sessionId, stopped: false,
