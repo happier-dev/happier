@@ -79,6 +79,10 @@ export type DesignFilledFormat = Readonly<{
 }>;
 type DesignFillBatch = Readonly<{
   outcomes: readonly DesignBulkRowOutcome[];
+  work: DesignWorkV1;
+  media: DesignParameterMedia | undefined;
+  fonts: readonly DesignFontFace[] | undefined;
+  filledExports: DesignFillControls['filledExports'];
   retry(request: DesignFillCreateRequest): Promise<readonly DesignBulkRowOutcome[] | void>;
 }>;
 /** What the mount gives Fill: the Work's packaged media (images the parameters point at) and Create. */
@@ -252,14 +256,14 @@ function FramePreview(props: {
 }
 
 /** The design Fill shows, in the Export panel of the Studio. In Bulk it is the selected row's one format. */
-function FilledExport({ work, media, values, frameId, viewportId, oneFrame, controls, modeId, resolveAsset, fonts }: {
+function FilledExport({ work, media, values, frameId, viewportId, oneFrame, filledExports, modeId, resolveAsset, fonts }: {
   work: DesignWorkV1;
   media: DesignParameterMedia | undefined;
   values: DesignBulkRow['values'];
   frameId: string;
   viewportId: string;
   oneFrame: boolean;
-  controls: DesignFillControls;
+  filledExports: DesignFillControls['filledExports'];
   modeId: string | null;
   resolveAsset?: ((assetId: string) => string | null) | undefined;
   fonts?: readonly DesignFontFace[] | undefined;
@@ -270,7 +274,6 @@ function FilledExport({ work, media, values, frameId, viewportId, oneFrame, cont
     return { ...result, work: { ...result.work, roots: [frameId],
       nodes: { [frameId]: result.work.nodes[frameId]! }, frames: { [frameId]: result.work.frames[frameId]! } } };
   }, [work, media, values, oneFrame, frameId]);
-  const { filledExports } = controls;
   const exports = useMemo(() => filledExports(values, oneFrame ? [frameId] : undefined), [filledExports, values, oneFrame, frameId]);
   const filledAsset = useMemo(() => filled.media && filled.media !== media ? designImageResolver(() => filled.media!.assets) : resolveAsset,
     [filled, media, resolveAsset]);
@@ -600,11 +603,9 @@ type BulkState = Readonly<{
   pictureRead?: BulkPictureRead | undefined;
 }>;
 /** One outcome per table row; a row left out for a missing or wrong value has none until it is fixed and sent. */
-type SubmittedBulk = Pick<DesignFillBatch, 'retry'> & Readonly<{
+type SubmittedBulk = Omit<DesignFillBatch, 'outcomes'> & Readonly<{
   request: DesignFillCreateRequest;
   outcomes: BulkOutcomes;
-  work: DesignWorkV1;
-  media: DesignParameterMedia | undefined;
   mapping: DesignBulkMapping;
 }>;
 type BulkOutcomes = readonly (DesignBulkRowOutcome | undefined)[];
@@ -804,7 +805,7 @@ function bulkCellText(value: DesignBulkRecord[string]) {
   return typeof value === 'string' ? value : JSON.stringify(value);
 }
 
-function useBulk(work: DesignWorkV1, media: DesignParameterMedia | undefined, draft: DesignFillDraft, bulk: FillDraft['bulk'], frameId: string) {
+function useBulk(work: DesignWorkV1, media: DesignParameterMedia | undefined, draft: DesignFillDraft, bulk: FillDraft['bulk'], frameId: string, submitted: SubmittedBulk | undefined) {
   const parameters = useMemo(() => work.parameters ?? [], [work]);
   const [overrides, setOverrides] = useState<BulkOverrides | null>(null);
   const frameIds = useMemo(() => [frameId], [frameId]);
@@ -823,13 +824,13 @@ function useBulk(work: DesignWorkV1, media: DesignParameterMedia | undefined, dr
     for (let index = 0; index < bulk.baseRecords.length; index++) {
       const record =
         bulk.editedRecords.get(index) ?? bulk.baseRecords[index]!;
-      const row = designBulkRow(record, bulk.mapping, work);
+      const row = submitted?.outcomes[index] ? submitted.request.rows[index]! : designBulkRow(record, bulk.mapping, work);
       const applied = applyRow(work, media, row, frameIds);
       baseEntries[index] = { row, applied };
       if (!applied.ok) failedByIndex.set(index, applied);
     }
     return { baseEntries, failedByIndex };
-  }, [bulk?.baseRecords, bulk?.mapping, externalEdits, work, media, frameIds]); // eslint-disable-line react-hooks/exhaustive-deps -- editedRecords are patched incrementally in `edit`
+  }, [bulk?.baseRecords, bulk?.mapping, externalEdits, work, media, frameIds, submitted]); // eslint-disable-line react-hooks/exhaustive-deps -- editedRecords are patched incrementally in `edit`
 
   const activeOverrides = overrides?.base === baseComputed ? overrides : null;
   const editedEntries = activeOverrides?.editedEntries;
@@ -867,7 +868,7 @@ function useBulk(work: DesignWorkV1, media: DesignParameterMedia | undefined, dr
     const nextEditedRecords = new Map(current.bulk.editedRecords);
     nextEditedRecords.set(index, nextRecord);
     editedRecordsRef.current.records = nextEditedRecords;
-    const row = designBulkRow(nextRecord, current.bulk.mapping, work);
+    const row = designBulkRow(nextRecord, bulk.mapping, work);
     const applied = applyRow(work, media, row, frameIds);
     const nextEditedEntries = new Map(activeOverrides?.editedEntries);
     nextEditedEntries.set(index, { row, applied });
@@ -1629,38 +1630,35 @@ export function DesignFill(props: {
   const phonePager = useRef<HTMLElement>(null);
   const source = useMemo(() => sourceFrames(work), [work]);
   const sourcePlacements = useMemo(() => fillPlacements(work, source), [work, source]);
-  const bulkFormat = sourcePlacements.find(placement => placement.key === formatKey) ?? sourcePlacements[0];
+  const bulkWork = batch?.work ?? work;
+  const bulkMedia = batch ? batch.media : media;
+  const bulkFonts = batch ? batch.fonts : props.fonts;
+  const hasSubmittedBatch = batch !== undefined;
+  const bulkResolveAsset = useMemo(() => hasSubmittedBatch
+    ? designImageResolver(() => bulkMedia?.assets)
+    : props.resolveAsset, [hasSubmittedBatch, bulkMedia, props.resolveAsset]);
+  const bulkPlacements = useMemo(() => bulkWork === work ? sourcePlacements
+    : fillPlacements(bulkWork, sourceFrames(bulkWork)), [bulkWork, work, sourcePlacements]);
+  const bulkFormat = batch
+    ? bulkPlacements.find(placement => placement.sourceFrameId === batch.request.frameIds?.[0]
+      && placement.viewport.id === batch.request.viewportId)
+    : bulkPlacements.find(placement => placement.key === formatKey) ?? bulkPlacements[0];
   const formatFrameId = bulkFormat?.sourceFrameId ?? '';
-  const bulk = useBulk(work, media, draft, fill.bulk, formatFrameId);
+  const bulkInput = useMemo(() => fill.bulk && batch?.mapping ? { ...fill.bulk, mapping: batch.mapping } : fill.bulk,
+    [fill.bulk, batch?.mapping]);
+  const bulk = useBulk(bulkWork, bulkMedia, draft, bulkInput, formatFrameId, batch);
   const loadBulk: LoadBulkRows = (text, name, sourceParameters) => {
     if (bulk.load(text, name, sourceParameters)) resetBulkSelection();
   };
-  // What another press sends: the refused rows, and the rows left out before that are fixed now.
-  const retryMapping = batch && (batch.work.parameters !== work.parameters || batch.mapping !== fill.bulk?.mapping)
-    ? batch.mapping : undefined;
-  const retryBaseRecords = fill.bulk?.baseRecords;
-  const retryEditedRecords = fill.bulk?.editedRecords;
-  const pinnedRows = useMemo(() => {
-    const rows = new Map<number, DesignBulkRow>();
-    if (batch && retryMapping && retryBaseRecords && retryEditedRecords) {
-      batch.outcomes.forEach((outcome, index) => {
-        if (outcome) return;
-        const record = retryEditedRecords.get(index) ?? retryBaseRecords[index];
-        if (!record) return;
-        const row = designBulkRow(record, retryMapping, batch.work);
-        if (applyRow(batch.work, batch.media, row, batch.request.frameIds).ok) rows.set(index, row);
-      });
-    }
-    return rows;
-  }, [batch, retryBaseRecords, retryEditedRecords, retryMapping]);
+  // Retry the refused rows and rows left out initially that now validate against the admitted source.
   const retryRows = useMemo(() => batch?.outcomes.flatMap((row, index) =>
-    (row ? row.status === 'failed' : retryMapping ? pinnedRows.has(index) : !bulk.failedByIndex.has(index))
-      ? [index] : []) ?? [], [batch, bulk.failedByIndex, pinnedRows, retryMapping]);
+    (row ? row.status === 'failed' : !bulk.failedByIndex.has(index)) ? [index] : []) ?? [], [batch, bulk.failedByIndex]);
   const createdCount = useMemo(() => batch?.outcomes.filter(row => row?.status === 'created').length ?? 0, [batch]);
   const parameters = bulk.parameters;
-  const byKey = useMemo(() => new Map(parameters.map(parameter => [parameter.key, parameter])), [parameters]);
+  const singleParameters = work.parameters;
+  const byKey = useMemo(() => new Map(singleParameters?.map(parameter => [parameter.key, parameter])), [singleParameters]);
   const fillParameters = useMemo(() => designFillParameters(work), [work]);
-  const formatParameters = useMemo(() => designFillParameters(work, [formatFrameId]), [formatFrameId, work]);
+  const formatParameters = useMemo(() => designFillParameters(bulkWork, [formatFrameId]), [formatFrameId, bulkWork]);
   const visibleParameters = fillParameters.filter(parameter => designParameterIsShown(parameter, byKey, values));
 
   // Single: the typed row through the owner, deferred so typing stays ahead of the preview.
@@ -1682,7 +1680,7 @@ export function DesignFill(props: {
     void controls.onCreate(request).finally(() => draft.set({ creating: false }));
   };
   const createSingle = () => {
-    const title = rowTitle(parameters, values);
+    const title = rowTitle(singleParameters ?? [], values);
     create({
       title: title ?? props.title,
       rows: [{ ...(title ? { title } : {}), values: { ...values } }],
@@ -1732,7 +1730,7 @@ export function DesignFill(props: {
         if (rowIndex !== undefined) outcomes[rowIndex] = { ...outcome, rowIndex };
       }
       draft.set({ submitted: {
-        request: { ...request, rows }, retry: settled.retry, outcomes, work, media, mapping: inputRows.mapping,
+        ...settled, request: { ...request, rows }, outcomes, mapping: inputRows.mapping,
       } });
     }).finally(() => draft.set({ creating: false }));
   };
@@ -1743,7 +1741,7 @@ export function DesignFill(props: {
     const rows = [...batch.request.rows];
     for (const index of retryRows) {
       const refused = batch.outcomes[index];
-      rows[index] = refused ? { ...rows[index]!, title: refused.title } : pinnedRows.get(index) ?? bulk.entryAt(index)!.row;
+      rows[index] = refused ? { ...rows[index]!, title: refused.title } : bulk.entryAt(index)!.row;
     }
     void batch.retry({ ...batch.request, rows: retryRows.map(index => rows[index]!) }).then(outcomes => {
       if (!outcomes || draft.getSnapshot().submitted !== batch) return;
@@ -1850,7 +1848,7 @@ export function DesignFill(props: {
     <button type="button" className="dce-btn ghost" disabled={creating} onClick={bulk.addRow}>{say('plugins.design.ui.addRow', 'Add row')}</button>
   );
   const bulkPictureControls: BulkPictureControls = {
-    work, resolveAsset: props.resolveAsset, replacePicture: bulk.replacePicture,
+    work: bulkWork, resolveAsset: bulkResolveAsset, replacePicture: bulk.replacePicture,
     pictureStatus: bulk.pictureStatus, readingPicture: bulk.readingPicture,
   };
   const phoneRecord = editingPhoneRow && !creating && !batch?.outcomes[selected] ? bulk.recordAt(selected) : undefined;
@@ -1909,8 +1907,11 @@ export function DesignFill(props: {
     const swipe = phoneFormats.current;
     const swiped = phone && swipe?.clientWidth ? frames[Math.round(Math.abs(swipe.scrollLeft) / swipe.clientWidth)] : undefined;
     const format = exportsRow ? bulkFormat : swiped ?? frames.find(frame => frame.sourceFrameId === sourceFrameId) ?? frames[0];
-    return format ? <FilledExport work={work} media={media} values={values} frameId={format.sourceFrameId} viewportId={format.viewport.id}
-      oneFrame={exportsRow} controls={controls} modeId={props.modeId} resolveAsset={props.resolveAsset} fonts={props.fonts} /> : null;
+    const sourceBatch = exportsRow ? batch : undefined;
+    return format ? <FilledExport work={exportsRow ? bulkWork : work} media={exportsRow ? bulkMedia : media}
+      values={values} frameId={format.sourceFrameId} viewportId={format.viewport.id} oneFrame={exportsRow}
+      filledExports={sourceBatch?.filledExports ?? controls.filledExports} modeId={props.modeId}
+      resolveAsset={exportsRow ? bulkResolveAsset : props.resolveAsset} fonts={exportsRow ? bulkFonts : props.fonts} /> : null;
   };
   const availableFormats = useMemo(() => {
     const formats = designFormatRows(work);
@@ -1993,15 +1994,15 @@ export function DesignFill(props: {
     </p>
   ) : null;
   const stripProps = {
-    work,
-    media,
+    work: bulkWork,
+    media: bulkMedia,
     length: bulk.length,
     entryAt: bulk.entryAt,
     selected,
     onSelect: setSelected,
     modeId: props.modeId,
-    ...(props.resolveAsset ? { resolveAsset: props.resolveAsset } : {}),
-    ...(props.fonts ? { fonts: props.fonts } : {}),
+    ...(bulkResolveAsset ? { resolveAsset: bulkResolveAsset } : {}),
+    ...(bulkFonts ? { fonts: bulkFonts } : {}),
   };
 
   if (phone) {

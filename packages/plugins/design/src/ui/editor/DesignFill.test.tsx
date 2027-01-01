@@ -1940,6 +1940,97 @@ describe('Design Fill', () => {
     expect(kit.host.textContent).not.toContain('Retry 1 failed row');
   });
 
+  it('previews and exports the same saved source used to retry a refused Bulk row', async () => {
+    const next = { ...revision, bodyVersion: revision.bodyVersion + 1 };
+    const source = createFillTemplate();
+    source.assets = [];
+    source.parameters = source.parameters?.filter(parameter => parameter.kind !== 'image');
+    const markup = (footer: string) => importDesignHtml(`<h1 data-design-param="headline">A heading</h1><p>${footer}</p>`);
+    source.frames.og!.layerTree = markup('Original footer');
+    const latest = { ...source, frames: { ...source.frames, og: {
+      ...source.frames.og!, frameRevision: next.bodyVersion, layerTree: markup('Peer footer'),
+    } } };
+    let notify: ((value: typeof revision) => void) | undefined;
+    let current = revision;
+    const saved = new Map<string, { artifactId: string; revision: typeof revision; body: string; header: { kind: string; title: string } }>();
+    const refused = vi.fn();
+    const context = {
+      signal: new AbortController().signal,
+      accountScope: { serverId: 'home', accountId: 'designer' },
+      services: { storage: { account: { kv: { async get() { return null; } } } }, actions: {
+        async execute(id: string, value: unknown) {
+          if (id === 'artifact.get') {
+            const request = ArtifactActionInputSchemasV1[id].parse(value);
+            if (request.artifactId !== 'kit') return { artifact: { ...saved.get(request.artifactId), access: 'owner' } };
+            const selected = request.revision ?? current;
+            const snapshot = selected.bodyVersion === next.bodyVersion ? latest : source;
+            return { artifact: { artifactId: 'kit', access: 'owner', revision: selected, body: JSON.stringify(snapshot),
+              header: { kind: snapshot.kind, title: 'Launch kit' } } };
+          }
+          if (id === 'artifact.create') {
+            const request = ArtifactActionInputSchemasV1[id].parse(value);
+            const title = request.header.title;
+            if (title === 'Refused' && !refused.mock.calls.length) {
+              refused();
+              throw new PluginError({ code: 'artifact_blob_stage_unavailable', message: 'Upload expired.', effectAttempted: false });
+            }
+            expect(saved.has(title)).toBe(false);
+            if (!('body' in request) || typeof request.body !== 'string') throw new Error('Expected a Design snapshot write');
+            saved.set(title, { artifactId: title, revision, body: request.body, header: request.header });
+            return { artifactId: title, revision };
+          }
+          throw new Error(id);
+        },
+      } },
+    } as unknown as PluginAccountActionContext;
+    const kit = await mountKit('studio', work => Object.assign(work, source), {
+      templateApply: true,
+      refresh: {
+        watchRevision: async (_id, listener) => { notify = listener; return { dispose() {} }; },
+        reopen: async () => ({ artifactId: 'kit', revision: next, title: 'Launch kit', work: latest, canEdit: true }),
+      },
+      dispatch: (id, value) => {
+        if (id === DESIGN_ACTION_IDS.exportCode) return Promise.resolve(designExportActions[id].run(value, context));
+        if (id === DESIGN_ACTION_IDS.templateApply) return Promise.resolve(designActions[id].run(value, context));
+        throw new Error(id);
+      },
+    });
+    const paste = async (rows: string) => {
+      await kit.press('Paste rows');
+      await kit.type(kit.host.querySelector<HTMLTextAreaElement>('[aria-label="Rows to paste"]')!, rows);
+      await kit.press('Use rows');
+    };
+    await kit.press('Fill');
+    await kit.press('Bulk');
+    await paste('headline\nKept\nRefused');
+    await kit.press('One design per row');
+    await kit.press('Create 2 designs');
+    expect([...saved.keys()]).toEqual(['Kept']);
+
+    await act(async () => {
+      current = next;
+      await notify!(next);
+    });
+    const row = kit.host.querySelector<HTMLSpanElement>('.dcf-tr:nth-child(2) .n')!;
+    expect(row.textContent).toBe('2');
+    await act(async () => row.click());
+    expect.soft(kit.drawn().join()).toContain('Original footer');
+    expect.soft(kit.drawn().join()).not.toContain('Peer footer');
+    await kit.press('Export / Code');
+    const code = () => kit.host.querySelector('pre.dce-code')?.textContent ?? '';
+    await vi.waitFor(() => expect(code()).toContain('Refused'));
+    expect.soft(code()).toContain('Original footer');
+    expect.soft(code()).not.toContain('Peer footer');
+    await act(async () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+    await kit.press('Retry 1 failed row');
+    expect([...saved.keys()]).toEqual(['Kept', 'Refused']);
+    const reopened = await designActions[DESIGN_ACTION_IDS.read].run({ ref: { serverId: 'home', artifactId: 'Refused' } }, context);
+    expect(JSON.stringify(reopened)).toContain('Original footer');
+    await kit.press('New batch');
+    await paste('headline\nNew row');
+    expect(kit.drawn().join()).toContain('Peer footer');
+  });
+
   it('keeps the result of a running Bulk retry when a peer rename changes the draft mapping', async () => {
     const next = { ...revision, bodyVersion: revision.bodyVersion + 1 };
     const retry = Promise.withResolvers<JsonValue>();

@@ -3051,7 +3051,15 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       }
     }
     const outcomes = await apply(request);
-    if (outcomes) return { outcomes, retry: (rows: DesignFillCreateRequest) => apply(rows, true) };
+    if (outcomes) return {
+      outcomes,
+      retry: (rows: DesignFillCreateRequest) => apply(rows, true),
+      work: saved.scene.work,
+      media: saved.scene.rasterMedia,
+      fonts: saved.scene.rasterMedia ? readFonts(saved.scene.rasterMedia) : undefined,
+      filledExports: (values: DesignBulkRow['values'], frameIds?: readonly string[]) =>
+        filledExports(values, frameIds, () => Promise.resolve(saved)),
+    };
   }
   async function addFillFormat(sourceFrameId: string, viewport: DesignWorkV1['viewports'][number]) {
     await enqueueReopeningMutation(async (refuse, snapshot) => {
@@ -3359,9 +3367,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       sendFormatsToSocial(saved, targets.map(target => ({ target })), saved.filledValues) } : {}),
   });
   /** Export of what Fill shows: the same panel and Actions over the saved version, filled and not yet created. */
-  const filledExports: DesignFillControls['filledExports'] = (values, frameIds) => {
+  const filledExports = (values: DesignBulkRow['values'], frameIds?: readonly string[], readBasis: () => Promise<ExportBasis> = exportBasis): ReturnType<DesignFillControls['filledExports']> => {
     const basis = async (): Promise<ExportBasis> => {
-      const saved = await exportBasis();
+      const saved = await readBasis();
       const { work, media } = fillDesignFrames(saved.scene.work, saved.scene.rasterMedia, values, frameIds);
       return { ...saved, work, filledValues: values, scene: { ...saved.scene, work, rasterMedia: media } };
     };
