@@ -290,7 +290,7 @@ export function compareVersions(
         : gaps.length || missing || unversionedRequiredMeasure ? 'missing-evidence'
         : arrival.some(({ pValue, threshold }) => pValue < threshold) ? 'uneven'
         : input.versions.some(({ version, needed }) => byVersion.get(version)!.counts.assigned < (needed ?? 1)) ? 'too-few'
-        : display.some(({ range }) => range && range.upper < 0)
+        : display.some(({ range }) => range && (range.upper < 0 || range.lower > 0))
             || versions.some(({ displayed }) => displayed === 0) ? 'display-gap'
         : qualified.length ? qualified.length === 1 ? 'one-winner' : 'several-winners'
         : limitExceeded ? 'limit-exceeded'

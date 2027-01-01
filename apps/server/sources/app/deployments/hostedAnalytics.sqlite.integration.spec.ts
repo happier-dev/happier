@@ -10,7 +10,7 @@ import cors from '@fastify/cors';
 import { io as connectSocket } from 'socket.io-client';
 import tweetnacl from 'tweetnacl';
 import { request as httpRequest } from 'node:http';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1, DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { DeploymentEnvironmentListHttpResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { ArtifactHttpLockedListItemV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
@@ -37,6 +37,7 @@ import {
 } from '@happier-dev/protocol';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { decideDeploymentVersionV1, DeploymentVersionHostedCountedPlanV1Schema, DeploymentVersionListResultV1Schema, DeploymentVersionServingV1Schema, DeploymentVersionTestV1Schema, DeploymentVersionWriteResultV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import { PAGE_EVENT_MISSING_ANALYTICS_NAME_V1 } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
 import { prepareDeploymentPageFiles } from '@happier-dev/protocol/deployments/deploymentPageFilesV1';
 import type { ProjectSourcesCreateInputV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { db } from '@/storage/db';
@@ -487,25 +488,9 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             await prepareAnalyticsMove(f, f.ownerId, team.id);
             await db.projectSource.update({ where: { id: f.sourceId }, data: { owner: { kind: 'team', teamId: team.id } } });
         }
-        const collector = await createCaptureSqliteWalFixture();
-        for (const migration of analyticsDatabaseDefinition.migrations) await migration.up(collector.db);
-        const store = createSqliteAnalyticsStore(collector.db, () => {});
-        const queries = vi.spyOn(collector.db, 'query');
         let afterRead: (() => Promise<void>) | undefined;
-        const originalFactory = (await vi.importActual<typeof import('@happier-dev/plugins-telemetry/analytics')>('@happier-dev/plugins-telemetry/analytics')).createClickHouseAnalyticsStore;
-        sqliteCollector.current = options => ({ ...originalFactory(options),
-            // SQLite commits the insert before returning. Use its own rows as the external store's lookup.
-            hasQuiescentInserts: async () => true,
-            existingEventIds: async (partition, ids) => new Set((await collector.db.query<{ id: string }>(
-                `SELECT id FROM analyticsEvents WHERE partition = ? AND id IN (${ids.map(() => '?').join(', ')})`, [partition, ...ids],
-            )).map(row => row.id)),
-            ingest: (partition, events) => store.ingest(partition, events),
-            queryVersionComparison: async input => {
-                const result = await store.queryVersionComparison(input);
-                await afterRead?.();
-                return result;
-            },
-        });
+        const collector = await useSqliteCollector(() => afterRead?.());
+        const queries = vi.spyOn(collector.db, 'query');
         const startAt = Date.now();
         const hour = 60 * 60_000;
         const key = 'guarded-checkout';
@@ -857,9 +842,6 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             expect(await counts()).toEqual(written);
         } finally {
             vi.useRealTimers();
-            sqliteCollector.current = undefined;
-            await store.close();
-            await collector.dispose();
         }
     });
 
@@ -1578,7 +1560,34 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         }
     });
 
-    it.each(['finish after a worker restarts', 'stop during the read', 'recover after a failed read', 'stop before the retry', 'stop during the retry', 'refuse unconfigured reader', 'finish with sealed content', 'reject a private measure ID', 'reject a private unit', 'reject a private filter value', 'keep the winner', 'record a rollback gap', 'record repeated rollback gaps', 'record signed activation gaps', 'keep a winner before outer expiry', 'record a winner at outer expiry', 'record a winner after outer expiry', 'save a private draft after claim', 'finish while enrollment is paused', 'reweight with prior visitors', 'read running without private content', 'stop early', 'keep early', 'turn off early', 'stop with store away', 'stop with writes pending', 'stop as enrollment starts'] as const)('closes counted versions: %s', async mode => {
+    async function useSqliteCollector(afterRead?: () => Promise<void> | undefined) {
+        const collector = await createCaptureSqliteWalFixture();
+        let store: ReturnType<typeof createSqliteAnalyticsStore> | undefined;
+        onTestFinished(async () => {
+            sqliteCollector.current = undefined;
+            try { await store?.close(); } finally { await collector.dispose(); }
+        });
+        for (const migration of analyticsDatabaseDefinition.migrations) await migration.up(collector.db);
+        const sqlite = createSqliteAnalyticsStore(collector.db, () => {});
+        store = sqlite;
+        const originalFactory = (await vi.importActual<typeof import('@happier-dev/plugins-telemetry/analytics')>('@happier-dev/plugins-telemetry/analytics')).createClickHouseAnalyticsStore;
+        sqliteCollector.current = options => ({ ...originalFactory(options),
+            // SQLite commits the insert before returning. Use its own rows as the external store's lookup.
+            hasQuiescentInserts: async () => true,
+            existingEventIds: async (partition, ids) => new Set((await collector.db.query<{ id: string }>(
+                `SELECT id FROM analyticsEvents WHERE partition = ? AND id IN (${ids.map(() => '?').join(', ')})`, [partition, ...ids],
+            )).map(row => row.id)),
+            ingest: (partition, events) => sqlite.ingest(partition, events),
+            queryVersionComparison: async input => {
+                const result = await sqlite.queryVersionComparison(input);
+                await afterRead?.();
+                return result;
+            },
+        });
+        return collector;
+    }
+
+    it.each(['finish after a worker restarts', 'stop during the read', 'recover after a failed read', 'stop before the retry', 'stop during the retry', 'refuse unconfigured reader', 'finish with sealed content', 'reject a private measure ID', 'reject a private unit', 'reject a private filter value', 'keep the winner', 'record a missing page event', 'record a rollback gap', 'record repeated rollback gaps', 'record signed activation gaps', 'keep a winner before outer expiry', 'record a winner at outer expiry', 'record a winner after outer expiry', 'save a private draft after claim', 'finish while enrollment is paused', 'reweight with prior visitors', 'read running without private content', 'stop early', 'keep early', 'turn off early', 'stop with store away', 'stop with writes pending', 'stop as enrollment starts'] as const)('closes counted versions: %s', async mode => {
         vi.stubEnv('HAPPIER_FEATURE_AUTOMATIONS__ENABLED', '1');
         vi.stubEnv('HAPPIER_FEATURE_WORKFLOWS__ENABLED', '1');
         const lateWinner = mode === 'record a winner after outer expiry';
@@ -1587,8 +1596,10 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         const signedActivation = mode === 'record signed activation gaps';
         const rollback = mode === 'record a rollback gap' || mode === 'record repeated rollback gaps' || signedActivation;
         const retryClose = mode === 'recover after a failed read' || mode === 'stop before the retry' || mode === 'stop during the retry';
-        const autoKeep = mode === 'keep the winner' || extendedWinner || exactWinner || lateWinner || rollback || retryClose;
-        const keepsWinner = autoKeep && !lateWinner && !exactWinner && !rollback;
+        const missingPageEvent = mode === 'record a missing page event';
+        const autoKeep = mode === 'keep the winner' || missingPageEvent || extendedWinner || exactWinner || lateWinner || rollback || retryClose;
+        const keepsWinner = autoKeep && !missingPageEvent && !lateWinner && !exactWinner && !rollback;
+        if (missingPageEvent) await useSqliteCollector();
         const emptyPeriod = mode === 'stop as enrollment starts';
         const early = emptyPeriod || mode === 'read running without private content' || mode === 'stop early' || mode === 'keep early' || mode === 'turn off early'
             || mode === 'stop with store away' || mode === 'stop with writes pending';
@@ -1742,6 +1753,10 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                     versionContext: [{ ...context, outcome: 'shown' }] }] : []),
                 ...(autoKeep && versionId === 'b' ? [{ name: 'purchase', id: `purchase-${visitorId}`, actorId: visitorId,
                     versionContext: [context] }] : []),
+                ...(missingPageEvent && versionId === 'a' ? [{
+                    name: PAGE_EVENT_MISSING_ANALYTICS_NAME_V1, id: `missing-${visitorId}`, actorId: visitorId,
+                    properties: { ruleId: 'buy-button', event: 'purchase', path: '/' }, versionContext: [context],
+                }] : []),
             ];
         });
         loseInsertResponse = mode === 'stop with writes pending';
@@ -1753,7 +1768,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         }
         const captured = await app.inject({ method: 'POST', url: `${endpoint}?key=${f.key}`, headers: captureHeaders, payload: { events: batch } });
         expect(captured.statusCode, captured.body).toBe(loseInsertResponse ? 503 : 200);
-        expect(writes.flat()).toHaveLength(batch.length);
+        if (!missingPageEvent) expect(writes.flat()).toHaveLength(batch.length);
         if (content) {
             const enrolled = enrolledVisitors[0]!;
             const limited = await app.inject({ method: 'POST', url: `${endpoint}?key=${f.key}`, headers: captureHeaders,
@@ -2134,8 +2149,8 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 });
                 return new Response(groups.join('\n'));
             };
-            if (extendedWinner || exactWinner) {
-                onAnalyticsRead = readFromStore;
+            if (extendedWinner || exactWinner || missingPageEvent) {
+                if (!missingPageEvent) onAnalyticsRead = readFromStore;
                 await executeHostedDeploymentVersionClose(deserted, {
                     workerId: 'counted-before-restart', signal: new AbortController().signal,
                 });
@@ -2200,9 +2215,13 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 expect((await revisit(earlierB)).json().versions[0]).toMatchObject({ versionId: 'a' });
             } else {
                 expect(item.countedResults).toMatchObject([{ choice: keepsWinner ? { kind: 'keep', versionId: 'b' } : autoKeep ? { kind: 'record' } : { kind: 'ask' }, result: {
-                    round: 1, allocationRevision: 2, case: content || rollback ? 'missing-evidence' : autoKeep ? 'one-winner' : 'too-few',
+                    round: 1, allocationRevision: 2, case: content || rollback || missingPageEvent ? 'missing-evidence' : autoKeep ? 'one-winner' : 'too-few',
                     versions: [{ version: 'a', assigned: visitorsPerVersion }, { version: 'b', assigned: visitorsPerVersion }],
                 } }]);
+                if (missingPageEvent) {
+                    expect(item.countedResults[0].result).toMatchObject({ keepVersion: null,
+                        goals: [{ versions: [{ version: 'a', value: null, range: null }, { version: 'b', value: 1 }] }] });
+                }
                 if (content) expect(item.countedResults[0].result.gaps).toMatchObject([{ reason: 'monthly-allowance' }]);
                 if (rollback) expect(item.countedResults[0].result).toMatchObject({ keepVersion: null, gaps: rollbackGaps });
                 const artifacts = { where: { accountId: f.ownerId, kind: deriveArtifactStoredKindV1({ kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1 }) }, select: { id: true }, orderBy: { id: 'asc' as const } };

@@ -49,7 +49,7 @@ export function initBrowserPageVersions(options: {
   function report(result: PageEditResult) {
     if (result.status === 'shown' || result.status === 'couldnt_show') outcome(result.id, result.status);
     if (result.status === 'event_missing') {
-      client?.capture('$version_event_missing', { ruleId: result.ruleId, path: options.document.location.pathname });
+      client?.capture('$version_event_missing', { ruleId: result.ruleId, path: options.document.location.pathname, event: result.event });
     }
   }
 

@@ -10,7 +10,7 @@ export type PageEditResult = { id: string } & (
   { status: 'shown' }
   | ({ status: 'couldnt_show' } & Failure)
   | { status: 'cleanup_error' }
-  | { status: 'event_missing'; ruleId: string }
+  | { status: 'event_missing'; ruleId: string; event: string }
 );
 
 type ScriptScope = { document: Document; signal: AbortSignal };
@@ -57,7 +57,10 @@ export function createPageEditLoader(options: {
   let effects: AppliedEffect[] = [];
   let topEffects: AppliedEffect[] = [];
   let update: object | undefined;
-  const events = createPageEditEvents({ ...options, missing: (id, ruleId) => options.report({ id, status: 'event_missing', ruleId }) });
+  const events = createPageEditEvents({
+    ...options,
+    missing: (id, ruleId, event) => options.report({ id, status: 'event_missing', ruleId, event }),
+  });
   const observer = new window.MutationObserver(checkEffects);
 
   function checkEffects() {

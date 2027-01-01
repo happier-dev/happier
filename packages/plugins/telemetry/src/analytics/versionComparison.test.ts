@@ -44,6 +44,20 @@ describe('visitor version comparison', () => {
             .toMatchObject({ case: 'missing-evidence', keepVersion: null });
     });
 
+    it.each([
+        { aShown: 1, bShown: 1000, resultCase: 'display-gap', keepVersion: null },
+        { aShown: 1000, bShown: 1, resultCase: 'display-gap', keepVersion: null },
+        { aShown: 1000, bShown: 1000, resultCase: 'one-winner', keepVersion: 'B' },
+        { aShown: 999, bShown: 1000, resultCase: 'one-winner', keepVersion: 'B' },
+    ])('compares display in both directions ($aShown and $bShown shown)', ({ aShown, bShown, resultCase, keepVersion }) => {
+        const versions = input.versions.slice(0, 2).map(version => ({ ...version, share: 5000 }));
+        const rows = [row('A', 1000, 0), row('B', 1000, 100)].map((sample, index) => {
+            const displayed = index === 0 ? aShown : bShown;
+            return { ...sample, displayed, couldntShow: 1000 - displayed };
+        });
+        expect(compareVersions({ ...input, versions }, rows)).toMatchObject({ case: resultCase, keepVersion });
+    });
+
     it('says too few, not a display fault, when a test without an estimate got nobody', () => {
         const versions = input.versions.slice(0, 2).map(version => ({ ...version, share: 5000, needed: null }));
         const nobody = { ...input, versions };
