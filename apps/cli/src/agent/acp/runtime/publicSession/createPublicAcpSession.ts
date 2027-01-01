@@ -1092,6 +1092,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     return launch ? resolveLaunchSidechainId(turnId, launch) : attribution.subagentId;
   };
   let pendingTransportTermination: AcpTransportTermination | null = null;
+  let publishPendingUnknownInput: ((termination?: AcpTransportTermination) => void) | undefined;
   let providerSessionId: string | null = null;
   const steering = options.definition?.delivery;
   const providerSteer = steering?.steer;
@@ -1804,6 +1805,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   const publishRuntimeEndedForTransportTermination = (
     termination: AcpTransportTermination,
   ): void => {
+    publishPendingUnknownInput?.(termination);
     const isProcessExit = termination.kind === 'processExit';
     if (isProcessExit) settleJournalLaunches('failed');
     publish({
@@ -3421,7 +3423,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       sendOptions?: AgentExecutionRunConversationSendOptionsV1,
     ): Promise<AgentSessionSendResult> {
       const readUnavailableDelivery = () => {
-        if (backend.isDrainingExitedHolder() || disposed || runtimeEnded || dependencies.signal.aborted
+        if (backend.isDrainingExitedHolder() || publishPendingUnknownInput || disposed || runtimeEnded || dependencies.signal.aborted
           || !dependencies.isCurrent() || sendOptions?.signal?.aborted) {
           return {
             status: 'unavailable' as const,
@@ -3735,23 +3737,43 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       }
 
       if (settledResult.kind === 'effect_may_have_occurred') {
-        publishAgentSessionInputCustody(sendRequest, {
-          kind: 'unknown',
-          diagnostic: diagnostic(
-            'acp_input_custody_unknown',
-            settledResult.error.message,
-            settledResult.error,
-          ),
-        }, publish);
+        const termination = pendingTransportTermination;
+        pendingTransportTermination = null;
+        const closedTransport = termination?.kind === 'processExit' ? undefined : backend.finishClosedPromptTransport();
+        const publishUnknown = (exit: ProcessExit | null) => {
+          const code = 'acp_input_custody_unknown';
+          const issue = diagnostic(code, exit ? processExitMessage(exit) : settledResult.error.message,
+            exit ? undefined : settledResult.error);
+          publishAgentSessionInputCustody(sendRequest, {
+            kind: 'unknown',
+            diagnostic: exit ? {
+              ...issue,
+              details: { source: 'agent_process_exit', failureCause: {
+                code: 'acp_process_exited', phase: 'turn', failureReason: 'unknown',
+                ...(exit.code === null ? {} : { providerErrorCode: exit.code }),
+              } },
+            } : issue,
+          }, publish);
+        };
         // Unknown input custody alone supplies no provider-turn evidence.
         activeTurn = null;
         bufferedMessages?.dispose();
         bufferedMessages = null;
         bufferedMessageFailure = null;
-        if (pendingTransportTermination) {
-          const termination = pendingTransportTermination;
-          pendingTransportTermination = null;
-          observeTransportTermination(termination);
+        if (closedTransport) {
+          publishPendingUnknownInput = ended => {
+            publishPendingUnknownInput = undefined;
+            publishUnknown(ended?.kind === 'processExit' ? ended.exit : closedTransport.readExit());
+          };
+          void closedTransport.settled.then(() => {
+            if (!publishPendingUnknownInput) return;
+            const exit = closedTransport.readExit();
+            observeTransportTermination(exit ? { kind: 'processExit', exit }
+              : termination ?? { kind: 'connectionLost', detail: settledResult.error.message });
+          });
+        } else {
+          publishUnknown(termination?.kind === 'processExit' ? termination.exit : null);
+          if (termination) observeTransportTermination(termination);
         }
         return;
       } else {
@@ -3884,6 +3906,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     dispose() {
       disposePromise ??= (async () => {
         if (settleJournalLaunches('interrupted')) await publishTail;
+        const hadPendingUnknownInput = publishPendingUnknownInput !== undefined;
+        publishPendingUnknownInput?.();
         disposed = true;
         withdrawChildApprovals();
         accountUsageLifetime?.abort();
@@ -3891,7 +3915,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         // Lifecycle listeners are downstream observers. Closing admission is
         // synchronous, but joining the listener drain here can deadlock when a
         // listener is itself waiting for this session retirement to complete.
-        if (sessionStream) void sessionStream.dispose();
+        if (sessionStream && !hadPendingUnknownInput) void sessionStream.dispose();
         conversationListeners.clear();
         openingConversationEvents = null;
         activeTurn = null;
@@ -3899,14 +3923,19 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         bufferedMessages = null;
         bufferedMessageFailure = null;
         pendingTransportTermination = null;
-        await catalogs.dispose();
-        dependencies.signal.removeEventListener('abort', disposeOnAbort);
         try {
-          await Promise.all([...replayBackends].map(async (replayBackend) => await replayBackend.dispose({ preserveProviderSession: true })));
-          await Promise.all(sidechainImports);
-          await backend.dispose();
+          await catalogs.dispose();
+          dependencies.signal.removeEventListener('abort', disposeOnAbort);
+          try {
+            await Promise.all([...replayBackends].map(async (replayBackend) => await replayBackend.dispose({ preserveProviderSession: true })));
+            await Promise.all(sidechainImports);
+            await backend.dispose();
+          } finally {
+            await releaseLaunch();
+          }
         } finally {
-          await releaseLaunch();
+          // Give the queued custody publication the native cleanup window without joining a listener.
+          if (sessionStream && hadPendingUnknownInput) void sessionStream.dispose();
         }
         await publicationFailureDisposePromise;
         await backendMessageProjectionTail;

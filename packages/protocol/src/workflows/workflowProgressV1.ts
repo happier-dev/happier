@@ -1344,9 +1344,11 @@ export function applyWorkflowInvocationFactV1(
     ? { startedAt: observedAt } : undefined);
   const terminal = observation && (observation.lifecycle === 'completed' || observation.lifecycle === 'failed' || observation.lifecycle === 'cancelled');
   const wasTerminal = observation && (observation.previousLifecycle === 'completed' || observation.previousLifecycle === 'failed' || observation.previousLifecycle === 'cancelled');
-  const hostLostDuringDetachedInput = observation?.lifecycle === 'failed'
-    && currentProgress.blockKind === 'step' && reason === 'execution_run_host_lost'
-    && (owned.execution ?? currentProgress.execution)?.kind === 'detached_run';
+  const execution = owned.execution ?? currentProgress.execution;
+  const stoppedWithUncertainEffects = observation?.lifecycle === 'failed' && currentProgress.blockKind === 'step'
+    && ((execution?.kind === 'detached_run' && reason === 'execution_run_host_lost')
+      || (execution?.kind === 'session' && runtimeIssueV1?.source === 'agent_process_exit'
+        && runtimeIssueV1.failureCause?.phase === 'turn'));
   const committedResult = currentProgress.result === undefined ? result
     : result !== undefined && observedStepImageCount !== undefined && currentProgress.blockKind === 'step'
       && currentProgress.review?.resultSource?.kind === 'published'
@@ -1361,7 +1363,7 @@ export function applyWorkflowInvocationFactV1(
   return WorkflowProgressEnvelopeV1Schema.parse({
     ...(committedResult === undefined ? retainedProgress : withoutProvisionalResult), ...definedFields,
     ...(capacityWait ? { poolCapacityWait: capacityWait } : {}),
-    ...(hostLostDuringDetachedInput ? { uncertainPriorEffects: { activity: 'stopped' } } : {}),
+    ...(stoppedWithUncertainEffects ? { uncertainPriorEffects: { activity: 'stopped' } } : {}),
     ...(observation && observation.lifecycle !== 'waiting_for_approval' && currentProgress.sessionPermissionPending
       ? { sessionPermissionPending: false } : {}),
     ...(timing ? { timing: { ...timing, ...(observedAt !== undefined && terminal && !wasTerminal && timing.finishedAt === undefined

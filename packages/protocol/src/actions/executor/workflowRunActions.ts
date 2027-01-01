@@ -4519,7 +4519,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const planSaveSettled = prior.index.lifecycle === 'failed' && prior.progress.blockKind === 'action'
       && execution?.kind === 'action' && execution.actionId === INTERNAL_TASK_CREATE_ACTION_ID_V1
       && InternalTaskWorkflowPlanCreateInputSchema.safeParse(execution.input).success;
-    if (isStructuralRecoveryFrame(prior.progress.blockKind) || isPreExecutionWorkspaceFailure(prior.progress) || codeFailureSettled || planSaveSettled) {
+    if (isStructuralRecoveryFrame(prior.progress.blockKind) || isPreExecutionWorkspaceFailure(prior.progress)
+      || codeFailureSettled || planSaveSettled) {
       return { activity: 'not_active' as const, canReattach: false, canContinueConversation: false };
     }
     deps.assertCurrent?.();
@@ -4538,6 +4539,12 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     }
     const evidence = await pending;
     deps.assertCurrent?.();
+    // A Session's exact input ended with its Agent process. Its recorded stop
+    // remains evidence for a fresh attempt even after the Session is unreachable.
+    if (evidence.activity === 'unknown' && execution?.kind === 'session'
+      && prior.progress.uncertainPriorEffects?.activity === 'stopped') {
+      return { activity: 'not_active' as const, canReattach: false, canContinueConversation: false };
+    }
     return evidence;
   };
 

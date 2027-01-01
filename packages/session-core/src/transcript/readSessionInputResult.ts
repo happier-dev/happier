@@ -33,6 +33,12 @@ export function formatBlockedPromptDeliveryFailure(reason: PendingDeliveryBlocke
     if (reason === 'session_input_target_unavailable' && issue?.code === 'execution_run_not_found') {
         return 'This Run was not found in this Session. The message wasn’t sent.';
     }
+    if (reason === 'delivery_outcome_uncertain' && issue?.source === 'agent_process_exit') {
+        const code = issue.failureCause?.providerErrorCode;
+        return typeof code === 'number'
+            ? `The agent process exited with code ${code}. The input’s effect is unknown.`
+            : 'The agent process exited. The input’s effect is unknown.';
+    }
     if (reason === 'team_access_removed' && readUnsentDirectShareWithdrawalV1(issue)) {
         return 'Access to this shared model was withdrawn. The message wasn’t sent. Choose another model, then send it again.';
     }

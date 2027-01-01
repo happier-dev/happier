@@ -12,6 +12,9 @@ import { configuration, reloadConfiguration } from '@/configuration';
 import { writeProtectedLocalStateFileAtomic } from '@/utils/fs/protectedLocalState';
 import axios, { AxiosError, type AxiosAdapter } from 'axios';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { createSessionProviderInputOutcomeNormalizer, projectSessionProviderInputRuntimeIssue, resolveSessionProviderInputBlockReason } from '@happier-dev/agent-session-host/providerInputOutcome';
+import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { classifyWorkflowSessionInputResult, observeWorkflowSessionInputResult } from '@/daemon/workflows/stepExecution';
 import { fetchRecentTranscriptTextItemsForAcpImportFromServer } from '@/api/session/transcriptQueries';
 import { WebSocketServer } from 'ws';
 
@@ -1606,8 +1609,15 @@ function writePublicComposerAgent(dir: string): string {
                 id: request.id,
                 error: { code: -32603, message: 'prompt response lost after output' },
               });
-            } else if (scenario === 'prompt-effect-unobserved') {
-              process.exit(17);
+            } else if (scenario === 'prompt-effect-unobserved' || scenario === 'workflow-first-prompt-exit') {
+              process.exit(scenario === 'workflow-first-prompt-exit' ? 23 : 17);
+            } else if (scenario === 'workflow-closed-pipes' || scenario === 'workflow-live-unknown') {
+              writeFileSync(join(process.cwd(), 'fixture-agent-pid'), String(process.pid));
+              if (scenario === 'workflow-closed-pipes') {
+                process.stdout.end();
+                process.stdin.destroy();
+                setInterval(() => {}, 1_000);
+              }
             } else if (scenario === 'exit' || scenario === 'exit-zero') {
               ok(request.id, {});
               setTimeout(() => process.exit(scenario === 'exit-zero' ? 0 : 17), 10);
@@ -9209,6 +9219,124 @@ describe('createPublicAcpSession', () => {
           'turn-cancelled',
         ]);
       } finally {
+        subscription.dispose();
+        await session.dispose();
+      }
+    });
+  });
+
+  it.each([
+    { observer: 'local', scenario: 'workflow-first-prompt-exit' },
+    { observer: 'home-held', scenario: 'workflow-first-prompt-exit' },
+    { observer: 'local', scenario: 'workflow-closed-pipes' },
+    { observer: 'home-held', scenario: 'workflow-live-unknown' },
+  ] as const)('settles first Workflow input for $scenario through the $observer observer', async ({ observer, scenario }) => {
+    await withTempDir('happier-acp-workflow-exit-', async dir => {
+      const exits = scenario === 'workflow-first-prompt-exit';
+      const staysAlive = scenario === 'workflow-live-unknown';
+      const hardCap = process.env.HAPPIER_ACP_TURN_HARD_CAP_TIMEOUT_MS;
+      if (staysAlive) process.env.HAPPIER_ACP_TURN_HARD_CAP_TIMEOUT_MS = '100';
+      const fixture = createFixture(dir, scenario);
+      const sessionId = `c${'f'.repeat(24)}`;
+      const localId = 'crashed-workflow-input';
+      const session = await createPublicAcpSession({ kind: 'create', sessionId, cwd: dir }, fixture.options, fixture.dependencies);
+      const events: AgentSessionRuntimeEvent[] = [];
+      const socketWriter = Promise.withResolvers<void>();
+      let deliveryStatus: Record<string, unknown> = { status: 'queued' };
+      const observeCustody = createSessionProviderInputOutcomeNormalizer({
+        getTarget: () => ({
+          sessionId,
+          hasPendingProviderInput: id => id === localId,
+          observeProviderInputSettlement(outcome) {
+            if (outcome.kind !== 'effect_may_have_occurred') throw new Error('Unknown provider effect was lost');
+            const runtimeIssueV1 = projectSessionProviderInputRuntimeIssue(outcome, Date.now());
+            deliveryStatus = { status: 'blocked', reason: resolveSessionProviderInputBlockReason(outcome),
+              ...(runtimeIssueV1 ? { runtimeIssueV1 } : {}) };
+            socketWriter.resolve();
+          },
+        }),
+      });
+      const subscription = session.watch(event => {
+        events.push(event);
+        if (event.kind === 'input-custody-unknown') {
+          for (const id of event.inputIds) {
+            observeCustody({ type: event.kind, localId: id, userMessageSeq: null, issue: event.issue });
+          }
+        }
+      });
+      const pendingRead = Promise.withResolvers<void>();
+      const get = vi.spyOn(axios, 'get').mockImplementation(async rawUrl => {
+        const { pathname, searchParams } = new URL(rawUrl);
+        if (pathname.endsWith('/reply')) {
+          const reply = { v: 1, status: 'available', progress: { v: 1, mode: 'wait', disposition: 'observing' } };
+          if (!searchParams.has('wait')) return { status: 200, data: reply };
+          pendingRead.resolve();
+          await socketWriter.promise;
+          return { status: 200, data: { v: 1, settled: 'delivery_blocked', reply } };
+        }
+        if (pathname.includes('/pending')) return { status: 200, data: { pending: [{ localId, status: 'queued', deliveryStatus }] } };
+        if (pathname.endsWith(`/by-local-id/${localId}`)) {
+          throw Object.assign(new Error('Message not found'), { isAxiosError: true, response: { status: 404 } });
+        }
+        throw new Error(`Unexpected Home read: ${pathname}`);
+      });
+      const controller = new AbortController();
+
+      const wait = () => observeWorkflowSessionInputResult({
+        credentials: { token: 'fixture', encryption: null }, sessionId, localId,
+        ...(observer === 'home-held' ? { observeThroughHomeReplyWait: true } : { snapshotAtMs: Date.now() }),
+        signal: controller.signal,
+        resolvedSessionTarget: { ok: true, mode: 'plain', ctx: null, sessionId,
+          rawSession: createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', metadata: '{}', active: true }),
+          accountEncryptionCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null, signingKeyFingerprint: null, updatedAt: 1 } },
+      });
+      const held = observer === 'home-held' ? wait() : undefined;
+      try {
+        if (held) await Promise.race([pendingRead.promise, held.then(() => {
+          throw new Error('Home observer settled before the input was sent');
+        })]);
+        await session.send({ inputIds: [localId], input: { text: 'Start work' }, delivery: { kind: 'newTurn', turnId: 'first-turn' } });
+        await collectUntil(events, staysAlive ? 'input-custody-unknown' : 'runtime-ended');
+        expect(events.filter(event => event.kind === 'input-custody-unknown')).toEqual([
+          expect.objectContaining({ inputIds: [localId] }),
+        ]);
+        expect(events.some(event => event.kind === 'input-accepted')).toBe(false);
+        expect(deliveryStatus).toMatchObject({ status: 'blocked', reason: 'delivery_outcome_uncertain' });
+        if (exits) {
+          expect(deliveryStatus.runtimeIssueV1).toMatchObject({
+            source: 'agent_process_exit', failureCause: { providerErrorCode: 23 },
+          });
+        } else {
+          expect(deliveryStatus).not.toHaveProperty('runtimeIssueV1');
+          const pid = Number(readFileSync(path.join(dir, 'fixture-agent-pid'), 'utf8'));
+          if (staysAlive) {
+            expect(process.kill(pid, 0)).toBe(true);
+            expect(events.some(event => event.kind === 'runtime-ended')).toBe(false);
+          } else {
+            // Prove the runtime's process owner stopped the child before this test disposes the Session.
+            await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' })));
+          }
+        }
+        const observed = await (held ?? wait());
+        if (!observed.ok || !('result' in observed)) throw new Error(JSON.stringify(observed));
+
+        if (exits) {
+          expect(classifyWorkflowSessionInputResult(observed.result)).toMatchObject({
+            kind: 'failed', code: 'acp_process_exited', message: expect.stringMatching(/23.*unknown/i),
+            runtimeIssueV1: { source: 'agent_process_exit', failureCause: { providerErrorCode: 23 } },
+          });
+        } else {
+          expect(observed).toMatchObject({
+            result: { kind: 'pending' }, blockedReason: 'delivery_outcome_uncertain',
+          });
+        }
+      } finally {
+        controller.abort();
+        if (hardCap === undefined) delete process.env.HAPPIER_ACP_TURN_HARD_CAP_TIMEOUT_MS;
+        else process.env.HAPPIER_ACP_TURN_HARD_CAP_TIMEOUT_MS = hardCap;
+        socketWriter.resolve();
+        await held?.catch(() => undefined);
+        get.mockRestore();
         subscription.dispose();
         await session.dispose();
       }

@@ -1484,17 +1484,20 @@ it.each(['ui', 'rpc', 'mcp', 'api'] as const)('uses the admitted %s starter for 
 });
 
 
-it.each(['Try again', 'automatic retry'] as const)('starts exactly one Session on the receiver after %s', async retryMode => {
+it.each(['Try again', 'automatic retry', 'Try again after the Agent exits'] as const)(
+'starts exactly one replacement Session on the receiver after %s', async retryMode => {
   const directory = await projectDirectory();
   const runId = randomUUID();
   const receiver = 'retry-receiver';
   const poolId = randomUUID();
   const receiverDirectory = '/receiver-project';
   const remoteSessionId = 'retry-receiver-session';
-  const manual = retryMode === 'Try again';
-  const firstRefusal = manual ? 'target_unavailable' : 'ETIMEDOUT';
+  const crashedSessionId = 'retry-crashed-session';
+  const crashed = retryMode === 'Try again after the Agent exits';
+  const manual = retryMode !== 'automatic retry';
+  const firstRefusal = crashed ? 'acp_process_exited' : manual ? 'target_unavailable' : 'ETIMEDOUT';
   const poolWorkerStart = { startOrigin: 'automatic', poolId, minimumFreeMemoryPercent: 40 };
-  const launch = step('launch', manual ? {} : { retry: { maxAttempts: 2, allowSideEffects: true } });
+  const launch = step('launch', manual && !crashed ? {} : { retry: { maxAttempts: 2, allowSideEffects: true } });
   const acceptedEnvelope = await sealDirectAccepted({ runId, directory,
     definition: { version: 1, inputs: [], defaults: { agentTarget, connectedServices: null },
       blocks: manual ? [launch] : [{
@@ -1548,28 +1551,47 @@ it.each(['Try again', 'automatic retry'] as const)('starts exactly one Session o
       machineId: receiver, teamRead: { credentials, serverId: 'stable-home', serverHttpBaseUrl: 'https://home.test' } });
     if (!start) throw new WorkflowSessionCompositionError('target_unavailable');
     admittedKeys.push(requestId);
-    if (admittedKeys.length === 1) {
+    if (admittedKeys.length === 1 && !crashed) {
       expect(start.input.poolWorkerStart).toEqual(manual ? undefined : poolWorkerStart);
       await request.onObservation?.(firstOperation(requestId, manual ? 'running' : 'failed'));
       throw new WorkflowSessionCompositionError(firstRefusal);
     }
     expect(start.input.poolWorkerStart).toBeUndefined();
-    created.push(remoteSessionId);
-    freshSessionRecords.set(remoteSessionId, createSessionRecordFixture({ id: remoteSessionId, active: true,
+    const sessionId = crashed && admittedKeys.length === 1 ? crashedSessionId : remoteSessionId;
+    created.push(sessionId);
+    freshSessionRecords.set(sessionId, createSessionRecordFixture({ id: sessionId, active: true,
       encryptionMode: 'plain', machineId: receiver, metadata: JSON.stringify({ machineId: receiver, path: receiverDirectory,
         claudeSessionId: 'native-session', runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} } }) }));
-    return remoteSessionId;
+    return sessionId;
   };
   const sessionInput = sessionInputBoundary({}, { sessionId: remoteSessionId });
+  if (crashed) {
+    sessionInput.observe.mockImplementationOnce(async ({ localId }) => ({
+      ok: true, sessionId: crashedSessionId, localId,
+      result: { kind: 'failed', message: 'The agent process exited with code 23. The input’s effect is unknown.',
+        runtimeIssueV1: {
+          v: 1, scope: 'primary_session', status: 'failed', source: 'agent_process_exit', code: 'acp_process_exited',
+          occurredAt: 100, failureCause: { code: 'acp_process_exited', phase: 'turn', failureReason: 'unknown', providerErrorCode: 23 },
+        } },
+    }));
+  }
   const coordinate = workflowDaemonProcess({ storage, directory, sessionInput, remoteSessionStartup, prepareFreshSessionTarget });
   const claim = { runId, accountCurrentness: currentness, acceptedEnvelope };
   let retriedId: string | undefined;
   if (manual) {
     await expect(coordinate({ ...claim, attempt: 0, expectedRevision: 0 })).resolves.toMatchObject({ state: 'interrupted', reason: firstRefusal });
     expect(admittedKeys).toHaveLength(1);
-    expect(created).toEqual([]);
+    expect(created).toEqual(crashed ? [crashedSessionId] : []);
+    expect(sessionInput.enqueue).toHaveBeenCalledTimes(crashed ? 1 : 0);
     const prior = rowFor(storage, 'launch')!;
     expect(prior.lifecycle).toBe('failed');
+    if (crashed) {
+      freshSessionRecords.delete(crashedSessionId);
+      expect(openRowProgress(storage, prior)).toMatchObject({
+        reason: { code: 'acp_process_exited', runtimeIssueV1: { failureCause: { providerErrorCode: 23 } } },
+        uncertainPriorEffects: { activity: 'stopped' },
+      });
+    }
     const owner = createWorkflowRunActionOwner({
       resolveAccountId: async () => accountId, storage, definitions: unexpectedWorkflowDefinitions(), resolveEncryption,
       observeRecovery: ({ index, progress }) => observeWorkflowInvocationRecoveryEvidence({
@@ -1578,12 +1600,29 @@ it.each(['Try again', 'automatic retry'] as const)('starts exactly one Session o
         getOperation: async () => ({ kind: 'found', operation: firstOperation(admittedKeys[0]!, 'failed') }),
       }),
     });
-    const retry = WorkflowActionOutputSchemasV1['workflow.run.invocations.retry'].parse(await owner.execute({
+    const context = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo' } as const;
+    if (crashed) {
+      const detail = WorkflowActionOutputSchemasV1['workflow.run.invocations.get'].parse(await owner.execute({
+        actionId: 'workflow.run.invocations.get', context, input: { runId, invocationId: prior.id },
+      }));
+      expect(detail.invocation.recoveryAvailability).toMatchObject({
+        reattach: { kind: 'unavailable' }, retry: { kind: 'available', causalInvocationIds: [prior.id] },
+        continueFreshAgent: { kind: 'available' },
+      });
+    }
+    const retryWithAcknowledgement = (acknowledgeUncertainPriorEffects?: true) => owner.execute({
       actionId: 'workflow.run.invocations.retry',
-      context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo' },
+      context,
       input: { runId, expectedRevision: storage.run().revision, invocation: { recordId: prior.id },
-        causalInvocationIds: [prior.id], conversation: 'fresh_agent', input: { kind: 'original' } },
-    }));
+        causalInvocationIds: [prior.id], conversation: 'fresh_agent', input: { kind: 'original' },
+        ...(acknowledgeUncertainPriorEffects ? { acknowledgeUncertainPriorEffects } : {}) },
+    });
+    if (crashed) {
+      await expect(retryWithAcknowledgement()).rejects.toMatchObject({ code: 'workflow_outcome_unresolved' });
+      expect(sessionInput.enqueue).toHaveBeenCalledOnce();
+    }
+    const retry = WorkflowActionOutputSchemasV1['workflow.run.invocations.retry']
+      .parse(await retryWithAcknowledgement(crashed ? true : undefined));
     expect(retry.disposition).toBe('accepted');
     retriedId = retry.invocation.id;
     await storage.execute({ operation: 'transition', runId, parentAttempt: 1, expectedRevision: storage.run().revision,
@@ -1604,9 +1643,9 @@ it.each(['Try again', 'automatic retry'] as const)('starts exactly one Session o
   expect(openRowProgress(storage, retried).workspace).toMatchObject({
     descriptor: { machineId: receiver, directory: receiverDirectory }, sessionCreationKey: admittedKeys[1],
   });
-  expect(prepareFreshSessionTarget).toHaveBeenCalledOnce();
-  expect(created).toEqual([remoteSessionId]);
-  expect(sessionInput.enqueue).toHaveBeenCalledOnce();
+  if (!crashed) expect(prepareFreshSessionTarget).toHaveBeenCalledOnce();
+  expect(created).toEqual(crashed ? [crashedSessionId, remoteSessionId] : [remoteSessionId]);
+  expect(sessionInput.enqueue).toHaveBeenCalledTimes(crashed ? 2 : 1);
   expect(sessionInput.enqueue).toHaveBeenCalledWith(expect.objectContaining({ sessionId: remoteSessionId, targetMachineId: receiver }));
 });
 

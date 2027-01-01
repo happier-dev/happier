@@ -1147,8 +1147,30 @@ export class AcpBackend implements CatalogAcpBackend {
     }
   }
 
+  /** Settle a broken prompt transport at the owned child, using the supervisor's EOF recovery. */
+  finishClosedPromptTransport() {
+    const child = this.process;
+    const supervised = this.supervised;
+    if (!child || !supervised || !this.connection?.signal.aborted) return undefined;
+
+    let stopping = false;
+    const readExit = () => !stopping && (child.exitCode !== null || child.signalCode !== null)
+      ? { code: child.exitCode, signal: child.signalCode } : null;
+    const { promise: settled, resolve } = Promise.withResolvers<void>();
+    const cleanup = this.cleanupInitializedProcessConnection({
+      onExitGraceExpired: () => {
+        // The supervisor now stops the process tree. Its signal is not a provider exit.
+        stopping = true;
+        resolve();
+      },
+    });
+    void supervised.handle.waitForExit().then(() => resolve());
+    void cleanup.then(resolve, resolve);
+    return { readExit, settled };
+  }
+
   /** Detach native resources before killing the child, while revoked observer cleanup proceeds independently. */
-  private async cleanupInitializedProcessConnection(params: { graceMs: number }): Promise<void> {
+  private async cleanupInitializedProcessConnection(params: { graceMs?: number; onExitGraceExpired?: () => void }): Promise<void> {
     const sourceStopped = this.stopProviderTurnSource();
     const supervised = this.supervised;
     const child = this.process;
@@ -1174,7 +1196,8 @@ export class AcpBackend implements CatalogAcpBackend {
 
     if (supervised) {
       try {
-        await supervised.dispose('runtimeRecovery');
+        await supervised.dispose('runtimeRecovery', params.onExitGraceExpired
+          ? { onExitGraceExpired: params.onExitGraceExpired } : undefined);
       } catch {
         // best-effort cleanup; the supervisor reports uncertain settlement
       } finally {

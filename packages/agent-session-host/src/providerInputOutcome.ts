@@ -2,7 +2,7 @@ import { INPUT_STOPPED_DELIVERY_UNCERTAIN, TEAM_ACCESS_REMOVED } from '@happier-
 import { isRecord } from '@happier-dev/plugin-sdk';
 import type { AgentInputImageUnavailableSendResult, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
-import { projectProviderSessionFailureCause, SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { projectProviderSessionFailureCause, SessionRuntimeFailureCauseV1Schema, SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { PendingDeliveryBlockedReason } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import {
     SessionMessageAcceptedDeliveryFactsV1Schema,
@@ -179,7 +179,15 @@ export function describeCloudInitialReceiptUnknown(occurredAt: number): SessionR
     };
 }
 
-/** Preserve the refusing provider's typed, content-free cause on this exact Pending input. */
+function readUncertainInputProcessExit(outcome: SessionProviderInputOutcome) {
+    if (outcome.kind !== 'effect_may_have_occurred') return undefined;
+    const details = outcome.issue.details;
+    if (!isRecord(details) || details.source !== 'agent_process_exit') return undefined;
+    const cause = SessionRuntimeFailureCauseV1Schema.safeParse(details.failureCause);
+    return cause.success && cause.data.phase === 'turn' && cause.data.code ? cause.data : undefined;
+}
+
+/** Preserve the provider's typed, content-free cause on this exact Pending input. */
 export function projectSessionProviderInputRuntimeIssue(
     outcome: SessionProviderInputOutcome,
     occurredAt: number,
@@ -192,6 +200,13 @@ export function projectSessionProviderInputRuntimeIssue(
         return projectSessionRuntimeIssueMetadataV1({
             v: 1, scope: 'primary_session', status: 'failed', occurredAt,
             code: INPUT_STOPPED_DELIVERY_UNCERTAIN, source: 'agent_session_error',
+        });
+    }
+    const exit = readUncertainInputProcessExit(outcome);
+    if (exit?.code) {
+        return projectSessionRuntimeIssueMetadataV1({
+            v: 1, scope: 'primary_session', status: 'failed', source: 'agent_process_exit', occurredAt,
+            code: exit.code, failureCause: exit,
         });
     }
     if (outcome.kind !== 'rejected_before_effect' || !outcome.diagnostic) return undefined;

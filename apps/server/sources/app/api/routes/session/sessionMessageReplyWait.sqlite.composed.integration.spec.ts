@@ -345,6 +345,26 @@ describe('held settled reply wait', () => {
         }
     });
 
+    it('settles a Workflow reply on generic uncertain custody while its Session is still active', async () => {
+        const open = openWaits();
+        const localId = 'uncertain-live-input';
+        const { account, session, url } = await waitingInput(localId);
+        await withAuthenticatedTestApp(app => {
+            registerSessionMessageRoutes(app);
+            sessionPendingRoutes(app);
+        }, async app => {
+            const headers = { 'x-test-user-id': account.id };
+            const held = app.inject({ method: 'GET', headers, url: `${url}?wait=settled&observe=publisher-loss` }).then(response => response.json());
+            await expectHeld(held, open);
+            const blocked = await app.inject({ method: 'POST', headers,
+                url: `/v2/sessions/${session.id}/pending/${localId}/delivery/block`,
+                payload: { reason: 'delivery_outcome_uncertain' } });
+            expect(blocked.statusCode).toBe(200);
+            await expect(held).resolves.toMatchObject({ settled: 'delivery_blocked', reply: { status: 'available' } });
+            expect(open()).toBe(0);
+        });
+    });
+
     it('wakes on a change to the original Session pending request counts', async () => {
         const open = openWaits();
         const localId = 'held-attention';
