@@ -450,7 +450,7 @@ describe('composed UI Action front-door adapters', () => {
                 revision++;
             }
             if (write.expectedRevision !== revision) return { status: 409, body: { status: 'conflict', revision } };
-            if (write.content.t !== 'plain') throw new Error('Expected the plain Account fixture');
+            if (write.content?.t !== 'plain') throw new Error('Expected the plain Account fixture');
             catalog = write.content.v;
             revision++;
             return { body: { status: 'updated', revision, cursor: revision } };
