@@ -266,9 +266,13 @@ export function isTriageBulkSessionOutcomeRetryableV1(
     if (readTriageCreationResumeV1(start) !== undefined) return true;
     if (start.type === 'creationFailed' || start.type === 'rejected' || wasTriageTaskTakenFirstV1(start)) return false;
     if (start.type === 'workspacePreparationFailed') return start.retryable;
-    if (start.type === 'linkPending') return start.outsideTake === undefined || canRetryTriageOutsideTakeV1(start.outsideTake);
+    if (start.type === 'linkPending') {
+        if (start.outsideTakeRefusals !== undefined) return result.outcome.entries.some(entry =>
+            entry.takeRefusal === undefined || canRetryTriageOutsideTakeV1(entry.takeRefusal));
+        return start.outsideTake === undefined || canRetryTriageOutsideTakeV1(start.outsideTake);
+    }
     if (start.type === 'openPending') return true;
-    return result.outcome.entries.some(isTriageBulkEntryOutcomeIncompleteV1);
+    return result.outcome.entries.some(entry => entry.takeRefusal === undefined && isTriageBulkEntryOutcomeIncompleteV1(entry));
 }
 
 export function readTriageBulkRetryUnitsV1(

@@ -1,6 +1,6 @@
 import {
     defineProtocolArray, defineProtocolLiteral, defineProtocolObject,
-    defineProtocolString, defineProtocolUnion,
+    defineProtocolString, defineProtocolUnion, TodoOutsideTakeFailureV1ProtocolSchema,
     type ProtocolComposableSchema, type ProtocolSchemaInput, type ProtocolSchemaOutput,
 } from '@happier-dev/plugin-sdk/protocol';
 import { TriageEntryRefV1Schema, TriageSourceInstanceIdV1Schema, TriageSessionHandoffInputV1Schema, TriageAddressedEntryHandoffInputV1Schema, TriageSessionHandoffResultV1Schema, TriageConfiguredEntryExecutionStatusV1Schema } from '@happier-dev/triage-protocol/v1';
@@ -26,6 +26,8 @@ const bulkDestination = defineProtocolUnion([
 ]);
 export const TriageBulkEntryOutcomeV1Schema = defineProtocolObject({
     entryRef: TriageEntryRefV1Schema,
+    takeRefusal: TodoOutsideTakeFailureV1ProtocolSchema.optional(),
+    taskReleaseFailure: TriageNewSessionFailureV1Schema.optional(),
     session: defineProtocolUnion([defineProtocolLiteral('notCreated'), defineProtocolLiteral('uncertain'), defineProtocolLiteral('existing'), defineProtocolLiteral('rejoined'), defineProtocolLiteral('created')]),
     attachment: defineProtocolUnion([defineProtocolLiteral('notRequested'), defineProtocolLiteral('refused'), defineProtocolLiteral('uncertain'), defineProtocolLiteral('carried')]),
     link: defineProtocolUnion([defineProtocolLiteral('notAttempted'), defineProtocolLiteral('conflictedOrUnavailable'), defineProtocolLiteral('created')]),

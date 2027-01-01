@@ -4,16 +4,18 @@ import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginUiActionExecutionOptions, PluginUiHostApi, PluginUiSessionPlacementCandidateV1 } from '@happier-dev/plugin-sdk/ui';
 
 import {
+    canRetryTriageOutsideTakeV1,
     projectTriageTaskStartResumeV1,
     type TriageStartEntrySessionInputV1,
     type TriageStartEntrySessionResultV1,
 } from '../../actions/entrySessionProtocol.js';
+import { triageEntryRowKey } from '../../projection/listWindow.js';
 import { readInternalTaskStartBlockV1 } from '../../internalTasks/taskStart.js';
 import { openLinkedSession } from '../../sessions/entrySessionOpen.js';
 import { mintTriageOpaqueIdV1 } from '../../opaqueId.js';
 import type { TriageActionV1 } from '../../settings/actions.js';
 import { projectTriageNewSessionDestinationV1 } from '../header/newSessionDestination.js';
-import { authorizeTriagePreparedReviewWorkspaceV1, readTriageCreationResumeV1 } from '../../sessions/entrySessionStartController.js';
+import { authorizeTriagePreparedReviewWorkspaceV1, planTriageEntryTaskTakeV1, readTriageCreationResumeV1 } from '../../sessions/entrySessionStartController.js';
 import {
     submitTriageEntrySessionStart,
     type TriageSessionStartHostV1,
@@ -46,10 +48,13 @@ export function projectTriageBulkEntrySessionStartInputV1(input: Readonly<{
 }>): TriageStartEntrySessionInputV1 {
     const first = input.unit.entries[0];
     if (first === undefined) throw new Error('triage:bulk:emptyUnit');
-    const attachments = input.unit.entries.map((entry) => ({
-        entryRef: entry.entryRef, display: entry.display,
-        sourceInstanceId: entry.sourceInstance.sourceInstanceId, title: entry.presentation.label,
-    }));
+    const attachments = input.unit.entries.map((entry) => {
+        const take = input.destination === 'oneSessionForAllEntries'
+            ? planTriageEntryTaskTakeV1(input.action, entry) : undefined;
+        return { entryRef: entry.entryRef, display: entry.display,
+            sourceInstanceId: entry.sourceInstance.sourceInstanceId, title: entry.presentation.label,
+            ...(take && 'kind' in take ? { take } : {}) };
+    });
     const organise = input.destination === 'organiseWithAgent';
     const text = organise
         ? [
@@ -299,10 +304,25 @@ export async function runTriageBulkEntrySessionStartsV1(input: Readonly<{
             const requestId = mintTriageOpaqueIdV1();
             input.onRequest?.(requestId);
             // A linked start already holds its Task; only its delivery is asked again.
-            const { take, ...taken } = start;
+            const { take, delivery, ...taken } = start;
+            const lastStart = previous?.status === 'settled' ? previous.outcome.start : undefined;
+            const retainedRefusals = lastStart && 'outsideTakeRefusals' in lastStart
+                ? lastStart.outsideTakeRefusals?.filter(({ refusal }) =>
+                    lastStart.type !== 'linkPending' || !canRetryTriageOutsideTakeV1(refusal)) ?? []
+                : [];
+            const excluded = new Set(retainedRefusals.map(({ entryRef }) => triageEntryRowKey(entryRef)));
+            const remainingDelivery = delivery === undefined || excluded.size === 0 ? delivery : {
+                ...delivery, attachments: delivery.attachments.filter(({ entryRef }) => !excluded.has(triageEntryRowKey(entryRef))),
+            };
+            const replacementPrimary = excluded.has(triageEntryRowKey(taken.entryRef)) ? remainingDelivery?.attachments[0] : undefined;
             const holdsTask = previous?.status === 'settled' && previous.outcome.start.type === 'linked';
             const result = await submitTriageEntrySessionStart(input.host, {
                 ...taken,
+                ...(replacementPrimary === undefined ? {} : {
+                    entryRef: replacementPrimary.entryRef, display: replacementPrimary.display,
+                    sourceInstanceId: replacementPrimary.sourceInstanceId,
+                }),
+                ...(remainingDelivery === undefined ? {} : { delivery: remainingDelivery }),
                 ...(take === undefined || holdsTask ? {} : { take }),
                 ...(preparationSelection === undefined ? {} : { prepareReviewWorkspaceSelection: preparationSelection }),
                 ...(resume === undefined ? {} : { resume }),
@@ -317,25 +337,30 @@ export async function runTriageBulkEntrySessionStartsV1(input: Readonly<{
                         ? unit.entries.slice(1).map(() => 'conflictedOrUnavailable' as const)
                         : [];
             let completed: TriageStartEntrySessionResultV1 = result;
-            if (result.type === 'linked' && result.finalOpen === 'deferred') {
+            if (result.type === 'linked' || result.type === 'opened' || result.type === 'linkPending' || result.type === 'openPending') {
+                const refusals = [...retainedRefusals, ...(result.outsideTakeRefusals ?? [])];
+                if (refusals.length > 0) completed = { ...result, outsideTakeRefusals: refusals };
+            }
+            if (completed.type === 'linked' && completed.finalOpen === 'deferred') {
                 const opened = await openLinkedSession({
                     execute: async (actionId, actionInput, options) => await input.host.executeAction(
                         actionId,
                         actionInput as unknown as JsonValue,
                         options,
                     ),
-                    sessionId: result.sessionId,
+                    sessionId: completed.sessionId,
                     signal: input.signal,
                 });
                 completed = {
                     v: 1,
+                    ...(completed.outsideTakeRefusals === undefined ? {} : { outsideTakeRefusals: completed.outsideTakeRefusals }),
                     type: opened.status === 'opened' ? 'opened' : 'openPending',
-                    sessionId: result.sessionId,
-                    disposition: result.disposition,
-                    delivery: result.delivery,
-                    ...(result.preparedReviewWorkspace === undefined
+                    sessionId: completed.sessionId,
+                    disposition: completed.disposition,
+                    delivery: completed.delivery,
+                    ...(completed.preparedReviewWorkspace === undefined
                         ? {}
-                        : { preparedReviewWorkspace: result.preparedReviewWorkspace }),
+                        : { preparedReviewWorkspace: completed.preparedReviewWorkspace }),
                 };
             }
             return {

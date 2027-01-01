@@ -32,6 +32,7 @@ import {
 import type { TriageTaskClaimReceiptV1 } from './taskTakeProtocol.js';
 import { setAdmittedReview } from '../corpus/marks/setPinned.js';
 import { renderSourceQualifiedId, sameTriageEntryReference } from '../corpus/identity/components.js';
+import { triageEntryRowKey } from '../projection/listWindow.js';
 import { requireTriageAccountStorage } from '../requiredAccountStorage.js';
 import { createTriageSourceSessionRelations } from '../sessions/sourceSessionRelations.js';
 import type { TriageSessionActionIdV1, TriageSessionActionInvokerV1 } from '../sessions/entrySessionOpen.js';
@@ -131,6 +132,7 @@ export type TriageEntrySessionActionDepsV1 = Readonly<{
     execute: TriageSessionActionInvokerV1;
     linkSession: import('../sessions/entrySessionOrchestrator.js').TriageEntrySessionDepsV1['linkSession'];
     takeOutsideTask?: import('../sessions/entrySessionOrchestrator.js').TriageEntrySessionDepsV1['takeOutsideTask'];
+    takeOutsideAttachment?: import('../sessions/entrySessionOrchestrator.js').TriageEntrySessionDepsV1['takeOutsideAttachment'];
     keepSessionOnOutsideTakeRefusal?: true;
     releaseTaskClaim?: import('../sessions/entrySessionOrchestrator.js').TriageEntrySessionDepsV1['releaseTaskClaim'];
     /** The exact current selected source operation for a pull-request start. */
@@ -194,6 +196,7 @@ function projectStartResult(
         && (input.destination.kind === 'crew' || input.take !== undefined
             || (input.delivery?.returnResult === true && input.destination.kind === 'new'))
         ? { sessionAddress: { serverId, sessionId: result.sessionId } } : {};
+    const outsideTakeRefusals = result.outsideTakeRefusals === undefined ? {} : { outsideTakeRefusals: result.outsideTakeRefusals };
     const taskClaim = result.taskClaim === undefined ? {} : { taskClaim: result.taskClaim };
     const linkReceipt = result.linkTag === undefined ? {} : { linkTag: result.linkTag };
     const takeVersion = (result.type === 'openPending' ? result.takeExpectedVersion : undefined)
@@ -211,7 +214,7 @@ function projectStartResult(
             return {
                 v: 1,
                 type: result.type,
-                ...deliveryResult, ...deliveryFailure, ...sessionAddress, ...linkReceipt, ...taskClaim,
+                ...outsideTakeRefusals, ...deliveryResult, ...deliveryFailure, ...sessionAddress, ...linkReceipt, ...taskClaim,
                 sessionId: result.sessionId,
                 disposition: result.disposition,
                 // The Message-send owner's verdict on the structured delivery,
@@ -229,7 +232,8 @@ function projectStartResult(
                 v: 1,
                 type: result.type,
                 ...(result.failure === undefined ? {} : { failure: result.failure }),
-                ...deliveryResult, ...deliveryFailure, ...sessionAddress, ...linkReceipt, ...taskClaim, ...retryDelivery, ...takeExpectedVersion,
+                ...outsideTakeRefusals, ...deliveryResult, ...deliveryFailure, ...sessionAddress, ...linkReceipt, ...taskClaim, ...retryDelivery, ...takeExpectedVersion,
+                ...(result.taskReleaseFailures === undefined ? {} : { taskReleaseFailures: result.taskReleaseFailures }),
                 ...restart,
                 sessionId: result.sessionId,
                 disposition: result.disposition,
@@ -245,7 +249,7 @@ function projectStartResult(
             return {
                 v: 1,
                 type: 'linked',
-                ...deliveryResult, ...deliveryFailure, ...sessionAddress, ...linkReceipt, ...taskClaim,
+                ...outsideTakeRefusals, ...deliveryResult, ...deliveryFailure, ...sessionAddress, ...linkReceipt, ...taskClaim,
                 sessionId: result.sessionId,
                 disposition: result.disposition,
                 delivery: result.delivery,
@@ -261,7 +265,7 @@ function projectStartResult(
             return {
                 v: 1,
                 type: result.type,
-                ...deliveryResult, ...sessionAddress, ...linkReceipt, ...takeExpectedVersion, ...restart,
+                ...outsideTakeRefusals, ...deliveryResult, ...sessionAddress, ...linkReceipt, ...takeExpectedVersion, ...restart,
                 ...(result.takeRefusal === undefined ? {} : { takeRefusal: result.takeRefusal }),
                 ...(result.taskStart === undefined ? {} : { taskStart: result.taskStart }),
                 ...(result.baseUnavailable === undefined ? {} : { baseUnavailable: result.baseUnavailable }),
@@ -615,6 +619,7 @@ export async function startTriageEntrySession(
     const orchestratorDeps = {
         execute: deps.execute,
         linkSession: deps.linkSession,
+        takeOutsideAttachment: deps.takeOutsideAttachment,
         ...(deps.takeOutsideTask === undefined ? {} : { takeOutsideTask: deps.takeOutsideTask }),
         ...(deps.keepSessionOnOutsideTakeRefusal === true ? { keepSessionOnOutsideTakeRefusal: true as const } : {}),
         ...(deps.releaseTaskClaim === undefined ? {} : { releaseTaskClaim: deps.releaseTaskClaim }),
@@ -689,9 +694,9 @@ export async function startTriageEntrySession(
             })()
             : {
                 // The existing Session's Task receipt supplies the same admitted branch on a send retry.
-                type: take !== undefined && input.resume.delivery === undefined
-                        && (input.resume.taskClaim === undefined
-                            || (delivery !== undefined && input.destination.kind === 'existing' && 'expectedVersion' in take))
+                type: input.resume.delivery === undefined && (deps.takeOutsideAttachment !== undefined
+                    || (take !== undefined && (input.resume.taskClaim === undefined
+                        || (delivery !== undefined && input.destination.kind === 'existing' && 'expectedVersion' in take))))
                     ? 'linkPending' as const : input.resume.phase,
                 sessionId: input.resume.sessionId,
                 disposition: input.resume.disposition,
@@ -791,11 +796,28 @@ export async function startTriageEntrySessionInContext(
     const admittedTaskStart = preparedTaskStart?.ok === true ? preparedTaskStart : undefined;
     const collections = bindCorpusCollections(requireTriageAccountStorage(context));
     const relations = createTriageSourceSessionRelations(context, collections);
+    const hasAttachmentTakes = input.delivery?.attachments.some(attachment => attachment.take !== undefined) === true;
     const result = await startTriageEntrySession({
         ...input,
         taskStart: admittedTaskStart?.admission,
     }, {
-        releaseTaskClaim: (sessionId, receipt) => releaseInternalTaskForSession(receipt.task ?? input.entryRef, sessionId, receipt, context),
+        ...(hasAttachmentTakes ? {
+            takeOutsideAttachment: async (sessionId, attachment, take, deliveryKey) => {
+                const source = await observeTriageOutsideTaskSource(attachment, context);
+                if (source.kind === 'unavailable') return {
+                    status: source.retryable ? 'failed' : 'refused',
+                    reason: source.failure?.codes[0] ?? 'unavailable',
+                };
+                const takeInput = {
+                    sessionId, entryRef: attachment.entryRef, title: take.title, archivedTake: take.archivedTake,
+                    takeKey: JSON.stringify([deliveryKey, triageEntryRowKey(attachment.entryRef)]),
+                };
+                const result = await takeTriageOutsideTaskForSession(takeInput, context);
+                return result.status === 'uncertain' ? await takeTriageOutsideTaskForSession(takeInput, context) : result;
+            },
+        } : {}),
+        releaseTaskClaim: (sessionId, receipt, entryRef = input.entryRef) =>
+            releaseInternalTaskForSession(receipt.task ?? entryRef, sessionId, receipt, context),
         linkSession: async (link) => {
             if (take !== undefined && 'expectedVersion' in take && sameTriageEntryReference(link.entryRef, input.entryRef)) {
                 const deliveryKey = input.delivery?.idempotencyKey;

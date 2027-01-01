@@ -1092,7 +1092,7 @@ describe('selecting several PRs & Issues rows', () => {
         expect(locations.slice(before)).toEqual([]);
     });
 
-    it('offers direct destinations only after selecting an action with an instruction', async () => {
+    it('offers direct destinations at once, and not for an action without an instruction', async () => {
         // Anti-dormancy: the bar, the action catalog it reads and the bulk
         // executor behind it are reachable from the mounted list, not just
         // present in the tree. Before this they were built and consumed by
@@ -1113,17 +1113,19 @@ describe('selecting several PRs & Issues rows', () => {
         await chooseRow('Replace the duplicated normalizer');
 
         expect(document.querySelector('[data-testid="triage-bulk-action-bar"]')).not.toBeNull();
+        // Before anything is chosen the bar stands on an action that works on the entry, so every way to begin is there.
+        const missing = 'This action needs an instruction before it can start work.';
+        expect(document.querySelector('[data-testid="triage-bulk-oneSessionForAllEntries"]')).not.toBeNull();
+        expect(document.querySelector('[data-testid="triage-bulk-oneSessionPerEntry"]')).not.toBeNull();
+        expect(document.body.textContent).not.toContain(missing);
+
         // Ask deliberately opens an editable Composer without inventing a task
         // instruction. It can attach the selection, but it cannot direct-send
-        // an empty task into one or several Sessions.
+        // an empty task into one or several Sessions. Choosing it says why two buttons are gone.
+        await chooseBulkAction(shell, 'Ask');
         expect(document.querySelector('[data-testid="triage-bulk-oneSessionForAllEntries"]')).toBeNull();
         expect(document.querySelector('[data-testid="triage-bulk-oneSessionPerEntry"]')).toBeNull();
         expect(document.querySelector('[data-testid="triage-bulk-attachAllToNewSession"]')).not.toBeNull();
-
-        // Nobody chose Ask yet, so its missing instruction is no news; choosing it says why two buttons are gone.
-        const missing = 'This action needs an instruction before it can start work.';
-        expect(document.body.textContent).not.toContain(missing);
-        await chooseBulkAction(shell, 'Ask');
         expect(document.body.textContent).toContain(missing);
 
         // Fix owns a shipped fallback instruction, so choosing it makes both

@@ -1,4 +1,4 @@
-import { TriageEntrySessionTakeV1Schema, TriageTaskClaimReceiptV1Schema } from './taskTakeProtocol.js';
+import { TriageEntrySessionTakeV1Schema, TriageOutsideTakeRefusalRowV1Schema, TriageOutsideTaskTakeV1Schema, TriageTaskClaimReceiptV1Schema } from './taskTakeProtocol.js';
 export { TriageEntrySessionTakeV1Schema, TriageTakeTaskV1Schema } from './taskTakeProtocol.js';
 export type { TriageTakeTaskV1, TriageTaskClaimReceiptV1 } from './taskTakeProtocol.js';
 import { MAX_COMPOSER_ATTACHMENT_LABEL_CODE_POINTS_V1 } from '@happier-dev/plugin-sdk/ui';
@@ -364,6 +364,7 @@ const TriageStartEntrySessionDeliveryAttachmentV1Schema = defineProtocolObject({
     display: TriageEntrySessionLinkDisplayV1Schema,
     sourceInstanceId: TriageSourceInstanceIdV1Schema,
     title: triageAttachmentFallbackTitle,
+    take: TriageOutsideTaskTakeV1Schema.optional(),
 }, { policy: 'closed' });
 
 export const TriageStartEntrySessionDeliveryV1Schema = defineProtocolObject({
@@ -654,9 +655,13 @@ const triageEntrySessionDeliveryFailure = defineProtocolObject({
 export type TriageEntrySessionDeliveryFailureV1 = ReturnType<typeof triageEntrySessionDeliveryFailure.parse>;
 
 // The large outcomes have named types, so declaration output refers to them instead of repeating the send result in each.
+const outsideTakeRefusals = defineProtocolArray(TriageOutsideTakeRefusalRowV1Schema,
+    { maxItems: MAX_TRIAGE_LIST_WINDOW_ROWS_V1 }).optional();
+
 const startEntrySessionOpenedMembers = {
     v: defineProtocolLiteral(1),
     type: defineProtocolLiteral('opened'),
+    outsideTakeRefusals,
     linkTag: triageIdentifier.optional(),
     taskClaim: TriageTaskClaimReceiptV1Schema.optional(),
     sessionAddress: ActionSessionAddressV1Schema.optional(),
@@ -678,6 +683,7 @@ const startEntrySessionLinkedMembers = {
     v: defineProtocolLiteral(1),
     /** Linked and delivered; the batch owner retained final navigation. */
     type: defineProtocolLiteral('linked'),
+    outsideTakeRefusals,
     linkTag: triageIdentifier.optional(),
     taskClaim: TriageTaskClaimReceiptV1Schema.optional(),
     sessionAddress: ActionSessionAddressV1Schema.optional(),
@@ -707,6 +713,7 @@ const startEntrySessionLinkPendingMembers = {
     ...emptySessionRestartMembers,
     type: defineProtocolLiteral('linkPending'),
     taskStart: InternalTaskStartAdmissionV1ProtocolSchema.optional(),
+    outsideTakeRefusals,
     takeRefusal: triageIdentifier.optional(),
     baseUnavailable: InternalTaskBaseUnavailableV1ProtocolSchema.optional(),
     outsideTake: TodoOutsideTakeFailureV1ProtocolSchema.optional(),
@@ -733,8 +740,13 @@ const startEntrySessionLinkPending: ProtocolComposableSchema<Readonly<TriageStar
 
 const startEntrySessionOpenPendingMembers = {
     v: defineProtocolLiteral(1),
-    /** Linked and delivered, but navigation failed. Retry re-opens. */
+    /** Linked, but delivery or navigation still needs a retry. */
     type: defineProtocolLiteral('openPending'),
+    outsideTakeRefusals,
+    taskReleaseFailures: defineProtocolArray(defineProtocolObject({
+        entryRef: TriageEntryRefV1Schema,
+        failure: TriageNewSessionFailureV1Schema,
+    }, { policy: 'closed' }), { maxItems: MAX_TRIAGE_LIST_WINDOW_ROWS_V1 }).optional(),
     linkTag: triageIdentifier.optional(),
     takeExpectedVersion: TriageTaskVersionV1Schema.optional(),
     failure: TriageNewSessionFailureV1Schema.optional(),

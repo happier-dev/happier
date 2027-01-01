@@ -12,7 +12,8 @@ import { projectTriageBulkEntryOutcomesV1 } from './bulkSessionOutcome.js';
 import { TRIAGE_TASK_DETAIL_DESTINATION_V1 } from '../../composer/openEntryDetails.js';
 import { internalTaskRef } from '../../internalTasks/source.js';
 import { parseTriageRouteSubPathV1 } from '../navigation/location.js';
-import { isTriageBulkSessionOutcomeRetryableV1, type TriageBulkSessionsPhaseV1, type TriageBulkSettledPhaseV1 } from '../../sessions/bulkEntrySessionsController.js';
+import { isTriageBulkSessionOutcomeRetryableV1, readTriageBulkDestinationUnavailableReasonV1, type TriageBulkSessionsPhaseV1, type TriageBulkSettledPhaseV1 } from '../../sessions/bulkEntrySessionsController.js';
+import { TRIAGE_DEFAULT_ACTIONS_V1 } from '../../settings/actions.js';
 import { testkitEntryRef } from '../../corpus/testkit/observations.test-support.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -58,8 +59,11 @@ async function mountBar(phase: TriageBulkSessionsPhaseV1, keys: string[], option
   openSurface?: (request: { view: unknown; subPath?: string }) => void;
   selected?: boolean; onTryTakeAgain?: () => void; onCancel?: () => void; onDismiss?: () => void;
   handlers?: Parameters<typeof createPluginUiTestkit>[0]['handlers'];
+  actions?: React.ComponentProps<typeof TriageBulkActionBar>['actions'];
+  onRun?: React.ComponentProps<typeof TriageBulkActionBar>['onRun'];
 } = {}): Promise<void> {
-  const { selected = true, openSurface, onTryTakeAgain, onCancel, onDismiss, handlers } = options;
+  const { selected = true, openSurface, onTryTakeAgain, onCancel, onDismiss, handlers, actions = [], onRun } = options;
+  const entries = keys.map(() => ({ entryRef: testkitEntryRef({ kindId: 'issue' }), workflowSubject: 'issue' as const, repository: null }));
   await act(async () => {
     fixture = await createPluginUiTestkit({ identity: { instanceId: 'bulk-bar', mountNonce: keys.join('-') },
       authorPlugin: { id: 'happier.triage', version: '0.0.0' },
@@ -68,12 +72,12 @@ async function mountBar(phase: TriageBulkSessionsPhaseV1, keys: string[], option
         React.useEffect(() => { if (selected) store.setSelectedKeys(keys); }, [store]);
         return <List items={keys} keyForItem={item => item} accessibilityLabel="Tasks"
           selection={{ multiple: { store } }} renderItem={item => <List.Item title={item} />}
-          footer={<TriageBulkActionBar actions={[]} selectedWorkflowSubjects={() => []}
-            destinationUnavailableReason={() => null} selectedActionId={null}
+          footer={<TriageBulkActionBar actions={actions} selectedWorkflowSubjects={() => entries.map(({ workflowSubject }) => workflowSubject)}
+            destinationUnavailableReason={input => readTriageBulkDestinationUnavailableReasonV1({ ...input, entries })} selectedActionId={null}
             phase={phase}
             takeAgain={onTryTakeAgain === undefined ? undefined : { key: keys[0]!, onPress: onTryTakeAgain }}
             retryable={phase.kind === 'settled' && phase.results.some(isTriageBulkSessionOutcomeRetryableV1)}
-            onRun={() => undefined} onRetry={() => undefined} onCancel={onCancel ?? (() => undefined)}
+            onRun={onRun ?? (() => undefined)} onRetry={() => undefined} onCancel={onCancel ?? (() => undefined)}
             onDismiss={onDismiss ?? (() => store.exit())} pins={{ busy: false, unavailableReason: null, onRun: () => undefined }} />} />;
       }), surfaceContext: createSurfaceContextFixture({ accountScope: { accountId: 'me', serverId: 'home' } }),
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
@@ -252,4 +256,40 @@ it('keeps the started and left counts beside the issues that require a choice or
   expect(text).toContain('1 started, 3 could not be used');
   expect(text).toContain('Somebody changed or took this task first');
   expect(text).toMatch(/Issue A.*several of your Tasks.*First.*Second.*Issue B.*several of your Tasks.*Third.*Fourth/su);
+});
+
+it.each([true, false])('names the refused issue and uses only a readable holder title (%s)', async (readable) => {
+  const unit = refusedStart('Ticket 17').unit;
+  const start = { v: 1, type: 'linkPending', sessionId: 'empty', disposition: 'created',
+    outsideTakeRefusals: [{ entryRef: unit.entries[0]!.entryRef, refusal: {
+      status: 'task_claimed', task: { ownerAccountId: 'owner', taskId: 'task' },
+      holder: { sessionId: 'private-holder' },
+    } }],
+  } as const;
+  const outcome = { start, entries: projectTriageBulkEntryOutcomesV1({
+    entries: unit.entries, start, secondaryLinks: [], compose: 'notRequested',
+  }) };
+  await mountBar({ kind: 'settled', results: [{ unit, status: 'settled', outcome }],
+    selectionKeys: ['Ticket 17'], unavailableKeys: [], refusals: [] }, ['Ticket 17'], {
+    handlers: { readSession: async ({ sessionId }) => readable ? {
+      sessionId, title: 'Release fixes', lifecycle: 'active', runtime: 'idle', operational: 'ready',
+      workStatus: { state: 'ready', bucket: 'finished', tone: 'neutral', attentionType: null, word: 'Ready' },
+      pendingPermissions: [],
+    } : null },
+  });
+  const expected = readable ? 'Taken by Release fixes' : 'Already taken';
+  await vi.waitFor(() => expect(document.body.textContent).toContain(expected));
+  expect(document.body.textContent).toContain('Ticket 17');
+  expect(document.body.textContent).not.toContain('private-holder');
+  expect(document.body.textContent).not.toContain('Try again');
+});
+
+it('offers to start one or two Sessions for two issues before the person has chosen an action', async () => {
+  const onRun = vi.fn();
+  await mountBar({ kind: 'idle' }, ['one', 'two'], { actions: TRIAGE_DEFAULT_ACTIONS_V1, onRun });
+  const offered = [...document.querySelectorAll('button, [role="button"]')].map(button => button.getAttribute('aria-label') ?? button.textContent);
+  expect(offered).toEqual(expect.arrayContaining(['One session for all', 'A session each']));
+  await act(async () => { await fixture!.press(await fixture!.getByRole('button', { name: 'A session each' })); });
+  expect(onRun).toHaveBeenCalledWith(expect.objectContaining({ destination: 'oneSessionPerEntry',
+    action: expect.objectContaining({ label: 'Fix' }) }));
 });

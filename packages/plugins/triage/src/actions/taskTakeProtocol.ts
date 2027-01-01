@@ -1,5 +1,5 @@
-import { defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion, InternalTaskStartChoiceV1ProtocolSchema, TodoBeforeTakeV1ProtocolSchema, TodoClaimAttemptBindingV1ProtocolSchema, TodoOutsideTaskAddressV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
-import { TriageTaskVersionV1Schema } from '@happier-dev/triage-protocol/v1';
+import { defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion, InternalTaskStartChoiceV1ProtocolSchema, TodoBeforeTakeV1ProtocolSchema, TodoClaimAttemptBindingV1ProtocolSchema, TodoOutsideTakeFailureV1ProtocolSchema, TodoOutsideTaskAddressV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
+import { TriageEntryRefV1Schema, TriageTaskVersionV1Schema } from '@happier-dev/triage-protocol/v1';
 
 export const TriageTakeTaskV1Schema = defineProtocolObject({
     /** The Task version the person saw as ready. */
@@ -18,14 +18,20 @@ const archivedOutsideTaskTake = defineProtocolObject({
 }, { policy: 'closed' });
 export type TriageArchivedOutsideTaskTakeV1 = ReturnType<typeof archivedOutsideTaskTake.parse>;
 
-const takeOutsideTask = defineProtocolObject({
+export const TriageOutsideTaskTakeV1Schema = defineProtocolObject({
     kind: defineProtocolLiteral('outside'),
     title: defineProtocolString({ minLength: 1 }),
     archivedTake: archivedOutsideTaskTake.optional(),
 }, { policy: 'closed' });
 
-export const TriageEntrySessionTakeV1Schema = defineProtocolUnion([TriageTakeTaskV1Schema, takeOutsideTask]);
+export const TriageEntrySessionTakeV1Schema = defineProtocolUnion([TriageTakeTaskV1Schema, TriageOutsideTaskTakeV1Schema]);
 export type TriageEntrySessionTakeV1 = ReturnType<typeof TriageEntrySessionTakeV1Schema.parse>;
+
+export const TriageOutsideTakeRefusalRowV1Schema = defineProtocolObject({
+    entryRef: TriageEntryRefV1Schema,
+    refusal: TodoOutsideTakeFailureV1ProtocolSchema,
+}, { policy: 'closed' });
+export type TriageOutsideTakeRefusalRowV1 = ReturnType<typeof TriageOutsideTakeRefusalRowV1Schema.parse>;
 
 export const TriageTaskClaimReceiptV1Schema = defineProtocolObject({
     attempt: TodoClaimAttemptBindingV1ProtocolSchema,

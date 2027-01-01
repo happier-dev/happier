@@ -21,6 +21,8 @@ import {
 import {
   planTriageOfferableActionsV1,
   planTriageOfferedActionsV1,
+  hasTriageActionInstructionSourceV1,
+  readTriageActionIntentV1,
   readTriageActionTitleKeyV1,
   type TriageActionV1,
 } from '../../settings/actions.js';
@@ -94,7 +96,7 @@ export type TriageBulkActionBarPropsV1 = Readonly<{
     destination: TriageBulkSessionDestinationV1;
     keys: readonly string[];
   }>) => void;
-  /** The reader's pick from the toolbar's Action menu (`TriageBulkActionPicker`); `null` takes the first offered. */
+  /** The reader's pick from the toolbar's Action menu (`TriageBulkActionPicker`); `null` takes the first that says what to do. */
   selectedActionId: string | null;
   retryable: boolean;
   onRetry: () => void;
@@ -173,7 +175,8 @@ export function planTriageBulkOfferedActionsV1(
 function useTriageBulkOfferedActions(
   actions: readonly TriageActionV1[],
   selectedWorkflowSubjects: TriageBulkActionBarPropsV1['selectedWorkflowSubjects'],
-): Readonly<{ offered: readonly TriageActionV1[]; selectedKeys: readonly string[]; isSelectionMode: boolean }> {
+  selectedActionId: string | null,
+): Readonly<{ offered: readonly TriageActionV1[]; action: TriageActionV1 | undefined; selectedKeys: readonly string[]; isSelectionMode: boolean }> {
   const snapshot = useListMultiSelectionSnapshot();
   const selectedKeys = React.useMemo(
     () => [...snapshot.selectedKeys],
@@ -187,7 +190,12 @@ function useTriageBulkOfferedActions(
     [selectedKeys, selectedWorkflowSubjects],
   );
   const offered = React.useMemo(() => planTriageBulkOfferedActionsV1(actions, subjects), [actions, subjects]);
-  return { offered, selectedKeys, isSelectionMode: snapshot.isSelectionMode };
+  // The person's own pick while it still applies; else the first that says what to do: Ask has no words of its own, so
+  // it would leave several entries with a single way to begin.
+  const action = offered.find(({ actionId }) => actionId === selectedActionId)
+    ?? offered.find(candidate => readTriageActionIntentV1(candidate) !== 'ask'
+      || hasTriageActionInstructionSourceV1(candidate.target)) ?? offered[0];
+  return { offered, action, selectedKeys, isSelectionMode: snapshot.isSelectionMode };
 }
 
 /**
@@ -202,9 +210,8 @@ export function TriageBulkActionPicker(props: Readonly<{
   onChange: (actionId: string) => void;
 }>): React.ReactElement | null {
   const text = usePluginTranslation();
-  const { offered, isSelectionMode } = useTriageBulkOfferedActions(props.actions, props.selectedWorkflowSubjects);
-  if (!isSelectionMode || offered.length < 2) return null;
-  const action = offered.find((candidate) => candidate.actionId === props.selectedActionId) ?? offered[0]!;
+  const { offered, action, isSelectionMode } = useTriageBulkOfferedActions(props.actions, props.selectedWorkflowSubjects, props.selectedActionId);
+  if (!isSelectionMode || action === undefined || offered.length < 2) return null;
   return (
     <Select
       label={text('plugins.triage.surface.bulk.action', 'Action')}
@@ -228,12 +235,8 @@ export function TriageBulkActionPicker(props: Readonly<{
 export function TriageBulkActionBar(props: TriageBulkActionBarPropsV1): React.ReactElement | null {
   const text = usePluginTranslation();
   const snapshot = useListMultiSelectionSnapshot();
-  const { offered, selectedKeys } = useTriageBulkOfferedActions(props.actions, props.selectedWorkflowSubjects);
-  // The reader's own pick when they made one and it still exists; otherwise the
-  // first offered action. Reading it this way rather than syncing state in an
-  // effect means a catalog that changes under the bar can never leave it
-  // pointing at an action that is gone.
-  const action = offered.find((candidate) => candidate.actionId === props.selectedActionId) ?? offered[0];
+  // Read from the catalog on every change, never kept in state: the bar can't point at an action that is gone.
+  const { action, selectedKeys } = useTriageBulkOfferedActions(props.actions, props.selectedWorkflowSubjects, props.selectedActionId);
   const destinations = React.useMemo(() => action === undefined
     ? []
     : TRIAGE_BULK_DESTINATIONS_V1.map((candidate) => ({
@@ -417,7 +420,29 @@ function TriageBulkPhaseStatus(props: Readonly<{
     const single = phase.selectionKeys.length === 1;
     const takeNotices = phase.results.flatMap((result) => {
       if (result.status !== 'settled') return [];
+      const entries = new Map(result.unit.entries.map(entry => [triageEntryRowKey(entry.entryRef), entry.presentation.label]));
+      const notices = result.outcome.entries.flatMap(({ entryRef, takeRefusal, taskReleaseFailure }) => {
+        const key = triageEntryRowKey(entryRef);
+        const label = entries.get(key);
+        if (takeRefusal !== undefined) return [<TriageBulkTakeRefusal key={key} label={label} refusal={takeRefusal} />];
+        if (taskReleaseFailure === undefined) return [];
+        return [(
+          <Stack key={key} gap="xsmall" align="flex-start">
+            {label === undefined ? null : <Status tone="secondary" label={label} />}
+            <TriageBulkFailureLine label={text('plugins.triage.surface.bulk.giveBackFailed', 'Could not give this task back.')} failure={taskReleaseFailure} />
+          </Stack>
+        )];
+      });
       const start = result.outcome.start;
+      if (result.unit.entries.length > 1 && start.type === 'openPending' && start.retryDelivery === true && start.delivery === 'rejected') {
+        const refusal = describeTriageEntrySessionPhaseV1({ kind: 'settled', result: start });
+        if (refusal !== null) notices.unshift(
+          <ActionFailureDetails key={result.unit.creationKey} code={refusal.failureCode}
+            requestId={start.deliveryFailure?.diagnostic.requestId}
+            inline={{ fallback: text(refusal.labelKey, refusal.label), diagnostics: start.deliveryFailure?.diagnostic.codes }} />,
+        );
+      }
+      if (notices.length > 0) return notices;
       const choices = readTriageTaskChoicesV1(start);
       const notice = choices !== null ? <TriageBulkTaskChoicesNotice choices={choices} />
         : wasTriageTaskTakenFirstV1(start) ? <Status tone="warning" labelKey={TRIAGE_TASK_TAKEN_FIRST_COPY_V1.key}
@@ -459,6 +484,47 @@ function TriageBulkFolderUnavailable({ failure }: Readonly<{ failure: TriageNewS
   return failure === undefined ? <Status tone="warning" label={fallback} />
     : <ActionFailureDetails code={failure.codes[0]} requestId={failure.requestId}
         inline={{ fallback, diagnostics: failure.codes, withReason: reason => `${fallback} ${reason}` }} />;
+}
+
+function TriageBulkTakeRefusal({ label, refusal }: Readonly<{
+  label: string | undefined;
+  refusal: NonNullable<import('./bulkSessionOutcome.js').TriageBulkEntryOutcomeV1['takeRefusal']>;
+}>) {
+  const host = usePluginHostApi();
+  const text = usePluginTranslation();
+  const holder = refusal.status === 'task_claimed' ? refusal.holder.sessionId : undefined;
+  const [name, setName] = React.useState<{ sessionId: string; title: string }>();
+  React.useEffect(() => {
+    if (holder === undefined) return;
+    const lifetime = new AbortController();
+    void host.readSession(holder, { signal: lifetime.signal, includeActivity: false }).catch(() => null).then((session) => {
+      if (lifetime.signal.aborted || session?.sessionId !== holder) return;
+      const title = session.title?.trim();
+      if (title) setName({ sessionId: holder, title });
+    });
+    return () => lifetime.abort();
+  }, [host, holder]);
+  if (refusal.status === 'task_choices') return (
+    <Stack gap="xsmall" align="flex-start">
+      {label === undefined ? null : <Status tone="secondary" label={label} />}
+      <TriageBulkTaskChoicesNotice choices={refusal.choices} />
+    </Stack>
+  );
+  const reason = holder === undefined
+    ? refusal.status === 'uncertain'
+      ? text('plugins.triage.surface.session.handoffUncertain', 'Happier could not confirm this action. Press again to resume the same request.')
+      : text('plugins.triage.surface.session.handoffUnavailable', 'This action could not be completed.')
+    : name?.sessionId === holder
+      ? text('plugins.triage.surface.bulk.takenBy', 'Taken by {session}', { session: name.title })
+      : text('plugins.triage.surface.bulk.alreadyTaken', 'Already taken');
+  return (
+    <Stack gap="xsmall" align="flex-start">
+      {label === undefined ? null : <Status tone="secondary" label={label} />}
+      {'reason' in refusal ? <ActionFailureDetails code={refusal.reason}
+        message={'message' in refusal ? refusal.message : undefined} inline={{ fallback: reason }} />
+        : <Status tone="warning" label={reason} />}
+    </Stack>
+  );
 }
 
 function TriageBulkTaskChoicesNotice({ choices }: Readonly<{

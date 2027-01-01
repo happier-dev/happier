@@ -2,7 +2,7 @@ import type { PluginActionInputById, PluginActionResultById } from '@happier-dev
 import type { SessionId } from '@happier-dev/plugin-sdk/sessions';
 import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 
-import type { TriageTaskClaimReceiptV1 } from '../actions/taskTakeProtocol.js';
+import type { TriageTaskClaimReceiptV1, TriageOutsideTaskTakeV1Schema } from '../actions/taskTakeProtocol.js';
 import { buildClaimedTriageTaskAttachment } from '../composer/claimedTaskAttachment.js';
 import { buildTriageEntryAttachmentPresentation, buildTriageForgeEvidenceAttachmentDraftV1 } from '../composer/mutationPlan.js';
 import { planTriageActionDeliveryV1 } from './actionDelivery.js';
@@ -52,6 +52,7 @@ export type TriageEntrySessionDeliveryRequestV1 = Readonly<{
         display: TriageEntrySessionLinkDisplayV1;
         sourceInstanceId: string;
         title: string;
+        take?: ReturnType<typeof TriageOutsideTaskTakeV1Schema.parse>;
     }>[];
     /**
      * This press's one delivery identity.
