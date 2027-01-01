@@ -1,45 +1,49 @@
 import * as React from 'react';
 import { readWorkflowGoalReviewSourceV1 } from '@happier-dev/protocol/workflows/workflowGoalConditionsV1';
-import { readWorkflowGoalReviewVerdictsV1 } from '@happier-dev/protocol/workflows/workflowGoalEvaluationV1';
+import { useStore } from 'zustand';
+import { useShallow } from 'zustand/react/shallow';
 
 import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { useHomeAccountProfiles } from '@/components/account/useHomeAccountProfiles';
 import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
 import { Modal } from '@/modal';
-import { readAppReviewRoundEvidence } from '@/sync/api/reviews/detail';
 import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import type { SessionWorkStateItem } from '@/sync/domains/session/workState/sessionWorkStateTypes';
 import { createWorkflowInvocationRoute } from '@/sync/domains/workflows/workflowRunRoute';
+import { observeReviewRoundVerdict, reviewRoundVerdictKey, reviewRoundVerdicts } from '@/sync/engine/reviews/roundVerdict';
 import { resolveSessionGoalFailurePresentation } from '@/sync/ops/sessionGoalOperationFailure';
 import { t } from '@/text';
 import { getErrorMessage } from '@/utils/errors/getErrorMessage';
 
 import type { GoalPersonAnswer } from './SessionGoalConditions';
-import { buildSessionGoalConditionViews, readGoalConditionPeople } from './sessionGoalConditionViews';
+import { buildSessionGoalConditionViews, readGoalConditionPeople, type GoalReviewReads } from './sessionGoalConditionViews';
 import type { SessionWorkStateGoalOperationResult, SessionWorkStateGoalSetRequest } from './sessionGoalMutationModel';
 
 const NONE: ReturnType<typeof buildSessionGoalConditionViews> = { items: [], past: [] };
 
-type ReviewVerdicts = Awaited<ReturnType<typeof readWorkflowGoalReviewVerdictsV1>>;
-
-/** What the Reviews a Goal names say to whoever looks, read when the lines show and again when the Goal changes. */
-function useGoalReviewVerdicts(goal: SessionWorkStateItem | null, serverId: string | null, accountId: string | undefined): ReviewVerdicts | undefined {
-    const [read, setRead] = React.useState<Readonly<{ asked: string; verdicts: ReviewVerdicts }> | null>(null);
-    const conditions = goal?.conditions?.filter(condition => readWorkflowGoalReviewSourceV1(condition)) ?? [];
-    const asked = goal?.revision && serverId && accountId && conditions.length > 0
-        ? JSON.stringify([serverId, accountId, goal.revision, goal.status, conditions]) : null;
+/** What the Reviews a Goal names say to whoever looks: read when the lines show and when the Goal changes, and kept current with each Review. */
+function useGoalReviewVerdicts(goal: SessionWorkStateItem | null, serverId: string | null, accountId: string | undefined): GoalReviewReads | undefined {
+    const scope = goal?.revision && serverId && accountId ? { serverId, accountId } : null;
+    const named = (scope && goal?.conditions || []).flatMap(condition => {
+        const round = readWorkflowGoalReviewSourceV1(condition)?.round;
+        return scope && round ? [{ condition, round, key: reviewRoundVerdictKey(scope, round) }] : [];
+    });
+    const asked = JSON.stringify([goal?.revision, goal?.status, named]);
     React.useEffect(() => {
-        if (asked === null || !goal?.revision || !serverId || !accountId) return;
-        const controller = new AbortController();
-        void readWorkflowGoalReviewVerdictsV1({ revision: goal.revision, conditions },
-            round => readAppReviewRoundEvidence({ serverId, accountId }, round, controller.signal)
-        ).then(verdicts => { if (!controller.signal.aborted) setRead({ asked, verdicts }); }, () => {
-            // The reader settles its own refusals. Without its answer the lines keep saying that it isn't known.
-        });
-        return () => controller.abort();
+        if (!scope) return;
+        const releases = named.map(({ condition, round }) => observeReviewRoundVerdict(scope, round, condition));
+        return () => releases.forEach(release => release());
         // `asked` holds everything the read depends on.
     }, [asked]);
-    return read?.asked === asked ? read?.verdicts : undefined;
+    const known = useStore(reviewRoundVerdicts, useShallow(verdicts => named.map(({ key }) => verdicts[key])));
+    if (named.length === 0) return undefined;
+    return {
+        verdicts: named.flatMap(({ condition }, index) => {
+            const verdict = known[index]?.verdict;
+            return verdict ? [{ ...verdict, conditionId: condition.id }] : [];
+        }),
+        reading: named.flatMap(({ condition }, index) => known[index] ? [] : [condition.id]),
+    };
 }
 
 /** A Goal's conditions as the Goal control and the conversation show them, with the names of who answered. */

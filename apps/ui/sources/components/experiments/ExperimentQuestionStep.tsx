@@ -1,18 +1,19 @@
 import * as React from 'react';
 import { ScrollView } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { PageLoadingRows } from '@/components/ui/layout/PageLoadingRows';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
+import { ExperimentQuestion } from './ExperimentQuestion';
 import { ExperimentVisitorQuestion } from './ExperimentVisitorQuestion';
+import { useExperimentAnswer } from './useExperimentAnswer';
 import { useExperimentRunView } from './useExperimentRunView';
 import { useExperimentVisitorAnswer } from './useExperimentVisitorAnswer';
 
-/** The question of a round where the Run lists its steps: the same one as on the experiment's page, with its pictures and answers. */
-export function ExperimentVisitorQuestionStep(props: Readonly<{
+/** What an experiment asks, where the Run lists its steps: the same question as on the experiment's page, with the same answers. */
+export function ExperimentQuestionStep(props: Readonly<{
     run: WorkflowRunSummaryV1;
     accountLifetime: ServerAccountScopeLifetime;
     title: string;
@@ -23,16 +24,15 @@ export function ExperimentVisitorQuestionStep(props: Readonly<{
 }>) {
     const { run, accountLifetime, title, definition, canAnswer, fallback } = props;
     const { view, experiment, failure } = useExperimentRunView({ run, accountLifetime, title, maxTries: null, definition });
-    const answering = useExperimentVisitorAnswer({ experiment, accountLifetime, canAnswer });
+    const answering = useExperimentAnswer({ experiment, accountLifetime, canAnswer });
+    const visitorAnswering = useExperimentVisitorAnswer({ experiment, accountLifetime, canAnswer });
+    const item = view?.tries.find((candidate) => candidate.id === view.asksAfterId);
     const now = view?.visitors?.now;
-    if (now?.kind !== 'question' && (view !== null || failure !== null)) return fallback;
+    if (!item && now?.kind !== 'question' && (view !== null || failure !== null)) return fallback;
     return (
-        <ScrollView testID="experiment-visitor-question-step" contentContainerStyle={styles.body}>
-            {now?.kind === 'question' ? <ExperimentVisitorQuestion {...answering} question={now} beside={false} /> : <PageLoadingRows testID="experiment-visitor-question-loading" />}
+        <ScrollView testID="experiment-question-step">
+            {view && item ? <ExperimentQuestion {...answering} view={view} item={item} />
+                : now?.kind === 'question' ? <ExperimentVisitorQuestion {...visitorAnswering} question={now} beside={false} /> : <PageLoadingRows testID="experiment-question-loading" />}
         </ScrollView>
     );
 }
-
-const styles = StyleSheet.create((theme) => ({
-    body: { padding: theme.space.s16 },
-}));

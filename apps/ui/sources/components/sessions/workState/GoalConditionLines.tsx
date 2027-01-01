@@ -21,6 +21,8 @@ export type GoalConditionLineState = Readonly<{
     detail?: string;
     /** Only a person can say it, and nobody has. */
     needsYou?: boolean;
+    /** What it says is being read for the first time. */
+    loading?: boolean;
 }>;
 
 /**
@@ -100,7 +102,7 @@ function GoalConditionCardLine(props: React.ComponentProps<typeof GoalConditionL
     return (
         <View testID={props.testID} style={styles.cardLine}>
             <View style={styles.cardMark}>
-                {props.working && !leftOut && state?.kind !== 'met' && !state?.needsYou
+                {(props.working || state?.loading) && !leftOut && state?.kind !== 'met' && !state?.needsYou
                     ? <ActivitySpinner size={MARK_PX} color={theme.colors.text.secondary} />
                     : state ? <GoalConditionMark state={state} leftOut={leftOut === true} /> : null}
             </View>
@@ -127,6 +129,7 @@ function GoalConditionCardLine(props: React.ComponentProps<typeof GoalConditionL
 function GoalConditionMark({ state, leftOut }: Readonly<{ state: GoalConditionLineState; leftOut: boolean }>) {
     const { theme } = useUnistyles();
     if (leftOut) return <Icon name="cloud-slash" size={MARK_PX} color={theme.colors.text.tertiary} />;
+    if (state.loading) return <ActivitySpinner size={MARK_PX} color={theme.colors.text.secondary} />;
     if (state.needsYou) return <View style={styles.needsYou}><View style={styles.needsYouDot} /></View>;
     if (state.kind === 'notKnown') return null;
     const met = state.kind === 'met';

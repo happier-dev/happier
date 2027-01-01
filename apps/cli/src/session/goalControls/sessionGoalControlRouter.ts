@@ -198,12 +198,12 @@ async function executeSessionGoalControl(params: RouteSessionGoalControlParams):
     phaseStartedAt = now;
   };
   params.signal?.throwIfAborted();
-  const refuseReviewedCompletion = (reason: string) => {
+  const refuseReviewedCompletion = (detail: string) => {
     if (params.request?.status !== 'complete') return null;
     const goal = readSessionWorkStatePrimaryGoalV1(readSessionWorkStateV1FromMetadata(params.metadata));
     const reviewed = goal?.status === 'complete' ? undefined
       : goal?.conditions?.find(condition => readWorkflowGoalReviewSourceV1(condition));
-    return reviewed ? refuseGoalReviewCondition(reviewed.name, 'not_known', reason) : null;
+    return reviewed ? refuseGoalReviewCondition(reviewed.name, { reason: 'no_access', detail }) : null;
   };
   const refusedForAnotherPerson = params.actsForAnotherPerson ? refuseReviewedCompletion('permission_denied') : null;
   if (refusedForAnotherPerson) return refusedForAnotherPerson;

@@ -113,6 +113,7 @@ import { WorkflowEditorHostScreen, type WorkflowEditorSource } from './WorkflowE
 import { WorkflowEditorBody } from './WorkflowEditorBody';
 import { DetailsPaneHost } from '@/components/appShell/panes/details/DetailsPaneHost';
 import { WorkflowInvocationReview } from '@/components/workflows/run/WorkflowInvocationReview';
+import { ExperimentQuestion } from '@/components/experiments/ExperimentQuestion';
 import { ExperimentVisitorQuestion } from '@/components/experiments/ExperimentVisitorQuestion';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
@@ -2722,7 +2723,7 @@ describe('WorkflowRunScreen', () => {
         try {
             await act(async () => screen.findAllByType(SegmentedTabBar).find((tabs) => tabs.props.activeTabId === 'path')!.props.onSelectTab('steps'));
             await vi.waitFor(() => expect(screen.findAllByType(WorkflowInvocationReview)).toHaveLength(1));
-            expect(screen.findByTestId('experiment-visitor-question-loading')).toBeNull();
+            expect(screen.findByTestId('experiment-question-loading')).toBeNull();
         } finally {
             await screen.unmount();
         }
@@ -2741,13 +2742,13 @@ describe('WorkflowRunScreen', () => {
             wrap: (page) => <AppPaneProvider><ModalProvider>{page}</ModalProvider></AppPaneProvider> });
         try {
             await vi.waitFor(() => expect(screen.findByTestId('experiment-visitor-keep')).not.toBeNull());
-            expect(screen.findByTestId('experiment-visitor-question-step')).toBeNull();
+            expect(screen.findByTestId('experiment-question-step')).toBeNull();
             await act(async () => screen.findAllByType(SegmentedTabBar).find((tabs) => tabs.props.activeTabId === 'path')!.props.onSelectTab('steps'));
-            await vi.waitFor(() => expect(screen.findByTestId('experiment-visitor-question-step')).not.toBeNull());
+            await vi.waitFor(() => expect(screen.findByTestId('experiment-question-step')).not.toBeNull());
             const questions = () => screen.findAllByType(ExperimentVisitorQuestion).length;
             await vi.waitFor(() => expect(questions()).toBe(1));
             await act(async () => screen.findAllByType(DetailsPaneHost).find((host) => host.props.details && host.props.onCloseDetails)!.props.onCloseDetails());
-            await vi.waitFor(() => expect(screen.findByTestId('experiment-visitor-question-step')).toBeNull());
+            await vi.waitFor(() => expect(screen.findByTestId('experiment-question-step')).toBeNull());
             expect(questions()).toBe(1);
         } finally {
             await screen.unmount();
@@ -2837,6 +2838,41 @@ describe('WorkflowRunScreen', () => {
             answer.mockResolvedValueOnce({ run: { ...run, state: 'queued', revision: run.revision + 1 }, invocation: details[1]!.index, disposition: 'completed' });
             await screen.pressByTestIdAsync('experiment-finish');
             expect(answer.mock.lastCall?.[0]).toMatchObject({ value: 'finish' });
+        } finally {
+            answer.mockRestore();
+            await screen.unmount();
+        }
+    });
+
+    it.each([390, 1440])('asks between two tries among the steps as on the page, once, without the words of a Workflow: %s wide', async (width) => {
+        Object.assign(platformViewport, { width, height: 844 });
+        const run = createWorkflowRunSummaryFixture({ id: routeState.runId, state: 'waiting_for_review', origin: { kind: 'direct' }, availability: { cancel: true, pause: false } });
+        const at = (blockId: string, sequence: string, lifecycle: 'running' | 'waiting_for_review', envelope: Record<string, unknown>) => {
+            const index = createWorkflowInvocationIndexFixture({ id: `${blockId}-row`, runId: run.id, sequence, lifecycle });
+            return { index, parentRevision: run.revision, progress: WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', attempt: index.attempt,
+                logicalInvocationRecordId: index.id, invocationPath: { blockId, scope: [{ kind: 'iteration', blockId: 'trials', index: 0 }] }, ...envelope }) };
+        };
+        const held = at('ask-me', '2', 'waiting_for_review', { blockKind: 'wait' });
+        const details = [at('trials', '1', 'running', { blockKind: 'loop', frame: { ownerBlockId: 'trials', source: { kind: 'iteration', index: '0' } }, container: { kind: 'body', nextBlockOrdinal: '0' } }), held];
+        const [step] = DEFINITION.blocks;
+        const definition = { ...DEFINITION, starterOrigin: IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN, blocks: [step!, { kind: 'wait' as const, id: 'ask-me', name: 'Ask me',
+            document: { text: 'Review.', references: [], attachments: [] }, choices: [{ id: 'continue', label: 'Continue' }, { id: 'finish', label: 'Finish' }] }] };
+        const { workflowRunDetailActions } = await import('@/sync/domains/workflows/workflowRunDetailActions');
+        const answer = vi.spyOn(workflowRunDetailActions, 'completeReview').mockRejectedValue(new WorkflowActionError({ message: 'machine_offline', rawCode: 'machine_offline' }));
+        const screen = await renderRunScreen({ run, definition, invocations: details.map(({ index }) => index), invocationDetails: details, attentionInvocations: [held.index],
+            wrap: (page) => <AppPaneProvider><ModalProvider>{page}</ModalProvider></AppPaneProvider> });
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('experiment-page')).not.toBeNull());
+            await act(async () => screen.findAllByType(SegmentedTabBar).find((tabs) => tabs.props.activeTabId === 'path')!.props.onSelectTab('steps'));
+            await vi.waitFor(() => expect(readContentProps()?.invocationProgressById?.get(held.index.id)).toBeDefined());
+            await act(async () => { readContentProps()!.onSelectInvocation(held.index.id); });
+            await vi.waitFor(() => expect(screen.findByTestId('experiment-question-step')).not.toBeNull());
+            expect(screen.findAllByType(WorkflowInvocationReview)).toHaveLength(0);
+            expect(readContentProps()?.selectedTitle).toBe(t('tools.names.question'));
+            // A phone's tray lies over the page that asks as well; a wide page asks beside its steps alone.
+            await vi.waitFor(() => expect(screen.findAllByType(ExperimentQuestion)).toHaveLength(width === 390 ? 2 : 1));
+            await act(async () => { screen.findByTestId('experiment-question-step')!.findByType(ExperimentQuestion).props.onAnswer('continue'); });
+            expect(answer).toHaveBeenLastCalledWith(expect.objectContaining({ invocation: { recordId: 'ask-me-row' }, value: 'continue' }));
         } finally {
             answer.mockRestore();
             await screen.unmount();

@@ -203,12 +203,21 @@ function answerState(
     };
 }
 
-/** What the named Review says; one that couldn't be read isn't known, with its owner's reason. */
-function reviewState({ status, detail }: Pick<WorkflowGoalConditionVerdictV1, 'status' | 'detail'>): GoalConditionLineState {
+const REVIEW_OPEN_WORDS: Partial<Record<WorkflowGoalEvidenceReasonV1, TranslationKeyNoParams>> = {
+    proof_missing: 'goalControl.conditions.reviewUnclear', source_changed: 'goalControl.conditions.reviewOutdated',
+    review_requested_changes: 'goalControl.conditions.reviewAsksChanges', check_failed: 'goalControl.conditions.reviewOpenFinding',
+};
+
+/** What the Goal's named Reviews say: the last known answers, and the conditions that are read for the first time. */
+export type GoalReviewReads = Readonly<{ verdicts: readonly WorkflowGoalConditionVerdictV1[]; reading: readonly string[] }>;
+
+/** What the named Review says and why; one that couldn't be read isn't known, with its owner's reason. */
+function reviewState({ status, reason, detail }: Pick<WorkflowGoalConditionVerdictV1, 'status' | 'reason' | 'detail'>): GoalConditionLineState {
     if (status === 'met') return { kind: 'met', label: t('goalControl.conditions.met') };
-    if (status === 'not_met') return { kind: 'notMet', label: t('goalControl.conditions.notMet') };
-    const why = detail && resolveActionExecutionFailureMessage({ ok: false, errorCode: detail, error: detail }, t('common.requestFailed'));
-    return { kind: 'notKnown', label: t('goalControl.conditions.notKnown'), ...(why ? { detail: why } : {}) };
+    const words = reason && REVIEW_OPEN_WORDS[reason];
+    const why = words ? t(words) : detail && resolveActionExecutionFailureMessage({ ok: false, errorCode: detail, error: detail }, t('common.requestFailed'));
+    return { ...(status === 'not_met' ? { kind: 'notMet', label: t('goalControl.conditions.notMet') } as const
+        : { kind: 'notKnown', label: t('goalControl.conditions.notKnown') } as const), ...(why ? { detail: why } : {}) };
 }
 
 /** Who answered, as the reader knows them, and the moment the ages are told from. */
@@ -258,7 +267,7 @@ export function buildSessionGoalConditionViews(
     openInvocation: (invocation: WorkflowAcceptedInvocationAddressV1) => void,
     people: ConditionPeople = { nameOf: () => null, now: Date.now() },
     openReview?: (round: ReviewRoundBindingV1) => void,
-    reviews: readonly WorkflowGoalConditionVerdictV1[] = [],
+    { verdicts: reviews, reading }: GoalReviewReads = { verdicts: [], reading: [] },
 ): Readonly<{ items: readonly SessionGoalConditionView[]; past: readonly SessionGoalPastAnswerView[] }> {
     const currentAnswers = readCurrentSessionGoalConditionAnswersV1(goal) ?? [];
     const earlier: readonly SessionGoalConditionHistoryEntryV1[] = goal.conditionHistory ?? [];
@@ -282,9 +291,11 @@ export function buildSessionGoalConditionViews(
         const reviewSource = readWorkflowGoalReviewSourceV1(condition);
         const review = reviews.find(candidate => candidate.conditionId === condition.id);
         const verdict = review?.status ?? answer?.verdict;
-        const state = reviewSource ? reviewState(review ?? { status: verdict ?? 'not_known' })
+        // Nothing true can be said before the first read ends, unless a check has said it.
+        const loading = reviewSource !== undefined && reading.includes(condition.id) && (answer?.verdict ?? 'not_known') === 'not_known';
+        const state: GoalConditionLineState = loading ? { kind: 'notKnown', label: t('common.loading'), loading } : reviewSource ? reviewState(review ?? { status: verdict ?? 'not_known' })
             : answerState(answer, condition.kind, people, condition.proof, fewerCases, condition.kind === 'measure' && condition.source !== undefined);
-        const open = areSessionGoalConditionsMetV1({ ...goal, conditions: [condition] }, metReviews) ? undefined
+        const open = loading || areSessionGoalConditionsMetV1({ ...goal, conditions: [condition] }, metReviews) ? undefined
             : state.kind === 'met' && condition.proof !== 'person' ? 'checkedAgain' as const : 'missing' as const;
         return {
             id: condition.id, name: condition.name, target: describeGoalConditionTarget(condition),
@@ -296,7 +307,7 @@ export function buildSessionGoalConditionViews(
             // A reached Goal has nothing left to confirm, but a yes too many can still be taken back.
             ...(condition.proof === 'person' && (goal.status !== 'complete' || reached) ? { personAnswer: said?.person.answer ?? null } : {}),
             // Asked and not answered: by a person who hasn't looked, or by a check that couldn't tell.
-            ...(verdict === 'not_known' || (condition.proof === 'person' && said?.person.answer !== 'yes') ? { stuck: true as const } : {}),
+            ...((verdict === 'not_known' && !loading) || (condition.proof === 'person' && said?.person.answer !== 'yes') ? { stuck: true as const } : {}),
         };
     });
     const current = new Set((goal.conditions ?? []).map(condition => condition.id));

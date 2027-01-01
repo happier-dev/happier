@@ -78,7 +78,7 @@ export function ExperimentPage(props: Readonly<{
     visitorQuestion?: ExperimentVisitorAnswering;
     /** What the Run waits for the person to approve: it stands where the page says what happens now. */
     approval?: React.ReactNode;
-    /** The question after a round is open beside the steps, with its answers. */
+    /** The question after a try or a round is open beside the steps, with its answers. */
     questionInSteps?: boolean;
     /** Today has no number: measure it once more, or have an agent repair the measurement. */
     onMeasureToday?: () => void;
@@ -194,7 +194,8 @@ export function ExperimentPage(props: Readonly<{
     const wideNow = asking || props.approval !== undefined || view.visitors !== undefined;
 
     // Its step asks beside the steps already: once is enough.
-    const askedBeside = beside && pageView === 'steps' && props.questionInSteps === true && view.end === null && view.visitors?.now?.kind === 'question' && view.hold === undefined && !props.approval;
+    const askedBeside = beside && pageView === 'steps' && props.questionInSteps === true && !props.approval
+        && (asking || (view.end === null && view.visitors?.now?.kind === 'question' && view.hold === undefined));
 
     const told = props.told ? <ExperimentTold text={props.told} onClose={() => props.onToldClose?.()} /> : null;
 

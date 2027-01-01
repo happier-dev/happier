@@ -331,6 +331,8 @@ export type WorkflowRunContentProps = Readonly<{
     /** True only after the unfiltered history cursor is exhausted. */
     invocationHistoryComplete: boolean;
     selectedInvocationId: string | null;
+    /** What the selected step is called where its own name says nothing to the reader. */
+    selectedTitle?: string;
     onSelectInvocation: (invocationId: string) => void;
     /**
      * The canonical pane or exact phone page releases selection through the
@@ -2540,7 +2542,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     ]);
     const selectedDetailTitle = selectedInvocation === null
         ? t('workflows.run.untitled')
-        : invocationLabel(selectedInvocation) ?? t('workflows.run.untitled');
+        : props.selectedTitle ?? invocationLabel(selectedInvocation) ?? t('workflows.run.untitled');
 
     const selectedExecution = props.selectedInvocationProgress?.execution;
     const headerExecution = props.selectedRelatedExecution?.execution ?? selectedExecution;

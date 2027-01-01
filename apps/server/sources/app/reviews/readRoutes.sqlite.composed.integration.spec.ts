@@ -2267,8 +2267,10 @@ describe('Review read Actions through authenticated HTTP', () => {
 
         const turnOf = (accountId: string, sessionId: string) => ({ requestRef: 'turn', origin: null,
             requester: { serverId: 'home', accountId }, persona: { serverId: 'home', sessionId } });
-        const refused = (reason: string) => ({ ok: false, errorCode: 'goal_conditions_open', error: expect.stringContaining(reason) });
         const unnamed = 'action_account_scope_changed', anotherPerson = 'permission_denied';
+        const said = { [unnamed]: 'it isn\'t clear for whom its Review should be read', [anotherPerson]: 'its Review can\'t be read for the person who asked',
+            review_not_found: 'its Review can\'t be found, or the person who asked can\'t open it' };
+        const refused = (reason: keyof typeof said) => ({ ok: false, errorCode: 'goal_conditions_open', error: `The Goal stays open. "Review": ${said[reason]}.` });
         const finish = { status: 'complete' as const, expectedRevision: 'goal-1' };
 
         await runWithServerHttpBaseUrl(origin, async () => {

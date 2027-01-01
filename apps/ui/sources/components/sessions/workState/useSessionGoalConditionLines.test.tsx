@@ -1,12 +1,14 @@
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { deriveArtifactStoredKindV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 import { renderHook, standardCleanup } from '@/dev/testkit';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import type { SessionWorkStateItem } from '@/sync/domains/session/workState/sessionWorkStateTypes';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { t } from '@/text';
 
 const boundary = vi.hoisted(() => ({ machine: vi.fn() }));
@@ -30,6 +32,8 @@ const goalAt = (revision: string): SessionWorkStateItem => ({
         invocation: { runId: 'run', invocationRecordId: 'check', invocationAttempt: '0' },
         condition: { kind: 'qualitative', name: reviewed.name, words: reviewed.words } }],
 });
+/** The same Goal before any check. */
+const unchecked = (revision: string): SessionWorkStateItem => ({ ...goalAt(revision), conditionAnswers: undefined });
 
 it('says what the named Review says to whoever looks, again after the Goal changed, and why when it can\'t be read', async () => {
     const source = { kind: 'pullRequest', locator: { providerId: 'github', repository: 'acme/repo', number: 7 } };
@@ -58,22 +62,49 @@ it('says what the named Review says to whoever looks, again after the Goal chang
         return { success: true, observation: { kind: 'pullRequestHead', locator: source.locator, headOid: head } };
     });
     const address = { serverId: served.homes.home!.id, viewerAccountId: 'viewer' };
-    const hook = await renderHook((props: Parameters<typeof useSessionGoalConditionLines>[0]) => useSessionGoalConditionLines(props),
-        { initialProps: { ...address, goal: goalAt('r1') } });
+    const shown: unknown[] = [];
+    const hook = await renderHook((props: Parameters<typeof useSessionGoalConditionLines>[0]) => {
+        const lines = useSessionGoalConditionLines(props);
+        shown.push(lines.items[0]);
+        return lines;
+    },
+        { initialProps: { ...address, goal: unchecked('r1') } });
     const line = () => hook.getCurrent().items[0]!;
-    await vi.waitFor(() => expect(line()).not.toHaveProperty('open'));
-    expect(line().state).toEqual({ kind: 'met', label: t('goalControl.conditions.met') });
+    // Until the first read ends the line doesn't claim that nothing is known.
+    expect(shown[0]).toMatchObject({ state: { kind: 'notKnown', label: t('common.loading'), loading: true } });
+    expect(shown[0]).not.toHaveProperty('open');
+    expect(shown[0]).not.toHaveProperty('stuck');
+    await vi.waitFor(() => expect(line().state).toEqual({ kind: 'met', label: t('goalControl.conditions.met') }));
+    expect(line()).not.toHaveProperty('open');
 
     // The same Goal isn't asked about again; a changed one is.
     await hook.rerender({ ...address, goal: goalAt('r1') });
     changesRequested = true;
     await hook.rerender({ ...address, goal: goalAt('r2') });
-    await vi.waitFor(() => expect(line().state).toEqual({ kind: 'notMet', label: t('goalControl.conditions.notMet') }));
+    const askedForChanges = { kind: 'notMet', label: t('goalControl.conditions.notMet'), detail: t('goalControl.conditions.reviewAsksChanges') };
+    await vi.waitFor(() => expect(line().state).toEqual(askedForChanges));
+
+    // Home says which Review changed: an open page reads it again, and another Review's change leaves it alone.
+    const change = (id: string) => act(async () => { publishHomeAccountChange(address.serverId, [id], { changeKinds: ['artifact'], feedPageConsumed: true,
+        artifactKinds: [deriveArtifactStoredKindV1({ kind: REVIEW_ARTIFACT_KIND_V1 })] }); });
+    await change('another-review');
+    changesRequested = false;
+    await change(reviewId);
+    await vi.waitFor(() => expect(line().state).toMatchObject({ kind: 'met' }));
+    expect(readers).toHaveLength(3);
+
+    // Somebody who comes back sees the last known answer while it is read again.
+    await act(async () => { await hook.unmount(); });
+    const states: unknown[] = [], goal = unchecked('r2');
+    const again = await renderHook(() => { const lines = useSessionGoalConditionLines({ ...address, goal }); states.push(lines.items[0]!.state.kind); return lines; });
+    await vi.waitFor(() => expect(readers).toHaveLength(4));
+    expect(new Set(states)).toEqual(new Set(['met']));
+    await act(async () => { await again.unmount(); });
 
     refused = true;
-    await hook.rerender({ ...address, goal: goalAt('r3') });
-    await vi.waitFor(() => expect(line()).toMatchObject({ open: 'missing', stuck: true,
+    const last = await renderHook(() => useSessionGoalConditionLines({ ...address, goal: goalAt('r3') }));
+    await vi.waitFor(() => expect(last.getCurrent().items[0]).toMatchObject({ open: 'missing', stuck: true,
         state: { kind: 'notKnown', label: t('goalControl.conditions.notKnown'), detail: t('artifacts.notFoundReason') } }));
-    expect(readers).toEqual(['viewer', 'viewer', 'viewer']);
-    await act(async () => { await hook.unmount(); });
+    expect(readers).toEqual(Array.from({ length: 5 }, () => 'viewer'));
+    await act(async () => { await last.unmount(); });
 });

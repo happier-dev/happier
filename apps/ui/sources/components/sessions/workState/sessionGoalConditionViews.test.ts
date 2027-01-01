@@ -5,7 +5,7 @@ import type { WorkflowGoalConditionV1 } from '@happier-dev/protocol/workflows/wo
 
 import { t } from '@/text';
 
-import { buildSessionGoalConditionViews, readGoalConditionPeople, goalConditionDrafts, goalConditionDraftsReady, goalConditionsFromDrafts, projectSessionGoalHeadline } from './sessionGoalConditionViews';
+import { buildSessionGoalConditionViews, readGoalConditionPeople, goalConditionDrafts, goalConditionDraftsReady, goalConditionsFromDrafts, projectSessionGoalHeadline, type GoalReviewReads } from './sessionGoalConditionViews';
 
 const words: WorkflowGoalConditionV1 = { id: 'offer', name: 'Offer and dates', kind: 'qualitative', words: 'The same everywhere', mustStay: false, proof: 'self' };
 const orders: WorkflowGoalConditionV1 = {
@@ -123,11 +123,15 @@ describe('the conditions of a Goal', () => {
         const answer = { conditionId: 'reviewed', invocation, revision: 'r2', verdict: 'met' as const,
             condition: { kind: 'qualitative' as const, name: reviewed.name, words: 'Review is clear' } };
         const openReview = vi.fn();
-        const line = (conditionAnswers: SessionWorkStateItem['conditionAnswers'], ...read: Parameters<typeof buildSessionGoalConditionViews>[4][]) =>
-            buildSessionGoalConditionViews({ ...goal, conditions: [reviewed], conditionAnswers }, () => {}, undefined, openReview, ...read).items[0]!;
+        const line = (conditionAnswers: SessionWorkStateItem['conditionAnswers'], verdicts: GoalReviewReads['verdicts'] = [], reading: GoalReviewReads['reading'] = []) =>
+            buildSessionGoalConditionViews({ ...goal, conditions: [reviewed], conditionAnswers }, () => {}, undefined, openReview, { verdicts, reading }).items[0]!;
         expect(line([answer])).toMatchObject({ state: { kind: 'met' }, open: 'checkedAgain' });
         expect(line([answer], [{ conditionId: 'reviewed', status: 'met' }])).not.toHaveProperty('open');
-        expect(line([answer], [{ conditionId: 'reviewed', status: 'not_met', reason: 'review_requested_changes' }])).toMatchObject({ state: { kind: 'notMet' }, open: 'missing' });
+        expect(line([answer], [{ conditionId: 'reviewed', status: 'not_met', reason: 'review_requested_changes' }])).toMatchObject({ state: { kind: 'notMet', detail: t('goalControl.conditions.reviewAsksChanges') }, open: 'missing' });
+        expect(line(undefined, [{ conditionId: 'reviewed', status: 'not_known', reason: 'proof_missing' }]).state.detail).toBe(t('goalControl.conditions.reviewUnclear'));
+        // A first read says nothing yet, and doesn't hide what a check has said.
+        expect(line(undefined, [], ['reviewed'])).toMatchObject({ state: { loading: true } });
+        expect(line([answer], [], ['reviewed'])).toMatchObject({ state: { kind: 'met' }, open: 'checkedAgain' });
         const unread = line(undefined, [{ conditionId: 'reviewed', status: 'not_known', reason: 'no_access', detail: 'permission_denied' }]);
         expect(unread).toMatchObject({ open: 'missing', stuck: true, state: { kind: 'notKnown', detail: t('errors.permissionDenied') } });
         expect(unread).not.toHaveProperty('unanswered');

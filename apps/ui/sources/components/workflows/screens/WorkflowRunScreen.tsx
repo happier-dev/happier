@@ -55,7 +55,7 @@ import { resolveTriggerEditorHref } from '../triggers/triggerEditorDestination';
 import { useDiscussionTaskSources } from '@/components/discussions/useDiscussionTaskSources';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { ExperimentRunPage } from '@/components/experiments/ExperimentRunPage';
-import { ExperimentVisitorQuestionStep } from '@/components/experiments/ExperimentVisitorQuestionStep';
+import { ExperimentQuestionStep } from '@/components/experiments/ExperimentQuestionStep';
 import { buildProjectRouteHref } from '@/components/projects/detail/projectRouteState';
 import { PageLoadingRows } from '@/components/ui/layout/PageLoadingRows';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
@@ -2846,9 +2846,11 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     );
     const dateOnlySelectedWait = selectedInvocation?.waitDateOnly === true;
     const canAnswerSelectedReview = canStop && selectedInvocation?.lifecycle === 'waiting_for_review' && !dateOnlySelectedWait;
-    // The choice between versions names them and shows them; as a bare result it would ask for an ID.
-    const asksVisitorChoice = visibleDefinition?.starterOrigin === IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN
-        && selectedInvocation?.lifecycle === 'waiting_for_review' && selectedReviewProgress?.invocationPath.blockId === 'visitor-answer';
+    // An experiment asks in its own words, on its page and here: as a bare result its questions would ask for an ID or a code.
+    const experimentQuestionBlockId = visibleDefinition?.starterOrigin === IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN
+        && selectedInvocation?.lifecycle === 'waiting_for_review' ? selectedReviewProgress?.invocationPath.blockId : undefined;
+    const asksAfterTry = experimentQuestionBlockId === 'ask-me';
+    const asksExperimentQuestion = asksAfterTry || experimentQuestionBlockId === 'visitor-answer' || experimentQuestionBlockId === 'visitor-answer-next';
     const stopFromSelectedWait = canAnswerSelectedReview && selectedReviewProgress?.blockKind === 'wait' && selectedEvidenceConfirmed
         && summary?.availability.cancel && selectedInvocation
         && !isWorkflowActionApprovalInvocationV1(selectedInvocation)
@@ -3158,7 +3160,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const pausedReviewFeedback = acceptedReview?.contentIdentity === contentIdentity && acceptedReview.invocationId === selectedInvocationId
         && (summary.state === 'paused' || summary.state === 'pause_requested')
         ? <Text testID="workflow-review-settled" accessibilityLiveRegion="polite" style={styles.notice}>{t('workflows.review.acceptedPaused')}</Text> : null;
-    const renderVisitorChoice = (review: React.ReactElement) => asksVisitorChoice && accountLifetime ? <ExperimentVisitorQuestionStep key={`${contentIdentity}:${selectedInvocation.id}`}
+    const renderExperimentQuestion = (review: React.ReactElement) => asksExperimentQuestion && accountLifetime ? <ExperimentQuestionStep key={`${contentIdentity}:${selectedInvocation.id}`}
         run={summary} accountLifetime={accountLifetime} title={runTitle.title} definition={shownDefinition} canAnswer={canStop} fallback={review} /> : review;
     const runPage = <WorkflowRunContent
                 originConversationTrigger={props.originConversationTrigger}
@@ -3241,6 +3243,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 serverId={activeAccountScope?.serverId ?? null}
                 invocationPage={requestedInvocationId !== null}
                 reviewInPlace={reviewInPlaceId !== null && reviewInPlaceId === selectedInvocationId}
+                selectedTitle={asksAfterTry ? t('tools.names.question') : undefined}
                 reviewOffersRunStop={stopFromSelectedWait !== undefined}
                 renderReviewCard={!dateOnlySelectedWait && selectedInvocation && selectedReviewProgress && selectedInvocationContentRevision !== null
                     && ((visibleAcceptedContext && visibleDefinition) || isWorkflowAdmissionReviewInvocationV1(selectedInvocation))
@@ -3250,7 +3253,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                                 ? selectedReviewProgress.wait !== undefined
                                 : WorkflowResultContractSchema.safeParse(selectedReviewProgress.resultContract).data?.kind === 'json'
                                     && selectedReviewProgress.result !== undefined && readWorkflowPlanResult(selectedReviewProgress.result) !== null)))
-                    ? (onDiscuss, placement) => <>{pausedReviewFeedback}{renderVisitorChoice(<WorkflowInvocationReview key={`${contentIdentity}:${selectedInvocation.id}`}
+                    ? (onDiscuss, placement) => <>{pausedReviewFeedback}{renderExperimentQuestion(<WorkflowInvocationReview key={`${contentIdentity}:${selectedInvocation.id}`}
                         run={summary} callerAccess={{ canEdit: canEdit || canAnswerSelectedReview }} acceptedContext={visibleAcceptedContext ?? undefined} invocation={selectedInvocation}
                         definition={visibleDefinition ?? undefined}
                         progress={selectedReviewProgress} contentRevision={selectedInvocationContentRevision} buffers={reviewBuffers}
@@ -3451,7 +3454,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         >
             <WorkflowAccountLifetimeProvider value={accountLifetime}>{experiment === null ? runPage : <ExperimentRunPage
                 run={summary} initialOpenId={firstParam(params.try) ?? undefined} accountLifetime={experiment} title={runTitle.title} definition={shownDefinition} steps={runPage} stepsUnderTitle={(lead, leadAsks) => React.cloneElement(runPage, { underTitle: true, lead, leadAsks })}
-                hold={experimentHold} questionInSteps={asksVisitorChoice}
+                hold={experimentHold} questionInSteps={asksExperimentQuestion}
                 approval={publicationRequests.length === 0 ? undefined : publicationRequests.map((request) => (
                     <WorkflowRunPublicationRequestRow key={request.artifactId} {...request} testID={`experiment-approval-${request.artifactId}`}
                         onOpen={() => { showApprovalReview({ ...request, onDismissed: () => {} }); }} />
