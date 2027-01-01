@@ -471,6 +471,25 @@ it.each([
   await screen.unmount();
 });
 
+it('keeps and saves the available tester’s draft alongside the other tester’s capture refusal', async () => {
+  const save = { ...REPORT, scenarios: REPORT.scenarios.filter(item => item.scenarioId === 'save'), steps: REPORT.steps.filter(item => item.scenarioId === 'save') };
+  const rename = { ...REPORT, scenarios: REPORT.scenarios.filter(item => item.scenarioId === 'rename'), steps: REPORT.steps.filter(item => item.scenarioId === 'rename') };
+  actions.answer = (actionId, input) => {
+    if (actionId !== 'workflow.definition.capture') return home(actionId, input);
+    return input.reviewerId === 'refused' ? { ok: false, error: 'denied', errorCode: 'permission_denied' } : captureAnswer(input, save);
+  };
+  const { screen } = await open([{ ...TESTER, report: save }, { ...TESTER, rowId: 'refused', name: 'Refused tester', report: rename }]);
+  expect(screen.getTextContent()).toContain(t('errors.permissionDenied'));
+  expect(screen.findHostByTestId('review-test:select:save')).not.toBeNull();
+  expect(screen.getTextContent()).toContain('Refused tester');
+  await tryThem(screen);
+  await screen.pressByTestIdAsync('review-test:save');
+  await vi.waitFor(() => expect(writes()).toHaveLength(1));
+  expect(writes()[0]!.title).toBe('Saving a filter');
+  expect(screen.getTextContent()).toContain(t('errors.permissionDenied'));
+  await screen.unmount();
+});
+
 it('says why when nothing of the run can be kept', async () => {
   const report: ReviewTryItReportV1 = { ...REPORT, targets: [{ targetId: 'desktop', kind: 'simulator' }] };
   actions.answer = (actionId, input) => home(actionId, input, report);

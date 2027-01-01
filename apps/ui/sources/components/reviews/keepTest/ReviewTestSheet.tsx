@@ -200,23 +200,25 @@ function testedBy(expectation: TryItExpectation, props: Pick<ReviewTestSheetProp
 function useTestDrafts(props: ReviewTestSheetProps, capture: ReviewTestClient['capture']) {
   const { onlyKey, reviewId, roundOrdinal, testers } = props;
   const [drafts, setDrafts] = React.useState<readonly TestDraft[] | null>(null);
-  const [problem, setProblem] = React.useState<WorkflowProblemPresentation | null>(null);
+  const [refusals, setRefusals] = React.useState<readonly Readonly<{ tester: TryItTester; problem: WorkflowProblemPresentation }>[]>([]);
   const [attempt, retry] = React.useReducer((count: number) => count + 1, 0);
   // The report as it stood when the sheet opened: a later push never replaces what the person is deciding.
   const [chosen] = React.useState(() => projectTryItExpectations(testers).filter(item => !onlyKey || item.key === onlyKey || item.scenarioId === onlyKey)
     .map(expectation => ({ expectation, result: testedBy(expectation, props) })));
   React.useEffect(() => {
     const controller = new AbortController();
-    setProblem(null);
-    const byTester = groupByTester(chosen);
-    void Promise.all([...byTester].map(async ([reviewerId, items]) => {
+    setRefusals([]);
+    const byTester = [...groupByTester(chosen)];
+    void Promise.allSettled(byTester.map(async ([reviewerId, items]) => {
       const captured = await capture({ reviewId, roundOrdinal, reviewerId, scenarios: items.map(({ expectation, result }) => ({
         scenarioId: expectation.scenarioId, targetId: expectation.targetId, ...(expectation.row === undefined ? {} : { row: expectation.row }),
         attempt: result.steps[0]!.attempt })) }, controller.signal);
       return captured ? items.map((item, index) => ({ ...item, captured, index })) : [];
     })).then(results => {
       if (controller.signal.aborted) return;
-      const read = new Map(results.flat().map(item => [item.expectation, item]));
+      const read = new Map(results.flatMap(result => result.status === 'fulfilled' ? result.value.map(item => [item.expectation, item] as const) : []));
+      setRefusals(results.flatMap((result, index) => result.status === 'rejected'
+        ? [{ tester: byTester[index]![1][0]!.result.tester, problem: resolveWorkflowProblemPresentation(result.reason) }] : []));
       const files = new Set<string>();
       const ids = new Set<string>();
       setDrafts(chosen.flatMap(({ expectation, result }): TestDraft[] => {
@@ -233,12 +235,12 @@ function useTestDrafts(props: ReviewTestSheetProps, capture: ReviewTestClient['c
           steps: readReviewTestSteps(captured, result.steps), definitionId: null, name, fileName, address: readReviewTestAddress(result.steps),
           selected: keepable && (chosen.length === 1 || result.verdict === 'passed'), decisions: {}, nameTaken: false, saved: null }];
       }));
-    }, error => { if (!controller.signal.aborted) setProblem(resolveWorkflowProblemPresentation(error)); });
+    });
     return () => controller.abort();
   }, [attempt, capture, chosen, reviewId, roundOrdinal]);
   const update = React.useCallback((id: string, change: Partial<TestDraft>) =>
     setDrafts(current => current?.map(draft => draft.id === id ? { ...draft, ...change } : draft) ?? null), []);
-  return { drafts, problem, retry, update, single: chosen.length === 1 };
+  return { drafts, refusals, retry, update, single: chosen.length === 1 };
 }
 
 function groupByTester<T extends Readonly<{ result: TryItResult }>>(items: readonly T[]): Map<string, T[]> {
@@ -268,7 +270,7 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
   const pluginTheme = usePluginUiTheme(theme);
   const gutter = useFlowSheetGutterPx();
   const router = useRouter();
-  const { drafts, problem: readProblem, retry, single, update } = useTestDrafts(props, client.capture);
+  const { drafts, refusals, retry, single, update } = useTestDrafts(props, client.capture);
   const { folder, needsProject, project, setTarget, target } = useTestProject(props.checkout, lifetime.scope);
   const { useTrials } = client;
   const trials = useTrials({ project: project ?? folder, lifetime });
@@ -491,13 +493,11 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
   };
 
   let content: React.ReactNode;
-  if (readProblem) {
-    content = <SurfaceStateCard testID="review-test:read-problem" kind="error" title={readProblem.title} reason={readProblem.message}
-      action={readProblem.repair === 'none' ? undefined : { label: t('common.retry'), onPress: retry }} />;
-  } else if (!drafts) {
+  if (!drafts) {
     content = <SurfaceStateCard testID="review-test:loading" size="line" kind="loading" title={t('reviewTests.loading')} />;
   } else if (keepable.length === 0) {
-    content = <SurfaceStateCard testID="review-test:nothing" kind="empty" title={t('reviewTests.nothing')} reason={drafts[0] ? whyNot(drafts[0]) : undefined} />;
+    content = refusals.length > 0 && drafts.length === 0 ? null
+      : <SurfaceStateCard testID="review-test:nothing" kind="empty" title={t('reviewTests.nothing')} reason={drafts[0] ? whyNot(drafts[0]) : undefined} />;
   } else if (done) {
     content = <View style={styles.list} testID="review-test:saved">{selected.map((draft, index) => <View key={draft.id} style={[styles.savedRow, index > 0 ? styles.ruled : null]}>
       <ReviewTestPicture uri={lastPicture(draft, pictureOf(draft))} />
@@ -555,6 +555,9 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
 
   return <CorePluginUiPresentationScope>
     <View testID="review-test:body" style={[styles.body, { paddingHorizontal: gutter }]}>
+      {refusals.map(({ tester, problem }) => <SurfaceStateCard key={tester.rowId} testID="review-test:read-problem" kind="error"
+        title={single ? problem.title : joinHappierFacts(tester.name, problem.title)} reason={problem.message}
+        action={canSave || problem.repair === 'none' ? undefined : { label: t('common.retry'), onPress: retry }} />)}
       {content}
       {/* Without card chrome (an embedding host), the footer ends the body. */}
       {props.setChrome ? null : footer}
