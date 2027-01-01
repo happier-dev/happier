@@ -1007,14 +1007,22 @@ test('prepareUiWebDist refreshes an existing ui-web dist before server sidecars 
     writeIrohNativeRuntimeFixture(repoRoot);
     writeServerPrismaInstallFixture(repoRoot);
 
-    const artifacts = await import('../dist/componentArtifacts/index.js');
+    const artifacts = await import('@happier-dev/cli-common/componentArtifacts');
     const detectorDirectory = prepareWebVadDependencyFixture(join(repoRoot, 'apps', 'ui'));
+    const inventoryPath = join(repoRoot, 'apps/ui/.expo/hstack/plugin-ui-inputs/inventory.js');
+    let preparedInventory;
     let precompressed = false;
     const uiWebDistPath = await artifacts.prepareUiWebDist({
       repoRoot,
       commandProbe: () => true,
       runCommand: (cmd, args, options) => {
+        if (args[0] === 'apps/ui/scripts/ensureWorkspacePackagesBuilt.mjs') {
+          preparedInventory = options.env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY;
+          assert.equal(preparedInventory, inventoryPath, 'preparation writes the release inventory');
+        }
         if (cmd === 'pnpm' && args.includes('expo') && args.includes('export')) {
+          assert.equal(options.env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY, inventoryPath);
+          assert.equal(options.env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY, preparedInventory);
           writeFileSync(join(uiDistDir, 'index.html'), '<html>fresh ui</html>\n', 'utf8');
         }
         if (args[0] === 'apps/ui/tools/voice/webVadAssets.cjs') {

@@ -7,6 +7,7 @@ import { WORKSPACE_PACKAGE_BUILD_INPUT_RECORD } from '../../packageBuildOutputTa
 import { resolveInstalledRuntimePackage } from '../../workspaceRuntimeDependencies.mjs';
 
 import { commandExists, execOrThrow, resolvePnpmCommand, type RunCommand } from './commands.js';
+import { exportUiWebDist } from './exportUiWebDist.js';
 import type { BinaryTarget } from './targets.js';
 
 export type StageEntry = {
@@ -149,26 +150,7 @@ export async function prepareUiWebDist({
 }): Promise<string> {
   const uiDistPath = join(repoRoot, 'apps', 'ui', 'dist');
 
-  await runCommand(process.execPath, ['apps/ui/scripts/ensureWorkspacePackagesBuilt.mjs'], {
-    cwd: repoRoot,
-    env: {
-      ...env,
-      CI: env.CI ?? '1',
-    },
-  });
-
-  const pnpm = resolvePnpmCommand({ commandProbe });
-  await runCommand(
-    pnpm.cmd,
-    [...pnpm.args, '--dir', 'apps/ui', '--silent', 'exec', 'expo', 'export', '--platform', 'web', '--output-dir', 'dist'],
-    {
-      cwd: repoRoot,
-      env: {
-        ...env,
-        CI: env.CI ?? '1',
-      },
-    },
-  );
+  await exportUiWebDist({ repoRoot, outputDir: 'dist', env, runCommand, commandProbe });
 
   const builtInfo = await stat(uiDistPath).catch(() => null);
   if (!builtInfo?.isDirectory()) {

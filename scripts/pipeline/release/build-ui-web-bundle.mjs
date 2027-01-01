@@ -8,11 +8,11 @@ import { join, resolve } from 'node:path';
 import {
   commandExists,
   execOrThrow,
+  exportUiWebDist,
   normalizeChannel,
   parseArgs,
   readVersionFromPackageJson,
   resolveRepoRoot,
-  resolvePnpmCommand,
 } from './lib/binary-release.mjs';
 import { createUiWebReleaseArtifacts } from './lib/ui-web-bundle.mjs';
 import { withoutSourceRunnerPublicKey } from './lib/source-runner-trust-root.mjs';
@@ -35,16 +35,26 @@ export function resolveUiWebExportEnv({ baseEnv = process.env, channel }) {
     EXPO_UNSTABLE_WEB_MODAL: '1',
     EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL: channel,
     HAPPIER_CONTROLLER_BUILD_ORIGIN: 'official',
-    // The preparation writes the plugin pages here, and the export reads them from here.
-    HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY: join(resolveRepoRoot(), 'apps/ui/.expo/hstack/plugin-ui-inputs/inventory.js'),
   });
 }
 
-async function main() {
-  const repoRoot = resolveRepoRoot();
-  const { kv, flags } = parseArgs(process.argv.slice(2));
+/**
+ * @param {{
+ *   repoRoot?: string;
+ *   args?: string[];
+ *   runCommand?: import('@happier-dev/cli-common/componentArtifacts').RunCommand;
+ *   commandProbe?: typeof commandExists;
+ * }} options
+ */
+export async function buildUiWebBundle({
+  repoRoot = resolveRepoRoot(),
+  args = process.argv.slice(2),
+  runCommand = execOrThrow,
+  commandProbe = commandExists,
+} = {}) {
+  const { kv, flags } = parseArgs(args);
 
-  if (!commandExists('tar')) {
+  if (!commandProbe('tar')) {
     throw new Error('[release] tar is required to build the ui web bundle artifact');
   }
 
@@ -69,25 +79,11 @@ async function main() {
   let result;
   try {
     if (!skipBuild) {
-      const exportEnv = resolveUiWebExportEnv({ channel });
-      // Metro resolves authored workspace exports. Prepare the source plugin-UI
-      // byte inventory through the canonical UI owner before exporting.
-      await execOrThrow(process.execPath, ['apps/ui/scripts/ensureWorkspacePackagesBuilt.mjs'], {
-        cwd: repoRoot,
-        env: exportEnv,
+      await exportUiWebDist({
+        repoRoot, outputDir: distDir, env: resolveUiWebExportEnv({ channel }), runCommand, commandProbe,
       });
 
-      const pnpm = resolvePnpmCommand({});
-      await execOrThrow(
-        pnpm.cmd,
-        [...pnpm.args, '--dir', 'apps/ui', 'exec', 'expo', 'export', '--platform', 'web', '--output-dir', distDir],
-        {
-          cwd: repoRoot,
-          env: exportEnv,
-        },
-      );
-
-      await execOrThrow(process.execPath, [
+      await runCommand(process.execPath, [
         'apps/ui/scripts/perf/measureWebEntry.mjs', `--from-export=${distDir}`, '--verify-async-chunks',
       ], { cwd: repoRoot });
 
@@ -97,7 +93,7 @@ async function main() {
       // Tauri/desktop and native exports read that same tree, keep the native Iroh
       // implementation, and must not inherit a browser wasm endpoint. The producer
       // verifies the bytes it wrote and fails the release if they do not match.
-      await execOrThrow(
+      await runCommand(
         process.execPath,
         ['apps/ui/tools/iroh/buildBrowserIrohAssets.mjs', '--output-dir', distDir],
         {
@@ -131,11 +127,11 @@ async function main() {
     }
   }
 
-  console.log(JSON.stringify({ ...result, channel }, null, 2));
+  return { ...result, channel };
 }
 
 if (process.argv[1]?.endsWith('build-ui-web-bundle.mjs')) {
-  main().catch((error) => {
+  buildUiWebBundle().then(result => console.log(JSON.stringify(result, null, 2))).catch((error) => {
     console.error(error instanceof Error ? error.message : String(error));
     process.exit(1);
   });

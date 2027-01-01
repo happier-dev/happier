@@ -2,6 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+
+import { buildUiWebBundle } from '../pipeline/release/build-ui-web-bundle.mjs';
 
 const repoRoot = path.resolve(import.meta.dirname, '..', '..');
 
@@ -17,59 +21,56 @@ function readScript() {
   return fs.readFileSync(SCRIPT_PATH, 'utf8');
 }
 
-test('a fresh ui web release packages the browser Iroh assets into its own export output', () => {
-  // Lane 06 A8: the browser Iroh SharedWorker and generated wasm boundary are
-  // staged into the selected web output, never into the shared source
-  // `apps/ui/public` tree that every other Expo export (Tauri, native) also
-  // copies. `expo export` therefore has to run FIRST and produce the output
-  // root, and the packaging step writes into that output afterwards.
-  const script = readScript();
+test('a fresh ui web release packages the browser Iroh assets into its own export output', async t => {
+  for (const requestedDir of ['', 'release/requested-export']) {
+    await t.test(requestedDir ? 'caller-owned relative export' : 'release-owned temporary export', async t => {
+      const repoRoot = await mkdtemp(path.join(tmpdir(), 'ui-web-iroh-release-'));
+      t.after(() => rm(repoRoot, { recursive: true, force: true }));
+      const args = ['--channel', 'preview', '--version', '1.2.3'];
+      if (requestedDir) args.push('--dist-dir', requestedDir);
 
-  const freshPath = script.indexOf('if (!skipBuild) {');
-  assert.notEqual(freshPath, -1, 'expected a fresh-build path guarded by skip-build');
+      let exportDir;
+      const irohReached = new Error('browser Iroh tool reached');
+      await assert.rejects(buildUiWebBundle({
+        repoRoot,
+        args,
+        commandProbe: command => command === 'pnpm' || command === 'tar',
+        // Expo and the Rust/WASM toolchain run in external processes.
+        runCommand: async (command, args, options) => {
+          assert.equal(options.cwd, repoRoot);
+          if (args[0] === 'apps/ui/scripts/ensureWorkspacePackagesBuilt.mjs'
+            || args[0] === 'apps/ui/scripts/perf/measureWebEntry.mjs') return;
+          if (command === 'pnpm' && args.includes('expo') && args.includes('export')) {
+            exportDir = args[args.indexOf('--output-dir') + 1];
+            if (requestedDir) {
+              assert.equal(exportDir, path.join(repoRoot, requestedDir));
+            } else {
+              assert.equal(path.dirname(exportDir), path.join(repoRoot, 'dist', 'release-work'));
+              assert.match(path.basename(exportDir), /^ui-web-dist-/u);
+            }
+            await mkdir(exportDir, { recursive: true });
+            await writeFile(path.join(exportDir, 'index.html'), 'fresh Expo output');
+            return;
+          }
+          if (args[0] === 'apps/ui/tools/iroh/buildBrowserIrohAssets.mjs') {
+            assert.ok(exportDir, 'browser Iroh packaging starts after Expo');
+            const outputDir = args[args.indexOf('--output-dir') + 1];
+            assert.equal(outputDir, exportDir);
+            assert.equal(await readFile(path.join(outputDir, 'index.html'), 'utf8'), 'fresh Expo output');
+            throw irohReached;
+          }
+          assert.fail(`unexpected release command: ${command} ${args[0]}`);
+        },
+      }), error => error === irohReached);
 
-  const expoExport = script.indexOf("'expo', 'export'");
-  assert.notEqual(expoExport, -1, 'expected the expo web export step');
-  assert.ok(expoExport > freshPath, 'the expo export must run inside the fresh-build path');
-
-  const irohPackaging = script.indexOf('buildBrowserIrohAssets.mjs');
-  assert.notEqual(irohPackaging, -1, 'expected the browser Iroh asset packaging step');
-  assert.ok(
-    irohPackaging > expoExport,
-    'the browser Iroh assets must be packaged into the export output, after the export produced it',
-  );
-
-  assert.ok(
-    /buildBrowserIrohAssets\.mjs['"],\s*['"]--output-dir['"],\s*distDir/u.test(script),
-    'the packaging step must be given the explicit web output root it packages into',
-  );
-  assert.ok(
-    /['"]expo['"],\s*['"]export['"][\s\S]*?['"]--output-dir['"],\s*distDir/u.test(script),
-    'Expo and browser-Iroh packaging must receive the same exact output root',
-  );
-  assert.ok(
-    /mkdtemp\([\s\S]*?ui-web-dist-/u.test(script),
-    'a fresh build without --dist-dir must own a unique temporary output root',
-  );
-  assert.match(
-    script,
-    /requestedDistDir\s*\? resolve\(repoRoot, requestedDistDir\)/u,
-    'relative caller targets must resolve once at the release owner before Yarn and Node consumers use them',
-  );
-  assert.ok(
-    /finally\s*\{[\s\S]*?rm\(distDir,\s*\{\s*recursive:\s*true,\s*force:\s*true\s*\}\)/u.test(script),
-    'the release owner must remove its temporary output after materializing the artifact',
-  );
-});
-
-test('the release builder never stages browser Iroh assets into the shared source tree', () => {
-  // A packaging target under `apps/ui/public` would be inherited by the next
-  // Tauri or native export from the same checkout.
-  const script = readScript();
-  assert.ok(
-    !/public['"/\\]/u.test(script.slice(script.indexOf('Iroh'))),
-    'the release builder must not reference a source public/ packaging target',
-  );
+      if (requestedDir) {
+        assert.equal(await readFile(path.join(exportDir, 'index.html'), 'utf8'), 'fresh Expo output');
+      } else {
+        await assert.rejects(stat(exportDir), { code: 'ENOENT' });
+      }
+      await assert.rejects(stat(path.join(repoRoot, 'apps', 'ui', 'public')), { code: 'ENOENT' });
+    });
+  }
 });
 
 test('--skip-build requires complete verified browser Iroh assets without rebuilding or mutating them', () => {

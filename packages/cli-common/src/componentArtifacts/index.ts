@@ -1,6 +1,7 @@
 export * from './targets.js';
 export * from './commands.js';
 export * from './serverSidecars.js';
+export { exportUiWebDist } from './exportUiWebDist.js';
 export * from './cliRuntimeSidecars.js';
 export * from './buildCliBinaryArtifactPayload.js';
 export { projectRuntimePackageContents } from './finalizeRuntimeArtifactPayload.js';
