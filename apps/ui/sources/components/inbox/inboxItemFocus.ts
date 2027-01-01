@@ -82,7 +82,7 @@ export const INBOX_ITEM_DETAIL_REGISTRY = {
             : buildSessionExecutionRunRouteHref({ serverId: focus.serverId, sessionId: focus.sessionId, runId: focus.id })) ?? '/inbox' : '/inbox' },
     discussion: { prefix: 'discussion:', detail: 'page', openLabel: 'common.open',
         route: (focus: InboxItemFocus, context?: InboxItemDetailContext) => focus.kind !== 'discussion' ? '/inbox'
-            : context?.discussionAnchor?.kind === 'task' ? buildPluginAppPageRoutePath(buildTriageEntryPageV1(context.discussionAnchor.entry))
+            : context?.discussionAnchor?.kind === 'task' ? buildPluginAppPageRoutePath({ ...buildTriageEntryPageV1(context.discussionAnchor.entry), commentId: focus.messageId })
             : buildDiscussionRouteHref({ target: {
                 kind: 'discussion', address: { serverId: focus.serverId }, discussionId: focus.id, messageId: focus.messageId,
             }, ...(context?.discussionAnchor?.kind === 'canvas'

@@ -223,6 +223,7 @@ import { DiscussionPhoneDetailsPresentedContext, useDiscussionRightSidebarHosted
 import { DiscussionDetailsPanel, type DiscussionDefaultResponderSetting } from './DiscussionDetailsPanel';
 import type { DiscussionStorageSource } from '@/components/storage/discussion/DiscussionStorage';
 import type { DiscussionStorageMessage } from '@/components/storage/discussion/discussionStorageMessages';
+import { requestLocalDraftComposerFocus } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { createDiscussionPassageBadge, createDiscussionReplyBadge } from './discussionComposerContextItems';
 import { discussionDraftFocusKey, offerGuestPassOn, useDiscussionDraft, useDiscussionDraftComposerValue, useDiscussionDraftHasText, useDiscussionGuestPassOnDraft } from './useDiscussionDraft';
 import { useDiscussionRepository as useRepository, useNewDiscussionCreate } from './useNewDiscussionCreate';
@@ -767,7 +768,7 @@ function DiscussionHeldGuestPassOn({ scope, discussionId, present }: Readonly<{
  * A thread that could not be read says so in its own words (the same ones whether the page or only the messages are
  * missing), with the one way out: Try again. Revoked access has its own state, and Loading none.
  */
-function threadReadFailureCard(
+export function threadReadFailureCard(
     thread: Readonly<{ status: string; errorCode: string | null }>,
     action: Readonly<{ label: string; onPress: () => void }>,
 ) {
@@ -1400,7 +1401,11 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const threadRoot = draft.replyTarget?.kind === 'message' ? messageById.get(draft.replyTarget.messageId) : null;
     // Reply is a deliberate per-message choice held in the draft; a focused route only navigates.
     const { setReplyTarget, setRecipients } = draft;
-    const replyToMessage = React.useCallback((messageId: string) => setReplyTarget({ kind: 'message', messageId }), [setReplyTarget]);
+    const replyToMessage = React.useCallback((messageId: string) => {
+        setReplyTarget({ kind: 'message', messageId });
+        // On an item's page the composer can stand far below the comment: the field comes to the person who answers.
+        requestAnimationFrame(() => requestLocalDraftComposerFocus(discussionDraftFocusKey(props.scope, draftAddress)));
+    }, [draftAddress, props.scope, setReplyTarget]);
     // A reaction change on a committed message goes to the repository, the thread's one owner; it settles the facts.
     const mutateMessageReaction = React.useMemo(() => discussionId ? (messageId: string, change: MessageReactionChange) =>
         repository.mutateReaction(discussionId, messageId, change) : undefined, [discussionId, repository]);

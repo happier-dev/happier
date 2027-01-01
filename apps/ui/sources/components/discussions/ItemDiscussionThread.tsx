@@ -5,6 +5,7 @@ import type { AnchoredDiscussionThreadProps } from '@happier-dev/plugin-ui/compo
 import type { TriageEntryRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import type { DiscussionOpenedSummaryV1 } from '@happier-dev/protocol/discussions/actions';
 
+import { useLocalSearchParams } from '@/components/appShell/workspace/destinationRoute';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { useSessionCollaborationAvailabilityState } from '@/hooks/session/useSessionCollaborationAvailability';
@@ -14,9 +15,8 @@ import {
   type ServerCredentialAccountScopeBinding,
 } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { t } from '@/text';
-import { DiscussionDetailsView } from './DiscussionDetailsView';
+import { DiscussionDetailsView, threadReadFailureCard } from './DiscussionDetailsView';
 import { DiscussionInlineCreateComposer } from './DiscussionInlineCreateComposer';
-import { discussionFailureLabel } from './discussionFailureLabel';
 import { useDiscussionDraftSessionMentionLabel } from './useDiscussionDraft';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { WordCrossFade } from '@/components/ui/motion/WordCrossFade';
@@ -93,6 +93,8 @@ function ItemDiscussionThreadContent(
   const draftId = itemDiscussionDraftAddress(anchor).draftId;
   const creating = useIsCreatingItemDiscussion(repository, draftId);
   const thread = list?.items[0];
+  // The item's address can lead to one comment (an Inbox row does).
+  const { commentId } = useLocalSearchParams<{ commentId?: string }>();
   const lookup: ItemThreadLookup = creating ? { kind: 'none' } : thread ? { kind: 'found', discussionId: thread.id, summary: thread }
     : list?.errorCode ? { kind: 'failed', errorCode: list.errorCode }
     : list?.status === 'ready' ? { kind: 'none' } : { kind: 'resolving' };
@@ -157,9 +159,10 @@ function ItemDiscussionThreadContent(
     <View testID={testID} style={styles.root}>
       {lookup.kind === 'resolving' ? null : lookup.kind === 'failed' ? externalComment ? externalComment.fallback : (
         <SurfaceStateCard
+          testID={`${testID}.failed`}
           size="line"
-          kind="warning"
-          title={discussionFailureLabel(lookup.errorCode)}
+          {...threadReadFailureCard({ status: list?.status ?? 'error', errorCode: lookup.errorCode },
+            { label: t('session.collaboration.discussion.retry'), onPress: refresh })}
         />
       ) : lookup.kind === 'found' ? (
         <View key={lookup.discussionId} testID={`${testID}.timeline`} style={styles.timeline}>
@@ -169,6 +172,7 @@ function ItemDiscussionThreadContent(
               kind: 'discussion',
               address: { serverId: binding.scope.serverId },
               discussionId: lookup.discussionId,
+              ...(commentId ? { messageId: commentId } : {}),
             }}
             initialSummary={lookup.summary}
             {...(onPosted === undefined ? {} : { onMessagePosted: onPosted })}

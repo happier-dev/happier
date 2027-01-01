@@ -34,6 +34,9 @@ import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 
 import { t } from '@/text';
 
+import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
+
+import { DiscussionDetailsView } from './DiscussionDetailsView';
 import { DiscussionComposer } from './DiscussionComposer';
 import { ItemDiscussionThread } from './ItemDiscussionThread';
 import { buildDiscussionAccountMentionPayload } from './discussionComposerDocument';
@@ -186,6 +189,7 @@ const listed = (discussions: readonly DiscussionOpenedSummaryV1[]) =>
 
 async function mount(
   props: Partial<React.ComponentProps<typeof ItemDiscussionThread>> = {},
+  wrap: (thread: React.ReactElement) => React.ReactElement = (thread) => thread,
 ) {
   await loadSyncSingletonForTests();
   const profile = await upsertServerProfile({
@@ -215,7 +219,7 @@ async function mount(
   // The item thread always mounts inside the app's panes (a Triage page or detail), as the Discussion page needs.
   const screen = await renderScreen(
     <AppPaneProvider>
-      <ItemDiscussionThread serverId={profile.id} anchor={TASK} {...props} />
+      {wrap(<ItemDiscussionThread serverId={profile.id} anchor={TASK} {...props} />)}
     </AppPaneProvider>,
   );
   await flushHookEffects({ cycles: 4 });
@@ -362,6 +366,18 @@ describe('ItemDiscussionThread', () => {
     expect(screen.findByTestId('session-discussion-header')).toBeNull();
   });
 
+  it('opens at the comment its address leads to', async () => {
+    discussionApi.list.mockImplementation(() => listed([thread('thread-7')]));
+    const { screen } = await mount({}, (thread) => (
+      <DestinationInstanceHost tabId="task" focused visible
+        ref={{ kind: 'plugin:happier.triage:tasks', params: { commentId: 'comment-3' } }}
+        pathname="/plugins/happier.triage/tasks/task-7?commentId=comment-3"
+        navigation={{ push() {}, replace() {}, back() {} }}>{thread}</DestinationInstanceHost>
+    ));
+    expect(screen.findByType(DiscussionDetailsView).props.target)
+      .toMatchObject({ discussionId: 'thread-7', messageId: 'comment-3' });
+  });
+
   it('keeps an answer that arrives after leaving to its own item, reads again on opening, and says when the read breaks', async () => {
     const unhandled = vi.fn();
     process.on('unhandledRejection', unhandled);
@@ -383,9 +399,14 @@ describe('ItemDiscussionThread', () => {
 
       discussionApi.list.mockImplementation(() => Promise.resolve({ kind: 'failed', errorCode: 'outcome_unknown' }));
       const broken = await mount({ anchor: { ...TASK, entryId: 'task-9' } });
-      expect(broken.screen.root.findAll((node) => node.props.kind === 'warning' && node.props.size === 'line').length).toBeGreaterThan(0);
-      await broken.screen.unmount();
+      // A read that failed is no unsent comment: it says the comments could not be loaded, and Try again reads them.
+      const state = broken.screen.root.findAll((node) => node.props.testID === `${ID}.failed` && node.props.title)[0];
+      expect(state?.props.title).toBe(t('sessionConversation.discussion.errorTitle'));
       discussionApi.list.mockImplementation(() => listed([]));
+      await act(async () => { state!.props.action.onPress(); });
+      await flushHookEffects({ cycles: 4 });
+      expect(broken.screen.findByTestId('new-session-composer-input')).not.toBeNull();
+      await broken.screen.unmount();
       const again = await mount({ anchor: { ...TASK, entryId: 'task-9' } });
       expect(again.screen.findByTestId('new-session-composer-input')).not.toBeNull();
       await again.screen.unmount();

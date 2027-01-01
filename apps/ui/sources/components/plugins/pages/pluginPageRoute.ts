@@ -4,6 +4,7 @@ import { normalizePluginUiSubPathV1, PluginUiDestinationReferenceV1Schema } from
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { readTriageEntryRouteSegmentV1, TRIAGE_APP_PAGE_DESTINATION_V1 } from '@happier-dev/triage-protocol/v1';
+import { isInternalTaskReferenceV1, sameTriageEntryReference } from '@happier-dev/protocol/tasks/entryRefV1';
 import { buildDeploymentEnvironmentHref } from '@/components/projects/deployments/deploymentNavigation';
 import type { PluginUiHostApiSurfaceTargetV1 } from '@happier-dev/protocol/plugins/ui';
 import { getSavedHomeConnectionAddress, type ServerProfile } from '@/sync/domains/server/serverProfiles';
@@ -72,6 +73,15 @@ export function readPluginAppPageLocation(subPath: string | null): Readonly<{
 export function pluginAppPageRouteSelectsEntry(pluginId: string, subPath: string | null): boolean {
     return pluginId === TRIAGE_APP_PAGE_DESTINATION_V1.pluginId
         && (readPluginAppPageLocation(subPath)?.subPath.split('/').some(isTriageEntrySegment) ?? false);
+}
+
+/** Whether two locations of a page show the same entry: an address keeps what belongs to its entry only then. */
+export function pluginAppPagePathsShowSameEntry(left: string, right: string): boolean {
+    const [from, to] = [left, right].map(path => path.split('/').map(readTriageEntryRouteSegmentV1).find(entry => entry !== null));
+    if (!from || !to) return false;
+    // A Task's owner reaches it under the owner's Account or as personal: the page writes the second over the first.
+    return sameTriageEntryReference(from, to)
+        || (from.entryId === to.entryId && isInternalTaskReferenceV1(from) && isInternalTaskReferenceV1(to));
 }
 
 function isTriageEntrySegment(segment: string): boolean {

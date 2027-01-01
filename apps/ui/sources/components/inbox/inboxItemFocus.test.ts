@@ -205,6 +205,14 @@ describe('Home-qualified Inbox focus', () => {
         expect(url.pathname).toBe('/discussions/thread');
         expect(Object.fromEntries(url.searchParams)).toEqual({ serverId: 'home', messageId: 'reply', canvasArtifactId: 'studio-kit' });
     });
+    it('opens a Task comment at that exact comment on its Task', () => {
+        const entry = { source: { pluginId: 'happier.triage', localId: 'internal' }, kindId: 'task',
+            collisionScope: 'personal', entryId: 'paint' };
+        const focus = { kind: 'discussion', serverId: 'home', id: 'thread', messageId: 'reply/1' } as const;
+        const url = new URL(resolveInboxItemPageRoute(focus, { discussionAnchor: { kind: 'task', entry } }), 'https://happier.test');
+        expect(url.pathname).toMatch(/^\/plugins\/happier\.triage\//);
+        expect(url.searchParams.get('commentId')).toBe('reply/1');
+    });
     it('round-trips an existing positive source jumpSeq anchor without inventing an anchor for missing context', () => {
         const focus = { kind: 'session', serverId: 'home-a', id: 'session-a', jumpSeq: 18 } as const;
         const route = createInboxItemRoute(focus);

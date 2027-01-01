@@ -2406,6 +2406,32 @@ describe('plugin app page host route (EU-5b)', () => {
         }
     });
 
+    it('keeps the comment an address leads to while the page settles on its entry, and drops it for another entry', async () => {
+        const { act } = await import('react-test-renderer');
+        const { buildPluginAppPageRoutePath } = await import('@/components/plugins/pages/pluginPageRoute');
+        const { INTERNAL_TASK_SOURCE_V1, TRIAGE_TASKS_PAGE_DESTINATION_V1 } = await import('@happier-dev/triage-protocol/v1');
+        const { pluginId, localId } = TRIAGE_TASKS_PAGE_DESTINATION_V1;
+        await primePageArtifact(pluginId);
+        // The link names the owner's Account; the owner's own page writes it as personal.
+        const entry = (entryId: string, collisionScope = 'personal') => buildTriageEntryRouteSegmentV1({
+            source: INTERNAL_TASK_SOURCE_V1, kindId: 'task', collisionScope, entryId });
+        const linked = entry('ship', 'account:owner');
+        const replace = vi.fn();
+        await renderPage({ pluginId, localId, subPath: linked,
+            projection: daemonProjection({ primaryPage: { pluginId, localId, label: 'Tasks' } }),
+            wrap: children => <DestinationInstanceHost tabId="task-comment" focused visible
+                ref={{ kind: `plugin:${pluginId}:${localId}`, params: { commentId: 'comment-3' } }}
+                pathname={buildPluginAppPageRoutePath({ pluginId, localId, subPath: linked, commentId: 'comment-3' })}
+                navigation={{ push() {}, replace, back() {} }}>{children}</DestinationInstanceHost> });
+        await vi.waitFor(() => expect(readRenderContext().surface.page).toBeDefined());
+        await act(async () => { await readRenderContext().hostApi.replacePageLocation(`tasks,mine/${entry('ship')}`); });
+        const settled = new URL(replace.mock.lastCall![0], 'https://happier.test');
+        expect(decodeURIComponent(settled.pathname)).toContain(`tasks,mine/${decodeURIComponent(entry('ship'))}`);
+        expect(settled.searchParams.get('commentId')).toBe('comment-3');
+        await act(async () => { await readRenderContext().hostApi.replacePageLocation(`tasks,mine/${entry('sail')}`); });
+        expect(replace).toHaveBeenLastCalledWith(buildPluginAppPageRoutePath({ pluginId, localId, subPath: `tasks,mine/${entry('sail')}` }));
+    });
+
     it('gives a canvas page the host header\u2019s Back over a detail it pushed, and none on its own place', async () => {
         const { act } = await import('react-test-renderer');
         const { NavigationContext } = await import('expo-router/build/react-navigation/native/index');

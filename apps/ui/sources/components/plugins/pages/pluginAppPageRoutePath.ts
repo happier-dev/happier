@@ -24,6 +24,8 @@ export function buildPluginAppPageRoutePath(input: Readonly<{
     machine?: PluginAppPageMachineQualifier | null;
     /** The page's own declared view the location presents (`replacePageLocation` `view`), when not the page itself. */
     view?: string | null;
+    /** The comment of the opened entry this address leads to. */
+    commentId?: string | null;
 }>): string {
     const root = `${PLUGIN_APP_PAGE_ROUTE_PREFIX}/${encodeURIComponent(input.pluginId)}/${encodeURIComponent(input.localId)}`;
     const normalized = input.subPath === undefined ? '' : (normalizePluginUiSubPathV1(input.subPath) ?? '');
@@ -32,5 +34,9 @@ export function buildPluginAppPageRoutePath(input: Readonly<{
         : [];
     if (normalized) segments.push(...normalized.split('/'));
     const path = segments.length === 0 ? root : `${root}/${segments.map(encodeURIComponent).join('/')}`;
-    return input.view == null || input.view === input.localId ? path : `${path}?view=${encodeURIComponent(input.view)}`;
+    const query = [
+        ...(input.view == null || input.view === input.localId ? [] : [`view=${encodeURIComponent(input.view)}`]),
+        ...(input.commentId ? [`commentId=${encodeURIComponent(input.commentId)}`] : []),
+    ];
+    return query.length === 0 ? path : `${path}?${query.join('&')}`;
 }

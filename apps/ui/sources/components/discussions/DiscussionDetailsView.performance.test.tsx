@@ -217,6 +217,27 @@ it('fetches an older linked Item comment directly and reveals it in the page', a
     await screen.unmount();
 });
 
+it('brings the composer to the person who presses Reply on an Item comment', async () => {
+    const { serverId, discussionId } = await preparePagedItemDiscussion();
+    const { registerLocalDraftComposerFocus } = await import('@/components/sessions/presentation/sessionComposerPresentationTargets');
+    const { discussionDraftFocusKey } = await import('./useDiscussionDraft');
+    const screen = await renderScreen(<AppPaneProvider>
+        <DiscussionDetailsView itemThread active target={{ kind: 'discussion', address: { serverId }, discussionId }} />
+    </AppPaneProvider>);
+    await vi.waitFor(() => expect(screen.findHostByTestId('session-discussion-message-group-start-comment-299')).not.toBeNull());
+    const { scope, draftAddress } = screen.findByType(DiscussionComposer).props;
+    const focusComposer = vi.fn(() => true);
+    const release = registerLocalDraftComposerFocus(discussionDraftFocusKey(scope, draftAddress), { isCurrent: () => true, focusComposer });
+    try {
+        const row = screen.root.findAll(node => node.props.message?.id === 'comment-299' && typeof node.props.onReply === 'function')[0]!;
+        await act(async () => { row.props.onReply('comment-299'); });
+        await vi.waitFor(() => expect(focusComposer).toHaveBeenCalledOnce());
+    } finally {
+        release();
+        await screen.unmount();
+    }
+});
+
 it.each(['gallery', 'failed preview'] as const)('saves the committed Item PNG from the %s', async surface => {
     const { serverId, client, fixture } = await prepareDiscussionHome(undefined, { signedInActions: true });
     const { decodeBase64, encodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
