@@ -996,13 +996,13 @@ export async function settleLoadedHostedSandboxLeaseInTx(
     if (spendStart) {
         const holder = await readComputeLeaseEntryInTx(tx, lease, () => readHomeEffectiveEnv({ tx }));
         const kind = holder.kind === 'team' ? measuredTeamProviderSpendKind : measuredSpendKind;
-        const rate = new prismaRuntime.Decimal(holder.entry?.standardHourUsd ?? 0);
+        const rate = holder.entry?.standardHourUsd;
         for (let day = utcDayStart(spendStart); day < input.endedAt; day = nextUtcDay(day)) {
             const overlap = Math.min(input.endedAt.getTime(), nextUtcDay(day).getTime())
                 - Math.max(spendStart.getTime(), day.getTime());
             const credits = sandboxCreditsForAwakeSeconds(Math.ceil(overlap / 1000), lease.resourceTier);
-            // Use the ledger's dollar-millicredit unit and round up as for measured credits.
-            const settledSpendMilliUsd = BigInt(rate.times(credits).ceil().toFixed(0));
+            // Use the ledger's dollar-millicredit unit and round up as for measured credits. Without a price the amount stays unknown.
+            const settledSpendMilliUsd = rate === undefined ? undefined : BigInt(new prismaRuntime.Decimal(rate).times(credits).ceil().toFixed(0));
             entries.push({ key: providerSpendKey(lease.id, lease.fenceToken, day), accountId: lease.accountId, teamId: lease.teamId,
                 kind, bucket: lease.provider, credits, createdAt: day, settledSpendMilliUsd });
         }

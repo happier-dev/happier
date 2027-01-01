@@ -118,6 +118,26 @@ it('prices a settlement only once and keeps its amount through Account erasure',
     expect((await read(1.001, [], new Date('2029-04-01T00:00:00Z'))).refusal).toBeUndefined();
 });
 
+it('counts a rental settled without a price once the operator sets one', async () => {
+    const startedAt = new Date('2029-05-01T10:00:00Z');
+    const endedAt = new Date('2029-05-01T10:30:00Z');
+    const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const provider = { id: randomUUID(), provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' },
+        state: 'active' } satisfies HomeComputeProviderV1;
+    vi.stubEnv('HAPPIER_COMPUTE_PROVIDERS', JSON.stringify([provider]));
+    vi.stubEnv('HAPPIER_COMPUTE_ACCESS', JSON.stringify({ who: 'everyone', standardHoursPerPersonPerMonth: 10 }));
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    const lease = await reserveHostedSandboxLease({ accountId: account.id, managedMachineId: randomUUID(), provider: provider.id,
+        resourceTier: 'large_4vcpu_8gb', now: startedAt });
+    await inTx(tx => beginHostedSandboxLeaseInTx(tx, { leaseId: lease.id, fenceToken: lease.fenceToken,
+        providerResourceId: lease.id, resource: { machineId: lease.id }, startedAt }));
+    await inTx(tx => settleHostedSandboxLeaseInTx(tx, { leaseId: lease.id, fenceToken: lease.fenceToken, endedAt, status: 'settled' }));
+    const spend = await inTx(tx => readHomeComputeSpendInTx(tx, [], endedAt, {
+        entries: [{ ...provider, standardHourUsd: 2 }], limits: { monthlySpendUsd: 1 },
+    }));
+    expect(spend.refusal).toMatchObject({ code: 'spend_limit_reached', spendingLimit: { period: 'month' } });
+});
+
 it.each(['wake', 'renewal'] as const)('refuses %s after the payer removes a settled provider', async operation => {
     const account = await db.account.create({ data: { encryptionMode: 'plain' } });
     const startedAt = new Date('2029-04-02T10:00:00Z');
