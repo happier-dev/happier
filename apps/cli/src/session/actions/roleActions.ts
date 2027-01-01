@@ -175,15 +175,22 @@ export function createRoleActionExecutor(params: Readonly<{
       const readCandidate = () => {
         const metadata = readSessionMetadata();
         if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) refuse('session_target_unavailable');
-        writeSessionRoleIdV1ToMetadata(metadata as Record<string, unknown>, roleId);
-        const selection = resolveRoleSelectionV1({ roleId, roleSourceInventory: inventory,
-          settingsOverrides, sessionRoles: readSessionRolesV1(metadata) ?? undefined, pluginRoles: params.readPluginRoles?.() });
-        if (!selection.ok) refuse(selection.refusal.code);
-        const previousWorkspaceWrites = readSessionWorkspaceWritesV1(metadata, { roleSourceInventory: inventory, settingsOverrides });
+        const nextMetadata = writeSessionRoleIdV1ToMetadata(metadata as Record<string, unknown>, roleId);
+        const layers = { roleSourceInventory: inventory, settingsOverrides };
+        let workspaceWrites: RoleWorkspaceWritesV1;
+        if (roleId === null) {
+          workspaceWrites = readSessionWorkspaceWritesV1(nextMetadata, layers) ?? 'allow';
+        } else {
+          const selection = resolveRoleSelectionV1({ ...layers, roleId,
+            sessionRoles: readSessionRolesV1(metadata) ?? undefined, pluginRoles: params.readPluginRoles?.() });
+          if (!selection.ok) refuse(selection.refusal.code);
+          workspaceWrites = selection.selection.workspaceWrites;
+        }
+        const previousWorkspaceWrites = readSessionWorkspaceWritesV1(metadata, layers);
         // The target's latest policy and the caller's ceiling both remain monotone.
-        if (context.authority !== 'present_user' && resolveWorkspaceWritesV1(context.workspaceWrites, previousWorkspaceWrites, selection.selection.workspaceWrites) !== selection.selection.workspaceWrites) refuse('role_policy_denied');
+        if (context.authority !== 'present_user' && resolveWorkspaceWritesV1(context.workspaceWrites, previousWorkspaceWrites, workspaceWrites) !== workspaceWrites) refuse('role_policy_denied');
         context.signal?.throwIfAborted();
-        return { workspaceWrites: selection.selection.workspaceWrites, previousWorkspaceWrites };
+        return { workspaceWrites, previousWorkspaceWrites };
       };
       let candidate = readCandidate();
       const preparedWorkspaceWrites = readWorkspaceWritesTighteningV1(candidate.workspaceWrites, candidate.previousWorkspaceWrites);
@@ -203,7 +210,7 @@ export function createRoleActionExecutor(params: Readonly<{
         await params.beforeSessionMutation?.(context, request.sessionId);
         readCandidate();
       }
-      if (request.answersWorkerQuestions === undefined) {
+      if (roleId !== null && request.answersWorkerQuestions === undefined) {
         await stageSessionStateMutation({ v: 1, sessionId: request.sessionId, mutationId: randomUUID(),
           fieldId: 'intent.role', deliveryClass: 'durable_required', op: { kind: 'set', value: roleId },
           source: context.authority === 'present_user' ? 'ui' : 'runtime', observedAt: Date.now() });

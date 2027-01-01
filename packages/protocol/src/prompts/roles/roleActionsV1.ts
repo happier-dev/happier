@@ -12,7 +12,7 @@ const SessionRoleIdentityV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 const SessionRoleSetTargetV1Schema = lazyZodSchema(() => z.strictObject({
   sessionId: SessionTargetV1Schema,
-  roleId: z.optional(z.string().check(z.minLength(1))),
+  roleId: z.optional(z.nullable(z.string().check(z.minLength(1)))),
   answersWorkerQuestions: z.optional(z.boolean()),
 }).check(z.refine((input) => input.roleId !== undefined || input.answersWorkerQuestions !== undefined)));
 const SessionRoleSetV1Schema = lazyZodSchema(() => z.safeExtend(SessionRoleSetTargetV1Schema, {

@@ -1,6 +1,7 @@
 import { resolveSessionArchiveAddress, type SessionArchiveOperation } from '@/sync/domains/session/listing/sessionArchiveState';
 import { recordHelperWorkEvent } from '@/sync/ops/sessions/sessionWorkEvents';
 import { roleActions } from '@/sync/ops/roles/roleActions';
+import { describeSessionRoleRefusal } from '@/components/roles/session/sessionRole';
 import { showPutUnderSessionModal } from '@/components/sessions/work/PutUnderSessionModal';
 import { showMakeCoordinatorDialog } from '@/components/sessions/coordinator/MakeCoordinatorDialog';
 import { showKeepAsBotDialog, type KeepAsBotChoice } from '@/components/sessions/bots/keep/KeepAsBotDialog';
@@ -234,8 +235,7 @@ function publishSessionBotChangeNotice(params: Readonly<{
 }
 
 /**
- * Stop coordinating's receipt (lab P3 L): the rules it removed come back with Undo, each through the
- * version-bound Follow writer. A partial stop says so; nothing pretends the session still coordinates.
+ * Undo sends the removed rules and Role back through their respective writers.
  */
 function publishCoordinatorStopNotice(
     target: SessionActionTarget,
@@ -244,18 +244,26 @@ function publishCoordinatorStopNotice(
 ) {
     const name = getSessionName(target.session, target.serverId);
     const key = `session-coordinator-stop:${address.serverId}:${address.sessionId}`;
+    const message = stopped.failures.length ? t('sessionCoordinator.menu.stopPartial', { name }) : t('sessionCoordinator.menu.stopped', { name });
     publishPresentationNotice({
         key,
         severity: stopped.status === 'partial' ? 'error' : 'info',
-        message: stopped.status === 'partial' ? t('sessionCoordinator.menu.stopPartial', { name }) : t('sessionCoordinator.menu.stopped', { name }),
+        message: stopped.roleFailure ? `${message} · ${describeSessionRoleRefusal(stopped.roleFailure).title}` : message,
+        code: stopped.roleFailure?.errorCode,
         emphasis: name,
-        ...(stopped.undo.removed.length > 0 ? { undo: {
+        ...(stopped.undo.removed.length > 0 || stopped.undo.clearedRoleId ? { undo: {
             label: t('bots.undo'),
             run: () => {
                 retirePresentationNotice(key);
                 fireAndForget((async () => {
                     const restored = await sessionCoordinatorActions.undoStop(stopped.undo);
-                    if (restored.status !== 'restored') publishPresentationNotice({ key, severity: 'error', message: t('sessionCoordinator.menu.undoStopFailed') });
+                    if (restored.status !== 'restored') {
+                        const message = [
+                            restored.failures.length || !restored.roleFailure ? t('sessionCoordinator.menu.undoStopFailed') : null,
+                            restored.roleFailure ? describeSessionRoleRefusal(restored.roleFailure).title : null,
+                        ].filter(Boolean).join(' · ');
+                        publishPresentationNotice({ key, severity: 'error', code: restored.roleFailure?.errorCode, message });
+                    }
                 })(), { tag: 'sessionActionExecution.undoCoordinatorStop' });
             },
         } } : {}),

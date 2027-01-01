@@ -3,8 +3,10 @@ import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/lis
 import { SessionFollowSourceV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
 import { RemoveSessionFollowRuleRequestV1Schema, SetSessionFollowRuleRequestV1Schema,
     type SessionFollowRuleV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
+import { writeSessionRoleIdV1ToMetadata } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { serveSessionActionHome } from '@/dev/testkit/harness/sessionActionHome';
 
 const transport = vi.hoisted(() => vi.fn());
@@ -31,10 +33,21 @@ async function setup(options: { unavailableRules?: boolean; wrongRestoreRow?: bo
     const rules = new Map([['own-rule', rule('own-rule', 'worker')], ['other-rule', rule('other-rule', 'other')]]);
     const tombstones = new Map<string, number>();
     const failures = new Set<string>();
+    let roleIdAtHome: string | null = null;
+    const sessionReads = createSessionReadBatchHttpBoundary(({ home: target, path }) => {
+        if (target !== 'selected' || path !== '/v2/sessions/worker') return undefined;
+        const session = createSessionFixture({ id: 'worker', encryptionMode: 'plain' });
+        return Response.json(createPlainSessionByIdResponseFixture({
+            ...session, metadata: writeSessionRoleIdV1ToMetadata(session.metadata!, roleIdAtHome),
+        }));
+    });
     home = await serveSessionActionHome({ homes: [
         { key: 'selected', serverUrl: 'https://coordinator-selected.test', accountId: 'account', currentAccount: true },
         { key: 'focused', serverUrl: 'https://coordinator-focused.test', accountId: 'account', currentAccount: true },
-    ], route: ({ home: target, path, method, body }) => {
+    ], route: async request => {
+        const { home: target, path, method, body } = request;
+        const detail = await sessionReads.handle(request);
+        if (detail) return detail;
         if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse({ features: {
             sessions: { following: { enabled: true } },
         } }));
@@ -71,7 +84,20 @@ async function setup(options: { unavailableRules?: boolean; wrongRestoreRow?: bo
     } });
     const address = { serverId: home.homes.selected!.id, sessionId: 'worker' };
     storage.setState({ sessions: { worker: createSessionFixture({ id: 'worker', serverId: home.homes.focused!.id }) } });
-    return { address, rules, tombstones, failures, definition };
+    const setRole = (roleId: string | null, loaded = true) => {
+        roleIdAtHome = roleId;
+        if (!loaded) return;
+        const session = createSessionFixture({ id: 'worker', serverId: address.serverId });
+        storage.setState({ sessions: { worker: { ...session, metadata: writeSessionRoleIdV1ToMetadata(session.metadata!, roleId) } } });
+    };
+    const readRole = () => roleIdAtHome;
+    transport.mockImplementation(async ({ serverId, sessionId, method, payload }) => {
+        expect({ serverId, sessionId, method }).toEqual({ serverId: address.serverId,
+            sessionId: 'worker', method: 'session.role.set' });
+        setRole(payload.roleId);
+        return { updated: true };
+    });
+    return { address, rules, tombstones, failures, definition, setRole, readRole };
 }
 
 describe('coordinator controls through the UI Action front door', () => {
@@ -94,13 +120,45 @@ describe('coordinator controls through the UI Action front door', () => {
         expect(home!.requests.filter(request => request.method === 'DELETE').map(request => [request.home, request.path]))
             .toEqual([['selected', '/v2/account/session-follow-rules/own-rule']]);
     });
-    it('undo restores the removed snapshot using the deletion version, not the old live version', async () => {
+    it('stops leading and Undo restores the role and removed rules using the deletion version', async () => {
         const env = await setup();
+        env.setRole('orchestrator');
         const stopped = await sessionCoordinatorActions.stop('worker', { serverId: env.address.serverId });
         expect(stopped.status).toBe('stopped');
+        expect(env.readRole()).toBeNull();
         const restored = await sessionCoordinatorActions.undoStop(stopped.undo);
         expect(restored.status).toBe('restored');
+        expect(env.readRole()).toBe('orchestrator');
         expect(env.rules.get('own-rule')).toMatchObject({ version: 5, content: { t: 'plain', v: env.definition } });
+    });
+    it('clears and restores the role of an unopened Session at the selected Home', async () => {
+        const env = await setup();
+        env.setRole('orchestrator', false);
+        const stopped = await sessionCoordinatorActions.stop('worker', { serverId: env.address.serverId });
+        expect(stopped.status).toBe('stopped');
+        expect(env.readRole()).toBeNull();
+        expect(await sessionCoordinatorActions.undoStop(stopped.undo)).toMatchObject({ status: 'restored' });
+        expect(env.readRole()).toBe('orchestrator');
+    });
+    it('preserves a role already chosen in place of Lead', async () => {
+        const env = await setup();
+        env.setRole('builder');
+        const stopped = await sessionCoordinatorActions.stop('worker', { serverId: env.address.serverId });
+        expect(stopped.status).toBe('stopped');
+        await sessionCoordinatorActions.undoStop(stopped.undo);
+        expect(env.readRole()).toBe('builder');
+    });
+    it('keeps the typed role refusal and rule Undo when the role write is held', async () => {
+        const env = await setup();
+        env.setRole('orchestrator');
+        transport.mockResolvedValue({ ok: false, errorCode: 'role_policy_restart_required', error: 'role_policy_restart_required' });
+        const stopped = await sessionCoordinatorActions.stop('worker', { serverId: env.address.serverId });
+        expect(stopped).toMatchObject({ status: 'partial',
+            roleFailure: { ok: false, errorCode: 'role_policy_restart_required' } });
+        expect(env.readRole()).toBe('orchestrator');
+        expect(env.rules.has('own-rule')).toBe(false);
+        expect(await sessionCoordinatorActions.undoStop(stopped.undo)).toMatchObject({ status: 'restored' });
+        expect(env.rules.has('own-rule')).toBe(true);
     });
     it('stale undo preserves a later edit instead of replacing it', async () => {
         const env = await setup();

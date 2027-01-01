@@ -687,7 +687,7 @@ describe('ActionSpec-generated plugin action types', () => {
   });
 
   it('keeps role Actions loadable and their author maps exact', () => {
-    expectTypeOf<PluginActionInputById['session.role.set']>().toEqualTypeOf<{ sessionId: string; roleId?: string; answersWorkerQuestions?: boolean }>();
+    expectTypeOf<PluginActionInputById['session.role.set']>().toEqualTypeOf<{ sessionId: string; roleId?: string | null; answersWorkerQuestions?: boolean }>();
     expectTypeOf<PluginActionInputById['roles.create']>().toEqualTypeOf<z.input<typeof RoleActionInputSchemasV1['roles.create']>>();
     expectTypeOf<PluginActionResultById['roles.create']>().toEqualTypeOf<z.output<typeof RoleActionOutputSchemasV1['roles.create']>>();
     for (const actionId of ROLE_ACTION_IDS_V1) {

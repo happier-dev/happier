@@ -1,5 +1,8 @@
 import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
-import { type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { SESSION_ROLE_SET_ACTION_ID_V1 } from '@happier-dev/protocol/prompts/roles/roleActionIdsV1';
+import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
+import { readSessionRoleIdV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { FollowListActionOutputV1Schema } from '@happier-dev/protocol/sessions/follow/actions';
 import { parseSessionFollowActionResponse } from '@happier-dev/protocol/sessions/follow/actionTransport';
 import type { SessionCoordinatorEnableInputV1 } from '@happier-dev/protocol/sessions/follow/sessionCoordinatorActionsV1';
@@ -7,21 +10,33 @@ import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntim
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { resolveSessionAddressFromLocalState } from '@/sync/domains/session/resolveSessionAddressFromLocalState';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
+import { readSessionSnapshotForAuthority, SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 import { createSessionCoordinatorRestoreInput, planSessionCoordinatorRuleRemoval, type SessionCoordinatorRemovedRule } from './sessionCoordinatorFollowControls';
 
 let execute: ReturnType<typeof createFrontDoorActionExecute> | null = null;
 
 type SessionScope = Readonly<{ serverId?: string | null }>;
-export type SessionCoordinatorUndo = Readonly<{ address: SessionAddress | null; removed: readonly SessionCoordinatorRemovedRule[] }>;
+export type SessionCoordinatorUndo = Readonly<{
+    address: SessionAddress | null;
+    removed: readonly SessionCoordinatorRemovedRule[];
+    clearedRoleId?: string;
+}>;
 export type SessionCoordinatorControlFailure = Readonly<{ ruleId: string; errorCode: string; result: ActionExecuteResult }>;
 export type SessionCoordinatorStopResult = Readonly<{
     status: 'stopped' | 'partial' | 'unavailable'; coverage: 'complete' | 'partial' | 'unavailable';
     undo: SessionCoordinatorUndo; failures: readonly SessionCoordinatorControlFailure[];
     errorCode?: string; result?: ActionExecuteResult;
+    roleFailure?: ActionExecuteFailure;
 }>;
 export type SessionCoordinatorRestoreResult = Readonly<{
     status: 'restored' | 'partial' | 'unavailable'; restoredRuleIds: readonly string[];
     failures: readonly SessionCoordinatorControlFailure[];
+    roleFailure?: ActionExecuteFailure;
 }>;
 
 function addressFor(sessionId: string, scope?: SessionScope) {
@@ -30,7 +45,7 @@ function addressFor(sessionId: string, scope?: SessionScope) {
         : normalizeSessionAddress(scope.serverId, sessionId);
 }
 
-async function dispatch(address: SessionAddress, actionId: 'follow.list' | 'follow.remove' | 'follow.set', input: unknown): Promise<ActionExecuteResult> {
+async function dispatch(address: SessionAddress, actionId: 'follow.list' | 'follow.remove' | 'follow.set' | typeof SESSION_ROLE_SET_ACTION_ID_V1, input: unknown): Promise<ActionExecuteResult> {
     execute ??= createFrontDoorActionExecute();
     try { return await execute(actionId, input, { surface: 'ui', serverId: address.serverId }); }
     catch { return { ok: false, errorCode: 'action_execution_failed', error: 'Action execution failed' }; }
@@ -39,6 +54,47 @@ async function dispatch(address: SessionAddress, actionId: 'follow.list' | 'foll
 function failure(ruleId: string, result: ActionExecuteResult): SessionCoordinatorControlFailure {
     return { ruleId, result, errorCode: !result.ok ? result.errorCode
         : ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success ? 'approval_required' : 'invalid_response' };
+}
+
+async function readSelectedRole(address: SessionAddress): Promise<
+    { ok: true; roleId: string | null } | ActionExecuteFailure
+> {
+    const state = getStorage().getState();
+    const session = selectHomeQualifiedSession(state, address.sessionId, address.serverId, getActiveServerSnapshot().serverId);
+    const openMetadata = session && readSessionOwnerMetadataView(session);
+    if (openMetadata) return { ok: true, roleId: readSessionRoleIdV1(openMetadata) };
+
+    // The compact list row does not carry the selected role.
+    try {
+        const account = await captureLazyActionAccountContext(address.serverId);
+        try {
+            const snapshot = await runWithServerRequestAuthorityForServerAccountScope({
+                scope: account.accountLifetime.scope, activeRequest: account.request,
+            }, authority => readSessionSnapshotForAuthority({
+                authority, sessionId: address.sessionId, isCurrent: account.accountLifetime.isCurrent,
+                includeTurns: false, includeMetadataTupleMutationSnapshot: false, claimUnopenedStepSession: false,
+            }));
+            account.assertCurrent();
+            const metadata = readSessionOwnerMetadataView(snapshot.session);
+            if (metadata) return { ok: true, roleId: readSessionRoleIdV1(metadata) };
+        } finally {
+            account.dispose();
+        }
+    } catch (error) {
+        if (error instanceof SessionSnapshotReadError) {
+            const cause = error.cause as ActionExecuteFailure | undefined;
+            return cause ?? { ok: false, errorCode: error.errorCode, error: error.message };
+        }
+    }
+    return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+}
+
+async function changeRole(address: SessionAddress, roleId: string | null): Promise<ActionExecuteFailure | undefined> {
+    const result = await dispatch(address, SESSION_ROLE_SET_ACTION_ID_V1, { sessionId: address.sessionId, roleId });
+    if (!result.ok) return result;
+    if (RoleActionOutputSchemasV1[SESSION_ROLE_SET_ACTION_ID_V1].safeParse(result.result).success) return;
+    const { errorCode } = failure('', result);
+    return { ok: false, errorCode, error: errorCode };
 }
 
 const COORDINATOR_RULE_MUTATION_CONCURRENCY = 8;
@@ -101,7 +157,16 @@ export const sessionCoordinatorActions = {
                 failures.push(outcome.failure);
             }
         }
-        return { status: failures.length ? 'partial' : 'stopped', coverage: 'complete', undo, failures };
+        const role = await readSelectedRole(address);
+        const clearedRoleId = role.ok && role.roleId === 'orchestrator' ? role.roleId : undefined;
+        const roleFailure = !role.ok ? role : clearedRoleId ? await changeRole(address, null) : undefined;
+        return {
+            status: failures.length || roleFailure ? 'partial' : 'stopped',
+            coverage: 'complete',
+            undo: clearedRoleId && !roleFailure ? { ...undo, clearedRoleId } : undo,
+            failures,
+            ...(roleFailure ? { roleFailure } : {}),
+        };
     },
 
     async undoStop(undo: SessionCoordinatorUndo): Promise<SessionCoordinatorRestoreResult> {
@@ -125,6 +190,16 @@ export const sessionCoordinatorActions = {
             if (outcome.ok) restoredRuleIds.push(outcome.ruleId);
             else failures.push(outcome.failure);
         }
-        return { status: failures.length ? 'partial' : 'restored', restoredRuleIds, failures };
+        let roleFailure: ActionExecuteFailure | undefined;
+        if (undo.clearedRoleId) {
+            const role = await readSelectedRole(address);
+            if (!role.ok) roleFailure = role;
+            // The clear can be acknowledged before its metadata reaches this device.
+            else if (role.roleId === null || role.roleId === undo.clearedRoleId) {
+                roleFailure = await changeRole(address, undo.clearedRoleId);
+            }
+        }
+        return { status: failures.length || roleFailure ? 'partial' : 'restored', restoredRuleIds, failures,
+            ...(roleFailure ? { roleFailure } : {}) };
     },
 };

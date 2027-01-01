@@ -242,6 +242,12 @@ describe('role Action effects', () => {
     metadata = applyRegisteredSessionStateFieldMutationToMetadata(metadata, queued.shift()!);
     expect(SessionRolesV1Schema.parse(metadata.work?.sessionRolesV1))
       .toEqual({ ...beforeReplay, roleId: 'reviewer', answersWorkerQuestions: true });
+    expect(await executor.execute('session.role.set', { sessionId: 'session-1', roleId: null }, context))
+      .toEqual({ ok: true, result: { updated: true } });
+    metadata = applyRegisteredSessionStateFieldMutationToMetadata(metadata, queued.shift()!);
+    const { roleId: _cleared, ...configuration } = beforeReplay;
+    expect(SessionRolesV1Schema.parse(metadata.work?.sessionRolesV1))
+      .toEqual({ ...configuration, answersWorkerQuestions: true });
     for (const input of [{ sessionId: 'session-1' }, { sessionId: 'session-1', answersWorkerQuestions: 'false' },
       { sessionId: 'session-1', answersWorkerQuestions: false, configuration: {} }]) {
       expect(await executor.execute('session.role.set', input, context)).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });

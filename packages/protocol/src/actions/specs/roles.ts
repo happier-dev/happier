@@ -64,7 +64,7 @@ export const ROLE_ACTION_SPECS: ActionSpecArrayConcat<readonly [
     const voiceArgsExample = voiceArgsExamples[id];
     // What a person reads in Settings, approvals and the form; agents read the schema.
     const copy = ({
-      'session.role.set': ['Set Session role', 'Choose a session’s role or whether it answers its workers’ questions. Supply at least one choice; omitted choices stay unchanged.', { titleKey: 'workflows.actionTitles.sessionRole' }],
+      'session.role.set': ['Set Session role', 'Choose a session’s role or whether it answers its workers’ questions. Supply at least one choice; omitted choices stay unchanged, and a null role leaves the session without one.', { titleKey: 'workflows.actionTitles.sessionRole' }],
       'session.roles.override.set': ['Change a role for one Session', 'Change how a role runs for one session and the sessions under it, leaving your settings as they are.', { titleKey: 'workflows.actionTitles.sessionRoleOverride' }],
       'session.roles.override.clear': ['Use default role in a Session', 'Remove a session\'s change to a role, so the role runs as set in your settings again.', { titleKey: 'workflows.actionTitles.sessionRoleClear' }],
       'session.roles.add': ['Add a crew row to one Session', 'Add a session or a subagent to one session\'s own crew, or change the row that has the same id.', { titleKey: 'workflows.actionTitles.sessionRoleAdd' }],

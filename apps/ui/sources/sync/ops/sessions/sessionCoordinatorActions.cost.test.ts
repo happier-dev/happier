@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import type { OpenedSessionFollowRuleV1 } from '@happier-dev/protocol/sessions/follow/actions';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 
 const executeMock = vi.hoisted(() => vi.fn());
 
@@ -16,6 +17,7 @@ vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async (importOrigin
 });
 
 const { sessionCoordinatorActions } = await import('./sessionCoordinatorActions');
+const { storage } = await import('@/sync/domains/state/storageStore');
 
 function delay(ms: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, ms));
@@ -104,6 +106,7 @@ describe('sessionCoordinatorActions concurrency cost contract', () => {
             return { ok: false, errorCode: 'unexpected_action', error: actionId };
         });
 
+        storage.setState({ sessions: { worker: createSessionFixture({ id: 'worker', serverId: 'home-1' }) } });
         const stopped = await sessionCoordinatorActions.stop('worker', { serverId: 'home-1' });
         expect(stopped.status).toBe('stopped');
         expect(stopped.failures).toEqual([]);
