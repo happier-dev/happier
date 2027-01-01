@@ -7,7 +7,7 @@ import { admitUseDeploymentDefinition, resolveDeploymentDefinitionRoleForHost } 
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import * as persistence from '@/persistence';
 import { createDeploymentTargetRoleAdmissionFixture } from './targets/deploymentTargetRoleAdmission.testkit';
-import type { DeploymentContentV1 } from '@happier-dev/deployments/contracts/v1';
+import { DeploymentPlatformContentV1Schema, type DeploymentPlatformContentV1 } from '@happier-dev/protocol/deployments/deploymentReceiptContentV1';
 import { admitDeploymentSourceIntent } from './deploymentSourceAdmission';
 
 describe('deployment definition authority provenance', () => {
@@ -50,7 +50,8 @@ describe('deployment definition authority provenance', () => {
             kind: 'folder' as const, workspaceId: 'saved-folder',
             manifestFingerprint: `sha256:${'a'.repeat(64)}`, fileCount: 1, totalBytes: 12, excludedPaths: [],
         };
-        const content: DeploymentContentV1 = { ...state.receipt.content, sourceIntent: source, sourceMethod: 'upload' };
+        const receipt = DeploymentPlatformContentV1Schema.parse(state.receipt.content);
+        const content: DeploymentPlatformContentV1 = { ...receipt, sourceIntent: source, sourceMethod: 'upload' };
         expect(() => admitUseDeploymentDefinition(environment, content, input.targetLinkId)).not.toThrow();
         const savedCopies = structuredClone(environment);
         savedCopies.content.definition = { kind: 'folder', workspaceId: 'saved-folder',
@@ -61,7 +62,7 @@ describe('deployment definition authority provenance', () => {
             ...content, sourceIntent: { ...source, workspaceId: 'different-folder' },
         }, input.targetLinkId)).toThrow('action_forbidden');
         expect(() => admitUseDeploymentDefinition(environment, {
-            ...content, sourceIntent: { ...source, includeEnvFiles: true },
+            ...content, sourceIntent: { ...source, includeEnvFiles: true as const },
         }, input.targetLinkId)).toThrow('action_forbidden');
         expect(() => admitUseDeploymentDefinition(environment, content, input.targetLinkId, structuredClone(content))).not.toThrow();
         expect(() => admitUseDeploymentDefinition(environment, {

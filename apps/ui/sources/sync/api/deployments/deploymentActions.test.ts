@@ -557,10 +557,10 @@ describe('a provider key another person shares with the Team', () => {
         const { hostedReview } = press(operation);
         const common = { serverId: 'srv_team_key', environmentId, targetLinkId, actionOperationId: operationId,
             environmentRevision: 2, targetLinkRevision: 4, claim: hostedReview.claim };
-        const operands = operation === 'rollback'
-            ? projectHostedDeploymentOperationV1({ ...common, role: 'rollback', priorDeployment: hostedReview.priorDeployment! })
+        const operands = 'priorDeployment' in hostedReview
+            ? projectHostedDeploymentOperationV1({ ...common, role: 'rollback', priorDeployment: hostedReview.priorDeployment })
             : projectHostedDeploymentOperationV1({ ...common, role: 'deploy', sourceIntent: projectHostedDeploymentSourceIntentV1({
-                source: hostedReview.source!, target: hostedReview.target, preparedBranch: undefined, branch: 'main', commitSha: undefined }) });
+                source: hostedReview.source, target: hostedReview.target, preparedBranch: undefined, branch: 'main', commitSha: undefined }) });
         expect(job!.press.request.inputDigest).toBe(computeActionInputApprovalDigestV1(`deployments.${operation}`,
             projectNativeJsonValueForTransport({ target: hostedReview.target, ...operands })));
     });

@@ -807,7 +807,10 @@ describe('Receipt → failed first deploy (R9 D2)', () => {
       ...(predecessor ? { predecessorDeploymentId: 'incumbent' } : {}) }), content });
     const environment = createDeploymentEnvironmentDetailV1();
     const detail = placement === 'platform' ? { ...environment, content: { ...environment.content, definition: folder } } : environment;
-    const deploy = vi.fn(async () => ({ ok: true as const, deploymentId: 'fresh' }));
+    const deploy = vi.fn<NonNullable<React.ComponentProps<typeof DeploymentReceiptDetail>['deploy']>>(async () => ({
+      ok: true, environmentId: detail.environment.id, revision: detail.environment.revision,
+      deploymentId: 'fresh', deploymentRevision: 1, state: 'queued',
+    }));
     const controller = createDeploymentReadControllerV1({ scope, transport: {
       listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
       readEnvironment: async () => ({ ok: true, value: detail }),

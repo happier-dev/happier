@@ -153,7 +153,7 @@ export function presentTeamCredentialPickerName(
     if (source?.kind === 'connected_service') {
         return resolveQualifiedConnectedServiceRegistryDisplayName(getConnectedServiceRegistrySnapshot(), source.service, t);
     }
-    const provider = source?.provider?.identity;
+    const provider = source?.kind === 'provider' ? source.provider?.identity : undefined;
     return (provider && readAccountProviderDeclaration(buildQualifiedPluginContributionKey(provider), { kind: 'account' })?.definition.name)
         ?? (source ? sourceKindLabel(source) : t('teams.credentials.title'));
 }

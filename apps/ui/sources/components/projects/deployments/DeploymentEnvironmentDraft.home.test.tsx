@@ -460,7 +460,9 @@ it.each([
       const submission = DeploymentHostedDeployAdmissionInputV1Schema.parse(draft.deployed[0]);
       expect(submission).toMatchObject({ environmentId: 'home-env', branch: 'release', hostedCredential: TOKEN });
       if (signed) {
-        expect(submission.brokerJob?.input).toMatchObject({ role: 'deploy', operands: { sourceIntent: {
+        const job = submission.brokerJob;
+        if (!job || !('input' in job)) throw new Error('Expected the Broker entry job');
+        expect(job.input).toMatchObject({ role: 'deploy', operands: { sourceIntent: {
           kind: 'repositoryRef', projectSourceId: 'new-source', sourceRevision: 3, branch: 'release',
         } } });
       } else {
