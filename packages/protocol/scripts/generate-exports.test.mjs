@@ -1,6 +1,7 @@
 import { mkdtemp, mkdir, readFile, realpath, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { test, expect } from 'vitest';
@@ -367,4 +368,36 @@ test('the development watcher publishes a new leaf before tooling-free workspace
     await developmentWatcher?.close();
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test('src/package.json preserves package.json src sideEffects so happier-source bundles tree-shake unused protocol graphs', async () => {
+  const protocolRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
+  const rootManifest = JSON.parse(await readFile(join(protocolRoot, 'package.json'), 'utf8'));
+  const srcManifest = JSON.parse(await readFile(join(protocolRoot, 'src/package.json'), 'utf8'));
+  const expectedSrcSideEffects = (rootManifest.sideEffects ?? [])
+    .filter(entry => entry.startsWith('./src/'))
+    .map(entry => `./${entry.slice('./src/'.length)}`);
+  expect(srcManifest.sideEffects).toEqual(expectedSrcSideEffects);
+
+  const esbuild = (await import('esbuild')).default;
+  const built = await esbuild.build({
+    absWorkingDir: protocolRoot,
+    stdin: {
+      contents: 'import { PLUGIN_UI_HOST_API_VERSION_V1 } from "@happier-dev/protocol/plugins/ui/client"; console.log(PLUGIN_UI_HOST_API_VERSION_V1);',
+      resolveDir: protocolRoot,
+      loader: 'ts',
+    },
+    bundle: true,
+    write: false,
+    format: 'esm',
+    platform: 'browser',
+    target: 'es2020',
+    minify: true,
+    treeShaking: true,
+    metafile: true,
+    conditions: ['happier-source'],
+  });
+  const emittedInputs = Object.keys(Object.values(built.metafile.outputs)[0].inputs);
+  expect(emittedInputs.some(file => file.endsWith('/actions/actionSpecs.ts'))).toBe(false);
+  expect(emittedInputs.some(file => file.endsWith('/actions/settings/builtInSettingsMetadata.ts'))).toBe(false);
 });

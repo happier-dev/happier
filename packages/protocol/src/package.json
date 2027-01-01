@@ -1,5 +1,8 @@
 {
   "type": "module",
+  "sideEffects": [
+    "./zodRuntimePolicy.ts"
+  ],
   "imports": {
     "#protocol-json-schema-engine": {
       "browser": "./plugins/actions/jsonSchemaEngine.browser.ts",
