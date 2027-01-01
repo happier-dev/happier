@@ -1819,6 +1819,7 @@
   "plugins.triage.closing.notKnown": "not known yet",
   "plugins.triage.closing.leaveOpen": "Leave it open",
   "plugins.triage.closing.leaveForNow": "Leave it for now",
+  "plugins.triage.sourceWrite.comment.label": "Comment",
   "plugins.triage.closing.commentAndClose": "Comment and close {issue}",
   "plugins.triage.closing.commentAndCloseIt": "Comment and close",
   "plugins.triage.closing.commentAndMove": "Comment and move to {status}",

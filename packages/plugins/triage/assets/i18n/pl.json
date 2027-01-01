@@ -1821,6 +1821,7 @@
   "plugins.triage.closing.notKnown": "jeszcze nie wiadomo",
   "plugins.triage.closing.leaveOpen": "Zostaw otwarte",
   "plugins.triage.closing.leaveForNow": "Zostaw na razie",
+  "plugins.triage.sourceWrite.comment.label": "Komentarz",
   "plugins.triage.closing.commentAndClose": "Skomentuj i zamknij {issue}",
   "plugins.triage.closing.commentAndCloseIt": "Skomentuj i zamknij",
   "plugins.triage.closing.commentAndMove": "Skomentuj i przenieś do {status}",

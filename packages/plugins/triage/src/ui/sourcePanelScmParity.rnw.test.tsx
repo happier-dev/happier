@@ -86,17 +86,19 @@ describe('SCM mounted source controls', () => {
       })));
       return unavailable;
     });
-    // The Timeline virtualizes rows; its footer reports the complete visible slice.
-    expect(document.body.textContent).toContain(`${AZURE_THREAD_WINDOW_V1} of ${total} thread(s) shown.`);
+    // The Timeline virtualizes rows. The continuation shows how many already-read threads the next press will reveal.
+    const firstContinuation = `Show ${AZURE_THREAD_WINDOW_V1} more threads`;
+    await expect(fixture.page.getByRole('button', { name: firstContinuation })).resolves.toBeDefined();
     const command = fixture.commands().find(row => row.operation.kind === 'loadMoreSourceItems' && row.operation.list === 'threads');
-    expect(command).toBeDefined();
+    expect(command?.title).toBe(firstContinuation);
     const before = reads;
     await act(async () => { expect(await fixture.invoke(command!.operation)).toEqual({ status: 'applied' }); });
-    expect(document.body.textContent).toContain(`${2 * AZURE_THREAD_WINDOW_V1} of ${total} thread(s) shown.`);
+    const finalContinuation = `Show ${total - 2 * AZURE_THREAD_WINDOW_V1} more threads`;
+    await expect(fixture.page.queryByRole('button', { name: firstContinuation })).resolves.toBeUndefined();
     const next = fixture.commands().find(row => row.operation.kind === 'loadMoreSourceItems' && row.operation.list === 'threads');
-    expect(next).toBeDefined();
-    await act(async () => { await fixture.page.press(await fixture.page.getByRole('button', { name: next!.title })); });
-    expect(document.body.textContent).toContain(`${total} of ${total} thread(s) shown.`);
+    expect(next?.title).toBe(finalContinuation);
+    await act(async () => { await fixture.page.press(await fixture.page.getByRole('button', { name: finalContinuation })); });
+    await expect(fixture.page.queryByRole('button', { name: finalContinuation })).resolves.toBeUndefined();
     expect(reads).toBe(before);
     expect(fixture.commands().some(row => row.operation.kind === 'loadMoreSourceItems' && row.operation.list === 'threads')).toBe(false);
   });

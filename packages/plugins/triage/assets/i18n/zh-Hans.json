@@ -1819,6 +1819,7 @@
   "plugins.triage.closing.notKnown": "尚不清楚",
   "plugins.triage.closing.leaveOpen": "保持打开",
   "plugins.triage.closing.leaveForNow": "暂时不管",
+  "plugins.triage.sourceWrite.comment.label": "评论",
   "plugins.triage.closing.commentAndClose": "评论并关闭 {issue}",
   "plugins.triage.closing.commentAndCloseIt": "评论并关闭",
   "plugins.triage.closing.commentAndMove": "评论并移至 {status}",

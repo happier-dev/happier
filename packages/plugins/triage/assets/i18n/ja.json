@@ -1819,6 +1819,7 @@
   "plugins.triage.closing.notKnown": "まだ不明",
   "plugins.triage.closing.leaveOpen": "開いたままにする",
   "plugins.triage.closing.leaveForNow": "今はそのままにする",
+  "plugins.triage.sourceWrite.comment.label": "コメント",
   "plugins.triage.closing.commentAndClose": "コメントして {issue} を閉じる",
   "plugins.triage.closing.commentAndCloseIt": "コメントして閉じる",
   "plugins.triage.closing.commentAndMove": "コメントして {status} に移動",

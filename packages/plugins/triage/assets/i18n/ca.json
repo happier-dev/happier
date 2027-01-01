@@ -1819,6 +1819,7 @@
   "plugins.triage.closing.notKnown": "encara no se sap",
   "plugins.triage.closing.leaveOpen": "Deixa-la oberta",
   "plugins.triage.closing.leaveForNow": "Deixa-ho per ara",
+  "plugins.triage.sourceWrite.comment.label": "Comentari",
   "plugins.triage.closing.commentAndClose": "Comenta i tanca {issue}",
   "plugins.triage.closing.commentAndCloseIt": "Comenta i tanca",
   "plugins.triage.closing.commentAndMove": "Comenta i mou a {status}",

@@ -146,6 +146,10 @@ describe('Triage activation', () => {
     const configured = fixture.configuredInstance;
     const { source, sourceInstanceId } = configured.instance;
     const entryRef = { ...fixture.detailInput.observation.entryRef, kindId: 'issue', entryId: '173' };
+    const descriptor = {
+      ...fixture.descriptor,
+      kinds: fixture.descriptor.kinds.map(kind => kind.id === entryRef.kindId ? { ...kind, task: true } : kind),
+    };
     const selected = { entryRef, sourceInstanceId };
     const protocol = TriageSourcesContributionProtocolV1;
     // The source is an external fixture. Account registration, exact read
@@ -163,7 +167,7 @@ describe('Triage activation', () => {
         run: async (input) => ({ ...fixture.getResult, localRef: input.localRef }) },
     }, ui: { renderers: [{ id: 'detail', kind: 'declarative', root: { kind: 'text', text: 'Source detail' } }] },
     contributesTo: { 'happier.triage': { sources: { [source.localId]: protocol.contribute({
-      descriptor: fixture.descriptor, operations: { listInstances: protocol.operations.listInstances.bind('discover'),
+      descriptor, operations: { listInstances: protocol.operations.listInstances.bind('discover'),
         scan: protocol.operations.scan.bind('scan'), get: protocol.operations.get.bind('get') },
       surfaces: { detail: { renderer: 'detail' } },
     }) } } } });
@@ -210,7 +214,7 @@ describe('Triage activation', () => {
             claim: expect.objectContaining({ kind: 'take', attemptBinding: { sessionId: 'session-a' } }),
           })]);
         }
-      }, TRIAGE_PLUGIN, actions, { plugin: contributor, descriptor: fixture.descriptor });
+      }, TRIAGE_PLUGIN, actions, { plugin: contributor, descriptor });
     } finally { await contributor.dispose(); }
   });
 
