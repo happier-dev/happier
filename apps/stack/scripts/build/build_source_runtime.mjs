@@ -58,7 +58,7 @@ import { resolveRuntimeRemoteServiceObservation } from '../utils/tui/runtime_pla
 import { observeSourceRuntimePaths, readSourceRuntimeProcessCommands } from './source_runtime_processes.mjs';
 import { applySourceRevision, canResolveSourceRevisions, parseSourceOverlayPaths, readSourceCaptureBuildInputs, readSourceRevisionDescriptor, resolveCommittedCheckoutCapture, resolveSourceRevisionIdentity, sourceRevisionIdentity, writeSourceRevisionDescriptor } from './source_revision.mjs';
 
-import { SOURCE_CONDITION, SOURCE_RUNTIME_COMMONJS_BANNER, SOURCE_RUNTIME_COMMONJS_DEFINE, SOURCE_RUNTIME_OUTPUT_OPTIONS, assertSourceRuntimeCode, dropRedundantSourceRuntimeChunkImports, stripUnusedSourceRuntimeBanners, sourceExport, readWorkspacePackages, resolveWorkspaceSource, packageNameOfSpecifier, readCliSourceEntries, createCliSourceProjectionResolver, createWorkspaceSourceResolver, bundleCliSourceSidecars, runtimePackageExports } from '../../../../packages/cli-common/sourceRuntimeEntries.mjs';
+import { SOURCE_CONDITION, SOURCE_RUNTIME_COMMONJS_BANNER, SOURCE_RUNTIME_COMMONJS_DEFINE, SOURCE_RUNTIME_OUTPUT_OPTIONS, assertSourceRuntimeCode, dropRedundantSourceRuntimeChunkImports, stripUnusedSourceRuntimeBanners, sourceExport, readWorkspacePackages, resolveWorkspaceSource, packageNameOfSpecifier, readCliSourceEntries, readLazySourceEntries, createCliSourceProjectionResolver, createWorkspaceSourceResolver, bundleCliSourceSidecars, runtimePackageExports } from '../../../../packages/cli-common/sourceRuntimeEntries.mjs';
 export { setBundleReadOnly };
 export { readWorkspacePackages, resolveWorkspaceSource } from '../../../../packages/cli-common/sourceRuntimeEntries.mjs';
 
@@ -2151,6 +2151,9 @@ async function emitSourceRuntimeBundle({ repoDir, sourceRepoDir, dependencyRootD
       sqliteMigration = true;
       entries[`${outputPrefix}/scripts/migrate`] = 'source-runtime:sqlite-migration';
     } else if (provider !== 'sqlite') throw new Error(`Unsupported source database provider: ${provider}`);
+    const lazy = await readLazySourceEntries({ repoDir, publicPrefix: `${outputPrefix}/sources`, chunkDir });
+    Object.assign(entries, lazy.entries);
+    lazySourceEntryResolver = lazy.resolver;
   }
   phase('entry-preparation', 'esbuild-main');
   let irohPackageRoot;

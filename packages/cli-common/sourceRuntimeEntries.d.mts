@@ -65,6 +65,11 @@ export function readCliPrivateSourceEntries(options: Readonly<{
   manifest: { imports?: Record<string, unknown> };
   publicPrefix: string;
 }>): Record<string, string>;
+export function readLazySourceEntries(options: Readonly<{
+  repoDir: string;
+  publicPrefix: string;
+  chunkDir: string;
+}>): Promise<{ entries: Record<string, string>; resolver: Plugin }>;
 export function readCliSourceEntries(options: Readonly<{
   repoDir: string;
   projectionRoot?: string;
