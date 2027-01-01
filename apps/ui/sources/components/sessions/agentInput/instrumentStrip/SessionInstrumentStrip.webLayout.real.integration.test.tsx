@@ -412,6 +412,11 @@ describe('the composer status line on a phone (owner 2026-11-10)', () => {
         const neighbour = layout.rect(other);
         expect(action.right <= neighbour.left + 0.5 || action.bottom <= neighbour.top + 0.5).toBe(true);
       }
+      // On a phone a finger reaches 22 px around the middle of a link, and as far around the middle of the badge under it.
+      const badge = layout.rect('badge');
+      if (viewport === 390) {
+        expect((badge.top + badge.bottom) / 2 - (action.top + action.bottom) / 2).toBeGreaterThanOrEqual(44);
+      }
     }
     // Both ways on stand on one line, never one of them alone under the sentence.
     expect(Math.abs(layout.rect('continue').top - layout.rect('details').top)).toBeLessThan(2);

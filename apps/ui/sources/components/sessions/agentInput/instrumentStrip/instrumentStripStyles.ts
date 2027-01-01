@@ -83,10 +83,21 @@ export const instrumentStripStyles = StyleSheet.create((theme) => ({
         columnGap: theme.space.s12,
         rowGap: theme.space.s6,
         flexBasis: '100%',
+        // Under the sentence's first letter, not under its dot.
+        paddingLeft: theme.space.s12,
         paddingBottom: theme.space.s6,
+    },
+    /** On a phone a badge's touch area rises above its chip: this room keeps it off the links above it. */
+    connectionActionsAboveBadges: {
+        paddingBottom: theme.space.s6 + theme.space.s12,
     },
     connectionDot: {
         marginRight: 0,
+    },
+    /** With its reason beneath, the dot belongs to the first line, not to the middle of the block. */
+    connectionDotAtFirstLine: {
+        alignSelf: 'flex-start',
+        marginTop: theme.space.s10,
     },
     connectionText: {
         fontSize: 12,

@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { presentAgentSessionStartBlockLine } from '@/components/machines/agents/agentSessionStartBlockLine';
 import { AgentInput } from '@/components/sessions/agentInput/AgentInput';
 import { buildConnectedAccountDefaultsBlockLine } from '@/components/sessions/new/modules/useNewSessionConnectedServices';
 import { buildNewSessionTeamModelBlockLine } from '@/components/sessions/new/hooks/screenModel/useNewSessionTeamCredentialModelState';
@@ -43,7 +44,7 @@ export function ComposerStartFailureSpecimen({ cause }: Readonly<{ cause: 'catal
         <AgentInput autocompleteKinds={noKinds} autocompleteSuggestions={noSuggestions} voiceAffordance="none" engineControls="none" value="Help me finish the storefront" placeholder={t('newSession.title')} onChangeText={noop}
             onSend={alerts ? showFailure : noop} disabled={Boolean(line)}
             submitAccessibilityLabel={t('common.start')}
-            connectionStatus={line ? { ...line, color: theme.colors.text.secondary, dotColor: theme.colors.text.secondary } : undefined} />
+            connectionStatus={line ? presentAgentSessionStartBlockLine(line, theme.colors.state.warning) : undefined} />
     </View></View>;
 }
 const styles = StyleSheet.create(theme => ({

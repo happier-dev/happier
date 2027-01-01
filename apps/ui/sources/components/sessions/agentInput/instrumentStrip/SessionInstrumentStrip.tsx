@@ -510,7 +510,7 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
                             color={props.connectionStatus.dotColor}
                             isPulsing={props.connectionStatus.isPulsing}
                             size={6}
-                            style={instrumentStripStyles.connectionDot}
+                            style={props.connectionStatus.reason ? instrumentStripStyles.connectionDotAtFirstLine : instrumentStripStyles.connectionDot}
                         />
                     )}
                     {wrapConnectionDetail(
@@ -553,7 +553,7 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
                     )}
                     {/* The status line's one recovery ends its sentence (lab `b-ask E`), drawn by the shared text link. */}
                     {actionsBelow ? (
-                        <View style={instrumentStripStyles.connectionActions}>
+                        <View style={[instrumentStripStyles.connectionActions, wrapsAction && badges.length > 0 ? instrumentStripStyles.connectionActionsAboveBadges : null]}>
                             {connectionActions}
                         </View>
                     ) : connectionActions}
