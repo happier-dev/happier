@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import * as crypto from "crypto";
 import * as privacyKit from "privacy-kit";
 import { decodeProtectedHeader } from 'jose';
+import { createReleasedTokenGenerator } from '../../../../../packages/privacy-kit/src/modules/tokens/releasedToken.testkit';
 import { auth } from "./auth";
 
 import { applyEnvValues, restoreEnv, snapshotEnv } from "@/app/api/testkit/env";
@@ -15,17 +16,22 @@ vi.mock("crypto", async (importOriginal) => {
 const verifySignature = vi.hoisted(() => vi.fn());
 vi.mock("privacy-kit", async (importOriginal) => {
     const actual = await importOriginal<typeof import("privacy-kit")>();
+    const { createPersistentToken, createReleasedPersistentTokenVerifier } = actual;
     return {
         ...actual,
-        createPersistentTokenVerifier: async (...args: Parameters<typeof actual.createPersistentTokenVerifier>) => {
-            const verifier = await actual.createPersistentTokenVerifier(...args);
-            return {
-                ...verifier,
-                verify: (...input: Parameters<typeof verifier.verify>) => {
-                    verifySignature();
-                    return verifier.verify(...input);
-                },
-            };
+        createPersistentToken: async (...args: Parameters<typeof createPersistentToken>) => {
+            const tokens = await createPersistentToken(...args);
+            return { ...tokens, verify: (...input: Parameters<typeof tokens.verify>) => {
+                verifySignature();
+                return tokens.verify(...input);
+            } };
+        },
+        createReleasedPersistentTokenVerifier: async (...args: Parameters<typeof createReleasedPersistentTokenVerifier>) => {
+            const verifier = await createReleasedPersistentTokenVerifier(...args);
+            return { verify: (...input: Parameters<typeof verifier.verify>) => {
+                verifySignature();
+                return verifier.verify(...input);
+            } };
         },
     };
 });
@@ -82,7 +88,8 @@ describe("auth persistent token compatibility", () => {
             derivations: derivations.mock.calls.length,
             elapsedMs: Math.round(performance.now() - startedAt),
         });
-        expect(derivations).toHaveBeenCalledTimes(2);
+        // One key each for sign-ins, admitted Actions and OAuth state.
+        expect(derivations).toHaveBeenCalledTimes(3);
 
         await expect(auth.verifyLegacyHomeToken(LEGACY_NODE_TOKEN)).resolves.toEqual({
             userId: "legacy-node-user",
@@ -94,7 +101,7 @@ describe("auth persistent token compatibility", () => {
             legacy: true,
             legacySignIn: true,
         });
-        expect(derivations).toHaveBeenCalledTimes(2);
+        expect(derivations).toHaveBeenCalledTimes(4);
 
         const legacyStartedAt = performance.now();
         const concurrentLegacy = auth.verifyLegacyHomeToken(LEGACY_BUN_RETRY_TOKEN);
@@ -110,16 +117,16 @@ describe("auth persistent token compatibility", () => {
         });
         await expect(concurrentLegacy).resolves.toMatchObject({ userId: "legacy-bun-user" });
         console.info("auth first legacy KDF measurement", {
-            derivations: derivations.mock.calls.length - 2,
+            derivations: derivations.mock.calls.length - 4,
             elapsedMs: Math.round(performance.now() - legacyStartedAt),
         });
         // The pinned Bun fixture rejected attempts 0-4 and signed with attempt 5.
-        expect(derivations).toHaveBeenCalledTimes(8);
+        expect(derivations).toHaveBeenCalledTimes(10);
         await expect(auth.verifyLegacyHomeToken(LEGACY_BUN_RETRY_TOKEN)).resolves.toMatchObject({
             userId: "legacy-bun-user",
         });
         await expect(auth.verifyLegacyHomeToken("malformed")).resolves.toBeNull();
-        expect(derivations).toHaveBeenCalledTimes(8);
+        expect(derivations).toHaveBeenCalledTimes(10);
 
         verifySignature.mockClear();
         await expect(auth.verifyTokenForRoute(LEGACY_NODE_TOKEN)).resolves.toMatchObject({
@@ -128,24 +135,31 @@ describe("auth persistent token compatibility", () => {
         expect(verifySignature).toHaveBeenCalledTimes(1);
         await expect(auth.verifyToken(LEGACY_NODE_TOKEN)).resolves.toBeNull();
 
-        const attemptZero = await privacyKit.createPersistentTokenGenerator({
-            service: "handy",
-            seed: MASTER_SECRET,
-        });
-        const attemptZeroVerifier = await privacyKit.createPersistentTokenVerifier({
-            service: "handy",
-            publicKey: attemptZero.publicKey,
-        });
-        const newlyIssuedToken = await auth.createToken(
+        // A token of an unreleased 0.3 build has 0.2's signature but names its origin.
+        const released = await createReleasedTokenGenerator({ service: "handy", seed: MASTER_SECRET });
+        const unreleased = await released.new({ user: "new-user", extras: {
+            tokenEpoch: 0, provenance: { v: 1, kind: "account", authority: "present_user" },
+        } });
+        await expect(auth.verifyTokenForRoute(unreleased)).resolves.toBeNull();
+
+        const issued = await auth.createToken(
             "new-user",
             { source: "canonical" },
             { signIn: { none: "readiness" }, kind: "account", authority: "present_user" },
         );
-
-        await expect(attemptZeroVerifier.verify(newlyIssuedToken)).resolves.toMatchObject({
-            user: "new-user",
-            extras: { source: "canonical" },
+        expect(decodeProtectedHeader(issued)).toEqual({ alg: "HS256" });
+        verifySignature.mockClear();
+        await expect(auth.verifyToken(issued)).resolves.toMatchObject({
+            userId: "new-user", extras: { source: "canonical" },
         });
+        expect(verifySignature).toHaveBeenCalledTimes(1);
+        // The header selects the checker. Another algorithm or a released form with a key ID reaches none.
+        const [, claims, signature] = issued.split(".");
+        for (const header of [{ alg: "HS512" }, { alg: "none" }, { alg: "EdDSA", kid: "active" }]) {
+            const relabelled = Buffer.from(JSON.stringify(header)).toString("base64url");
+            await expect(auth.verifyTokenForRoute(`${relabelled}.${claims}.${signature}`)).resolves.toBeNull();
+        }
+        expect(verifySignature).toHaveBeenCalledTimes(1);
     }, 60_000);
 
     it('signs with the independent active key ID and verifies the previous key after rotation', async () => {
@@ -163,7 +177,7 @@ describe("auth persistent token compatibility", () => {
             signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
         });
         expect(decodeProtectedHeader(oldToken).kid).toBe('auth-a');
-        const unknownKeyId = await privacyKit.createPersistentTokenGenerator({
+        const unknownKeyId = await privacyKit.createPersistentToken({
             service: 'handy', seed: keyA.secret, keyId: 'unknown',
         });
         await expect(initialAuth.verifyToken(await unknownKeyId.new({ user: 'account-1' }))).resolves.toBeNull();
@@ -178,6 +192,8 @@ describe("auth persistent token compatibility", () => {
         expect(decodeProtectedHeader(newToken).kid).toBe('auth-b');
         await expect(rotatedAuth.verifyToken(oldToken)).resolves.toMatchObject({ userId: 'account-1' });
         await expect(rotatedAuth.verifyToken(newToken)).resolves.toMatchObject({ userId: 'account-1' });
+        const swapped = await privacyKit.createPersistentToken({ service: 'handy', seed: keyA.secret, keyId: 'auth-b' });
+        await expect(rotatedAuth.verifyTokenForRoute(await swapped.new({ user: 'account-1' }))).resolves.toBeNull();
 
         applyEnvValues({ HAPPIER_SERVER_AUTH_KEYRING: JSON.stringify({ active: keyB, previous: [] }) });
         vi.resetModules();
@@ -217,9 +233,12 @@ describe("auth persistent token compatibility", () => {
         const compatible = await startAuth(rotatedKeyring);
         const currentToken = await compatible.createToken(accountId, undefined, scope);
         await expect(compatible.verifyTokenForRoute(kidless)).resolves.toMatchObject({ userId: accountId });
+        const stored = await (await createReleasedTokenGenerator({ service: 'handy', seed: oldSecret })).new({ user: accountId });
+        await expect(compatible.verifyTokenForRoute(stored)).resolves.toMatchObject({ userId: accountId, legacy: true });
 
         const retired = await startAuth(rotatedKeyring, '1');
         await expect(retired.verifyTokenForRoute(kidless)).resolves.toBeNull();
+        await expect(retired.verifyTokenForRoute(stored)).resolves.toBeNull();
         await expect(retired.verifyTokenForRoute(previousToken)).resolves.toMatchObject({ userId: accountId });
         await expect(retired.verifyTokenForRoute(currentToken)).resolves.toMatchObject({ userId: accountId });
         await expect(startAuth(undefined, '1')).rejects.toThrow('HAPPIER_SERVER_AUTH_KEYRING');

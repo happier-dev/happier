@@ -1,7 +1,7 @@
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { generateKeyPairSync } from "node:crypto";
-import * as privacyKit from "privacy-kit";
+import { createReleasedTokenGenerator } from "../../../../../../packages/privacy-kit/src/modules/tokens/releasedToken.testkit";
 
 import { db } from "@/storage/db";
 import { auth } from "@/app/auth/auth";
@@ -119,7 +119,7 @@ describe("enableAuthentication (auth policy) (integration)", () => {
             authority: "present_user",
         });
         const terminalToken = await auth.createToken(account.id, { session: "terminal-auth-request" }, { signIn: { none: "readiness" }, kind: "terminal", authority: "account_automation" });
-        const legacyGenerator = await privacyKit.createPersistentTokenGenerator({
+        const legacyGenerator = await createReleasedTokenGenerator({
             service: "handy",
             seed: process.env.HANDY_MASTER_SECRET!,
         });

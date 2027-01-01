@@ -2051,9 +2051,9 @@ describe('deployment children retain their controller Action authority', () => {
         // Test-only: Home's own signer issues the same root with another plan, as a root admitted with
         // different children would carry. Child admission must read the signed plan, not re-derive it.
         const signer = (auth as unknown as { externalActionExecutionAuthorizationTokens: {
-            generator: { new(input: Readonly<{ user: string; extras: unknown }>): Promise<string> } } }).externalActionExecutionAuthorizationTokens;
+            new(input: Readonly<{ user: string; extras: unknown }>): Promise<string> } }).externalActionExecutionAuthorizationTokens;
         const resign = async (binding: ExternalActionExecutionAuthorizationV1['binding']) => ({ v: 1 as const, binding,
-            token: await signer.generator.new({ user: binding.accountId, extras: { externalActionExecutionAuthorizationV1: binding } }) });
+            token: await signer.new({ user: binding.accountId, extras: { externalActionExecutionAuthorizationV1: binding } }) });
         const { deploymentReviewedChildPlan: _plan, ...planless } = f.authorization.binding;
         const servicesOnly = { ...f.authorization.binding, deploymentReviewedChildPlan: [servicesRead] };
         const action = 'deployments.environments.get';

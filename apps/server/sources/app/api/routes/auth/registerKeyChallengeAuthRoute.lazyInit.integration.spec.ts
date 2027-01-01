@@ -1582,7 +1582,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
             const signing = tweetnacl.sign.keyPair();
             const contentPublicKey = tweetnacl.box.keyPair().publicKey;
             const keys = { signing, contentPublicKey, contentPublicKeySig: createContentKeyBinding(signing.secretKey, contentPublicKey) };
-            const earlierKeys = await privacyKit.createPersistentTokenGenerator({ service: "handy", seed: "signing-keys-before-they-were-replaced" });
+            const earlierKeys = await privacyKit.createPersistentToken({ service: "handy", seed: "signing-keys-before-they-were-replaced" });
             const signInBeforeReplacement = async () => {
                 const signedIn = await app.inject({ method: "POST", url: "/v1/auth", payload: await createHomeKeySignIn(app, keys) });
                 expect(signedIn.statusCode).toBe(200);

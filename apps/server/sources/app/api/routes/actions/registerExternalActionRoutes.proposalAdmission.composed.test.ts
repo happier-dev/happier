@@ -17,6 +17,7 @@ import { randomUUID } from 'node:crypto';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import tweetnacl from 'tweetnacl';
 import * as privacyKit from 'privacy-kit';
+import { createReleasedTokenGenerator } from '../../../../../../../packages/privacy-kit/src/modules/tokens/releasedToken.testkit';
 import * as protocol from '@happier-dev/protocol';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DeploymentPrepareInputV1Schema, encodeBase64, computeDeploymentTransitionRequestDigestV1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
@@ -2309,7 +2310,7 @@ describe('installed Session proposal admission at the Home mint route', () => {
         storage.otherAccount.tokenEpoch = 0;
         // Exact ../0.2 createToken(accountId, extras?) payload and privacy-kit
         // signer: no epoch and no provenance marker are fabricated or upgraded.
-        const generator = await privacyKit.createPersistentTokenGenerator({ service: 'handy', seed: 'proposal-admission-test-secret' });
+        const generator = await createReleasedTokenGenerator({ service: 'handy', seed: 'proposal-admission-test-secret' });
         const token = await generator.new({ user: 'account', ...(kind === 'terminal' ? { extras: { session: 'paired-request' } } : {}) });
         const decoded = JSON.parse(Buffer.from(token.split('.')[1]!, 'base64url').toString('utf8')) as Record<string, unknown>;
         expect(decoded).not.toHaveProperty('tokenEpoch');

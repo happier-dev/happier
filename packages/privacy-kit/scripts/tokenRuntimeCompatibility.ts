@@ -1,46 +1,24 @@
 import {
-    createEphemeralTokenGenerator,
-    createEphemeralTokenVerifier,
-    createPersistentTokenGenerator,
-    createPersistentTokenVerifier,
+    createPersistentToken,
+    createReleasedPersistentTokenVerifier,
+    resolveReleasedPersistentTokenPublicKey,
 } from '../src/index';
+import { createReleasedTokenGenerator } from '../src/modules/tokens/releasedToken.testkit';
 
-async function verifyPersistentTokenRuntime(): Promise<void> {
-    const generator = await createPersistentTokenGenerator({
-        service: 'handy',
-        seed: 'compat-probe-0',
-    });
-    const verifier = await createPersistentTokenVerifier({
-        service: 'handy',
-        publicKey: generator.publicKey,
-    });
-    const token = await generator.new({ user: 'runtime-user' });
-    const verified = await verifier.verify(token);
+const signer = { service: 'handy', seed: 'compat-probe-0' };
 
-    if (verified?.user !== 'runtime-user') {
-        throw new Error('Persistent token did not round-trip through the runtime');
-    }
+const tokens = await createPersistentToken(signer);
+if ((await tokens.verify(await tokens.new({ user: 'runtime-user' })))?.user !== 'runtime-user') {
+    throw new Error('Token did not round-trip through the runtime');
 }
 
-async function verifyEphemeralTokenRuntime(): Promise<void> {
-    const generator = await createEphemeralTokenGenerator({
-        service: 'happier-oauth-state',
-        seed: 'issue227-probe-0',
-        ttl: 600_000,
-    });
-    const verifier = await createEphemeralTokenVerifier({
-        service: 'happier-oauth-state',
-        publicKey: generator.publicKey,
-    });
-    const token = await generator.new({ user: 'oauth-state' });
-    const verified = await verifier.verify(token);
-
-    if (verified?.user !== 'oauth-state') {
-        throw new Error('Ephemeral token did not round-trip through the runtime');
-    }
+const released = await createReleasedPersistentTokenVerifier({
+    service: signer.service,
+    publicKey: await resolveReleasedPersistentTokenPublicKey(signer),
+});
+const releasedToken = await (await createReleasedTokenGenerator(signer)).new({ user: 'released-user' });
+if ((await released.verify(releasedToken))?.user !== 'released-user') {
+    throw new Error('Happier 0.2 token was not readable in the runtime');
 }
 
-await verifyPersistentTokenRuntime();
-await verifyEphemeralTokenRuntime();
-
-console.log('Persistent and ephemeral Ed25519 JWK token flows passed');
+console.log('Token flows passed');

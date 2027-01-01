@@ -22420,7 +22420,9 @@ last observed activity until a Devices-relevant wake or a new Account lifetime.
 
 The 0.2 issuer at `4df6e9e1a1c` has no device claim in its Account or terminal
 tokens. A 0.3 Home accepts those credentials under the existing Account and
-Machine rules. The 0.3 app can exchange its valid old bearer for a recorded
+Machine rules. It signs its own tokens with HS256 and reads the Ed25519 tokens of 0.2
+until each stored sign-in has been exchanged. Earlier 0.3 development tokens signed
+with Ed25519 are refused. The 0.3 app can exchange its valid old bearer for a recorded
 sign-in through key-challenge redemption. On reconnect, a 0.3 terminal with
 a retained predecessor installation proves that installation to its Home.
 The proof binds the exact legacy bearer to the Home's Machine record.

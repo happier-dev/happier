@@ -1,7 +1,6 @@
 import { randomBytes } from "node:crypto";
 import type { SupporterDiscordRecordBinding, SupporterGitHubAttempt } from "@/app/supporter/supporterLinkBindings";
 import { auth } from "@/app/auth/auth";
-import { isOAuthStateUnavailableError } from "@/app/auth/oauthStateErrors";
 import { generatePkceVerifier, pkceChallengeS256 } from "@/app/oauth/pkce";
 import { oauthStateAttemptKey } from "../connectRoutes.oauthStateAttempt";
 import type { OAuthFlowProvider } from "@/app/oauth/providers/types";
@@ -143,13 +142,7 @@ export async function createExternalAuthorizeAttempt(
     for (let i = 0; i < 3; i++) {
         sid = randomKeyNaked(24);
         if (broker) {
-            let state: string;
-            try {
-                state = await createHomeOAuthStateToken(params, sid);
-            } catch (error) {
-                if (isOAuthStateUnavailableError(error)) return null;
-                throw error;
-            }
+            const state = await createHomeOAuthStateToken(params, sid);
             brokerAttempt = await startBrokerOAuthBrowserAttempt({
                 broker, sid, state, signal: signal ?? new AbortController().signal,
             });
@@ -231,19 +224,8 @@ export async function createExternalAuthorizeAttempt(
     }
     if (!sid) return null;
     if (brokerAttempt) return { url: brokerAttempt.url, attemptId: sid };
-    const repeatKeyId = oauthStateAttemptKey(sid);
 
-    let state: string;
-    try {
-        state = await createHomeOAuthStateToken(params, sid);
-    } catch (error) {
-        if (isOAuthStateUnavailableError(error)) {
-            await db.repeatKey.delete({ where: { key: repeatKeyId } }).catch(() => undefined);
-            return null;
-        }
-        throw error;
-    }
-
+    const state = await createHomeOAuthStateToken(params, sid);
     const scope = params.provider.resolveScope({ env: params.env, flow: params.flow });
     const url = await params.provider.resolveAuthorizeUrl({
         env: params.env,

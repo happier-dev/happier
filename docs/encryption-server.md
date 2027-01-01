@@ -75,9 +75,14 @@ from their secret manager before enabling new writes; when unset, the server con
 to write the legacy format for compatibility. Set `HAPPIER_SERVER_AUTH_KEYRING`
 separately for new signed tokens. Its active key ID signs new tokens and listed previous
 keys verify them during rotation. Light Homes retain both independent keyrings in
-server-state backups. The Account-token verifier accepts kid-less signatures by
-default. Once clients have migrated to keyed tokens, an operator can retire that
-verification path with `HAPPIER_SERVER_AUTH_RETIRE_LEGACY_TOKENS=1` and an auth
+server-state backups. The Home is the only maker and checker of its sign-in tokens,
+external-Action tokens and OAuth state, so it signs them with HS256. Each kind has its
+own key, derived from the signing secret. The token header selects one checker and one
+key. Sign-in tokens made by Happier 0.2 use Ed25519 without a key ID; the Home reads
+them until their holder exchanges them. External-Action tokens and OAuth state are
+short-lived and have no reader for the earlier form. Tokens without a key ID are
+accepted by default. Once clients have migrated to keyed tokens, an operator can retire
+that verification path with `HAPPIER_SERVER_AUTH_RETIRE_LEGACY_TOKENS=1` and an auth
 keyring. Keep `HANDY_MASTER_SECRET` for legacy rows and tokens that still need it
 and for two stable derivations that remain in use after the keyring cutover:
 

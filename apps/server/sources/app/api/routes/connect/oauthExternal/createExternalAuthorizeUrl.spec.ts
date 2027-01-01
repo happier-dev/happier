@@ -1,5 +1,4 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { OAuthStateUnavailableError } from "@/app/auth/oauthStateErrors";
 import type { OAuthFlowProvider } from "@/app/oauth/providers/types";
 import type { ProviderReference } from "@/app/auth/providers/providerReference";
 
@@ -14,10 +13,9 @@ import { createDbMocks, installDbModuleMock } from "../../../testkit/dbMocks";
 
 const createOauthStateToken = vi.fn();
 const dbMocks = createDbMocks({
-    repeatKey: ["create", "delete"],
+    repeatKey: ["create"],
 } as const);
 const repeatKeyCreate = dbMocks.db.repeatKey.create;
-const repeatKeyDelete = dbMocks.db.repeatKey.delete;
 
 vi.mock("@/app/auth/auth", () => ({
     auth: {
@@ -61,29 +59,6 @@ describe("createExternalAuthorizeUrl", () => {
         vi.clearAllMocks();
         dbMocks.reset();
         repeatKeyCreate.mockResolvedValue(undefined);
-        repeatKeyDelete.mockResolvedValue(undefined);
-    });
-
-
-    it("cleans up oauth_state repeatKey when oauth_state backend is unavailable", async () => {
-        createOauthStateToken.mockRejectedValue(new OAuthStateUnavailableError());
-
-        const provider = createProviderStub();
-
-        const result = await createExternalAuthorizeUrl({
-            flow: "connect",
-            providerId: "github",
-            provider,
-            reference: testProviderReference,
-            env: {},
-            userId: "u1",
-        });
-
-        expect(result).toBeNull();
-        expect(provider.resolveAuthorizeUrl).not.toHaveBeenCalled();
-        expect(repeatKeyDelete).toHaveBeenCalledWith({
-            where: { key: "oauth_state_sid_123" },
-        });
     });
 
     it("rethrows unexpected oauth state creation errors", async () => {

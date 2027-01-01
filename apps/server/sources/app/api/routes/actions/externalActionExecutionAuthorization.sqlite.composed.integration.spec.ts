@@ -21,7 +21,7 @@ import { SessionFolderActionProjectionV1Schema } from '@happier-dev/protocol/act
 import { openExternalActionInvocationTransportKeyV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1 } from '@happier-dev/protocol/sessions/organization/batch';
-import { createPersistentTokenGenerator } from 'privacy-kit';
+import { createReleasedTokenGenerator } from '../../../../../../../packages/privacy-kit/src/modules/tokens/releasedToken.testkit';
 import { plainPrivateLabel, prepareE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 import { listActionSpecMcpToolBindings, projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { MCP_PROTOCOL_VERSION_2026_07_28 } from '@happier-dev/protocol/mcp/protocol2026V1';
@@ -25588,7 +25588,7 @@ describe("external Action execution authorization", () => {
         const { app } = await createApp(fixture.team.id, false, resolvePublisher, dispatch);
         try {
             const token = scenario === 'legacy'
-                ? await (await createPersistentTokenGenerator({ service: 'handy', seed: process.env.HANDY_MASTER_SECRET! }))
+                ? await (await createReleasedTokenGenerator({ service: 'handy', seed: process.env.HANDY_MASTER_SECRET! }))
                     .new({ user: fixture.account.id, extras: { tokenEpoch: fixture.account.tokenEpoch } })
                 : await auth.createToken(fixture.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const headers = { authorization: `Bearer ${token}` };

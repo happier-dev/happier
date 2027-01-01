@@ -21,7 +21,7 @@ import { installAxiosFastifyAdapter } from "../../../../../../cli/src/testkit/ht
 import { registerAutomationV3Routes } from "../automations/registerAutomationV3Routes";
 import { registerWorkflowRunStorageRoutes } from "../automations/registerWorkflowRunStorageRoutes";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { createPersistentTokenGenerator } from "privacy-kit";
+import { createReleasedTokenGenerator } from "../../../../../../../packages/privacy-kit/src/modules/tokens/releasedToken.testkit";
 import tweetnacl from "tweetnacl";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createCanonicalJsonSigningInput } from "@happier-dev/protocol/crypto/canonicalJson";
@@ -127,7 +127,7 @@ describe("Machine installation registration at the 0.3 cutover", () => {
             data: { ...binding, encryptionMode: "e2ee" },
         });
         // The 0.2 Terminal issuer passes only { user, extras: { session } } to privacy-kit.
-        const issuer = await createPersistentTokenGenerator({ service: "handy", seed });
+        const issuer = await createReleasedTokenGenerator({ service: "handy", seed });
         const session = randomUUID();
         const legacyBearer = await issuer.new({ user: account.id, extras: { session } });
         const register = (token: string, payload: Record<string, unknown>) => app.inject({
@@ -661,7 +661,7 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         await db.machine.create({ data: { id: longUnusedMachineId, accountId, metadata: "long unused", active: false,
             installationKeyIsPredecessor: true, installationId: randomUUID(),
             installationPublicKey: tweetnacl.sign.keyPair().publicKey, lastActiveAt: daysAgo(45) } });
-        const issuer = await createPersistentTokenGenerator({ service: "handy", seed });
+        const issuer = await createReleasedTokenGenerator({ service: "handy", seed });
         const second = { id: randomUUID(), installationId: randomUUID(), installation: tweetnacl.sign.keyPair(),
             legacyBearer: await issuer.new({ user: accountId, extras: { session: randomUUID() } }) };
         await db.machine.create({ data: { id: second.id, accountId, metadata: "switched-off", active: false, lastActiveAt: daysAgo(10),

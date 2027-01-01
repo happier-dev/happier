@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { io } from "socket.io-client";
-import { createPersistentTokenGenerator } from "privacy-kit";
+import { createReleasedTokenGenerator } from "../../../../../../packages/privacy-kit/src/modules/tokens/releasedToken.testkit";
 import tweetnacl from "tweetnacl";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
@@ -39,7 +39,7 @@ const authSeed = "machine-socket-installation-authority-test";
 
 async function createPredecessorSocketMachine(accountId?: string, encryptionMode: "e2ee" | "plain" = "e2ee") {
     const ownerId = accountId ?? (await db.account.create({ data: { encryptionMode } })).id;
-    const issuer = await createPersistentTokenGenerator({ service: "handy", seed: authSeed });
+    const issuer = await createReleasedTokenGenerator({ service: "handy", seed: authSeed });
     const token = await issuer.new({ user: ownerId, extras: { session: randomUUID() } });
     const keys = tweetnacl.sign.keyPair();
     const installationId = randomUUID();

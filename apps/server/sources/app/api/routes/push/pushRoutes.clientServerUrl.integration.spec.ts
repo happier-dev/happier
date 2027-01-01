@@ -10,7 +10,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 import { pushRoutes } from "./pushRoutes";
 import { eventRouter } from '@/app/events/eventRouter';
 import { registerAccountSignInRoutes } from "../auth/registerAccountSignInRoutes";
-import { createPersistentTokenGenerator } from "privacy-kit";
+import { createReleasedTokenGenerator } from "../../../../../../../packages/privacy-kit/src/modules/tokens/releasedToken.testkit";
 import { ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1, ACCOUNT_SIGN_INS_REVOKE_LEGACY_HTTP_PATH_V1 } from "@happier-dev/protocol/auth/accountSignIns";
 
 const diagnosticSend = vi.hoisted(() => vi.fn(async (messages: unknown[]) => messages.map((): { status: string; id?: string; details?: { error: string } } => ({ status: 'ok', id: 'ticket' }))));
@@ -105,7 +105,7 @@ describe("pushRoutes (clientServerUrl) (integration)", () => {
         const phoneA = await signedIn();
         const phoneB = await signedIn();
         const idle = await signedIn();
-        const generator = await createPersistentTokenGenerator({ service: 'handy', seed: process.env.HANDY_MASTER_SECRET! });
+        const generator = await createReleasedTokenGenerator({ service: 'handy', seed: process.env.HANDY_MASTER_SECRET! });
         const legacy = { authorization: `Bearer ${await generator.new({ user: account.id })}` };
         const register = async (headers: Record<string, string>, token: string) =>
             expect((await app.inject({ method: 'POST', url: '/v1/push-tokens', headers, payload: { token } })).statusCode).toBe(200);

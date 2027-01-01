@@ -1,3 +1,4 @@
+import { decodeJwt } from 'jose';
 import { afterEach, expect, it, vi } from 'vitest';
 
 afterEach(() => {
@@ -11,6 +12,7 @@ it('issues OAuth state with the active key and accepts previous and legacy callb
     const payload = { provider: 'github', flow: 'connect', sid: 'sid-rotation' } as const;
     vi.stubEnv('HANDY_MASTER_SECRET', 'oauth-state-legacy-secret');
     vi.stubEnv('HAPPIER_SERVER_STORAGE_KEYRING', undefined);
+    vi.stubEnv('OAUTH_STATE_TTL_SECONDS', '90');
 
     async function boot(ring?: { active: typeof first; previous?: readonly typeof first[] }) {
         vi.stubEnv('HAPPIER_SERVER_AUTH_KEYRING', ring ? JSON.stringify(ring) : undefined);
@@ -22,6 +24,10 @@ it('issues OAuth state with the active key and accepts previous and legacy callb
 
     const legacy = await boot();
     const legacyState = await legacy.createOauthStateToken(payload);
+    const { iat, exp } = decodeJwt(legacyState);
+    expect(exp! - iat!).toBe(90);
+    await expect(legacy.verifyToken(legacyState)).resolves.toBeNull();
+    await expect(legacy.verifyOauthStateToken('malformed')).resolves.toBeNull();
     const firstHome = await boot({ active: first });
     const firstState = await firstHome.createOauthStateToken(payload);
     await expect(legacy.verifyOauthStateToken(firstState)).resolves.toBeNull();

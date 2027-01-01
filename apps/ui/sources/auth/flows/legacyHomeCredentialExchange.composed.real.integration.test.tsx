@@ -13,7 +13,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import nacl from 'tweetnacl';
-import * as privacyKit from 'privacy-kit';
+import { createReleasedTokenGenerator } from '../../../../../packages/privacy-kit/src/modules/tokens/releasedToken.testkit';
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { buildMachineContentRootUpgradePathV1 } from '@happier-dev/protocol/machines/identity/contentRootUpgradeV1';
@@ -117,7 +117,7 @@ let listeningUrl: string;
 let storage: ReturnType<typeof installLocalStorageMock> | undefined;
 let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
 let releasedTokenGenerator: Awaited<
-  ReturnType<typeof privacyKit.createPersistentTokenGenerator>
+  ReturnType<typeof createReleasedTokenGenerator>
 >;
 const requests: Array<{ path: string; status: number }> = [];
 /** Lets a case act at the exact network boundary (refuse, fail, or race a request). */
@@ -157,7 +157,7 @@ beforeAll(async () => {
   sessionPendingRoutes(app);
   listeningUrl = await app.listen({ host: '127.0.0.1', port: 0 });
   // The exact released 0.2 signer shape: `createToken(accountId)` without a provenance marker.
-  releasedTokenGenerator = await privacyKit.createPersistentTokenGenerator({
+  releasedTokenGenerator = await createReleasedTokenGenerator({
     service: 'handy',
     seed: process.env.HANDY_MASTER_SECRET!,
   });

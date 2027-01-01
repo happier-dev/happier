@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi, beforeEa
 import * as serverLog from '@/utils/logging/log';
 import nacl from 'tweetnacl';
 import * as privacyKit from 'privacy-kit';
+import { createReleasedTokenGenerator } from '../../../../../packages/privacy-kit/src/modules/tokens/releasedToken.testkit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent,
     encodePlainArtifactStoredContent, signMachineInstallationProof, encodeBase64 } from '@happier-dev/protocol';
 import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
@@ -2186,7 +2187,7 @@ describe('private installed Environment secret launch transport', () => {
             kind: 'terminal', authority: 'account_automation' });
         const account = await auth.createToken(f.owner.id, undefined, { signIn: { none: 'readiness' },
             kind: 'account', authority: 'present_user' });
-        const predecessor = await privacyKit.createPersistentTokenGenerator({ service: 'handy', seed: process.env.HANDY_MASTER_SECRET! });
+        const predecessor = await createReleasedTokenGenerator({ service: 'handy', seed: process.env.HANDY_MASTER_SECRET! });
         const legacyTerminal = await predecessor.new({ user: f.owner.id, extras: { session: 'paired-request' } });
         expect(await auth.verifyTokenForRoute(legacyTerminal)).toMatchObject({
             userId: f.owner.id, authTokenKind: 'terminal', legacy: true });

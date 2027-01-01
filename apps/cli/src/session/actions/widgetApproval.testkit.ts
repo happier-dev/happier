@@ -1,5 +1,5 @@
 import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
-import { createPersistentTokenGenerator, createPersistentTokenVerifier } from '../../../../../packages/privacy-kit/src/index';
+import { createPersistentToken } from '../../../../../packages/privacy-kit/src/index';
 import { onTestFinished, expect, vi } from 'vitest';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
@@ -260,11 +260,9 @@ export function registerMachineActionAuthorizationHomeHttp(app: FastifyInstance,
     const issued = new Map<string, ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse>>();
     const admittedSessions = new Map<string, unknown>();
     const mintPath = bindExternalActionExecutionAuthorizationHttpPathV1(actionId);
-    const signing = input.restrictedDeploymentPicker ? (async () => {
-        const service = 'happier-external-action-execution-authorization-v1';
-        const signer = await createPersistentTokenGenerator({ service, seed: 'fixture-restricted-team-picker-home' });
-        return { signer, verifier: await createPersistentTokenVerifier({ service, publicKey: signer.publicKey }) };
-    })() : undefined;
+    const signing = input.restrictedDeploymentPicker ? createPersistentToken({
+        service: 'happier-external-action-execution-authorization-v1', seed: 'fixture-restricted-team-picker-home',
+    }) : undefined;
     const issue = async (envelope: ReturnType<typeof ExternalActionRequestEnvelopeSchema.parse>) => {
         expect(envelope.target).toEqual({ kind: 'machine', machineId: input.machineId });
         const approvalDecisionAdmission = projectExternalActionApprovalDecisionEnvelopeAdmissionV1({ actionId, envelope });
@@ -292,7 +290,7 @@ export function registerMachineActionAuthorizationHomeHttp(app: FastifyInstance,
                 ...(contributedAction ? { contributedActionId: formatQualifiedPluginActionId(contributedAction) } : {}),
             } });
         const home = await signing;
-        if (home) authorization.token = await home.signer.new({ user: authorization.binding.accountId,
+        if (home) authorization.token = await home.new({ user: authorization.binding.accountId,
             extras: { externalActionExecutionAuthorizationV1: authorization.binding } });
         issued.set(authorization.token, authorization);
         if ('input' in envelope && isRecord(envelope.input)) admittedSessions.set(authorization.token, envelope.input.sessionId);
@@ -317,7 +315,7 @@ export function registerMachineActionAuthorizationHomeHttp(app: FastifyInstance,
             const authorization = input.retainedAction?.token === token ? input.retainedAction : issued.get(token);
             if (authorization?.binding.actionId !== verifiedActionId) throw new Error('Unknown fixture admission');
             const home = await signing;
-            if (home) expect(await home.verifier.verify(token)).toMatchObject({ user: authorization.binding.accountId,
+            if (home) expect(await home.verify(token)).toMatchObject({ user: authorization.binding.accountId,
                 extras: { externalActionExecutionAuthorizationV1: authorization.binding } });
             const body = ExternalActionExecutionAuthorizationVerifyRequestV1Schema.parse(request.body);
             expect(body.binding).toEqual(authorization.binding);

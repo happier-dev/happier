@@ -9,7 +9,7 @@ import { writeSessionEmbedRecipientEnvelopeInTx } from "@/app/session/encryption
 import type { AccountApiTokenChildCreateRequestV1 } from "@happier-dev/protocol/auth/accountApiTokens";
 import * as privacyKit from "privacy-kit";
 import { decodeJwt, decodeProtectedHeader } from 'jose';
-import { createServerAuthPurposeKeyReader, readLegacyServerMasterSecret, readServerKeyrings } from '@/modules/serverKeyring';
+import { readLegacyServerMasterSecret, readServerKeyrings } from '@/modules/serverKeyring';
 import { createHash, randomBytes } from "node:crypto";
 import { readApprovalProfileBindingRefusalInTx, type ApprovalProfileBindingRefusal } from './apiTokenApprovalProfile';
 import { markApiTokensChangedInTx, updatingApprovalProfileGrant, withdrawChildApiTokensInTx, writeApiTokenGrantsInTx } from './apiTokenProfileBindings';
@@ -77,10 +77,6 @@ import { log, warn } from "@/utils/logging/log";
 import { LRUTtlMap } from "@/utils/collections/lru";
 import { createSha256SecretDigest, sha256SecretDigestMatches } from "./secretDigest";
 import {
-    isOAuthStateUnavailableError,
-    OAuthStateUnavailableError,
-} from "./oauthStateErrors";
-import {
     parseAuthenticationEvidenceSnapshot,
     resolveCurrentAuthenticationEvidenceInTx,
 } from "./authenticationEvidence";
@@ -119,48 +115,21 @@ import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encry
 import { readCurrentDeploymentAppTerminalCredentialInTx, type CurrentTerminalCredential } from '@/app/deployments/deploymentAppEnrollment';
 import { withdrawHostedEscrowArmsInTx } from '@/app/automations/automationArmingGrant';
 
-interface TokenGeneratorLike {
-    new: (payload: Readonly<{
-        user?: string;
-        extras?: Readonly<Record<string, unknown>>;
-        expiresInSeconds?: number;
-    }>) => Promise<string>;
-    publicKey: Uint8Array | number[];
-}
+type PersistentToken = Awaited<ReturnType<typeof privacyKit.createPersistentToken>>;
 
-interface TokenVerifierLike {
-    verify: (token: string, options?: Readonly<{ allowExpired?: boolean }>) => Promise<any>;
-}
-
-// Persistent tokens have no expiry. Retain this read-only compatibility window until an
+// Happier 0.2 sign-in tokens have no expiry. Retain this read-only compatibility window until an
 // explicit token epoch or forced re-auth retires tokens issued by privacy-kit 0.0.25 on Bun.
 const LEGACY_BUN_SEED_CANDIDATE_COUNT = 64;
 
-interface AuthTokens {
-    generator: TokenGeneratorLike;
-    verifier: TokenVerifierLike;
-}
-
-interface OAuthStateTokens {
-    oauthStateVerifier: TokenVerifierLike;
-    oauthStateGenerator: TokenGeneratorLike;
-}
-
 const OAUTH_STATE_TOKEN_SERVICE = "happier-oauth-state";
-const readOAuthStateSigningKeys = createServerAuthPurposeKeyReader(OAUTH_STATE_TOKEN_SERVICE);
 const EXTERNAL_ACTION_TOKEN_SERVICE = "happier-external-action-execution-authorization-v1";
-const readExternalActionSigningKeys = createServerAuthPurposeKeyReader(EXTERNAL_ACTION_TOKEN_SERVICE);
 
-function verifyWithRetainedTokenKeys(verifiers: readonly TokenVerifierLike[]): TokenVerifierLike {
-    return {
-        async verify(token, options) {
-            for (const verifier of verifiers) {
-                const verified = await verifier.verify(token, options);
-                if (verified) return verified;
-            }
-            return null;
-        },
-    };
+function readTokenHeader(token: string): Readonly<{ alg?: string; kid?: string }> | null {
+    try {
+        return decodeProtectedHeader(token);
+    } catch {
+        return null;
+    }
 }
 
 type OAuthStatePurpose = "account_encryption_first_key" | "account_password_enrollment" | "account_directory"
@@ -803,10 +772,9 @@ function createApiTokenBearer(tokenId: string, secret: string): string {
 
 class AuthModule {
     private tokenCache: LRUTtlMap<string, DecodedAuthToken> | null = null;
-    private tokens: AuthTokens | null = null;
-    private externalActionExecutionAuthorizationTokens: AuthTokens | null = null;
-    private oauthStateTokens: OAuthStateTokens | null = null;
-    private oauthStateTokensInitPromise: Promise<OAuthStateTokens> | null = null;
+    private tokens: PersistentToken | null = null;
+    private externalActionExecutionAuthorizationTokens: PersistentToken | null = null;
+    private oauthStateTokens: PersistentToken | null = null;
 
     private resolveAuthTokenCacheTtlMsFromEnv(env: NodeJS.ProcessEnv): number {
         const raw = (env.AUTH_TOKEN_CACHE_TTL_SECONDS ?? "").toString().trim();
@@ -823,12 +791,11 @@ class AuthModule {
         return Math.max(0, Math.min(200_000, maxEntries));
     }
     
-    private resolveOauthStateTtlMsFromEnv(env: NodeJS.ProcessEnv): number {
+    private resolveOauthStateTtlSecondsFromEnv(env: NodeJS.ProcessEnv): number {
         const raw = (env.OAUTH_STATE_TTL_SECONDS ?? "").toString().trim();
         const parsed = raw ? Number.parseInt(raw, 10) : Number.NaN;
         const seconds = Number.isFinite(parsed) && parsed > 0 ? parsed : 600;
-        const clampedSeconds = Math.max(60, Math.min(3600, seconds));
-        return clampedSeconds * 1000;
+        return Math.max(60, Math.min(3600, seconds));
     }
 
     private requireMasterSecret(env: NodeJS.ProcessEnv): string {
@@ -848,46 +815,50 @@ class AuthModule {
             .digest("base64url");
     }
 
-    private async createPersistentAuthTokens(masterSecret: string): Promise<AuthTokens> {
-        const { signing: signingKeys, acceptLegacyAccountTokens } = readServerKeyrings(process.env, masterSecret);
-        const generator = await privacyKit.createPersistentTokenGenerator({
-            service: "handy",
-            seed: signingKeys?.active.secret ?? masterSecret,
-            ...(signingKeys ? { keyId: signingKeys.active.id } : {}),
+    /** The Home makes and checks these tokens itself. The key ID in the header selects the one key to check with. */
+    private async createKeyedTokens(service: string, masterSecret: string): Promise<PersistentToken> {
+        const { signing, acceptLegacyAccountTokens } = readServerKeyrings(process.env, masterSecret);
+        const derive = (seed: string, keyId?: string) => privacyKit.createPersistentToken({
+            service, seed, ...(keyId === undefined ? {} : { keyId }),
         });
-        const primaryVerifier = await privacyKit.createPersistentTokenVerifier({
-            service: "handy",
-            publicKey: Uint8Array.from(generator.publicKey),
-        });
-        const previousVerifiers = new Map(await Promise.all((signingKeys?.previous ?? []).map(async key => {
-            const previousGenerator = await privacyKit.createPersistentTokenGenerator({ service: 'handy', seed: key.secret });
-            return [key.id, await privacyKit.createPersistentTokenVerifier({
-                service: 'handy', publicKey: Uint8Array.from(previousGenerator.publicKey),
-            })] as const;
-        })));
-        let legacyPrimaryVerifier: TokenVerifierLike | null = null;
-        if (acceptLegacyAccountTokens) {
-            legacyPrimaryVerifier = primaryVerifier;
-            if (signingKeys) {
-                const legacyGenerator = await privacyKit.createPersistentTokenGenerator({ service: 'handy', seed: masterSecret });
-                legacyPrimaryVerifier = await privacyKit.createPersistentTokenVerifier({
-                    service: 'handy', publicKey: Uint8Array.from(legacyGenerator.publicKey),
-                });
-            }
-        }
+        const active = await derive(signing?.active.secret ?? masterSecret, signing?.active.id);
+        const retired = new Map<string | undefined, Promise<PersistentToken>>();
+        return {
+            new: active.new,
+            verify: async (token, options) => {
+                const header = readTokenHeader(token);
+                if (!header) return null;
+                const { kid } = header;
+                if (kid === signing?.active.id) return await active.verify(token, options);
+                const seed = kid !== undefined ? signing?.previous.find(key => key.id === kid)?.secret
+                    : acceptLegacyAccountTokens ? masterSecret : undefined;
+                if (seed === undefined) return null;
+                let checker = retired.get(kid);
+                if (!checker) retired.set(kid, checker = derive(seed));
+                return await (await checker).verify(token, options);
+            },
+        };
+    }
 
-        let legacyVerifierPromise: Promise<TokenVerifierLike | null> | null = null;
-        const getLegacyVerifier = (): Promise<TokenVerifierLike | null> => {
+    /** Reads the sign-in tokens Happier 0.2 made, until their holder has exchanged them. */
+    private createReleasedTokenReader(masterSecret: string): (token: string) => ReturnType<PersistentToken['verify']> {
+        const service = "handy";
+        let primary: ReturnType<typeof privacyKit.createReleasedPersistentTokenVerifier> | null = null;
+        const getPrimary = () => primary ??= privacyKit.resolveReleasedPersistentTokenPublicKey({ service, seed: masterSecret })
+            .then(publicKey => privacyKit.createReleasedPersistentTokenVerifier({ service, publicKey }));
+
+        let bun: Promise<Awaited<ReturnType<typeof getPrimary>> | null> | null = null;
+        const getBun = () => {
             // Resolve historical keys only after a primary miss; concurrent requests
             // share the same derivation work for this auth owner's lifetime.
-            legacyVerifierPromise ??= (async () => {
+            bun ??= (async () => {
                 const legacySeedCandidates = Array.from(
                     { length: LEGACY_BUN_SEED_CANDIDATE_COUNT },
                     (_, attempt) => this.deriveLegacyBunSeedCandidate(masterSecret, attempt),
                 );
                 const legacyKey =
                     await privacyKit.resolveLegacyBunStandardBase64PersistentTokenPublicKey({
-                        service: "handy",
+                        service,
                         seedCandidates: legacySeedCandidates,
                     });
 
@@ -895,8 +866,8 @@ class AuthModule {
                     return null;
                 }
 
-                const legacyVerifier = await privacyKit.createPersistentTokenVerifier({
-                    service: "handy",
+                const verifier = await privacyKit.createReleasedPersistentTokenVerifier({
+                    service,
                     publicKey: legacyKey.publicKey,
                 });
                 log(
@@ -904,105 +875,32 @@ class AuthModule {
                     `Historical Bun auth-token verification enabled (attempt=${legacyKey.candidateIndex})`,
                 );
 
-                return legacyVerifier;
+                return verifier;
             })();
-            return legacyVerifierPromise;
+            return bun;
         };
 
+        return async token => {
+            const verified = await (await getPrimary()).verify(token) ?? await (await getBun())?.verify(token) ?? null;
+            // 0.2 never wrote structured provenance.
+            return verified && readAuthTokenProvenance(verified, { allowLegacyHome: true })?.legacy ? verified : null;
+        };
+    }
+
+    private async createSignInTokens(masterSecret: string): Promise<PersistentToken> {
+        const { acceptLegacyAccountTokens } = readServerKeyrings(process.env, masterSecret);
+        const current = await this.createKeyedTokens("handy", masterSecret);
+        const readReleasedToken = this.createReleasedTokenReader(masterSecret);
         return {
-            generator,
-            verifier: {
-                verify: async (token: string, options?: Readonly<{ allowExpired?: boolean }>) => {
-                    let keyId: string | undefined;
-                    try {
-                        keyId = decodeProtectedHeader(token).kid;
-                    } catch {
-                        return null;
-                    }
-                    if (keyId !== undefined) {
-                        if (!signingKeys) return null;
-                        const verifier = keyId === signingKeys.active.id ? primaryVerifier : previousVerifiers.get(keyId);
-                        return verifier ? verifier.verify(token, options) : null;
-                    }
-                    if (!legacyPrimaryVerifier) return null;
-                    const verified = await legacyPrimaryVerifier.verify(token, options);
-                    if (verified !== null) return verified;
-                    const legacyVerifier = await getLegacyVerifier();
-                    return legacyVerifier ? legacyVerifier.verify(token, options) : null;
-                },
+            new: current.new,
+            verify: async (token, options) => {
+                const header = readTokenHeader(token);
+                if (header?.alg === "HS256") return await current.verify(token, options);
+                // 0.2 never named a key.
+                return header?.alg === "EdDSA" && header.kid === undefined && acceptLegacyAccountTokens
+                    ? await readReleasedToken(token) : null;
             },
         };
-    }
-
-    private async createPersistentExternalActionExecutionAuthorizationTokens(
-        masterSecret: string,
-    ): Promise<AuthTokens> {
-        const keys = readExternalActionSigningKeys();
-        const createGenerator = (seed: string) => privacyKit.createPersistentTokenGenerator({
-            service: EXTERNAL_ACTION_TOKEN_SERVICE, seed,
-        });
-        const generator = await createGenerator(keys?.active.toString('base64url') ?? masterSecret);
-        const createVerifier = (signer: TokenGeneratorLike) => privacyKit.createPersistentTokenVerifier({
-            service: EXTERNAL_ACTION_TOKEN_SERVICE,
-            publicKey: Uint8Array.from(signer.publicKey),
-        });
-        const retainedSeeds = keys ? [...keys.previous.map(key => key.toString('base64url')), masterSecret] : [];
-        const verifiers = await Promise.all([
-            createVerifier(generator),
-            ...retainedSeeds.map(async seed => await createVerifier(await createGenerator(seed))),
-        ]);
-        return { generator, verifier: verifyWithRetainedTokenKeys(verifiers) };
-    }
-
-    private async getOauthStateTokens(): Promise<OAuthStateTokens> {
-        if (this.oauthStateTokens) {
-            return this.oauthStateTokens;
-        }
-        if (this.oauthStateTokensInitPromise) {
-            return await this.oauthStateTokensInitPromise;
-        }
-        const masterSecret = this.requireMasterSecret(process.env);
-        const oauthStateTtlMs = this.resolveOauthStateTtlMsFromEnv(process.env);
-        this.oauthStateTokensInitPromise = (async () => {
-            try {
-                const keys = readOAuthStateSigningKeys();
-                const activeSeed = keys?.active.toString('base64url') ?? masterSecret;
-                const retainedSeeds = keys ? [...keys.previous.map(key => key.toString('base64url')), masterSecret] : [];
-                const createGenerator = (seed: string) => privacyKit.createEphemeralTokenGenerator({
-                    service: OAUTH_STATE_TOKEN_SERVICE,
-                    seed,
-                    ttl: oauthStateTtlMs,
-                });
-                const oauthStateGenerator = await createGenerator(activeSeed);
-                const createVerifier = (generator: TokenGeneratorLike) => privacyKit.createEphemeralTokenVerifier({
-                    service: OAUTH_STATE_TOKEN_SERVICE,
-                    publicKey: Uint8Array.from(generator.publicKey),
-                });
-                const verifiers = await Promise.all([
-                    createVerifier(oauthStateGenerator),
-                    ...retainedSeeds.map(async seed => await createVerifier(await createGenerator(seed))),
-                ]);
-                const oauthStateVerifier = verifyWithRetainedTokenKeys(verifiers);
-                return { oauthStateGenerator, oauthStateVerifier };
-            } catch (error) {
-                const errorName =
-                    error && typeof error === "object" && "name" in error
-                        ? String(error.name)
-                        : "unknown";
-                log(
-                    { module: "auth", level: "warn" },
-                    `OAuth state backend unavailable (ephemeral token init failed; error=${errorName})`
-                );
-                throw new OAuthStateUnavailableError();
-            }
-        })();
-
-        try {
-            this.oauthStateTokens = await this.oauthStateTokensInitPromise;
-            return this.oauthStateTokens;
-        } finally {
-            this.oauthStateTokensInitPromise = null;
-        }
     }
 
     async init(): Promise<void> {
@@ -1014,12 +912,14 @@ class AuthModule {
         
         const masterSecret = this.requireMasterSecret(process.env);
 
-        const [tokens, externalActionExecutionAuthorizationTokens] = await Promise.all([
-            this.createPersistentAuthTokens(masterSecret),
-            this.createPersistentExternalActionExecutionAuthorizationTokens(masterSecret),
+        const [tokens, externalActionExecutionAuthorizationTokens, oauthStateTokens] = await Promise.all([
+            this.createSignInTokens(masterSecret),
+            this.createKeyedTokens(EXTERNAL_ACTION_TOKEN_SERVICE, masterSecret),
+            this.createKeyedTokens(OAUTH_STATE_TOKEN_SERVICE, masterSecret),
         ]);
         this.tokens = tokens;
         this.externalActionExecutionAuthorizationTokens = externalActionExecutionAuthorizationTokens;
+        this.oauthStateTokens = oauthStateTokens;
 
         const tokenCacheMaxEntries = this.resolveAuthTokenCacheMaxEntriesFromEnv(process.env);
         if (tokenCacheMaxEntries > 0) {
@@ -1783,7 +1683,7 @@ class AuthModule {
         homeClaims?: Readonly<{ managedPersonStartDigest?: string; restrictedSpawnPublisherSignInId?: string }>,
     ): Promise<ExternalActionExecutionAuthorizationV1> {
         if (!this.externalActionExecutionAuthorizationTokens) throw new Error('Auth module not initialized');
-        const token = await this.externalActionExecutionAuthorizationTokens.generator.new({
+        const token = await this.externalActionExecutionAuthorizationTokens.new({
             user: binding.accountId,
             // Only Home uses the admitted content scope and the sender proof. Older clients still parse the same public binding.
             extras: { externalActionExecutionAuthorizationV1: binding,
@@ -1937,7 +1837,7 @@ class AuthModule {
             throw new Error("Auth module not initialized");
         }
         try {
-            const verified = await this.externalActionExecutionAuthorizationTokens.verifier.verify(token);
+            const verified = await this.externalActionExecutionAuthorizationTokens.verify(token);
             if (typeof verified !== "object" || verified === null || Array.isArray(verified)) return null;
             const payload = verified as Readonly<Record<string, unknown>>;
             const userCandidate = payload.user ?? payload.userId;
@@ -2057,7 +1957,7 @@ class AuthModule {
             accountId: credential.userId, tokenEpoch: credential.tokenEpoch, legacySignIn: true, predecessorMachine: scope, terminal: { extras: credential.extras },
         });
         if (!current) return null;
-        return await this.tokens.generator.new({
+        return await this.tokens.new({
             user: credential.userId,
             extras: {
                 provenance: AuthTokenProvenanceSchema.parse({
@@ -2171,7 +2071,7 @@ class AuthModule {
             });
         }
 
-        const token = await this.tokens.generator.new({
+        const token = await this.tokens.new({
             user: userId,
             ...(expiresInSeconds === undefined ? {} : { expiresInSeconds }),
             extras: {
@@ -2960,7 +2860,7 @@ class AuthModule {
      */
     async readKeptSignInOfUnverifiableBearer(token: string, accountId: string): Promise<{ signInId: string; tokenEpoch: number } | null> {
         if (!this.tokens) throw new Error('Auth module not initialized');
-        if (isApiTokenCandidate(token) || await this.tokens.verifier.verify(token, { allowExpired: true })) return null;
+        if (isApiTokenCandidate(token) || await this.tokens.verify(token, { allowExpired: true })) return null;
         let claims: DecodedAuthToken | null;
         try {
             const { sub, ...extras } = decodeJwt(token);
@@ -3029,7 +2929,7 @@ class AuthModule {
         let decoded: DecodedAuthToken | null | undefined = options.allowExpired ? undefined : this.tokenCache?.get(token);
         if (!decoded) {
             try {
-                const verified = await this.tokens.verifier.verify(token,
+                const verified = await this.tokens.verify(token,
                     options.allowExpired ? { allowExpired: true } : undefined);
                 decoded = this.decodeAuthToken(verified, { allowLegacyHome: options.provenance !== "current" });
             } catch {
@@ -3483,10 +3383,9 @@ class AuthModule {
     }
     
     async createOauthStateToken(payload: OAuthStatePayload): Promise<string> {
-        if (!this.tokens) {
+        if (!this.oauthStateTokens) {
             throw new Error("Auth module not initialized");
         }
-        const oauthStateTokens = await this.getOauthStateTokens();
 
         const provider = payload.provider?.toString().trim().toLowerCase() ?? "";
         if (!provider) {
@@ -3608,8 +3507,9 @@ class AuthModule {
             throw new Error("Invalid OAuth endpoint binding");
         }
 
-        return await oauthStateTokens.oauthStateGenerator.new({
+        return await this.oauthStateTokens.new({
             user: "oauth-state",
+            expiresInSeconds: this.resolveOauthStateTtlSecondsFromEnv(process.env),
             extras: {
                 provider,
                 flow,
@@ -3639,13 +3539,12 @@ class AuthModule {
         endpointServerIdentityId?: string;
         canonicalServerUrl?: string;
     } | null> {
-        if (!this.tokens) {
+        if (!this.oauthStateTokens) {
             throw new Error("Auth module not initialized");
         }
 
         try {
-            const oauthStateTokens = await this.getOauthStateTokens();
-            const verified: any = await oauthStateTokens.oauthStateVerifier.verify(token);
+            const verified: any = await this.oauthStateTokens.verify(token);
             if (!verified) {
                 return null;
             }
@@ -3804,10 +3703,7 @@ class AuthModule {
                     ? { canonicalServerUrl }
                     : {}),
             };
-        } catch (error) {
-            if (isOAuthStateUnavailableError(error)) {
-                return null;
-            }
+        } catch {
             // Avoid logging the raw token or verifier error payloads (which can include sensitive details).
             log({ module: "auth", level: "error" }, "OAuth state token verification failed");
             return null;

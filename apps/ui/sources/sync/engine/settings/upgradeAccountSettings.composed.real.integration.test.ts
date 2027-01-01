@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
-import { createPersistentTokenGenerator } from 'privacy-kit';
+import { createReleasedTokenGenerator } from '../../../../../../packages/privacy-kit/src/modules/tokens/releasedToken.testkit';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AccountSettingsUpgradeInputV1Schema } from '@happier-dev/protocol/account/settings/accountSettingsUpgradeV1';
 import { ACP_CATALOG_ROWS_ROUTE_V1, openAcpCatalogContentV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
@@ -102,7 +102,7 @@ let app: ReturnType<typeof createAuthenticatedTestApp>;
 let device: ReturnType<typeof installLocalStorageMock>;
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 let intercept: Intercept | null = null;
-let releasedSignIns: Awaited<ReturnType<typeof createPersistentTokenGenerator>>;
+let releasedSignIns: Awaited<ReturnType<typeof createReleasedTokenGenerator>>;
 
 beforeAll(async () => {
     database = await createLightSqliteHarness({ tempDirPrefix: 'released-account-upgrade-', initAuth: true, initEncrypt: true, env: {
@@ -118,7 +118,7 @@ beforeAll(async () => {
     sessionRoutes(app);
     await app.ready();
     // The released 0.2 signer: `createToken(accountId)` without a recorded sign-in.
-    releasedSignIns = await createPersistentTokenGenerator({ service: 'handy', seed: process.env.HANDY_MASTER_SECRET! });
+    releasedSignIns = await createReleasedTokenGenerator({ service: 'handy', seed: process.env.HANDY_MASTER_SECRET! });
 }, timeout);
 beforeEach(() => { device = installLocalStorageMock(); intercept = null; });
 afterEach(async () => {

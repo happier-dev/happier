@@ -20,7 +20,8 @@ import Fastify, { type InjectOptions } from 'fastify';
 import { type ZodTypeProvider } from 'fastify-type-provider-zod';
 import type { Server, Socket } from 'socket.io';
 import tweetnacl from 'tweetnacl';
-import { createPersistentTokenGenerator, decodeBase64 } from 'privacy-kit';
+import { decodeBase64 } from 'privacy-kit';
+import { createReleasedTokenGenerator } from '../../../../../../../packages/privacy-kit/src/modules/tokens/releasedToken.testkit';
 import { afterAll, beforeAll, describe, expect, it, vi, beforeEach } from 'vitest';
 import { symbols, type DestinationStream } from 'pino';
 import { logger } from '@/utils/logging/log';
@@ -500,7 +501,7 @@ describe('ordinary Account managed Action origination', () => {
             // Use the existing Home-token issuer, as the compatibility auth tests do.
             const seed = process.env.HANDY_MASTER_SECRET;
             if (!seed) throw new Error('test_auth_seed_unavailable');
-            const legacyIssuer = await createPersistentTokenGenerator({ service: 'handy', seed });
+            const legacyIssuer = await createReleasedTokenGenerator({ service: 'handy', seed });
             const legacyToken = await legacyIssuer.new({ user: selected.account.id });
             expect(await auth.verifyLegacyHomeToken(legacyToken)).toMatchObject({ legacy: true, authTokenKind: 'account' });
             const legacy = await post(body, legacyToken);

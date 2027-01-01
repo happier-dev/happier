@@ -12,7 +12,7 @@ import { createMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines
 import tweetnacl from 'tweetnacl';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 
-import { createPersistentTokenGenerator } from '../../../../../packages/privacy-kit/src/index';
+import { createReleasedTokenGenerator } from '../../../../../packages/privacy-kit/src/modules/tokens/releasedToken.testkit';
 import { registerAccountEncryptionRoutes } from '../../../../server/sources/app/api/routes/account/registerAccountEncryptionRoutes';
 import { featuresRoutes } from '../../../../server/sources/app/api/routes/features/featuresRoutes';
 import { machinesRoutes } from '../../../../server/sources/app/api/routes/machines/machinesRoutes';
@@ -74,7 +74,7 @@ it.each(['enrollment first', 'registration first'])('publishes the retained inst
             const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
             const signing = tweetnacl.sign.keyPair.fromSeed(recoverySecret);
             const account = await db.account.create({ data: { ...createSignedAccountContentBinding(publicKey, signing), encryptionMode: 'e2ee' } });
-            const issuer = await createPersistentTokenGenerator({ service: 'handy', seed: masterSecret });
+            const issuer = await createReleasedTokenGenerator({ service: 'handy', seed: masterSecret });
             const token = await issuer.new({ user: account.id, extras: { session: randomUUID() } });
             const holder = await createAccountTokenForTests(account.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
             const installation = tweetnacl.sign.keyPair();

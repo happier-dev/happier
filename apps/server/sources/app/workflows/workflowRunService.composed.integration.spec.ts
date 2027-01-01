@@ -5574,7 +5574,7 @@ describe("workflowRunService (integration)", () => {
         const pat = await auth.createApiToken({ accountId: seeded.accountId, tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(seeded.accountId, "Workflow qualification") });
         const runner = await createMaterializedEphemeralRunnerFixture();
         await expect(auth.verifyToken(runner.token)).resolves.toMatchObject({ authTokenKind: "ephemeral_session_runner" });
-        const generator = await privacyKit.createPersistentTokenGenerator({ service: "handy", seed: String(process.env.HANDY_MASTER_SECRET) });
+        const generator = await privacyKit.createPersistentToken({ service: "handy", seed: String(process.env.HANDY_MASTER_SECRET) });
         const malformed = await generator.new({ user: seeded.accountId, extras: { tokenEpoch: 0, provenance: { v: 2, kind: "account", authority: "present_user" } } });
         const unknown = await generator.new({ user: seeded.accountId, extras: { tokenEpoch: 0, provenance: { v: 1, kind: "unknown", authority: "present_user" } } });
         const app = Fastify().withTypeProvider<ZodTypeProvider>();

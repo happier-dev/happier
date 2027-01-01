@@ -4,7 +4,8 @@ import * as React from 'react';
 import axios from 'axios';
 import Fastify from 'fastify';
 import nacl from 'tweetnacl';
-import * as privacyKit from 'privacy-kit';
+import { createPersistentToken } from 'privacy-kit';
+import { createReleasedTokenGenerator } from '../../../../../packages/privacy-kit/src/modules/tokens/releasedToken.testkit';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import { CallToolResultSchema } from "@modelcontextprotocol/core";
@@ -140,7 +141,8 @@ it.each(['legacy', 'legacy-terminal', 'current', 'malformed'] as const)('routes 
   vi.stubEnv('AUTH_LOGIN_ELIGIBILITY_CACHE_TTL_MS', '0');
   const { auth } = await import('../../../../server/sources/app/auth/auth');
   await auth.init();
-  const generator = await privacyKit.createPersistentTokenGenerator({ service: 'handy', seed: 'workflow-client-real-issuer-secret' });
+  const signer = { service: 'handy', seed: 'workflow-client-real-issuer-secret' };
+  const generator = await (kind === 'malformed' ? createPersistentToken(signer) : createReleasedTokenGenerator(signer));
   const token = kind === 'current' ? await auth.createToken(accountId, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' })
     : await generator.new({ user: accountId, ...(kind === 'legacy-terminal' ? { extras: { session: 'paired-request' } }
       : kind === 'malformed' ? { extras: { provenance: { v: 1, kind: 'account', authority: 'account_automation' } } } : {}) });

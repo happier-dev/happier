@@ -6,7 +6,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import axios from 'axios';
 import credentialAxios from '@/api/client/credentialAxios';
 import tweetnacl from 'tweetnacl';
-import { createPersistentTokenGenerator } from 'privacy-kit';
+import { createPersistentToken } from 'privacy-kit';
 import { AuthTokenProvenanceSchema } from '@happier-dev/protocol/auth/authToken';
 import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
@@ -54,7 +54,7 @@ describe('requester native subscription hot apply', () => {
     beforeAll(async () => {
       // Home HTTP authentication is substituted, but real Account owners still
       // consume the issuer's subject and canonical provenance claims.
-      const issuer = await createPersistentTokenGenerator({ service: 'handy', seed: 'requester-hot-apply-fixture' });
+      const issuer = await createPersistentToken({ service: 'handy', seed: 'requester-hot-apply-fixture' });
       bobAccountToken = await issuer.new({ user: 'bob', extras: { tokenEpoch: 0,
         provenance: AuthTokenProvenanceSchema.parse({ v: 1, kind: 'account', authority: 'present_user' }) } });
       pluginRuntime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,

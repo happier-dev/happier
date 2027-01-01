@@ -1,4 +1,5 @@
 import * as privacyKit from "privacy-kit";
+import { createReleasedTokenGenerator } from "../../../../../packages/privacy-kit/src/modules/tokens/releasedToken.testkit";
 import { randomUUID } from "node:crypto";
 import tweetnacl from "tweetnacl";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -336,7 +337,7 @@ describe("auth token provenance (integration)", () => {
             data: { publicKey: "auth-provenance-invalid-markers" },
             select: { id: true },
         });
-        const generator = await privacyKit.createPersistentTokenGenerator({
+        const generator = await privacyKit.createPersistentToken({
             service: "handy",
             seed: MASTER_SECRET,
         });
@@ -374,7 +375,8 @@ describe("auth token provenance (integration)", () => {
 
         // The explicit compatibility reader accepts only the pre-marker shape;
         // it must not become a second path for malformed/new restricted tokens.
-        const legacyToken = await generator.new({
+        const releasedGenerator = await createReleasedTokenGenerator({ service: "handy", seed: MASTER_SECRET });
+        const legacyToken = await releasedGenerator.new({
             user: account.id,
             extras: { tokenEpoch: 0 },
         });
