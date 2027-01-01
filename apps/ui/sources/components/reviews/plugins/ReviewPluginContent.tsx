@@ -15,11 +15,10 @@ import { PluginInlineSurfaceHost } from '@/components/plugins/surfaces/PluginSur
 import { selectRenderablePluginInlineSurfacePlacementsForRole } from '@/sync/domains/plugins/ui/surfacePlacementSelectors';
 import type { PluginUiProjectionCurrentness } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
 import { AddressedHomePluginUi } from '@/components/plugins/projection/AddressedHomePluginUi';
-import { ScopedPluginUiOriginPublicationContext, useScopedPluginUiPublicationProjection } from '@/components/plugins/projection/useScopedPluginUiProjection';
+import { HomePluginUi } from '@/components/plugins/projection/HomePluginUi';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
-import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 
 const PluginPageContent = React.lazy(() => import('@/components/plugins/pages/PluginPageContent')
@@ -35,10 +34,10 @@ export function ReviewFindingPluginContent(props: Readonly<{
   const contexts = React.useMemo(() => Object.entries(props.extensions).map(([namespace, extension]): FindingContext =>
     ({ kind: 'finding', reviewId: props.reviewId, commentId: props.commentId, namespace, extension })),
   [props.extensions, props.reviewId, props.commentId]);
-  return contexts.length === 0 ? null : <ReviewHomePlugins serverId={props.serverId}>
+  return contexts.length === 0 ? null : <HomePluginUi serverId={props.serverId}>
     {runtime => contexts.map(review => <ReviewPluginSurfaceBinding
       key={review.namespace} runtime={runtime} serverId={props.serverId} review={review} />)}
-  </ReviewHomePlugins>;
+  </HomePluginUi>;
 }
 
 export function ReviewEngineOptionsPluginContent(props: Readonly<{
@@ -46,35 +45,10 @@ export function ReviewEngineOptionsPluginContent(props: Readonly<{
 }>) {
   const review = React.useMemo((): OptionsContext => ({ kind: 'engineOptions', engineId: props.engineId,
     profileId: props.profileId, options: props.options }), [props.engineId, props.profileId, props.options]);
-  return <ReviewHomePlugins serverId={props.serverId}>
+  return <HomePluginUi serverId={props.serverId}>
     {runtime => <ReviewPluginSurfaceBinding runtime={runtime} serverId={props.serverId} pluginId={props.pluginId}
       review={review} />}
-  </ReviewHomePlugins>;
-}
-
-type HomePluginsContent = (projection: ReturnType<typeof useAppShellPluginUiPageProjection>) => React.ReactNode;
-
-/** The plugins of the Home a Review belongs to: the shell's while that Home has focus, else those its page already reads. */
-function ReviewHomePlugins(props: Readonly<{ serverId: string; children: HomePluginsContent }>) {
-  const shellLifetime = useAppShellPluginUiProjection(value => value.accountLifetime);
-  const page = React.useContext(ScopedPluginUiOriginPublicationContext);
-  const { binding } = useServerCredentialAccountScopeBinding(props.serverId);
-  if (!binding?.isCurrent() || areServerAccountScopesEqual(binding.scope, shellLifetime?.scope ?? null)) {
-    return <FocusedHomePlugins>{props.children}</FocusedHomePlugins>;
-  }
-  return page && areServerAccountScopesEqual(page.accountLifetime.scope, binding.scope)
-    ? <AddressedPagePlugins page={page}>{props.children}</AddressedPagePlugins>
-    : <AddressedHomePluginUi accountLifetime={binding}>{props.children}</AddressedHomePluginUi>;
-}
-
-function FocusedHomePlugins(props: Readonly<{ children: HomePluginsContent }>) {
-  return <>{props.children(useAppShellPluginUiPageProjection())}</>;
-}
-
-function AddressedPagePlugins(props: Readonly<{
-  page: Parameters<typeof useScopedPluginUiPublicationProjection>[0]; children: HomePluginsContent;
-}>) {
-  return <>{props.children(useScopedPluginUiPublicationProjection(props.page).projection)}</>;
+  </HomePluginUi>;
 }
 
 type ReviewPageProps = Readonly<{

@@ -119,7 +119,7 @@ beforeAll(async () => {
 }, 90_000);
 
 it.each(['plain', 'e2ee'] as const)('opens a retained Word file with every Machine offline in a %s Account', async mode => {
-    const { ensureBundledPluginUiDeclarationsLoaded, replacePluginAccountAvailabilityProjection, readPluginAccountAvailability } =
+    const { ensureBundledPluginUiDeclarationsLoaded, replacePluginAccountAvailabilityProjection } =
         await import('@/sync/domains/plugins/availability/projection');
     await ensureBundledPluginUiDeclarationsLoaded();
     const features = createRootLayoutFeaturesResponse({ features: { plugins: {
@@ -130,16 +130,10 @@ it.each(['plain', 'e2ee'] as const)('opens a retained Word file with every Machi
     onTestFinished(() => account.reset());
     machineRequests.mockClear();
     const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
-    const accountLifetime = captureActiveServerAccountScopeLifetime()!;
-    const { scope } = accountLifetime;
+    const { scope } = captureActiveServerAccountScopeLifetime()!;
     replacePluginAccountAvailabilityProjection({ scope,
         snapshot: { availabilityCursor: 99, materializations: [], snapshots: [], intentReads: [], inventoryComplete: true } });
-    const projection = readPluginAccountAvailability(scope).readAccountUiProjection();
-    if (!projection) throw new Error('The Account has no App declarations');
-    const { createInstalledPluginUiReactNativeRuntimeProjectionSource } = await import('@/components/plugins/reactNative/projectionInvalidation');
-    const runtime = createInstalledPluginUiReactNativeRuntimeProjectionSource();
-    runtime.update({ projection, accountLifetime, isCurrent: accountLifetime.isCurrent });
-    onTestFinished(() => runtime.dispose());
+    const { AppShellPluginUiProjectionProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
 
     const { ArtifactEncryption } = await import('@/sync/encryption/artifactEncryption');
     const { hashArtifactBinaryContent, openArtifactBinaryContent, sealArtifactBinaryContent } = await import('@/sync/domains/artifacts/artifactBinaryContent');
@@ -154,9 +148,9 @@ it.each(['plain', 'e2ee'] as const)('opens a retained Word file with every Machi
         return await openArtifactBinaryContent({ reference: selected, content, mode, encryption });
     });
     const { ArtifactBinaryBody } = await import('./ArtifactBinaryBody');
-    const screen = await renderWithAppProviders(<ArtifactBinaryBody artifactId="kept-result" bodyVersion={2}
+    const screen = await renderWithAppProviders(<AppShellPluginUiProjectionProvider><ArtifactBinaryBody artifactId="kept-result" bodyVersion={2}
         name={mode === 'plain' ? 'Quarterly report' : 'Quarterly report.docx'}
-        reference={reference} readBytes={readBytes} scope={scope} />);
+        reference={reference} readBytes={readBytes} scope={scope} /></AppShellPluginUiProjectionProvider>);
     try {
         await vi.waitFor(() => expect(screen.tree.root.findAllByProps({ testID: 'document-preview-page' }).length,
             JSON.stringify(screen.tree.toJSON())).toBeGreaterThan(0));
@@ -288,27 +282,21 @@ it.each(formats.flatMap(format => (['plain', 'e2ee'] as const).map(mode => ({ fo
     onTestFinished(() => account.reset());
     saved.length = 0;
     machineRequests.mockClear();
-    const { ensureBundledPluginUiDeclarationsLoaded, replacePluginAccountAvailabilityProjection, readPluginAccountAvailability } =
+    const { ensureBundledPluginUiDeclarationsLoaded, replacePluginAccountAvailabilityProjection } =
         await import('@/sync/domains/plugins/availability/projection');
     const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
-    const accountLifetime = captureActiveServerAccountScopeLifetime()!;
-    const { scope } = accountLifetime;
+    const { scope } = captureActiveServerAccountScopeLifetime()!;
     await ensureBundledPluginUiDeclarationsLoaded();
     replacePluginAccountAvailabilityProjection({ scope,
         snapshot: { availabilityCursor: 99, materializations: [], snapshots: [], intentReads: [], inventoryComplete: true } });
-    const projection = readPluginAccountAvailability(scope).readAccountUiProjection();
-    if (!projection) throw new Error('The Account has no App declarations');
-    const { createInstalledPluginUiReactNativeRuntimeProjectionSource } = await import('@/components/plugins/reactNative/projectionInvalidation');
-    const runtime = createInstalledPluginUiReactNativeRuntimeProjectionSource();
-    runtime.update({ projection, accountLifetime, isCurrent: accountLifetime.isCurrent });
-    onTestFinished(() => runtime.dispose());
+    const { AppShellPluginUiProjectionProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
 
     const { ArtifactDetailScreen } = await import('@/app/(app)/artifacts/[id]');
     const { ModalProvider } = await import('@/modal/ModalProvider');
     const { PluginSurfacePlacementHost } = await import('@/components/plugins/surfaces/PluginSurfaceHost');
     for (const row of excludedArtifacts) {
         navigation.params = { id: row.id };
-        const screen = await renderScreen(<ModalProvider><ArtifactDetailScreen /></ModalProvider>);
+        const screen = await renderScreen(<AppShellPluginUiProjectionProvider><ModalProvider><ArtifactDetailScreen /></ModalProvider></AppShellPluginUiProjectionProvider>);
         try {
             await waitForHomeGovernance(() => {
                 if (row.access === 'view') expect(screen.findByTestId('document-preview-page')).not.toBeNull();
@@ -319,7 +307,7 @@ it.each(formats.flatMap(format => (['plain', 'e2ee'] as const).map(mode => ({ fo
     }
     for (const edition of [older, current]) {
         navigation.params = { id: artifactId, ...(edition === older ? { bodyVersion: String(older.bodyVersion) } : {}) };
-        const screen = await renderScreen(<ModalProvider><ArtifactDetailScreen /></ModalProvider>);
+        const screen = await renderScreen(<AppShellPluginUiProjectionProvider><ModalProvider><ArtifactDetailScreen /></ModalProvider></AppShellPluginUiProjectionProvider>);
         try {
             await waitForHomeGovernance(() => expect(screen.findByTestId('document-preview-page'),
                 screen.getTextContent()).not.toBeNull());

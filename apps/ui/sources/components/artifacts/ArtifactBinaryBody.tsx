@@ -16,7 +16,7 @@ import { useArtifactFrame, useArtifactWorkHeight } from './useArtifactWorkHeight
 import { artifactOpenFailedTitle } from './artifactKindPresentation';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { HappyError } from '@/utils/errors/errors';
@@ -26,8 +26,8 @@ import type { PdfZoom } from '@/components/ui/media/pdf/pdfZoom';
 import { usePublishArtifactBodyActions, type ArtifactBodyActions } from './artifactBodyActions';
 import { PluginSurfacePlacementHost } from '@/components/plugins/surfaces/LazyPluginSurfaceHost';
 import { resolveArtifactFileViewer } from './artifactFileViewer';
-import { usePluginAccountUiProjectionInputs } from '@/sync/domains/plugins/availability/projection';
-import { resolvePluginUiClientExecutablePlatform } from '@/sync/domains/plugins/ui/projection';
+import { HomePluginUi } from '@/components/plugins/projection/HomePluginUi';
+import { resolvePluginUiClientExecutablePlatform, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import { resolvePluginUiRuntimeFormFactor } from '@/components/appShell/panes/layout/resolveMultiPaneDeviceType';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { resolveAccountDisplayLabelV1 } from '@happier-dev/protocol/account/accountDisplayProfileV1';
@@ -95,8 +95,7 @@ function ArtifactViewerMount({ bind, source, fallback, maxHeight, prepare, autho
     </View>;
 }
 
-/** Binary transport stays with Sync; temporary sources belong to the shared preview owner. */
-export function ArtifactBinaryBody(props: Readonly<{ artifactId: string; name: string; reference: ArtifactBlobReferenceV1;
+type ArtifactBinaryBodyProps = Readonly<{ artifactId: string; name: string; reference: ArtifactBlobReferenceV1;
     /** The version these bytes belong to: Download saves the same one, also after a newer save. */
     bodyVersion?: number;
     writableRevision?: ArtifactRevisionV1;
@@ -111,7 +110,20 @@ export function ArtifactBinaryBody(props: Readonly<{ artifactId: string; name: s
     actions?: Pick<ArtifactActionsClient, 'exportArtifact'>;
     /** Told once the read owner settles that these bytes cannot be read again (a deleted document). */
     onReadFailedForGood?: () => void;
-}>) {
+}>;
+
+/** A file a plugin shows is opened with the plugins, and so the computers, of its own Home and Account. */
+export function ArtifactBinaryBody(props: ArtifactBinaryBodyProps) {
+    const activeScope = useActiveServerAccountScope();
+    const scope = props.scope === undefined ? activeScope : props.scope;
+    const { previewable } = resolveFileViewerKind({ path: props.name, mimeType: props.reference.mime, isBinaryContent: true });
+    if (previewable || props.bodyVersion === undefined || !scope) return <ArtifactBinaryContent {...props} projection={null} />;
+    return <HomePluginUi serverId={scope.serverId}>{home => <ArtifactBinaryContent {...props}
+        projection={areServerAccountScopesEqual(home.accountLifetime?.scope, scope) ? home.pluginUiProjection : null} />}</HomePluginUi>;
+}
+
+/** Binary transport stays with Sync; temporary sources belong to the shared preview owner. */
+function ArtifactBinaryContent({ projection, ...props }: ArtifactBinaryBodyProps & Readonly<{ projection: PluginUiProjectionModel | null }>) {
     const { theme } = useUnistyles();
     const reference = props.reference;
     const { actions, scope } = useArtifactBinaryActions(props.actions, props.scope);
@@ -120,10 +132,6 @@ export function ArtifactBinaryBody(props: Readonly<{ artifactId: string; name: s
     const previewable = viewer.previewable;
     const platform = resolvePluginUiClientExecutablePlatform();
     const formFactor = resolvePluginUiRuntimeFormFactor({ deviceType: useDeviceType() });
-    const projection = usePluginAccountUiProjectionInputs(scope, {
-        enabled: !previewable && props.bodyVersion !== undefined,
-        addressedCensus: true,
-    })?.accountUiProjection;
     const pluginViewer = React.useMemo(() => {
         if (!projection || !scope || props.bodyVersion === undefined) return null;
         return resolveArtifactFileViewer({ artifactId: props.artifactId, bodyVersion: props.bodyVersion,
