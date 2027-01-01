@@ -28,6 +28,7 @@ import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { sessionRoutes } from '@/app/api/routes/session/sessionRoutes';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { updateMachineRegistration } from '../../../../../cli/src/daemon/machineIdentity/machineRegistrationStore';
+import { deriveMachineInstallationMlDsa65PublicKey } from '@happier-dev/protocol/machines/identity/installationSignature';
 import { readOrCreateInstallationIdentity } from '../../../../../cli/src/daemon/identity/store';
 import { withConfiguredDaemonTestHome } from '../../../../../cli/src/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { createCliActionExecutorFromCredentials } from '../../../../../cli/src/session/actions/createCliActionExecutorFromCredentials';
@@ -230,7 +231,7 @@ describe('GitHub publication through registered Reviews routes and the SQL claim
             const machine = await db.machine.create({ data: { id: randomUUID(), accountId: recipient.id,
                 metadata: encodePlainMachineStoredContent({ host: 'publication-fixture', platform: 'linux', happyCliVersion: 'test' }),
                 metadataVersion: 1, daemonStateVersion: 0, installationId: identity.installationId,
-                installationPublicKey: privacyKit.decodeBase64(identity.publicKey, 'base64url'),
+                installationMlDsa65PublicKey: deriveMachineInstallationMlDsa65PublicKey(privacyKit.decodeBase64(identity.privateKey, 'base64url')),
                 dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) } });
             await updateMachineRegistration(() => ({ machineId: machine.id }));
             const credentials = { token: await createAccountTokenForTests(recipient.id, { kind: 'account', authority: 'present_user' }),
