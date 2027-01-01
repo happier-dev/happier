@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import WebSocket, { WebSocketServer } from 'ws';
 import { defaultHappierVoicePersonaId, defaultHostedVoicePurpose, voiceHeartbeatGraceMs, voiceHeartbeatIntervalMs, type HappierVoicePersonaId, type HostedVoiceConversationStopCause, type HostedVoiceDeadlineCause, type HostedVoicePurpose } from '@happier-dev/protocol/voice/hostedVoice';
 import type { Tts, TtsSession } from './adapters.js';
+import { warnVoiceBridge, type VoiceDiagnostic } from './providerDiagnostics.js';
 import { openVoiceSession, type Providers } from './session.js';
 import { defaultVoiceBridgeLimits, type VoiceBridgeLimits } from './limits.js';
 import { createProviderUsage, validateProviderBudget, type VoiceProviderBudget, type VoiceProviderUsage } from './usage.js';
@@ -194,9 +195,9 @@ export function createVoiceRealtimeBridge(options: Omit<Providers, 'tts'> & Voic
         }
         socket.send(frame);
       };
-      const stop = (code: HostedVoiceConversationStopCause, endedAt: number, closeCode: number, diagnostic?: { status: number }) => {
+      const stop = (code: HostedVoiceConversationStopCause, endedAt: number, closeCode: number, diagnostic?: VoiceDiagnostic) => {
         if (finished) return;
-        console.warn('[voice-bridge] call ended:', code, ...(diagnostic ? [diagnostic] : []));
+        warnVoiceBridge('call ended', code, diagnostic);
         try {
           finish(endedAt);
         } finally {

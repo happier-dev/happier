@@ -4,6 +4,7 @@ import type { ClientRequest, IncomingMessage } from 'node:http';
 import { TextDecoder } from 'node:util';
 import { HOSTED_VOICE_LLM_PROVIDER_UNAVAILABLE, type HostedVoiceTtsStopCause } from '@happier-dev/protocol/voice/hostedVoice';
 import WebSocket from 'ws';
+import { VoiceUpstreamError, type VoiceDiagnostic, type VoiceFinishDiagnostic } from './providerDiagnostics.js';
 import { defaultVoiceBridgeLimits, geminiFlashLiteModel, geminiHighImageResolution } from './limits.js';
 import { promptTokenFieldsByModality, type LlmUsage } from './usage.js';
 
@@ -18,11 +19,11 @@ export type Message =
   | { role: 'tool'; content: string; tool_call_id: string; name?: string; providerId?: string; image?: VoiceInputImage };
 export type LlmIncompleteReason = 'max_output_tokens' | 'content_filter';
 export type LlmEvent = { text: string } | { firstToolDelta: true } | { calls: ToolCall[]; providerParts?: Record<string, unknown>[] } |
-  { incomplete: LlmIncompleteReason } | { finish: string } | { usage: LlmUsage };
+  { incomplete: LlmIncompleteReason } | { finish: string; diagnostic?: VoiceFinishDiagnostic | undefined } | { usage: LlmUsage };
 export type Llm = (messages: Message[], tools: Tool[], signal: AbortSignal, maxOutputTokens?: number) => AsyncIterable<LlmEvent>;
 export type Tts = (text: string, signal: AbortSignal) => AsyncIterable<Uint8Array>;
 export type TtsSession = { synthesize: Tts; close?(): void };
-export type SttEvent = { type: 'start' } | { type: 'partial' | 'final'; text: string } | { type: 'error'; cause?: string };
+export type SttEvent = { type: 'start' } | { type: 'partial' | 'final'; text: string } | { type: 'error'; diagnostic?: VoiceDiagnostic };
 export type Stt = (emit: (event: SttEvent) => void, options?: { detectTurns: boolean; finishOnCommit?: boolean }) =>
   { append: (pcm: Buffer) => void; commit: () => void; close: () => void; bufferedBytes?: () => number };
 
@@ -46,7 +47,7 @@ async function post(options: HttpOptions, body: object, signal: AbortSignal, rea
   if (!response.ok || !response.body) {
     const failure = await readFailure?.(response);
     if (!response.bodyUsed) await response.body?.cancel().catch(() => {});
-    throw failure ?? new Error('voice_upstream_failed', { cause: `status ${response.status}` });
+    throw failure ?? new VoiceUpstreamError('voice_upstream_failed', { status: response.status });
   }
   return response.body;
 }
@@ -136,6 +137,7 @@ export function createOpenAiCompatibleLlm(options: HttpOptions & { model: string
     const calls = new Map<number, ToolCall>();
     let completedTurn = false;
     let finishReason = '';
+    let finishDiagnostic: VoiceFinishDiagnostic | undefined;
     let incomplete: LlmIncompleteReason | undefined;
     for await (const frame of sse(body)) {
       if (frame === null) { completedTurn = true; break; }
@@ -146,7 +148,12 @@ export function createOpenAiCompatibleLlm(options: HttpOptions & { model: string
           cached: number(record(usage.prompt_tokens_details).cached_tokens) } };
       }
       const choice = record(array(frame.choices)[0]);
-      finishReason = [choice.finish_reason, choice.native_finish_reason].map(string).filter(Boolean).join(' ') || finishReason;
+      const finish = string(choice.finish_reason);
+      const nativeFinish = string(choice.native_finish_reason);
+      if (finish || nativeFinish) {
+        finishReason = finish && nativeFinish ? finish + ' ' + nativeFinish : finish || nativeFinish;
+        finishDiagnostic = { provider: 'compatible', reason: finish, nativeReason: nativeFinish };
+      }
       if (choice.finish_reason === 'tool_calls') completedTurn = true;
       if (choice.finish_reason === 'length') incomplete = 'max_output_tokens';
       if (choice.finish_reason === 'content_filter') incomplete = 'content_filter';
@@ -169,16 +176,16 @@ export function createOpenAiCompatibleLlm(options: HttpOptions & { model: string
       yield { incomplete };
       return;
     }
-    if (calls.size && !completedTurn) throw new Error('voice_upstream_invalid_tool_call');
+    if (calls.size && !completedTurn) throw new VoiceUpstreamError('voice_upstream_invalid_tool_call');
     if (!completedTurn && !finishReason) throw new Error('voice_upstream_failed');
     const completed = [...calls.entries()].sort(([a], [b]) => a - b).map(([, call]) => call);
     for (const call of completed) {
-      if (!call.id || !call.function.name) throw new Error('voice_upstream_invalid_tool_call');
+      if (!call.id || !call.function.name) throw new VoiceUpstreamError('voice_upstream_invalid_tool_call');
       const args: unknown = JSON.parse(call.function.arguments);
-      if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('voice_upstream_invalid_tool_call');
+      if (!args || typeof args !== 'object' || Array.isArray(args)) throw new VoiceUpstreamError('voice_upstream_invalid_tool_call');
     }
     if (completed.length) yield { calls: completed };
-    if (finishReason) yield { finish: finishReason };
+    if (finishReason) yield { finish: finishReason, diagnostic: finishDiagnostic };
   };
 }
 
@@ -316,7 +323,7 @@ export function createGeminiLlm(options: { model: string; apiKey: string }): Llm
         const name = string(call.name);
         const providerId = string(call.id) || undefined;
         if (!name || (call.args !== undefined && (!call.args || typeof call.args !== 'object' || Array.isArray(call.args)))) {
-          throw new Error('voice_upstream_invalid_tool_call');
+          throw new VoiceUpstreamError('voice_upstream_invalid_tool_call');
         }
         if (!calls.length) yield { firstToolDelta: true };
         calls.push({
@@ -331,19 +338,20 @@ export function createGeminiLlm(options: { model: string; apiKey: string }): Llm
     if (promptUsage && candidateTokens === undefined && !producedText && !calls.length) {
       yield { usage: { ...promptUsage, output: thoughtTokens } };
     }
+    const diagnostic = { provider: 'gemini', reason: finishReason } as const;
     if (finishReason === 'MAX_TOKENS') yield { incomplete: 'max_output_tokens' };
     else if (['SAFETY', 'RECITATION', 'BLOCKLIST', 'PROHIBITED_CONTENT', 'SPII', 'MODEL_ARMOR', 'IMAGE_SAFETY'].includes(finishReason)) {
       yield { incomplete: 'content_filter' };
     } else if (finishReason !== 'STOP') {
-      throw new Error('voice_upstream_failed', { cause: `finish ${finishReason}` });
+      throw new VoiceUpstreamError('voice_upstream_failed', { finish: diagnostic });
     } else if (calls.length) {
       yield { calls, providerParts };
-    } else yield { finish: finishReason };
+    } else yield { finish: finishReason, diagnostic };
   };
 }
 
 export class TtsProviderRejection extends Error {
-  constructor(readonly code: HostedVoiceTtsStopCause) {
+  constructor(readonly code: HostedVoiceTtsStopCause, readonly status: unknown) {
     super(code);
   }
 }
@@ -351,27 +359,27 @@ export class TtsProviderRejection extends Error {
 function ttsStatusRejection(status: unknown) {
   switch (status) {
     case 401:
-    case 403: return new TtsProviderRejection('voice_tts_provider_unauthorized');
-    case 402: return new TtsProviderRejection('voice_tts_provider_payment_required');
-    case 404: return new TtsProviderRejection('voice_tts_provider_configuration_invalid');
+    case 403: return new TtsProviderRejection('voice_tts_provider_unauthorized', status);
+    case 402: return new TtsProviderRejection('voice_tts_provider_payment_required', status);
+    case 404: return new TtsProviderRejection('voice_tts_provider_configuration_invalid', status);
   }
 }
 
 async function readHttpTtsRejection(response: Response) {
   if (response.status !== 400 && response.status !== 429) return ttsStatusRejection(response.status);
   const failure = record(record(await response.json().catch(() => undefined)).error);
-  if (failure.code === 'insufficient_quota') return new TtsProviderRejection('voice_tts_provider_payment_required');
+  if (failure.code === 'insufficient_quota') return new TtsProviderRejection('voice_tts_provider_payment_required', response.status);
   if (response.status === 400 && (failure.param === 'voice' || failure.param === 'model')) {
-    return new TtsProviderRejection('voice_tts_provider_configuration_invalid');
+    return new TtsProviderRejection('voice_tts_provider_configuration_invalid', response.status);
   }
 }
 
 function readCartesiaTtsRejection(event: Record<string, unknown>) {
   switch (event.error_code) {
-    case 'quota_exceeded': return new TtsProviderRejection('voice_tts_provider_payment_required');
+    case 'quota_exceeded': return new TtsProviderRejection('voice_tts_provider_payment_required', event.status_code);
     case 'voice_not_found':
     case 'voice_model_mismatch':
-    case 'model_not_found': return new TtsProviderRejection('voice_tts_provider_configuration_invalid');
+    case 'model_not_found': return new TtsProviderRejection('voice_tts_provider_configuration_invalid', event.status_code);
     default: return ttsStatusRejection(event.status_code);
   }
 }
@@ -390,7 +398,7 @@ function pcmSpeech(options: HttpOptions & { model: string; voice: string }): Tts
       if (end) yield pcm.subarray(0, end);
       tail = pcm.subarray(end);
     }
-    if (tail.length) throw new Error('voice_upstream_invalid_pcm');
+    if (tail.length) throw new VoiceUpstreamError('voice_upstream_invalid_pcm');
   };
 }
 
@@ -432,6 +440,9 @@ export function createCartesiaTts(options: { apiKey: string; voiceId: string; ur
     signal.throwIfAborted();
     const context_id = randomUUID();
     const connection = connect();
+    let closeStatus: number | undefined;
+    const recordClose = (code: number) => { closeStatus = code; };
+    connection.once('close', recordClose);
     const messages = on(connection, 'message', { signal, close: ['close'] });
     let upgradeStatus: number | undefined;
     let settled = false;
@@ -454,7 +465,7 @@ export function createCartesiaTts(options: { apiKey: string; voiceId: string; ur
         const event = record(JSON.parse(String(data)));
         if (event.type === 'error' && (event.context_id === context_id || event.context_id == null)) {
           settled = true;
-          throw readCartesiaTtsRejection(event) ?? new Error('voice_upstream_failed');
+          throw readCartesiaTtsRejection(event) ?? new VoiceUpstreamError('voice_upstream_failed', { status: event.status_code });
         }
         if (event.context_id !== context_id) continue;
         if (event.type === 'chunk') yield Buffer.from(string(event.data), 'base64');
@@ -463,10 +474,12 @@ export function createCartesiaTts(options: { apiKey: string; voiceId: string; ur
           return;
         }
       }
-      throw new Error('voice_upstream_disconnected');
+      throw new VoiceUpstreamError('voice_upstream_disconnected', { closeStatus });
     } catch (error) {
-      throw ttsStatusRejection(upgradeStatus) ?? error;
+      if (upgradeStatus === undefined) throw error;
+      throw ttsStatusRejection(upgradeStatus) ?? new VoiceUpstreamError('voice_upstream_failed', { status: upgradeStatus });
     } finally {
+      connection.off('close', recordClose);
       connection.off('open', start);
       connection.off('unexpected-response', rejectUpgrade);
       if (connection.readyState === WebSocket.CONNECTING) connection.terminate();
@@ -497,9 +510,9 @@ function streamingStt(url: string, authorization: string, commit: string, end: s
       }
     };
     socket.on('error', () => {}); // A transport error settles on close.
-    let refusal: string | undefined;
+    let upgradeStatus: number | undefined;
     socket.once('unexpected-response', (_request, response) => {
-      refusal = `status ${response.statusCode}`;
+      upgradeStatus = response.statusCode;
       socket.terminate();
     });
     socket.once('open', () => {
@@ -518,7 +531,7 @@ function streamingStt(url: string, authorization: string, commit: string, end: s
     });
     socket.once('close', code => {
       clearInterval(timer);
-      if (!closed) emit({ type: 'error', cause: refusal ?? `close ${code}` });
+      if (!closed) emit({ type: 'error', diagnostic: upgradeStatus === undefined ? { closeStatus: code } : { status: upgradeStatus } });
     });
     return {
       append: send,

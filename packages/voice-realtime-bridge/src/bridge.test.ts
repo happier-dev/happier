@@ -297,7 +297,7 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
       synthesis.push(body.input);
       if (options.ttsFailure?.transport === 'http' && body.input !== 'control' && synthesis.length === 1) {
         res.writeHead(options.ttsFailure.status, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ error: { param: options.ttsFailure.code, message: 'Provider detail' } }));
+        res.end(JSON.stringify({ error: { param: options.ttsFailure.code, message: providerText } }));
         return;
       }
       res.writeHead(200, { 'content-type': 'audio/pcm' });
@@ -316,7 +316,7 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
     requests.push(body);
     if (options.llmFailureStatus) {
       res.writeHead(options.llmFailureStatus, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ error: { message: 'Provider detail' } }));
+      res.end(JSON.stringify({ error: { message: providerText } }));
       return;
     }
     res.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -541,6 +541,7 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
 const append = { type: 'input_audio_buffer.append', audio: Buffer.alloc(4800).toString('base64') };
 const commit = { type: 'input_audio_buffer.commit' };
 const create = { type: 'response.create' };
+const providerText = 'fixture-provider-quote';
 const user = { type: 'conversation.item.create', item: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Run checks' }] } };
 
 it.each([401, 402, 403])('ends the call when the model provider refuses the request (%i)', async llmFailureStatus => {
@@ -596,7 +597,7 @@ it.each([
     await vi.waitFor(() => expect(f.cartesia.sockets.size).toBe(0));
   }
   // The Home's operator reads why the call ended: the code once, nothing the provider or the person said.
-  expect(warn.mock.calls).toEqual([['[voice-bridge] call ended:', expected]]);
+  expect(warn.mock.calls).toEqual([['[voice-bridge] call ended:', expected, { status: ttsFailure.status }]]);
 });
 
 it('logs a failed reply without quoting an unreadable model frame', async () => {
@@ -626,23 +627,23 @@ it('logs a failed reply without quoting an unreadable model frame', async () => 
   socket.send(JSON.stringify(user));
   socket.send(JSON.stringify(create));
   await vi.waitFor(() => expect(events.find(event => event.type === 'response.done')).toMatchObject({ response: { status: 'failed' } }));
-  expect(warn.mock.calls).toEqual([['[voice-bridge] reply failed:', 'voice_upstream_failed', '']]);
+  expect(warn.mock.calls).toEqual([['[voice-bridge] reply failed:', 'voice_upstream_failed']]);
 });
 
 it.each([
-  { refusal: 'a refused connection', cause: 'status 402' },
-  { refusal: 'a closed connection', cause: 'close 1011' },
-])('logs why speech recognition gave up after $refusal and keeps the call open', async ({ cause }) => {
+  { refusal: 'a refused connection', diagnostic: { status: 402 } },
+  { refusal: 'a closed connection', diagnostic: { closeStatus: 1011 } },
+])('logs why speech recognition gave up after $refusal and keeps the call open', async ({ diagnostic }) => {
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
   cleanup.push(() => warn.mockRestore());
   const recognizer = new WebSocketServer({ noServer: true });
   const upstream = createServer();
   upstream.on('upgrade', (request, socket, head) => {
-    if (cause === 'status 402') {
-      socket.end('HTTP/1.1 402 Payment Required\r\nConnection: close\r\nContent-Length: 13\r\n\r\nprivate words');
+    if ('status' in diagnostic) {
+      socket.end(`HTTP/1.1 402 ${providerText}\r\nConnection: close\r\nContent-Length: ${providerText.length}\r\n\r\n${providerText}`);
       return;
     }
-    recognizer.handleUpgrade(request, socket, head, client => client.once('message', () => client.close(1011, 'private words')));
+    recognizer.handleUpgrade(request, socket, head, client => client.once('message', () => client.close(1011, providerText)));
   });
   const sttUrl = await listen(upstream);
   const bridge = bridgeModule.createVoiceRealtimeBridge({
@@ -664,13 +665,15 @@ it.each([
   socket.send(JSON.stringify(append));
   await vi.waitFor(() => expect(events.find(event => event.type === 'conversation.item.input_audio_transcription.failed'))
     .toMatchObject({ error: { code: 'voice_stt_failed' } }));
-  expect(warn.mock.calls).toEqual([['[voice-bridge] speech recognition failed:', 'voice_stt_failed', cause]]);
+  expect(warn.mock.calls).toEqual([['[voice-bridge] speech recognition failed:', 'voice_stt_failed', diagnostic]]);
   expect(socket.readyState).toBe(WebSocket.OPEN);
 });
 
-it('retains the hosted socket and reports model usage after a transient synthesis refusal', async () => {
-  const f = await fixture(10_000, true, {}, false, { maxTokens: 10_000 }, undefined, false, {
-    ttsFailure: { transport: 'cartesia_message', status: 429, code: 'concurrency_limited' },
+it.each(['http', 'cartesia_message'] as const)('logs only the status of a transient %s synthesis refusal and reports model usage', async transport => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  cleanup.push(() => warn.mockRestore());
+  const f = await fixture(10_000, transport === 'cartesia_message', {}, false, { maxTokens: 10_000 }, undefined, false, {
+    ttsFailure: { transport, status: 429, code: providerText },
   });
   const client = f.connect();
   await client.event('session.created');
@@ -681,6 +684,7 @@ it('retains the hosted socket and reports model usage after a transient synthesi
   expect(await client.event('response.done')).toMatchObject({ response: { status: 'failed' } });
   expect(f.synthesis).toHaveLength(1);
   expect(f.closedLeases).toHaveLength(0);
+  expect(warn.mock.calls).toEqual([['[voice-bridge] reply failed:', 'voice_upstream_failed', { status: 429 }]]);
 
   client.send(user);
   client.send(create);
@@ -1640,10 +1644,13 @@ it.each([1.18, 1.26])('estimates the complete media request within the $%s budge
 });
 
 it.each([
-  { end: undefined, cause: 'empty reply, finish unknown' },
-  { end: { finish_reason: 'stop' }, cause: 'empty reply, finish stop' },
-  { end: { finish_reason: 'error', native_finish_reason: 'MALFORMED_FUNCTION_CALL' }, cause: 'empty reply, finish error MALFORMED_FUNCTION_CALL' },
-])('reports a reply that stays empty after the second try as failed ($cause)', async ({ end, cause }) => {
+  { end: undefined, diagnostic: { finishReason: 'unknown' } },
+  { end: { finish_reason: 'stop' }, diagnostic: { finishReason: 'stop' } },
+  { end: { finish_reason: 'error', native_finish_reason: 'MALFORMED_FUNCTION_CALL' },
+    diagnostic: { finishReason: 'error', nativeFinishReason: 'MALFORMED_FUNCTION_CALL' } },
+  { end: { finish_reason: `stop ${providerText}`, native_finish_reason: providerText },
+    diagnostic: { finishReason: 'unknown', nativeFinishReason: 'unknown' } },
+])('reports a reply that stays empty after the second try as failed ($diagnostic.finishReason)', async ({ end, diagnostic }) => {
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
   cleanup.push(() => warn.mockRestore());
   const f = await fixture(10_000, false, {}, false, undefined, undefined, false, { emptyReplies: 2, emptyReplyEnd: end });
@@ -1653,7 +1660,7 @@ it.each([
   client.send(create);
   expect((await client.event('response.done')).response).toMatchObject({ status: 'failed', output: [] });
   expect(f.requests).toHaveLength(2);
-  expect(warn.mock.calls).toEqual([['[voice-bridge] reply failed:', 'voice_upstream_failed', cause]]);
+  expect(warn.mock.calls).toEqual([['[voice-bridge] reply failed:', 'voice_upstream_failed', diagnostic]]);
   // The call goes on, and both requests count at what the provider reported.
   const start = client.events.length;
   client.send(user);
@@ -1665,6 +1672,59 @@ it.each([
   client.ws.close();
   await vi.waitFor(() => expect(f.closedLeases[0]?.providerUsage).toMatchObject({ inputTokens: 30, outputTokens: 15 }));
   expect(f.closedLeases[0]?.providerUsage.interruptedInputTokens ?? 0).toBe(0);
+});
+
+it.each([
+  { finish: 'MALFORMED_FUNCTION_CALL', diagnostic: { finishReason: 'MALFORMED_FUNCTION_CALL' } },
+  { finish: `STOP ${providerText}`, diagnostic: { finishReason: 'unknown' } },
+  { finish: undefined, diagnostic: { status: 502 } },
+])('logs only documented Gemini finish reasons and HTTP status ($finish)', async ({ finish, diagnostic }) => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const fetchProvider = globalThis.fetch;
+  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+    if (!String(input).startsWith('https://generativelanguage.googleapis.com/')) return fetchProvider(input, init);
+    if (!finish) return Promise.resolve(new Response(providerText, { status: 502 }));
+    const frame = {
+      candidates: [{ finishReason: finish, finishMessage: providerText }],
+      usageMetadata: { promptTokenCount: 2, candidatesTokenCount: 0 },
+    };
+    return Promise.resolve(new Response(`data: ${JSON.stringify(frame)}\n\n`));
+  });
+  cleanup.push(() => { warn.mockRestore(); fetch.mockRestore(); });
+  const f = await fixture(10_000, false, {}, false, undefined, undefined, false, {
+    mediaModel: bridgeModule.createGeminiLlm({ apiKey: 'fixture', model: 'fake' }),
+  });
+  const client = f.connect();
+  await client.event('session.created');
+  client.send(user);
+  client.send(create);
+  expect((await client.event('response.done')).response).toMatchObject({
+    status: 'failed', status_details: { error: { code: 'voice_upstream_failed' } },
+  });
+  expect(warn.mock.calls).toEqual([['[voice-bridge] reply failed:', 'voice_upstream_failed', diagnostic]]);
+});
+
+it.each(['chat', 'speech'] as const)('does not log the message or cause of a %s transport error', async endpoint => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  cleanup.push(() => warn.mockRestore());
+  const f = await fixture();
+  const fetchProvider = globalThis.fetch;
+  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => String(input).endsWith('/' + endpoint)
+    ? Promise.reject(new Error(providerText, { cause: providerText }))
+    : fetchProvider(input, init));
+  cleanup.push(() => fetch.mockRestore());
+  const client = f.connect();
+  await client.event('session.created');
+  client.send(user);
+  client.send(create);
+  if (endpoint === 'speech') {
+    await vi.waitFor(() => expect(f.requests).toHaveLength(1));
+    f.release();
+  }
+  expect((await client.event('response.done')).response).toMatchObject({
+    status: 'failed', status_details: { error: { code: 'voice_upstream_failed' } },
+  });
+  expect(warn.mock.calls).toEqual([['[voice-bridge] reply failed:', 'voice_upstream_failed']]);
 });
 
 it('completes a silent Session reply wait and gives the next question historical context after Stop', async () => {

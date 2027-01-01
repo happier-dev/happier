@@ -9,6 +9,7 @@ import { COMPUTER_NORMALIZED_COORDINATE_SPACE_V1 } from '@happier-dev/protocol/c
 import WebSocket from 'ws';
 import { createIngressBudget, geminiHighImageResolution, type VoiceBridgeLimits } from './limits.js';
 import { LlmProviderRejection, record, string, TtsProviderRejection, type Llm, type LlmIncompleteReason, type Message, type Stt, type SttEvent, type Tool, type ToolCall, type TtsSession, type VoiceInputImage, type VoiceInputPart } from './adapters.js';
+import { VoiceUpstreamError, warnVoiceBridge, type VoiceDiagnostic, type VoiceFinishDiagnostic } from './providerDiagnostics.js';
 import { accumulateLlmUsage, createProviderUsage, providerBudgetRefusal, usedProviderTokens, type AccumulatedLlmUsage, type VoiceProviderBudget, type VoiceProviderUsage } from './usage.js';
 
 export type Providers = { stt: Stt; llm: Llm; tts: TtsSession | null };
@@ -97,7 +98,7 @@ function readTextOutput(value: unknown): boolean | undefined {
 }
 
 export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: HostedVoicePurpose, providers: Providers, limits: VoiceBridgeLimits, send: Send,
-  stop: (code: HostedVoiceConversationStopCause, diagnostic?: { status: number }) => void,
+  stop: (code: HostedVoiceConversationStopCause, diagnostic?: VoiceDiagnostic) => void,
   usage: VoiceProviderUsage = createProviderUsage(), budget: VoiceProviderBudget = {},
   gemini?: { imageInput: boolean }) {
   const dictation = purpose === 'dictation';
@@ -439,7 +440,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
         if (!signal.aborted && bytes > startBytes) segment.endMs = bytes / 48;
       }).catch(error => {
         if (signal.aborted) return;
-        if (error instanceof TtsProviderRejection) return stop(error.code);
+        if (error instanceof TtsProviderRejection) return stop(error.code, { status: error.status });
         // Fail this response, while letting the model finish reporting its usage.
         audioFailure = error;
       });
@@ -472,6 +473,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
       // The model sometimes ends a reply without a word or a tool call. The person would wait in silence, so ask it once more.
       let answered = false;
       let finish = 'unknown';
+      let finishDiagnostic: VoiceFinishDiagnostic | undefined;
       const finishedSilently = () => continuationResults !== undefined && !answered && finish.split(' ', 1)[0]?.toLowerCase() === 'stop';
       for (let attempt = 1; !exact && !signal.aborted; attempt += 1) {
         if (usage.modelRequestCount !== undefined) usage.modelRequestCount += 1;
@@ -509,7 +511,10 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
             providerParts = event.providerParts;
           }
           if ('incomplete' in event) incomplete = event.incomplete;
-          if ('finish' in event) finish = event.finish;
+          if ('finish' in event) {
+            finish = event.finish;
+            finishDiagnostic = event.diagnostic;
+          }
         }
         if (answered || finishedSilently() || attempt === 2 || incomplete || signal.aborted || turn.awaitingUsage
           || (hasMedia && responseMedia !== turnMedia) || providerBudgetRefusal(usage, budget)
@@ -528,12 +533,14 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
         if (requireUsage) return stop('voice_provider_usage_unavailable');
       }
       if (signal.aborted || active !== turn) return;
-      if (!exact && !answered && !incomplete && !finishedSilently()) throw new Error('voice_upstream_failed', { cause: `empty reply, finish ${finish}` });
+      if (!exact && !answered && !incomplete && !finishedSilently()) {
+        throw new VoiceUpstreamError('voice_upstream_failed', { finish: finishDiagnostic ?? null });
+      }
       if (incomplete) calls = [];
       if (calls.length) {
         const allowed = new Set(session.tools.map(tool => tool.function.name));
         if (calls.some(call => !allowed.has(call.function.name)) || new Set(calls.map(call => call.id)).size !== calls.length) {
-          throw new Error('voice_upstream_invalid_tool_call');
+          throw new VoiceUpstreamError('voice_upstream_invalid_tool_call');
         }
         // The model stream is settled. Abort any optional speech still in
         // flight and bind the complete tool group before publishing it.
@@ -589,8 +596,8 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
         // Count an interrupted reply at its authorized size.
         turn.reserveInterruptedUsage();
         streaming = false;
-        // A parse error quotes the provider's frame, so only its code is logged.
-        if (error instanceof Error) console.warn('[voice-bridge] reply failed:', error instanceof SyntaxError ? 'voice_upstream_failed' : error.message, error.cause ?? '');
+        const failure = error instanceof VoiceUpstreamError ? error : undefined;
+        warnVoiceBridge('reply failed', failure?.code ?? 'voice_upstream_failed', failure?.diagnostic);
         abort.abort();
         // The client lets the model answer instead.
         if (exact) responseReady = true;
@@ -609,7 +616,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
   function onStt(event: SttEvent) {
     if (closed) return;
     if (event.type === 'error') {
-      console.warn('[voice-bridge] speech recognition failed:', 'voice_stt_failed', event.cause ?? '');
+      warnVoiceBridge('speech recognition failed', 'voice_stt_failed', event.diagnostic);
       stt?.close();
       stt = undefined;
       if (input) send('conversation.item.input_audio_transcription.failed', { item_id: input.id, error: { code: 'voice_stt_failed' } });
