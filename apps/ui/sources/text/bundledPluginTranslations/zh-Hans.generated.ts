@@ -1338,7 +1338,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.prWatch.mode.notifyDescription": "你会收到通知；不会唤醒代理。",
   "plugins.channels.prWatch.mode.off": "关闭",
   "plugins.channels.prWatch.mode.offDescription": "PR 保持关联；不关注任何内容。",
-  "plugins.channels.prWatch.settings.archiveAfterMerge": "同时归档会话",
+  "plugins.channels.prWatch.settings.archiveAfterMerge": "PR 合并后归档会话",
   "plugins.channels.prWatch.settings.archiveAfterMergeDescription": "仅在空闲且没有事情等你处理时。归档可以撤销。",
   "plugins.channels.prWatch.settings.defaultMode": "默认模式",
   "plugins.channels.prWatch.settings.defaultModeDescription": "被关注的 PR 变化时代理可以做什么。每个会话都可以更改。分析、处理和自动修复可以恢复已归档的会话。",

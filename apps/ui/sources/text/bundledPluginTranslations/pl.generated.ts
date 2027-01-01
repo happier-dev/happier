@@ -1338,7 +1338,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.prWatch.mode.notifyDescription": "Dostajesz powiadomienie; agent nie jest budzony.",
   "plugins.channels.prWatch.mode.off": "Wyłączone",
   "plugins.channels.prWatch.mode.offDescription": "PR-y pozostają powiązane; nic nie jest obserwowane.",
-  "plugins.channels.prWatch.settings.archiveAfterMerge": "Zarchiwizuj też sesję",
+  "plugins.channels.prWatch.settings.archiveAfterMerge": "Zarchiwizuj sesję, gdy jej PR zostanie scalony",
   "plugins.channels.prWatch.settings.archiveAfterMergeDescription": "Tylko gdy jest bezczynna i nic na ciebie nie czeka. Archiwizację można cofnąć.",
   "plugins.channels.prWatch.settings.defaultMode": "Tryb domyślny",
   "plugins.channels.prWatch.settings.defaultModeDescription": "Co agent może zrobić, gdy obserwowany PR się zmieni. Każda sesja może to zmienić. Analizuj, Popraw i Auto-poprawka mogą wznowić zarchiwizowaną sesję.",
