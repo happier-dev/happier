@@ -3,7 +3,7 @@ import * as storedReadSchemaMod from '@happier-dev/protocol/json/storedReadSchem
 import type { PublicProfileReadResultV1 } from '@happier-dev/protocol/account/publicProfilePublication';
 
 import { moderateCommunityIndex } from './moderation';
-import { readCommunityIndexCatalog, readCommunityIndexVersion } from './read';
+import { readCommunityIndexCatalog, readCommunityIndexListing, readCommunityIndexVersion } from './read';
 import { parsePublicProfileRecord } from '@/app/account/profile/publicProfileStorage';
 import { readPublicProfileFont, readPublicProfilePlanetFont } from '@/app/account/profile/render/publicProfileFonts';
 import { renderPublicProfileSvg } from '@/app/account/profile/render/publicProfileSvg';
@@ -136,6 +136,102 @@ describe('W27-F Server Public Profiles & Community Index cost contracts', () => 
         );
         expect(dismissOp.result.status).toBe(200);
         expect(dismissOp.counts['CommunityIndexListing.findUnique'] ?? 0).toBe(0);
+    });
+
+    it('skips workflow preview payload reads on conditional 304 listing hits while keeping distinct projection ETags', async () => {
+        const creator = await db.account.create({ data: { publicKey: 'w27f-preview-creator', encryptionMode: 'plain' } });
+        const workflowPayload = {
+            kind: 'workflow',
+            definition: {
+                version: 1,
+                inputs: [],
+                defaults: {},
+                blocks: [{
+                    kind: 'group',
+                    id: 'release',
+                    name: 'Release',
+                    body: [{
+                        kind: 'step',
+                        id: 'review',
+                        name: 'Review changes',
+                        document: { text: 'Check diff', references: [], attachments: [] },
+                    }],
+                }],
+            },
+        };
+        const slug = 'w27f-workflow-preview-304';
+        await db.communityIndexListing.create({
+            data: {
+                slug,
+                kind: 'workflow',
+                publisherAccountId: creator.id,
+                publisherByline: 'Creator',
+                title: 'Workflow Preview',
+                summary: 'Preview test',
+                markdownDescription: '# Preview',
+                galleryKeys: [],
+                tags: ['release'],
+                license: 'MIT',
+                status: 'live',
+                versions: {
+                    create: {
+                        version: '1.0.0',
+                        changelog: 'Initial',
+                        payloadBytes: Buffer.from(JSON.stringify(workflowPayload), 'utf8'),
+                        byteSize: BigInt(256),
+                    },
+                },
+            },
+        });
+
+        const countOps = async <T>(fn: () => Promise<T>) => {
+            const counts: Record<string, number> = {};
+            const stop = observeSqliteRequests({
+                before: ({ model, action }) => {
+                    const key = model ? `${model}.${action}` : action;
+                    counts[key] = (counts[key] ?? 0) + 1;
+                },
+            });
+            try {
+                const result = await fn();
+                return { result, counts };
+            } finally {
+                stop();
+            }
+        };
+
+        const coldPreview = await countOps(() => readCommunityIndexListing(slug, undefined, { includeWorkflowPreview: true }));
+        expect(coldPreview.result.status).toBe('ready');
+        if (coldPreview.result.status !== 'ready') throw new Error('Expected ready listing');
+        expect(coldPreview.result.value.workflowPreview).toEqual([
+            { nodeId: 'release', parentNodeId: null, label: 'Release' },
+            { nodeId: 'review', parentNodeId: 'release', label: 'Review changes' },
+        ]);
+        expect(coldPreview.counts['CommunityIndexVersion.findUniqueOrThrow'] ?? 0).toBe(1);
+        const previewEtag = coldPreview.result.etag;
+
+        // Warm 304 hit must skip fetching/parsing payloadBytes for workflowPreview.
+        const warmPreview304 = await countOps(() => readCommunityIndexListing(slug, previewEtag, { includeWorkflowPreview: true }));
+        expect(warmPreview304.result).toEqual({ status: 'not_modified', etag: previewEtag });
+        expect(warmPreview304.counts['CommunityIndexVersion.findUniqueOrThrow'] ?? 0).toBe(0);
+
+        // Distinct projections must never share ETags across includeWorkflowPreview or includeListingDetails.
+        const withoutPreview = await countOps(() => readCommunityIndexListing(slug, previewEtag, { includeWorkflowPreview: false }));
+        expect(withoutPreview.result.status).toBe('ready');
+        if (withoutPreview.result.status !== 'ready') throw new Error('Expected ready plain listing');
+        expect(withoutPreview.result.etag).not.toBe(previewEtag);
+        expect(withoutPreview.result.value.workflowPreview).toBeUndefined();
+        expect(withoutPreview.counts['CommunityIndexVersion.findUniqueOrThrow'] ?? 0).toBe(0);
+
+        const withDetails = await countOps(() => readCommunityIndexListing(slug, previewEtag, { includeWorkflowPreview: true, includeListingDetails: true }));
+        expect(withDetails.result.status).toBe('ready');
+        if (withDetails.result.status !== 'ready') throw new Error('Expected ready details listing');
+        expect(withDetails.result.etag).not.toBe(previewEtag);
+        expect(withDetails.result.value.tags).toEqual(['release']);
+
+        const withDetails304 = await countOps(() => readCommunityIndexListing(slug, withDetails.result.status === 'ready' ? withDetails.result.etag : undefined, { includeWorkflowPreview: true, includeListingDetails: true }));
+        expect(withDetails304.result.status).toBe('not_modified');
+        expect(withDetails304.counts['CommunityIndexVersion.findUniqueOrThrow'] ?? 0).toBe(0);
     });
 
     it('precompiles public-profile stored read schemas once instead of rebuilding 6 schemas per parsePublicProfileRecord call', () => {

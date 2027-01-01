@@ -134,10 +134,7 @@ export async function readCommunityIndexListing(
             ? await readCommunityIndexCreatorProfile(tx, listing.publisherAccountId, creatorProfileEnv)
             : undefined;
         const themeMetadata = await readSelectedThemeMetadata(tx, [{ kind: listing.kind, versions: [latest] }]);
-        const workflowPreview = includeWorkflowPreview && listing.kind === 'workflow'
-            ? await readWorkflowPreview(tx, latest.id)
-            : undefined;
-        return conditional({
+        const baseValue = {
             status: 'live' as const,
             summary: summaryForVersion(listing, latest, themeMetadata.get(latest.id)),
             markdownDescription: listing.markdownDescription,
@@ -145,9 +142,28 @@ export async function readCommunityIndexListing(
             ...readListingGallerySelection(listing),
             creatorAccountId: listing.publisherAccountId,
             ...(creatorProfile ? { creatorProfile } : {}),
-            ...(workflowPreview ? { workflowPreview } : {}),
             versions: listing.versions.map(({ version, changelog, createdAt }) => ({ version, changelog, createdAt: createdAt.getTime() })),
-        }, ifNoneMatch);
+        };
+        let workflowPreview: Awaited<ReturnType<typeof readWorkflowPreview>>;
+        let etag: string;
+        if (includeWorkflowPreview && listing.kind === 'workflow') {
+            // The published version row is immutable, so its workflowPreview projection is
+            // determined by latest.id; validate If-None-Match before reading payloadBytes.
+            etag = makeHttpEntityTag(JSON.stringify([baseValue, latest.id, 'workflow-preview-v1']));
+            if (matchesHttpIfNoneMatch(ifNoneMatch, etag)) return { status: 'not_modified' as const, etag };
+            workflowPreview = await readWorkflowPreview(tx, latest.id);
+        } else {
+            etag = makeHttpEntityTag(JSON.stringify(baseValue));
+            if (matchesHttpIfNoneMatch(ifNoneMatch, etag)) return { status: 'not_modified' as const, etag };
+        }
+        return {
+            status: 'ready' as const,
+            etag,
+            value: {
+                ...baseValue,
+                ...(workflowPreview ? { workflowPreview } : {}),
+            },
+        };
     });
 }
 
