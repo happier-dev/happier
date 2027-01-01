@@ -875,6 +875,37 @@ it.each(['page', 'viewport'] as const)('exports, publishes, and prepares Build f
         });
         expect(JSON.parse(decodeDesignPackageV1(firstCopy.body as Uint8Array).snapshot).frames.frame.styles.width)
             .not.toBe('321px');
+
+        const agent = { accountScope, surface: 'agent', agentCaller: true } as const;
+        const read = async () => DesignRepoWorkReadResultSchema.parse(await kit.invokeAction(
+            DESIGN_ACTION_IDS.read, { ref: repoRef }, agent));
+        const observed = await read();
+        expect(observed.repoSaveBasis.files).not.toHaveProperty(picture);
+        const prepare = (basis: typeof observed.repoSaveBasis) => kit.invokeAction(
+            DESIGN_ACTION_IDS.builtPrepareRepo, { ref: repoRef, repoSaveBasis: basis }, agent);
+        const removePhoto = (basis: typeof observed) => kit.invokeAction(DESIGN_ACTION_IDS.edit, {
+            ref: repoRef, repoSaveBasis: basis.repoSaveBasis, frameId: 'frame', mutationId: 'remove-photo',
+            expectedFrameRevision: basis.work.frames.frame!.frameRevision,
+            operations: [{ op: 'delete', nodeId: 'image' }],
+        }, agent);
+        await expect.soft(prepare(observed.repoSaveBasis)).rejects.toMatchObject({
+            code: 'design_invalid_edit', details: { file: expect.stringMatching(/^assets\//u) },
+        });
+        await expect.soft(removePhoto(observed)).rejects.toMatchObject({
+            code: 'design_invalid_edit', details: { file: picture },
+        });
+        expect((await read()).work.frames.frame!.layerTree.nodes.image).toBeDefined();
+
+        const assetsObserved = DesignRepoWorkReadResultSchema.parse(await kit.invokeAction(
+            DESIGN_ACTION_IDS.read, { ref: repoRef, includeAssets: 'scene' }, agent));
+        await expect(prepare(assetsObserved.repoSaveBasis)).resolves.toHaveProperty('ref');
+        await writeFile(join(dirname(workPath), picture), Uint8Array.of(137, 80, 78, 73));
+        const changed = { code: 'version_mismatch', details: { file: picture } };
+        await expect(prepare(assetsObserved.repoSaveBasis)).rejects.toMatchObject(changed);
+        await expect(removePhoto(assetsObserved)).rejects.toMatchObject({ code: 'version_mismatch' });
+        await writeFile(join(dirname(workPath), picture), unusedImage.bytes);
+        await expect(removePhoto(assetsObserved)).resolves.toHaveProperty('frameRevision');
+        expect((await read()).work.frames.frame!.layerTree.nodes.image).toBeUndefined();
     } finally {
         await kit.dispose();
         await daemon.dispose();

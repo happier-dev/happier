@@ -60,6 +60,10 @@ function conflict(file: string): never {
     return fail('version_mismatch', 'The Design files changed. Open the latest version to continue.', { file });
 }
 
+function unobserved(file: string): never {
+    return fail('design_invalid_edit', 'Read the repository Work to get its save basis.', { file });
+}
+
 function missing(file: string): never {
     return fail('design_repo_file_invalid', 'A Design file is missing. Refresh to open the current version.', { file });
 }
@@ -144,7 +148,10 @@ async function openDesignRepoManifest(checkout: DesignRepoCheckout, ref: DesignR
             return missing(file);
         }
         const hash = computeSha256HexDigest(value);
-        if (verifyScene && (requireSceneBasis || observedHash !== undefined) && observedHash !== hash) conflict(file);
+        if (verifyScene && (requireSceneBasis || observedHash !== undefined) && observedHash !== hash) {
+            if (observedHash === undefined) unobserved(file);
+            conflict(file);
+        }
         files.set(file, value);
         hashes.set(file, hash);
     };
@@ -567,8 +574,7 @@ async function writeDesignRepoWork(checkout: DesignRepoCheckout,
             pathsToGuard[file] = hash;
         }
     }
-    const guard = (file: string, selectedBytes?: Uint8Array) => {
-        const hash = files[file] ?? (selectedBytes && computeSha256HexDigest(selectedBytes));
+    const guard = (file: string, hash = files[file]) => {
         if (hash === undefined) return conflict(file);
         files[file] = hash;
         pathsToGuard[folder + file] = hash;
@@ -612,7 +618,10 @@ async function writeDesignRepoWork(checkout: DesignRepoCheckout,
     }
     const guardExistingAsset = (assetId: string, selectedBytes?: Uint8Array) => {
         const file = previous.assets[assetId]?.file;
-        if (file) guard(file, selectedBytes);
+        if (!file) return;
+        const hash = files[file] ?? (selectedBytes && computeSha256HexDigest(selectedBytes));
+        if (hash === undefined) unobserved(file);
+        guard(file, hash);
     };
     for (const assetId of Object.keys(previous.assets)) {
         if (!Object.hasOwn(assets, assetId)) guardExistingAsset(assetId);

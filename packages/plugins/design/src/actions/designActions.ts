@@ -917,7 +917,7 @@ export const designActions = {
     [ids.builtPrepareRepo]: action(ids.builtPrepareRepo,
         'Save a design to compare with what is built', prepareRepoBuildInput, true, prepareRepoBuild,
         { invokingUi: true, settings: true, changesAccount: true,
-            description: 'Call before building a repository Design. Saves the design as it is now, so built/save can keep the pictures beside it. Pass the ref and repoSaveBasis that work/read returned.' }),
+            description: 'Call before building a repository Design. Saves the design as it is now, so built/save can keep the pictures beside it. First call work/read with includeAssets: "scene", then pass the ref and repoSaveBasis it returns.' }),
     [ids.copyToAccount]: action(ids.copyToAccount, { key: 'plugins.design.actions.work.copy-to-account', fallback: 'Save Design copy to Happier Home' }, z.union([
         z.strictObject({ ref: designRepoWorkRef, title: z.string().min(1).optional() }),
         z.strictObject({
@@ -1239,6 +1239,7 @@ export const designActions = {
             + 'A null parentId is the top level of the frame, and mutationId is any new id. '
             + 'To change an element that is already there, use its layer id instead of adding another: { op: "set_text", nodeId, text } on its text node, '
             + '{ op: "set_styles", nodeId, styles: { color: "#8b0000" } } or { op: "delete", nodeId }. '
+            + 'Before changing a picture binding in a repository Work, get its repoSaveBasis with work/read and includeAssets: "scene". '
             + 'To undo a saved edit, use turn/restore with the bodyVersion from before it.',
         confirmationFields: [{ path: 'ref', title: { key: 'plugins.design.text.design', fallback: 'Design' } }] }),
     [ids.selection]: action(ids.selection, { key: 'plugins.design.actions.selection.read', fallback: 'Read selected layers' }, z.strictObject({

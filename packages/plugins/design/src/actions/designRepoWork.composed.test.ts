@@ -1050,7 +1050,7 @@ it('requires an observed asset hash before replacing its binding, without writin
     io.writes.length = 0;
     await expect(saveDesignRepoWork(io.port, { ref, repoSaveBasis: opened.repoSaveBasis, before: opened.work,
         work: edited, media: { assets: [added] } })).rejects.toMatchObject({
-        code: 'version_mismatch', details: { file: manifest.assets[image.assetId]!.file },
+        code: 'design_invalid_edit', details: { file: manifest.assets[image.assetId]!.file },
     });
     expect(await readFile(manifestPath)).toEqual(before);
     expect(io.writes).toEqual([]);
