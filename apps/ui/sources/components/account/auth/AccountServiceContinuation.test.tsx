@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import * as React from 'react';
 import { WizardAuthReturnRouteContext } from '@/components/onboarding/state/wizardResume';
 import { act } from 'react-test-renderer';
@@ -387,9 +388,16 @@ describe('exact invoking-surface continuation', () => {
             let releaseFocus!: () => void;
             const focusRead = new Promise<void>(resolve => { releaseFocus = resolve; });
             nativeReadGate = vault ? focusRead : null;
-            // Count the exact Home's credential reads used to capture an Action Account.
-            // Pass through to the real credential and vault owners.
-            const credentialReads = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl');
+            // Track the decision's reads without counting independent Home startup work.
+            const decisionScope = new AsyncLocalStorage<true>();
+            let originalHomeCaptures = 0;
+            const readCredentials = TokenStorage.getCredentialsForServerUrl;
+            const credentialReads = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockImplementation(function (this: typeof TokenStorage, ...args) {
+                const [url, options] = args;
+                if (decisionScope.getStore() && url === 'https://home-a.test' && options?.serverId === originServerId
+                    && options.storageReadFailure === 'surface' && !options.requireConfirmedAbsence) originalHomeCaptures += 1;
+                return readCredentials.apply(this, args);
+            });
             onTestFinished(() => { credentialReads.mockRestore(); });
             let decision: ReturnType<typeof executor.execute> | undefined;
             const decisionCancellation = new AbortController();
@@ -407,9 +415,10 @@ describe('exact invoking-surface continuation', () => {
             });
             try {
                 if (approvalId) {
-                    decision = executor.execute('approval.request.decide', { artifactId: approvalId, decision: 'approve' }, {
+                    const artifactId = approvalId;
+                    decision = decisionScope.run(true, () => executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, {
                         surface: 'ui', serverId: originServerId, expectedAccountId: 'alice', signal: decisionCancellation.signal,
-                    });
+                    }));
                 } else if (secondCard) {
                     const actions = screen.findAllHostsByTestId('account-service-continuation-home_enrolled-action');
                     await act(async () => { actions.at(-1)!.props.onPress(); });
@@ -444,11 +453,7 @@ describe('exact invoking-surface continuation', () => {
                     if (!replacementAccountId && !cancelDecision) expect(settlementArtifactReads).toBe(0);
                 }
                 if (!cancelDecision) {
-                    // The scope observer separately asks the vault to confirm absence.
-                    const originalHomeCaptures = credentialReads.mock.calls.filter(([url, options]) =>
-                        url === 'https://home-a.test' && options?.serverId === originServerId
-                        && options.storageReadFailure === 'surface' && !options.requireConfirmedAbsence);
-                    expect(originalHomeCaptures).toHaveLength(replacementAccountId ? 2 : 1);
+                    expect(originalHomeCaptures).toBe(replacementAccountId ? 2 : 1);
                 }
             }
             await vi.waitFor(async () => {
