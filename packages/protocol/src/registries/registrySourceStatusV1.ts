@@ -19,6 +19,13 @@ export const RegistrySourceStatusV1Schema = lazyZodSchema(() => z.discriminatedU
 ]));
 export type RegistrySourceStatusV1 = z.infer<typeof RegistrySourceStatusV1Schema>;
 
+export class RegistryFetchErrorV1 extends Error {
+  readonly code: Exclude<RegistrySourceStatusV1, { state: 'ok' }>['state'];
+  constructor(readonly status: Exclude<RegistrySourceStatusV1, { state: 'ok' }>) {
+    super(status.state); this.code = status.state;
+  }
+}
+
 /** HTTP reset evidence is shared by platform and daemon transports. Headerless
  * limits remain observable and impose no host throttle or invented cooldown. */
 export function readRegistryHttpRateLimitV1(input: Readonly<{ status: number;

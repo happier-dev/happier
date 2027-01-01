@@ -43,7 +43,7 @@ import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/
 import { ExecutionRunEnsureOrStartRequestSchema, ExecutionRunEnsureRequestSchema, ExecutionRunActionRequestSchema, ExecutionRunSendRequestSchema } from '@happier-dev/protocol/execution/runs/index';
 import { ExecutionRunCancelTurnRequestSchema } from '@happier-dev/protocol/execution/runs/cancelTurn';
 import { ExecutionRunGetRequestSchema, ExecutionRunListRequestSchema, isExecutionRunActive, readExecutionRunStartRunCreation, withExecutionRunStartFailureDetails, ExecutionRunTransportErrorCodeSchema, type ExecutionRunStartFailureDetailsV1 } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import { LaunchProfileRevisionV1Schema } from '@happier-dev/protocol/profiles/launchProfileRevisionV1';
+import { LaunchProfileRevisionV1Schema } from '@happier-dev/protocol/profiles/launchProfileRevisionSchemaV1';
 import { ExecutionRunAuthoredLaunchOriginSchema, ExecutionRunStartAdmissionRequestSchema, isExecutionRunDraftLaunchOriginV1, readExecutionRunBackgroundTaskIdV1 } from '@happier-dev/protocol/execution/runs/startRequest';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { openSessionRunStartWorkKeyV1, SessionRunStartWorkKeyHandoffV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';

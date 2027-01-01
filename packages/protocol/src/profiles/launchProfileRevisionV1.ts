@@ -5,25 +5,15 @@ import { isDiscussionCrewParticipantLaunch } from '../discussions/modelParticipa
 import { SessionSpawnNewInputV2BaseSchema, type SessionSpawnNewInputV2 } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import type { SessionSpawnNewSelectionV2 } from '../sessions/creation/sessionSpawnNewSelectionV2.js';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../bots/templates/botTemplateActionIdsV1.js';
-import { ArtifactRevisionV1Schema } from '../artifacts/artifactRevisionV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { isBuiltInAiLaunchProfileV1, type AiLaunchProfile } from './read.js';
 import type { AiLaunchProfileSourceV1 } from './read.js';
+import { LaunchProfileRevisionV1Schema, type LaunchProfileRevisionV1 } from './launchProfileRevisionSchemaV1.js';
 
-export const ProfileRowRevisionV1Schema = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)));
-
-/**
- * Which saved version of a launch Profile a start was shown: its private row and, for a published
- * Profile, its document. Only a built-in Profile has neither (an unconverted catalog is never read
- * for a start), and it is identified by its fixed edit time. Never carries Profile content.
- */
-export const LaunchProfileRevisionV1Schema = lazyZodSchema(() => z.strictObject({
-  record: z.optional(ProfileRowRevisionV1Schema),
-  artifact: z.optional(ArtifactRevisionV1Schema),
-  updatedAt: z.optional(z.number().check(z.nonnegative())),
-}));
-export type LaunchProfileRevisionV1 = z.infer<typeof LaunchProfileRevisionV1Schema>;
+export {
+  LaunchProfileRevisionV1Schema, ProfileRowRevisionV1Schema, type LaunchProfileRevisionV1,
+} from './launchProfileRevisionSchemaV1.js';
 
 export function readLaunchProfileRevisionV1(
   profile: Pick<AiLaunchProfileSourceV1, 'profileRecordRevision' | 'revision'> & Readonly<{ updatedAt: number }>,

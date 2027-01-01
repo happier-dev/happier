@@ -4,10 +4,9 @@ import { setApprovalTraceArtifactId, timeWebLatencyPhase } from '@/daemon/extern
 import { approvalArtifactBodyMatchesHeaderV1, buildApprovalRequestArtifactHeaderV1, listApprovalArtifactsV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { decideApprovalRequestTransition, settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
-import {
-  ApprovalRequestV2StatusSchema, isApprovalResultPublicationStatusV1, needsMachineApprovalResultPublicationV1,
-  type ApprovalRequest, type TargetActionApprovalRequestV1, type PromptLibraryArtifactStore,
-} from '@happier-dev/protocol';
+import { ApprovalRequestV2StatusSchema, isApprovalResultPublicationStatusV1 } from '@happier-dev/protocol/approvals/approvalRequestStatus';
+import { needsMachineApprovalResultPublicationV1 } from '@happier-dev/protocol/approvals/approvalSessionResultPublicationV1';
+import type { ApprovalRequest, TargetActionApprovalRequestV1, PromptLibraryArtifactStore } from '@happier-dev/protocol';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 
 import type { StoredCredentials } from '@/persistence';

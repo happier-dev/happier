@@ -4,7 +4,7 @@ import {
 import { buildAgentRequestSemanticSummary, formatAgentRequestAskHeadline, resolveAgentRequestKind } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
-import { isSessionActionConfirmationRequest } from '@happier-dev/protocol/sessions/metadata/sessionActionConfirmationsV1';
+import { isSessionActionConfirmationRequest } from '@happier-dev/protocol/sessions/metadata/sessionActionConfirmationSourceV1';
 import { SessionPermissionDecisionActorV1Schema } from '@happier-dev/protocol/sessions/permissions/v1';
 import { SessionQuestionHandlerV1Schema } from '@happier-dev/protocol/sessions/permissions/questionV1';
 import { readSessionReadBatchFailureCodeV1 } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';

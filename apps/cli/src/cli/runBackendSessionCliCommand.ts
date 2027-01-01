@@ -59,7 +59,6 @@ import { resolveSessionStartBackendTarget, resolveSessionStartModelSelection } f
 import { resolveRequestedSessionDirectoryIntent } from '@/agent/runtime/resolveRequestedSessionDirectory';
 import { expandHomeDirPath } from '@/utils/path/expandHomeDirPath';
 import { presentProviderCliRefusal } from '@/providers/lifecycle/presentProviderCliRefusal';
-import { describeOwnUnreadableKey } from '@/providers/lifecycle/describeOwnUnreadableKey';
 import { AGENT_CLI_MISSING_PREVIEW } from '@/packagedRuntime/managedTools/agentCliNotFoundError';
 import { createForegroundActionExecutionError, createForegroundAdmissionError, DirectProviderLaunchError } from './foregroundAdmissionFailure';
 import { tryHandleApprovalRequestCreated } from '@/cli/commands/session/shared/tryHandleApprovalRequestCreated';
@@ -1289,6 +1288,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
       if (error instanceof DirectProviderLaunchError) {
         const cause = error.providerError.failureCause;
         const code = cause?.errorCode;
+        const { describeOwnUnreadableKey } = await import('@/providers/lifecycle/describeOwnUnreadableKey');
         let named = describeOwnUnreadableKey(error.providerError);
         if (cause?.phase === 'foreground.admission' && (code === 'plugin_disabled' || code === 'organization_policy_plugin_blocked')) {
           const { describeUnavailableAgentPlugin } = await import('@/plugins/projection/registry/builtIn/enablement');

@@ -1,6 +1,7 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { SessionPermissionAnsweringClientCategoryV1Schema } from '../permissions/respondRpcParamsV1.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { SESSION_ACTION_CONFIRMATION_SOURCE_V1 } from './sessionActionConfirmationSourceV1.js';
 
 import { ActionIdSchema } from '../../actions/actionIds.js';
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
@@ -15,10 +16,7 @@ import {
 const RequestIdSchema = SessionPermissionRequestIdV1Schema;
 const TimestampSchema = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)));
 
-/** Host confirmations keep their native request kind but always need an approval decision. */
-export function isSessionActionConfirmationRequest(request: Readonly<{ source?: string }>): boolean {
-  return request.source === 'happier_action';
-}
+export { isSessionActionConfirmationRequest } from './sessionActionConfirmationSourceV1.js';
 
 export const SessionActionConfirmationResponseTargetV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('happier_action_confirmation_v1'),
@@ -57,7 +55,7 @@ export const SessionActionConfirmationRequestV1Schema = lazyZodSchema(() => z.st
   arguments: ArgumentsSchema,
   createdAt: TimestampSchema,
   turnId: TurnIdSchema,
-  source: z.literal('happier_action'),
+  source: z.literal(SESSION_ACTION_CONFIRMATION_SOURCE_V1),
   responseTarget: SessionActionConfirmationResponseTargetV1Schema,
   sidechainId: z.optional(SidechainIdSchema),
   permissionResponseClaimV1: z.optional(PresentUserClaimSchema),
@@ -73,7 +71,7 @@ export const SessionActionConfirmationCompletedV1Schema = lazyZodSchema(() => z.
   decision: z.enum(['approved', 'denied', 'abort']),
   reason: z.optional(z.string()),
   turnId: TurnIdSchema,
-  source: z.literal('happier_action'),
+  source: z.literal(SESSION_ACTION_CONFIRMATION_SOURCE_V1),
   responseTarget: SessionActionConfirmationResponseTargetV1Schema,
   sidechainId: z.optional(SidechainIdSchema),
   permissionDecisionActorV1: z.optional(SessionPermissionAccountUserDecisionActorV1Schema),

@@ -11,7 +11,6 @@ import { resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/a
 import { readMissingActionSecretInputPaths } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import { MACHINE_STORAGE_CATEGORY_LIST_ACTION_ID } from '@happier-dev/protocol/actions/specs/storageActionIdsV1';
 import { WaitActionInputV1Schema } from '@happier-dev/protocol/actions/specs/wait';
-import { projectUnsupportedWaitObservationV1 } from '@happier-dev/protocol/actions/executor/waitAction';
 import { SESSION_LIST_AWARENESS_VIEW_V1 } from '@happier-dev/protocol/sessions/awareness/action';
 import { isManagedWorkspaceRefV2, type WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import {
@@ -380,9 +379,12 @@ export async function runParsedActionCliCommand(params: Readonly<{
         input = validated.data as Readonly<Record<string, unknown>>;
         context = { command, json, input, callerInput };
       }
-      result = command.binding.observation === 'changes'
-        ? { ok: true, result: projectUnsupportedWaitObservationV1(WaitActionInputV1Schema.parse(input), requestSignal) }
-        : await execute(command.actionId, input);
+      if (command.binding.observation === 'changes') {
+        const { projectUnsupportedWaitObservationV1 } = await import('@happier-dev/protocol/actions/executor/waitAction');
+        result = { ok: true, result: projectUnsupportedWaitObservationV1(WaitActionInputV1Schema.parse(input), requestSignal) };
+      } else {
+        result = await execute(command.actionId, input);
+      }
       if (command.actionId === MACHINE_STORAGE_CATEGORY_LIST_ACTION_ID) {
         const { collectCliStorageCategoryOutput } = await import('./adapters/storageCategoryOutput');
         result = await collectCliStorageCategoryOutput(input, result, page => execute(MACHINE_STORAGE_CATEGORY_LIST_ACTION_ID, page));

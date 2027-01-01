@@ -1,4 +1,4 @@
-import { MachinePoolCapacityWaitV1Schema, type MachinePoolCapacityWaitV1 } from '../machines/pools/v1.js';
+import { MachinePoolCapacityWaitV1Schema, type MachinePoolCapacityWaitV1 } from '../machines/pools/capacityWaitV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { z as zMini } from '../zodRuntimePolicy.js';

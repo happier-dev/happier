@@ -3,8 +3,8 @@ import { readFiniteCommandFailureDetailsV1 } from '../operations/finiteCommandFa
 import { readPluginActionError } from '../../plugins/actions/handlerFailure.js';
 import { readPluginActionFailureAuthorPayload } from '../../plugins/actions/failureAuthorPayload.js';
 import { ApprovalRequestConflict, ApprovalRequestInvalid } from '../../approvals/creationErrors.js';
-import { RegistryFetchErrorV1, RegistrySourceStatusV1Schema } from '../../registries/registryListV1.js';
-import { readRegistrySourceUrlErrorCodeV1 } from '../../registries/registryRpcV1.js';
+import { RegistryFetchErrorV1, RegistrySourceStatusV1Schema } from '../../registries/registrySourceStatusV1.js';
+import { readRegistrySourceUrlErrorCodeV1 } from '../../registries/registrySourceUrlV1.js';
 import { MemoryDocFailureV1 } from '../../prompts/library/memoryDocFailureV1.js';
 import { ArtifactOrganizationMutationFailureV1, ArtifactOrganizationMutationFailureDetailsV1Schema } from '../../prompts/library/promptFolderActionSchemasV1.js';
 import { PromptStackPreparationError } from '../../prompts/library/promptStackArtifactHeaderV1.js';

@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import * as z from 'zod/mini';
 import { MachineReplacementReasonSchema } from '@happier-dev/protocol/machines/identity/machineReplacement';
 
-import { InstalledRentalBrokerPinV1Schema } from '@happier-dev/protocol/machines/enrollmentV1';
+import { InstalledRentalBrokerPinV1Schema } from '@happier-dev/protocol/machines/rentalBrokerPinV1';
 
 const SERVER_ID_SAFE_RE = /^[A-Za-z0-9._-]{1,64}$/;
 

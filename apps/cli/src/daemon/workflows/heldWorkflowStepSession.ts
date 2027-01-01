@@ -16,7 +16,7 @@ import { readAuthoredSessionModelSelection } from '@happier-dev/protocol/teams/c
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { readSessionOwnerMetadataViewFromOpenedContent } from '@/session/transport/encryption/sessionEncryptionContext';
 
-import { refreshWorkflowPoolSignIns } from '../connectedServices/sessionGrants/lendConnectedAccounts';
+import type { refreshWorkflowPoolSignIns } from '../connectedServices/sessionGrants/lendConnectedAccounts';
 import { WorkflowSessionCompositionError } from './workflowConversation';
 
 /** Whose Run these credentials carry. On a Restricted computer the sign-in itself belongs to the computer's owner. */
@@ -104,6 +104,7 @@ export async function refreshHeldWorkflowStepPools(
   const agentTarget = selection.agentTarget;
   const connectedServices = readWorkflowStepAccountsV1(selection, saved);
   if (!saved || !agentTarget || !connectedServices) return saved;
+  const { refreshWorkflowPoolSignIns } = await import('../connectedServices/sessionGrants/lendConnectedAccounts');
   return refreshWorkflowPoolSignIns(scope, {
     choices: [connectedServices],
     poolModelChoices: [{ agentTarget, connectedServices, useAgentDefault: false, modelRef: readAuthoredSessionModelSelection(selection)?.ref }],

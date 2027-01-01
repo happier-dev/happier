@@ -3,7 +3,6 @@ import axios, { AxiosError, AxiosHeaders, CanceledError, type AxiosInstance, typ
 import { assertCredentialRequestRedirectAllowed, CREDENTIAL_REQUEST_REDIRECT_POLICY, CredentialRequestRedirectError,
   resolveCredentialRequestRedirect } from '@happier-dev/cli-common/homeTarget';
 import { createHttpStatusError, isAuthenticationStatus, readHttpStatus } from './httpStatusError';
-import { readSignedHomeAuthorizationHttpError } from './homeAuthorizationHttpFailure';
 import { encodeExternalActionHttpBodyV1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
   EXTERNAL_ACTION_HTTP_BODY_HEADER_V1, EXTERNAL_ACTION_HTTP_PROOF_HEADERS_V1,
   EXTERNAL_ACTION_HTTP_READ_BODY_MARKER_V1 } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
@@ -185,14 +184,16 @@ async function scopeRequest(client: AxiosInstance, config: AxiosRequestConfig | 
   };
 }
 
-function assertCredentialResponseAllowed(status: number, payload: unknown, readSignedRequestUrl: () => string | undefined): void {
+function assertCredentialResponseAllowed(status: number, payload: unknown, readSignedRequestUrl: () => string | undefined): void | Promise<void> {
   assertCredentialRequestRedirectAllowed(status);
   if (status === 431) throw createHttpStatusError(status, 'request_headers_too_large', 'request_headers_too_large');
   if (isAuthenticationStatus(status)) {
     const signedRequestUrl = readSignedRequestUrl();
     if (signedRequestUrl !== undefined) {
-      const refusal = readSignedHomeAuthorizationHttpError(status, payload, signedRequestUrl);
-      if (refusal) throw refusal;
+      return import('./homeAuthorizationHttpFailure').then(({ readSignedHomeAuthorizationHttpError }) => {
+        const refusal = readSignedHomeAuthorizationHttpError(status, payload, signedRequestUrl);
+        if (refusal) throw refusal;
+      });
     }
   }
 }
@@ -267,7 +268,8 @@ async function settle(response: Promise<AxiosResponse<unknown>>, readSignedReque
     if (status !== null) {
       const response = typeof error === 'object' && error !== null && 'response' in error ? error.response : undefined;
       const data = typeof response === 'object' && response !== null && 'data' in response ? response.data : undefined;
-      assertCredentialResponseAllowed(status, data, readSignedRequestUrl);
+      const signedRefusal = assertCredentialResponseAllowed(status, data, readSignedRequestUrl);
+      if (signedRefusal) await signedRefusal;
       if (!managedHome) assertHomeGatewayResponse(status, data, homeUrl);
     }
     if (managedHome && axios.isAxiosError(error)) {
@@ -279,7 +281,8 @@ async function settle(response: Promise<AxiosResponse<unknown>>, readSignedReque
     }
     throw error;
   }
-  assertCredentialResponseAllowed(result.status, result.data, readSignedRequestUrl);
+  const signedRefusal = assertCredentialResponseAllowed(result.status, result.data, readSignedRequestUrl);
+  if (signedRefusal) await signedRefusal;
   const settled = managedHome ? settleManagedResponse(result, managedHome) : result;
   assertHomeGatewayResponse(settled.status, settled.data, homeUrl);
   return settled;

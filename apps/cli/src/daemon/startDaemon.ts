@@ -39,7 +39,6 @@ import { isInstalledAccountAuthRefusal } from '@/api/connection/createLoopbackRe
 import { DaemonHomeReadinessError } from './peer/iroh/failureClassification';
 import { createManagedActivityInventory, createLiveWorkProducerGroup, type LiveWorkProducerV1 } from './lifecycle/managedActivity';
 import { projectDaemonRequesterWorkAttribution } from './lifecycle/requesterWorkAttribution';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createExecutionRunLiveWorkProducer } from './executionRunRegistry';
 import { readMachineName } from '@happier-dev/protocol/machines/machineDisplayNames';
 import type { ManagedTargetRequesterV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
@@ -2480,7 +2479,7 @@ export async function startDaemon(
           const { actionCaller, requesterWorkAttributionV1, externalActionExecutionAuthorization, machineAdmission } = request.context;
           if (actionCaller?.kind === 'plugin' && actionCaller.originSurface === 'background' && !actionCaller.initiatingCaller
             && !externalActionExecutionAuthorization && !machineAdmission && requesterWorkAttributionV1
-            && getActionSpec(request.actionId).bindings?.rpcMethod === RPC_METHODS.MACHINES_SERVICE_DETAIL) {
+            && (await import('@happier-dev/protocol/actions/actionSpecs')).getActionSpec(request.actionId).bindings?.rpcMethod === RPC_METHODS.MACHINES_SERVICE_DETAIL) {
             const local = readDaemonRequesterWorkAttribution();
             if (local && isDeepStrictEqual(requesterWorkAttributionV1, local)) {
               // This native detail read carries the daemon background requester's held custody.

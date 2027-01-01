@@ -5,7 +5,7 @@ import { signCliMachineInstallationMessage } from '@/api/encryption/native25519'
 import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { continueAfterSocketRpcCallerAbort } from '@happier-dev/protocol/rpc/errorIdentity';
 import { readHostedArtifactPublicationSessionV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { resolveWorkspaceWritesV1 } from '@happier-dev/protocol';
+import { resolveWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createExternalActionContinuationCipherV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { retainRequestPluginCollectionQuery } from '@/daemon/sessionEncryption/requesterAccountActionContext';

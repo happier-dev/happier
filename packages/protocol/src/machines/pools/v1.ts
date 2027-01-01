@@ -16,7 +16,10 @@ import {
   type PrivateLabelStoredV1,
 } from '../../crypto/privateLabelSchemaV1.js';
 
+import { MachinePoolCapacityWaitV1Schema } from './capacityWaitV1.js';
+
 export { MachinePoolIdV1Schema, type MachinePoolIdV1 } from './idV1.js';
+export { MachinePoolCapacityWaitV1Schema, type MachinePoolCapacityWaitV1, type MachinePoolCapacityBlockerV1 } from './capacityWaitV1.js';
 
 /** Closed purpose model: automation and Boards remain own-Machine destinations. */
 export const MachineDestinationPurposeV1Schema = lazyZodSchema(() => z.enum([
@@ -321,19 +324,6 @@ export const MachinePoolManagedPresetProjectionV1Schema = lazyZodSchema(() => z.
   wakeOnAcceptedMessage: z.optional(z.boolean()),
 }));
 export type MachinePoolManagedPresetProjectionV1 = z.infer<typeof MachinePoolManagedPresetProjectionV1Schema>;
-
-const MachinePoolCapacityBlockerV1Schema = lazyZodSchema(() => z.strictObject({
-  machineId: z.string().check(z.minLength(1)),
-  reason: z.enum(['machine_busy', 'session_target_reached']),
-}));
-export type MachinePoolCapacityBlockerV1 = z.infer<typeof MachinePoolCapacityBlockerV1Schema>;
-export const MachinePoolCapacityWaitV1Schema = lazyZodSchema(() => z.strictObject({
-  kind: z.literal('waiting_for_capacity'),
-  poolId: MachinePoolIdV1Schema,
-  blockers: z.array(MachinePoolCapacityBlockerV1Schema).check(z.minLength(1)),
-}));
-export type MachinePoolCapacityWaitV1 = z.infer<typeof MachinePoolCapacityWaitV1Schema>;
-
 
 /**
  * The Home-local selection result. `machineId` alone is returned; the caller binds its own captured

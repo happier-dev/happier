@@ -18,6 +18,7 @@ import { MachineInstallationBindingV1Schema, MachineInstallationBindingV2Schema,
 import { MachinePublishedMetadataV1Schema } from './machinePublishedContentV1.js';
 import { TerminalConnectPairingContextV3Schema } from '../auth/terminalConnectLinkV4.js';
 import { MANAGED_GUEST_MACHINE_ID_PREFIX } from './machineDisplayNames.js';
+import { RentalBrokerPinV1Schema } from './rentalBrokerPinV1.js';
 
 /** Guest-only enrollment input. Home receives these fields in the Machine content envelope. */
 export const ManagedEnrollmentMachineMetadataV1Schema = lazyZodSchema(() => z.pick(MachinePublishedMetadataV1Schema, {
@@ -115,13 +116,7 @@ export const ManagedSealedBootstrapRegistrationV1Schema = lazyZodSchema(() => z.
 }));
 export type ManagedSealedBootstrapRegistrationV1 = z.infer<typeof ManagedSealedBootstrapRegistrationV1Schema>;
 
-const RentalBrokerPinV1Schema = lazyZodSchema(() => z.strictObject({
-  brokerId: id(), receiptPublicKey: AccountPqEnrollmentBindingV1Schema.shape.mlDsa65Pk,
-}));
-export const InstalledRentalBrokerPinV1Schema = lazyZodSchema(() => z.strictObject({
-  ...RentalBrokerPinV1Schema.shape, homeId: id(), managedId: id(), machineId: id(), installationId: id(),
-}));
-export type InstalledRentalBrokerPinV1 = z.infer<typeof InstalledRentalBrokerPinV1Schema>;
+export { InstalledRentalBrokerPinV1Schema, type InstalledRentalBrokerPinV1 } from './rentalBrokerPinV1.js';
 
 /** Only the Broker adds the mode and any renter keys pinned by the admitted Start. */
 const ManagedBrokerSealedBootstrapRegistrationV1Schema = lazyZodSchema(() => z.strictObject({

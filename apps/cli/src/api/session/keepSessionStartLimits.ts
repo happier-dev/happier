@@ -1,4 +1,4 @@
-import { resolveWorkspaceWritesV1, RoleWorkspaceWritesV1Schema } from '@happier-dev/protocol';
+import { resolveWorkspaceWritesV1, RoleWorkspaceWritesV1Schema } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 
 type StartLimits = Readonly<Partial<Record<'work' | 'allowedTools' | 'unlistedTools' | 'workspaceWrites' | 'nativeSandbox'
   | 'tellLeadWhenQuietAfterMs' | 'sessionMessageCollect' | 'permissionMode' | 'permissionModeUpdatedAt' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'replaySeedV1', unknown>>>;

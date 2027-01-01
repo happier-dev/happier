@@ -13,7 +13,7 @@ import { SessionModelSelectionV2Schema } from '@happier-dev/protocol/providers/s
 import { AcpConfigOptionOverridesV1Schema, AcpSessionModeOverrideV1Schema, ModelOverrideV1Schema } from '@happier-dev/protocol/sessions/metadata/overrides';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { MODEL_BOUND_SESSION_CONFIG_OPTION_CATEGORY } from '@happier-dev/protocol/models/descriptor';
-import { readSessionModelCatalogV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { readSessionModelCatalogV1 } from '@happier-dev/protocol/sessions/metadata/sessionModelCatalogV1';
 
 import { parsePermissionIntentAlias } from '../../../permissions/index.js';
 import { resolveAgentIdFromSessionMetadata } from '../../../resolveAgentIdFromSessionMetadata.js';

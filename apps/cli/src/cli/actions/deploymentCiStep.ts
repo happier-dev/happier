@@ -1,5 +1,5 @@
 import { renderDeploymentGithubActionsStep as renderStep } from '@happier-dev/deployments';
-import { DeploymentIdentifierV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentIdentifierV1Schema } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
 
 /** The shared renderer owns quoting; the CLI boundary validates authored selectors. */
 export function renderDeploymentGithubActionsStep(input: Readonly<{

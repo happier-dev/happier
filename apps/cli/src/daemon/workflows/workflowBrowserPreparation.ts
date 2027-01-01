@@ -1,4 +1,3 @@
-import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { BROWSER_REQUEST_RULES_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { projectExternalActionBrowserSessionIdV1 } from '@happier-dev/protocol/actions/executor/browser';
 import { BrowserRequestRulesV1Schema, hasBrowserRequestRulesV1, mergeBrowserRequestRulesV1, type BrowserRequestRulesV1 } from '@happier-dev/protocol/browser/requestRules/v1';
@@ -22,25 +21,6 @@ export function readBrowserPreparationTarget(actionId: string, input: unknown): 
 
 export function workflowBrowserSessionId(invocationId: string, accountId?: string) {
   return bindBrowserSurfaceSessionIdToAccountV1(`browser_surface:workflow:${invocationId}`, accountId);
-}
-
-type AutomaticBrowser = NonNullable<NonNullable<ActionExecutorContext['browserRequestRulesRun']>['automaticBrowser']>;
-const recordingBrowsers = new Map<string, Readonly<{ runId: string; accountId: string; browser: AutomaticBrowser }>>();
-
-/** The test owns this Browser until settlement, including an Open executed by its approval. */
-export function retainWorkflowRecordingBrowser(sessionId: string, runId: string, accountId: string, browser: AutomaticBrowser) {
-  const scope = { runId, accountId, browser };
-  recordingBrowsers.set(sessionId, scope);
-  return () => {
-    if (recordingBrowsers.get(sessionId) === scope) recordingBrowsers.delete(sessionId);
-  };
-}
-
-export function readApprovedWorkflowRecordingBrowser(context: ActionExecutorContext, browserSessionId: string, commandId: string) {
-  const origin = context.approvedActionReplay?.origin;
-  if (origin?.caller.kind !== 'workflowRun' || context.actionRequestId !== commandId) return undefined;
-  const scope = recordingBrowsers.get(browserSessionId);
-  return scope?.runId === origin.caller.runId && scope.accountId === origin.accountId ? scope.browser : undefined;
 }
 
 export type BrowserPreparationRow = Pick<WorkflowCoordinatorInvocation,

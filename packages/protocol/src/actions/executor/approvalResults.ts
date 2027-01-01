@@ -7,15 +7,14 @@ import type { ActionExecuteResult, ActionExecutorContext } from './types.js';
 import { requiresLiveApprovalInput } from '../specs/definition.js';
 import { getActionSpec } from '../actionSpecs.js';
 import type { AccountAuthorityRetirementReceipt } from '../accountAuthorityRetirement.js';
-import { isDiscussionTaskReturnApproval, type ApprovalExecutionOriginV1, type ApprovalRequest, type ApprovalRequestV2 } from '../../approvals/approvalRequestV1.js';
+import type { ApprovalRequest } from '../../approvals/approvalRequestV1.js';
 import type { ApprovalRequestPublicRead } from '../../approvals/approvalRequestPublicRead.js';
 import type { TargetActionApprovalRequestV1 } from '../../approvals/targetActionApprovalRequestV1.js';
 import { isTargetApproval, resolveApprovalExecutor } from '../../approvals/resolveApprovalExecutor.js';
 import type { ActionExecuteFailure } from './types.js';
 import { normalizeId } from './inputReading.js';
 import { readApprovalExecutionFailure, ApprovalStaleFailureDetailsSchema, projectApprovalExecutionFailureV2 } from '../../approvals/approvalExecutionFailure.js';
-import type { ParsedApprovalArtifactBodyV1 } from '../../approvals/approvalArtifactHeaderV1.js';
-import { canReplayApprovalResultDeliveryV1, settleApprovalRequestReplayInputs } from '../../approvals/approvalRequestTransition.js';
+import { settleApprovalRequestReplayInputs } from '../../approvals/approvalRequestTransition.js';
 import { projectApprovalExecutionForObservation } from '../actionApprovalPresentation.js';
 import { projectNativeJsonValueForTransport } from '../../json/strictJsonValue.js';
 import { PluginIdSchema } from '../../plugins/pluginId.js';
@@ -31,48 +30,11 @@ import { rejectUnavailableSessionInputV1, SessionInputAdmissionResultV1Schema, S
 import { SessionInputAdmissionRejectionCodeV1Schema } from '../../sessions/messages/sessionInputAdmissionRejectionV1.js';
 import { normalizeSpawnSessionErrorDetail, readSpawnSessionRefusalCode, SPAWN_SESSION_ERROR_CODES } from '../../sessions/spawnSession.js';
 import { readRecord } from '../../inputs/inputRecords.js';
-import { isApprovalResultPublicationStatusV1 } from '../../approvals/approvalRequestStatus.js';
 
-/** Deferred requests formed by a Session send their settlement back to that Session. */
-export function hasDeferredApprovalSessionResult(request: ApprovalRequest): request is ApprovalRequestV2 & {
-  executionOriginV1: ApprovalExecutionOriginV1 & {
-    caller: Extract<ApprovalExecutionOriginV1['caller'], { kind: 'session' }>;
-  };
-} {
-  return request.v === 2 && request.approval?.flow === 'deferred'
-    && (request.executionOriginV1.surface === 'agent' || request.executionOriginV1.surface === 'mcp')
-    && request.executionOriginV1.caller.kind === 'session' && !request.executionOriginV1.discussionReplyReturn
-    && !isDiscussionTaskReturnApproval(request);
-}
-
-type ApprovalSessionOrigin = ApprovalExecutionOriginV1 & {
-  caller: Extract<ApprovalExecutionOriginV1['caller'], { kind: 'session' }>;
-};
-/** A finished request whose Session asked and went on without waiting. */
-export type ApprovalSessionResultRequest = (ApprovalRequestV2 | TargetActionApprovalRequestV1) & { executionOriginV1: ApprovalSessionOrigin };
-
-/** The same fact for a plugin Action's request, which says by its executor whether its caller still waits. */
-export function hasDeferredTargetApprovalSessionResult(request: TargetActionApprovalRequestV1): request is
-  TargetActionApprovalRequestV1 & { executionOriginV1: ApprovalSessionOrigin } {
-  return resolveApprovalExecutor(request).kind === 'daemon'
-    && (request.executionOriginV1?.surface === 'agent' || request.executionOriginV1?.surface === 'mcp')
-    && request.executionOriginV1.caller.kind === 'session';
-}
-
-/** Both the feed and the executor ask the same question about an admitted body. */
-export function needsMachineApprovalResultPublicationV1(approval: ParsedApprovalArtifactBodyV1, machineId: string): boolean {
-  let request: ApprovalSessionResultRequest;
-  if (approval.family === 'built_in') {
-    if (!hasDeferredApprovalSessionResult(approval.request)) return false;
-    request = approval.request;
-  } else {
-    if (!hasDeferredTargetApprovalSessionResult(approval.request)) return false;
-    request = approval.request;
-  }
-  return isApprovalResultPublicationStatusV1(request.status)
-    && (request.delivery === undefined || canReplayApprovalResultDeliveryV1(request.delivery))
-    && request.executionOriginV1.requesterSessionMachineId === machineId;
-}
+export {
+  hasDeferredApprovalSessionResult, hasDeferredTargetApprovalSessionResult,
+  needsMachineApprovalResultPublicationV1, type ApprovalSessionResultRequest,
+} from '../../approvals/approvalSessionResultPublicationV1.js';
 
 /** What the asking Session reads: the public observation of the finished request. */
 export function buildApprovalSessionResultMessage(artifactId: string, request: ApprovalRequest | TargetActionApprovalRequestV1,

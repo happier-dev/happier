@@ -1,4 +1,4 @@
-import { MachinePoolCapacityWaitV1Schema } from '../../machines/pools/v1.js';
+import { MachinePoolCapacityWaitV1Schema } from '../../machines/pools/capacityWaitV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { createAnswerReadSchema, exactAnswerPart } from '../../json/storedReadSchema.js';
 import { ScmWorktreeIncludeSummarySchema } from '../../scm/worktrees.js';

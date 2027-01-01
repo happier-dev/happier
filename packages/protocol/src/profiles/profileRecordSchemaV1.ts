@@ -7,8 +7,8 @@ import { isHistoricalBuiltInAiLaunchProfileIdV1 } from './historicalCompatibilit
 import { LaunchProfileV2Schema, StoredLaunchProfileV2Schema, StoredLaunchProfileActionBodyV1Schema } from './v2/schema.js';
 import { ProfileRecordIdV1Schema, LaunchProfileIdV2Schema } from './v2/profileId.js';
 export { ProfileRecordIdV1Schema } from './v2/profileId.js';
-import { ProfileRowRevisionV1Schema } from './launchProfileRevisionV1.js';
-export { ProfileRowRevisionV1Schema } from './launchProfileRevisionV1.js';
+import { ProfileRowRevisionV1Schema } from './launchProfileRevisionSchemaV1.js';
+export { ProfileRowRevisionV1Schema } from './launchProfileRevisionSchemaV1.js';
 import { SessionPresetStartsAsV1Schema, SessionSetupBodyV1Schema } from '../sessions/creation/sessionSetupBodyV1.js';
 import { PromptStackEntryV1Schema } from '../prompts/library/promptStacksV1.js';
 import { AccountSettingsCleanupV1Schema, AccountSettingsStoredContentEnvelopeSchema } from '../account/settings/accountSettingsStoredContentEnvelope.js';

@@ -26,7 +26,7 @@ import { ReviewCommentDraftMessageV1Schema } from '../../messages/structured/rev
 export { SessionAuthoringCheckoutCreationDraftV1Schema } from '../authoring/creationFieldsV1.js';
 export type { SessionAuthoringCheckoutCreationDraftV1 } from '../authoring/creationFieldsV1.js';
 import { deriveSessionCreationTagV1, PRESENT_USER_SESSION_CREATION_NAMESPACE, resolveSessionSpawnCreationKeyV1, SessionCreationKeyV1Schema } from './sessionCreationIdentityV1.js';
-import { LaunchProfileRevisionV1Schema } from '../../profiles/launchProfileRevisionV1.js';
+import { LaunchProfileRevisionV1Schema } from '../../profiles/launchProfileRevisionSchemaV1.js';
 import { actionInputRefinementMessage } from '../../actions/executor/actionInputValidation.js';
 import { SessionSpawnSourceContextV1Schema } from './sessionSpawnSourceContextV1.js';
 import { SessionInitialAccessDraftV1Schema } from '../access/sessionInitialAccessDraftV1.js';

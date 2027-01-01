@@ -19,7 +19,7 @@ import { StrictJsonValueSchema, type JsonValue } from '../json/strictJsonValue.j
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { PluginUiOpenResourceIntentV1Schema } from '../plugins/contributions/ui/resourceLinks.js';
 import { InteractionTransientChoiceV1Schema } from '../plugins/interactions/transientV1.js';
-import { LaunchProfileRevisionV1Schema } from '../profiles/launchProfileRevisionV1.js';
+import { LaunchProfileRevisionV1Schema } from '../profiles/launchProfileRevisionSchemaV1.js';
 import { SessionModelSelectionSchema } from '../providers/selection/v2.js';
 import {
   SessionAuthoringSelectionFieldsV1,

@@ -5,7 +5,7 @@ import { projectActionExecuteFailure, projectActionFailureCauseV1 } from '@happi
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { readArtifactWorkspaceFile } from '@/session/actions/publishArtifactFromWorkspaceFile';
 import { logger } from '@/ui/logger';
-import { readApprovedWorkflowRecordingBrowser } from '../../workflows/workflowBrowserPreparation';
+import { readApprovedWorkflowRecordingBrowser } from '../../workflows/workflowRecordingBrowser';
 import { ACTION_ID_FAMILIES_V1, isBrowserBridgeActionIdV1, isBrowserExtensionActionIdV1, isBrowserProfileActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import type { PublicActionInputById } from '@happier-dev/protocol/actions/actionSpecs';
 import { requiredMachineRoleForBrowserAction } from '@happier-dev/protocol/actions/browserMachineRole';

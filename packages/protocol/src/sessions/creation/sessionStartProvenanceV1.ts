@@ -1,7 +1,7 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
-import { LaunchProfileRevisionV1Schema } from '../../profiles/launchProfileRevisionV1.js';
+import { LaunchProfileRevisionV1Schema } from '../../profiles/launchProfileRevisionSchemaV1.js';
 import { ActionExecuteFailureSchema, type ActionExecuteFailure } from '../../actions/actionExecutionResult.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { projectPluginLeveledSettingDescriptorV1 } from '../../plugins/contributions/ui/settingsDescriptors.js';

@@ -2,7 +2,7 @@ import { WorkspaceAddressV2Schema } from '../../workspaces/workspaceRefV1.js';
 import {
   SessionStoredTranscriptRowV1Schema, SessionTranscriptPageCursorV1Schema,
 } from '../../sessions/messages/sessionStoredMessageContent.js';
-import { MachinePoolCapacityWaitV1Schema } from '../../machines/pools/v1.js';
+import { MachinePoolCapacityWaitV1Schema } from '../../machines/pools/capacityWaitV1.js';
 import { ExecutionRunReviewProgressV1Schema } from '../../runtime/agentExecutionRunV1.js';
 import { RunStartContentOmissionsV1Schema } from '../../sessions/messages/sessionCapabilityNoticeV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';

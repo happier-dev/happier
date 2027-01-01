@@ -13,7 +13,7 @@ import { SessionCreationCorrespondenceV1Schema } from '@happier-dev/protocol/ses
 import { SessionCreationTagV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { deserializeSessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
-import { MachinePoolSelectionOriginV1Schema } from '@happier-dev/protocol/machines/pools/v1';
+import { MachinePoolSelectionOriginV1Schema } from '@happier-dev/protocol/machines/pools/selectionOriginV1';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import type { SessionCreationCorrespondenceV1, MachinePoolSelectionOriginV1, SecretReferenceOverlayV1 } from '@happier-dev/protocol';
 import { SESSION_PERMISSION_INTENT_INPUTS } from '@happier-dev/protocol/sessions/metadata/permission-modes';

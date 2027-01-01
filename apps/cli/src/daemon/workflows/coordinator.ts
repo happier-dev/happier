@@ -29,8 +29,9 @@ import { readWorkflowBrowserDefaultFieldsV1 } from '@happier-dev/protocol/action
 import { readBrowserSurfaceSessionAccountIdV1 } from '@happier-dev/protocol/browser/session/surfaceId';
 import {
   createWorkflowBrowserPreparations, hasBrowserPreparation, inheritedBrowserPreparation, readBrowserPreparationTarget,
-  requiresBrowserPreparation, retainWorkflowRecordingBrowser, selectBrowserPreparation, workflowBrowserSessionId,
+  requiresBrowserPreparation, selectBrowserPreparation, workflowBrowserSessionId,
 } from './workflowBrowserPreparation';
+import { retainWorkflowRecordingBrowser } from './workflowRecordingBrowser';
 import { readWrappedWorkflowSuiteTestV1, resolveWorkflowRunStartInputsV1, WorkflowInputErrorV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
 import { projectExternalActionBrowserSessionIdV1 } from '@happier-dev/protocol/actions/executor/browser';
 import { projectComparedResultValue } from '@happier-dev/protocol/execution/runs/resultContract';
