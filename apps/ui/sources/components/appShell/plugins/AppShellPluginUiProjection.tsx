@@ -20,7 +20,7 @@ import { createPluginSkillSourceIdentityPublication, EMPTY_PLUGIN_SKILL_SOURCE_I
 
 import { getPluginMachineExecutionOriginRef, type PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
-import { daemonProjectionPluginSectionId } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { DAEMON_PROJECTION_LIST_EXTENSIONS, DAEMON_PROJECTION_SESSION_INBOX_RESOURCES, daemonProjectionPluginSectionId } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { VOICE_PROVIDER_PROJECTION_SECTIONS, type AppShellPresentationSection } from '@/sync/domains/plugins/ui/projectionSections';
 import { projectConnectedAccountDescriptorV1 } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
@@ -1233,7 +1233,11 @@ export function useAppShellMachinePresentationCoverage(
                 partial = true;
                 continue;
             }
-            if (!sections.every(section => report.currentPresentationSections?.includes(section))) return 'pending';
+            if (!sections.every(section => report.currentPresentationSections?.includes(section)
+                || (section === DAEMON_PROJECTION_SESSION_INBOX_RESOURCES && report.currentPresentationSections?.includes('resourcesById'))
+                || (section === DAEMON_PROJECTION_LIST_EXTENSIONS && report.currentPresentationSections?.includes('familiesById.pluginUi')))) {
+                return 'pending';
+            }
         }
         return partial ? 'partial' : 'complete';
     };

@@ -1,5 +1,12 @@
-import { DAEMON_PROJECTION_LIST_EXTENSIONS, DAEMON_PROJECTION_PLUGIN_SELECTABLE_SECTIONS, DAEMON_PROJECTION_SESSION_PLUGINS,
-    daemonProjectionPluginSectionId } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import {
+    DAEMON_PROJECTION_LIST_EXTENSIONS,
+    DAEMON_PROJECTION_PLUGIN_SELECTABLE_SECTIONS,
+    DAEMON_PROJECTION_SESSION_ACTIONS,
+    DAEMON_PROJECTION_SESSION_INBOX_RESOURCES,
+    DAEMON_PROJECTION_SESSION_PLUGIN_UI,
+    DAEMON_PROJECTION_SESSION_PLUGINS,
+    daemonProjectionPluginSectionId,
+} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
 import type { PluginUiProjectionModel } from './projection';
 
@@ -15,6 +22,7 @@ export const APP_SHELL_PRESENTATION_FIELDS_BY_SECTION = {
         'hostedWebById', 'reactNativeBundlesById', 'surfacePlacementsById', 'openableContentViewersById', 'settingsGroupsById', 'settingsPagesById',
         'listExtensionsById', 'unknownEntriesById'],
     [DAEMON_PROJECTION_LIST_EXTENSIONS]: ['listExtensionsById'],
+    [DAEMON_PROJECTION_SESSION_INBOX_RESOURCES]: ['resourcesById'],
 } as const satisfies Record<string, readonly (keyof PluginUiProjectionModel)[]>;
 
 export type AppShellPresentationSection = keyof typeof APP_SHELL_PRESENTATION_FIELDS_BY_SECTION;
@@ -29,6 +37,8 @@ export const CONNECTED_ACCOUNT_PROJECTION_SECTIONS = ['familiesById.connectedAcc
 export const VOICE_PROVIDER_PROJECTION_SECTIONS = ['familiesById.voiceProviders'] as const;
 // Collection extensions describe columns and row details without invoking Actions or Resources.
 export const LIST_EXTENSION_PROJECTION_SECTIONS = [DAEMON_PROJECTION_LIST_EXTENSIONS] as const;
+// Inbox discovery needs only Resources declaring `sessionInbox`, not every plugin's Resource catalogue.
+export const SESSION_INBOX_RESOURCE_PROJECTION_SECTIONS = [DAEMON_PROJECTION_SESSION_INBOX_RESOURCES] as const;
 export const THEME_PROJECTION_SECTIONS = ['familiesById.themes'] as const;
 export const SKILL_PROJECTION_SECTIONS = ['familiesById.skills'] as const;
 export const PLUGIN_UI_SECTIONS = ['actionsById', 'familiesById.pluginUi', 'familiesById.pluginBrowser',
@@ -39,17 +49,6 @@ export const PLUGIN_UI_SECTIONS = ['actionsById', 'familiesById.pluginUi', 'fami
  * this section is read; its other presentation sections are not waited on.
  */
 export const REGISTRY_SOURCE_PROJECTION_SECTIONS = ['familiesById.registrySources'] as const;
-/**
- * A Session presents only the plugins its surfaces render: the Machine's
- * manifest names them (`sessionPluginIds`). Actions, Resources and plugin UI
- * entries are read for those plugins; another plugin's slice is read when a
- * lookup needs it (`pluginSliceSections`), never treated as retired.
- */
-const SESSION_SLICES: Readonly<Record<string, string>> = Object.fromEntries(DAEMON_PROJECTION_PLUGIN_SELECTABLE_SECTIONS
-    .map(section => [section, daemonProjectionPluginSectionId(section, DAEMON_PROJECTION_SESSION_PLUGINS)]));
-function sessionSlices(sections: readonly string[]): readonly string[] {
-    return Object.freeze(sections.map(section => SESSION_SLICES[section] ?? section));
-}
 /** One plugin's Actions, Resources and client UI presentation slices. */
 export function pluginSliceSections(pluginId: string): readonly string[] {
     return slicePluginSections(['actionsById', 'resourcesById', 'familiesById.pluginUi'], pluginId);
@@ -110,16 +109,32 @@ export function pluginDetailSections(pluginId: string): readonly string[] {
     }
     return sections;
 }
-/** Session header, panes and runtime present Session plugins and their Browser and Account integrations. */
-export const SESSION_PLUGIN_UI_SECTIONS = sessionSlices([
-    ...MOUNTED_PLUGIN_UI_SECTIONS, 'familiesById.pluginBrowser', ...CONNECTED_ACCOUNT_PROJECTION_SECTIONS,
+/**
+ * Session header, panes and runtime present only Session-facing Actions and lightweight
+ * Session UI declarations; per-plugin bundles and non-Session Actions hydrate on mount
+ * via `mountedPluginUiSections(pluginId)`.
+ */
+export const SESSION_PLUGIN_UI_SECTIONS = Object.freeze([
+    DAEMON_PROJECTION_SESSION_ACTIONS,
+    DAEMON_PROJECTION_SESSION_PLUGIN_UI,
+    daemonProjectionPluginSectionId('resourcesById', DAEMON_PROJECTION_SESSION_PLUGINS),
+    'familiesById.subjectKinds',
+    'familiesById.pluginBrowser',
 ]);
-/** Session command palette lists only Session-scoped Actions, already covered by `sessionPluginIds`. */
-export const SESSION_COMMAND_PALETTE_PROJECTION_SECTIONS = sessionSlices(PRESENTED_PLUGIN_SLICE_SECTIONS);
-// Message Actions resolve their Actions, UI entries and Resources for the Session's plugins.
-export const SESSION_MESSAGE_ACTION_PROJECTION_SECTIONS = sessionSlices(['actionsById', 'familiesById.pluginUi', 'resourcesById']);
-// Transcript Activities render their declared Resource rows from the UI family alone.
-export const TRANSCRIPT_ACTIVITY_PROJECTION_SECTIONS = sessionSlices(['familiesById.pluginUi']);
+/** Session command palette lists only Session-scoped Actions. */
+export const SESSION_COMMAND_PALETTE_PROJECTION_SECTIONS = Object.freeze([
+    DAEMON_PROJECTION_SESSION_ACTIONS,
+    DAEMON_PROJECTION_SESSION_PLUGIN_UI,
+    daemonProjectionPluginSectionId('resourcesById', DAEMON_PROJECTION_SESSION_PLUGINS),
+]);
+// Message Actions resolve their Session/Message Actions, UI entries and Resources.
+export const SESSION_MESSAGE_ACTION_PROJECTION_SECTIONS = Object.freeze([
+    DAEMON_PROJECTION_SESSION_ACTIONS,
+    DAEMON_PROJECTION_SESSION_PLUGIN_UI,
+    daemonProjectionPluginSectionId('resourcesById', DAEMON_PROJECTION_SESSION_PLUGINS),
+]);
+// Transcript Activities render their declared Resource rows from the Session UI family alone.
+export const TRANSCRIPT_ACTIVITY_PROJECTION_SECTIONS = Object.freeze([DAEMON_PROJECTION_SESSION_PLUGIN_UI]);
 // Administration ranks origin candidates from installed-package facts. `base` and
 // `installedPackagesById` are always loaded, so the candidate question demands no family.
 export const PLUGIN_EXECUTION_ORIGIN_CANDIDATE_SECTIONS = [] as const satisfies readonly string[];
@@ -138,8 +153,17 @@ export const WORKFLOW_LINK_CATALOG_SECTIONS = [...new Set([
     ...WORKFLOW_TRIGGER_ACTION_CATALOG_SECTIONS, ...WORKFLOW_TRIGGER_EVENT_CATALOG_SECTIONS,
 ])];
 // A composer host presents Agent/model chips, Composer controls, regions,
-// attachments, references and their Actions; unrelated catalogues load at their consumers.
-export const COMPOSER_HOST_PROJECTION_SECTIONS = sessionSlices(['agentsById', 'actionsById', 'resourcesById', 'familiesById.pluginUi',
-    'familiesById.providers', ...CONNECTED_ACCOUNT_PROJECTION_SECTIONS, 'familiesById.inputTypes',
-    'familiesById.composerAttachments', 'familiesById.composerControls', 'familiesById.composerRegions',
-    'contributionIntrospection', 'composerSurfaceCatalog']);
+// attachments, references and Session-facing Actions; connected Accounts, input-type
+// pickers, plugin bundles and unrelated catalogues load at their own consumers.
+export const COMPOSER_HOST_PROJECTION_SECTIONS = Object.freeze([
+    'agentsById',
+    DAEMON_PROJECTION_SESSION_ACTIONS,
+    daemonProjectionPluginSectionId('resourcesById', DAEMON_PROJECTION_SESSION_PLUGINS),
+    DAEMON_PROJECTION_SESSION_PLUGIN_UI,
+    'familiesById.providers',
+    'familiesById.composerAttachments',
+    'familiesById.composerControls',
+    'familiesById.composerRegions',
+    'contributionIntrospection',
+    'composerSurfaceCatalog',
+]);

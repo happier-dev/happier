@@ -41,7 +41,7 @@ import {
     type PluginUiListExtensionProjection,
 } from './projection';
 import { arePluginMachineExecutionOriginsEqual, getPluginMachineExecutionOriginRef, type PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
-import type { PluginProjectionInstalledPackageV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { DAEMON_PROJECTION_SESSION_INBOX_RESOURCES, type PluginProjectionInstalledPackageV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { digestPluginMachineUiArtifactSetV1, type PluginMachineMaterializationV1 } from '@happier-dev/protocol/plugins/availability/v1';
 import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1';
 import { readPluginUiArtifactGraph } from './artifactIdentityRead';
@@ -194,10 +194,16 @@ function memberHasMountedPresentation(member: PluginUiProjectionUnionMember, plu
         || scopedPresentationSectionsByField.get(field)?.some(section => PRESENTED_PLUGIN_SLICE_SECTIONS.some(mounted => mounted === section)) === true);
 }
 
-function memberHasCurrentField(member: PluginUiProjectionUnionMember, field: UnionMapKey): boolean {
+function memberHasCurrentField(member: PluginUiProjectionUnionMember, field: UnionMapKey, entry?: unknown): boolean {
     const sections = member.currentPresentationSections;
     if (!sections) return false;
-    return scopedPresentationSectionsByField.get(field)?.some(section => sections.includes(section)) === true;
+    return scopedPresentationSectionsByField.get(field)?.some(section => {
+        if (!sections.includes(section)) return false;
+        if (section === DAEMON_PROJECTION_SESSION_INBOX_RESOURCES) {
+            return asRecord(entry)?.sessionInbox !== undefined;
+        }
+        return true;
+    }) === true;
 }
 
 /** Installed release slots bind the graph omitted by portable manifest-only declarations. */
@@ -2118,7 +2124,7 @@ function resolveMemberContributionOrigin(
     if (!pluginId) return null;
     const observedInstallation = member.materializationsByPluginId?.[pluginId];
     const fieldCurrent = field !== undefined
-        && (memberHasCurrentField(member, field) || memberHasMountedPresentation(member, pluginId, field))
+        && (memberHasCurrentField(member, field, entry) || memberHasMountedPresentation(member, pluginId, field))
         && entryHasCurrentOccurrence(member.projection, { pluginId, occurrenceId: readString(entry.occurrenceId) ?? undefined });
     const unavailableReasonCode = member.unavailableReasonCode ?? readMemberActivationFailureCode(member, pluginId, fieldCurrent);
     return Object.freeze({ machineId: member.machineId, serverId: member.serverId,
@@ -2706,7 +2712,7 @@ function derivePluginUiProjectionUnion(
                 || selectedMember.phase === 'current'
                 || selectedMember.currentPluginIds?.has(pluginId)
                 || memberHasMountedPresentation(selectedMember, pluginId, field)
-                || memberHasCurrentField(selectedMember, field))) {
+                || memberHasCurrentField(selectedMember, field, entry))) {
                 if (!Object.hasOwn(selectedMember.projection[field], key)) { delete map[key]; continue; }
             }
             const supplies = suppliesByMap.get(map)?.get(key)?.supplies;

@@ -294,6 +294,9 @@ export const DAEMON_PROJECTION_SECTION_FRAME_BYTES = 48 * 1024;
 /** The current immutable build cannot serve a previously advertised section. */
 export const DAEMON_PROJECTION_SECTION_STALE_CODE = 'plugin_projection_section_stale';
 export const DAEMON_PROJECTION_LIST_EXTENSIONS = 'listExtensions';
+export const DAEMON_PROJECTION_SESSION_ACTIONS = 'sessionActions';
+export const DAEMON_PROJECTION_SESSION_PLUGIN_UI = 'sessionPluginUi';
+export const DAEMON_PROJECTION_SESSION_INBOX_RESOURCES = 'sessionInboxResources';
 const sectionDigest = () => z.string().check(z.regex(/^[a-f0-9]{64}$/u));
 const INCLUDED_BODIES_FIELD_BYTES = utf8ToBytes(',"bodies":[]').length;
 export const DaemonProjectionDeferredSectionsResponseSchema = lazyZodSchema(() => z.object({
@@ -301,8 +304,11 @@ export const DaemonProjectionDeferredSectionsResponseSchema = lazyZodSchema(() =
   /** Section index frames travel as their raw index text, not wrapped in a JSON array. */
   sectionFrameVersion: z.literal(2),
   sections: z.record(z.string(), sectionDigest()),
-  /** Opt-in narrow section. Older readers enumerate every entry in sections. */
+  /** Opt-in narrow sections. Older readers enumerate every entry in sections. */
   listExtensions: z.optional(sectionDigest()),
+  sessionActions: z.optional(sectionDigest()),
+  sessionPluginUi: z.optional(sectionDigest()),
+  sessionInboxResources: z.optional(sectionDigest()),
   /** Values from the answering Machine, retrieved only for demanded sections. */
   bindingSections: z.optional(z.record(z.string(), sectionDigest())),
   /**
@@ -400,11 +406,39 @@ export function buildDeferredDaemonProjectionSections(
   add(DAEMON_PROJECTION_LIST_EXTENSIONS, { projection: { familiesById: {
     pluginUi: { family: 'pluginUi', entriesById: listExtensions },
   } } });
-  const { [DAEMON_PROJECTION_LIST_EXTENSIONS]: listExtensionsDigest, ...catalogSections } = sections;
+  const sessionPluginIdSet = new Set(sessionFacingPluginIds(response));
+  const pluginUiEntries = projection.familiesById.pluginUi?.entriesById ?? {};
+  const viewerDestinationKeys = collectOpenableContentViewerDestinationKeys(pluginUiEntries);
+  const preliminarySessionPluginUiEntries = Object.fromEntries(Object.entries(pluginUiEntries)
+    .filter(([key, entry]) => isSessionOpenPluginUiEntry(key, entry, sessionPluginIdSet, viewerDestinationKeys)));
+  const sessionActions = collectSessionOpenActions(response, preliminarySessionPluginUiEntries);
+  for (const [key, action] of Object.entries(sessionActions)) {
+    sessionPluginIdSet.add(pluginKey(key, action));
+  }
+  const sessionPluginIds = [...sessionPluginIdSet].sort();
+  const sessionPluginUiEntries = Object.fromEntries(Object.entries(pluginUiEntries)
+    .filter(([key, entry]) => isSessionOpenPluginUiEntry(key, entry, sessionPluginIdSet, viewerDestinationKeys)));
+  add(DAEMON_PROJECTION_SESSION_PLUGIN_UI, { projection: { familiesById: {
+    pluginUi: { family: 'pluginUi', entriesById: sessionPluginUiEntries },
+  } } });
+  add(DAEMON_PROJECTION_SESSION_ACTIONS, { projection: { actionsById: sessionActions } });
+  const sessionInboxResources = Object.fromEntries(Object.entries(projection.resourcesById ?? {})
+    .filter(([, entry]) => record(entry)?.sessionInbox !== undefined));
+  add(DAEMON_PROJECTION_SESSION_INBOX_RESOURCES, { projection: { resourcesById: sessionInboxResources } });
+  const {
+    [DAEMON_PROJECTION_LIST_EXTENSIONS]: listExtensionsDigest,
+    [DAEMON_PROJECTION_SESSION_ACTIONS]: sessionActionsDigest,
+    [DAEMON_PROJECTION_SESSION_PLUGIN_UI]: sessionPluginUiDigest,
+    [DAEMON_PROJECTION_SESSION_INBOX_RESOURCES]: sessionInboxResourcesDigest,
+    ...catalogSections
+  } = sections;
   const manifest: DaemonProjectionDeferredSectionsResponse = {
     protocolVersion: 1, deferredSections: true, projectionDigest: response.projectionDigest!, sectionFrameVersion: 2, sections: catalogSections,
     listExtensions: listExtensionsDigest,
-    sessionPluginIds: sessionFacingPluginIds(response),
+    sessionActions: sessionActionsDigest,
+    sessionPluginUi: sessionPluginUiDigest,
+    sessionInboxResources: sessionInboxResourcesDigest,
+    sessionPluginIds,
     ...(Object.keys(bindingSections).length ? { bindingSections } : {}),
   };
   const manifestBytes = utf8ByteLength(JSON.stringify(manifest));
@@ -501,12 +535,124 @@ function parsePluginSectionId(id: string): Readonly<{ section: string; pluginId:
 const SESSION_FAMILIES = ['composerControls', 'composerRegions', 'composerAttachments',
   'dropTargets', 'dragSources', 'workItems'] as const;
 const SESSION_UI_KINDS = new Set(['sessionHeaderAction', 'sessionInfoSection', 'transcriptActivity']);
+const SESSION_OPEN_UI_KINDS = new Set(['sessionHeaderAction', 'sessionInfoSection', 'transcriptActivity', 'openableContentViewer']);
+const SESSION_OPEN_SURFACE_TARGET_KINDS = new Set(['session', 'browser', 'services']);
+
+function readDestinationKey(value: unknown): string | null {
+  const destination = record(value);
+  return typeof destination?.pluginId === 'string' && typeof destination?.localId === 'string'
+    ? `${destination.pluginId}\0${destination.localId}` : null;
+}
+
+function collectOpenableContentViewerDestinationKeys(entries: Readonly<Record<string, unknown>>): ReadonlySet<string> {
+  const keys = new Set<string>();
+  for (const entry of Object.values(entries)) {
+    const row = record(entry);
+    if (row?.contributionKind !== 'openableContentViewer') continue;
+    const key = readDestinationKey(row.destination);
+    if (key) keys.add(key);
+  }
+  return keys;
+}
+
+function isSessionOpenPluginUiEntry(
+  key: string,
+  entry: unknown,
+  sessionPluginIds: ReadonlySet<string>,
+  viewerDestinationKeys: ReadonlySet<string>,
+): boolean {
+  const row = record(entry);
+  const kind = String(row?.contributionKind ?? '');
+  if (SESSION_OPEN_UI_KINDS.has(kind)) return true;
+  if (kind === 'translations') return sessionPluginIds.has(pluginKey(key, entry));
+  if (kind === 'surfacePlacement') {
+    const binding = record(row?.binding);
+    if (SESSION_OPEN_SURFACE_TARGET_KINDS.has(String(binding?.targetKind ?? ''))) return true;
+    const destinationKey = readDestinationKey(binding?.destination);
+    return destinationKey !== null && viewerDestinationKeys.has(destinationKey);
+  }
+  return false;
+}
+
+function collectReferencedActionKeys(
+  value: unknown,
+  actionsById: Readonly<Record<string, unknown>>,
+  out: Set<string>,
+  defaultPluginId?: string,
+  seen: Set<unknown> = new Set(),
+): void {
+  if (!value || typeof value !== 'object' || seen.has(value)) return;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    for (const item of value) collectReferencedActionKeys(item, actionsById, out, defaultPluginId, seen);
+    return;
+  }
+  const obj = value as Record<string, unknown>;
+  const pluginId = typeof obj.pluginId === 'string' && obj.pluginId.length > 0 ? obj.pluginId : defaultPluginId;
+  if (typeof obj.pluginId === 'string' && typeof obj.localId === 'string') {
+    const key = buildQualifiedPluginContributionKey({ pluginId: obj.pluginId, localId: obj.localId });
+    if (Object.hasOwn(actionsById, key)) out.add(key);
+  }
+  if (typeof obj.qualifiedActionId === 'string' && Object.hasOwn(actionsById, obj.qualifiedActionId)) {
+    out.add(obj.qualifiedActionId);
+  }
+  if (typeof obj.action === 'string' && pluginId) {
+    const key = buildQualifiedPluginContributionKey({ pluginId, localId: obj.action });
+    if (Object.hasOwn(actionsById, key)) out.add(key);
+  }
+  if (typeof obj.actionId === 'string') {
+    if (Object.hasOwn(actionsById, obj.actionId)) out.add(obj.actionId);
+    else if (pluginId) {
+      const key = buildQualifiedPluginContributionKey({ pluginId, localId: obj.actionId });
+      if (Object.hasOwn(actionsById, key)) out.add(key);
+    }
+  }
+  for (const child of Object.values(obj)) {
+    if (child && typeof child === 'object') collectReferencedActionKeys(child, actionsById, out, pluginId, seen);
+  }
+}
+
+function collectSessionOpenActions(
+  response: DaemonContributionRegistryProjectionDescribeResponse,
+  sessionPluginUiEntries: Readonly<Record<string, unknown>>,
+): DaemonContributionRegistryProjectionDescribeResponse['projection']['actionsById'] {
+  const allActions = response.projection.actionsById;
+  const keys = new Set<string>();
+  for (const [key, action] of Object.entries(allActions)) {
+    if (action.scopes.some(scope => scope === 'session' || scope === 'message')
+      || (action.placementBindings ?? []).some(binding => binding.startsWith('composer.') || binding.startsWith('message.'))
+      || action.slash !== undefined) {
+      keys.add(key);
+    }
+  }
+  for (const [key, entry] of Object.entries(sessionPluginUiEntries)) {
+    collectReferencedActionKeys(entry, allActions, keys, pluginKey(key, entry));
+  }
+  for (const [key, entry] of Object.entries(response.projection.familiesById.pluginBrowser?.entriesById ?? {})) {
+    collectReferencedActionKeys(entry, allActions, keys, pluginKey(key, entry));
+  }
+  for (const family of SESSION_FAMILIES) {
+    for (const [key, entry] of Object.entries(record(record(record(response.projection.familiesById)?.[family])?.entriesById) ?? {})) {
+      collectReferencedActionKeys(entry, allActions, keys, pluginKey(key, entry));
+    }
+  }
+  for (const [index, entry] of (response.composerSurfaceCatalog ?? []).entries()) {
+    collectReferencedActionKeys(entry, allActions, keys, pluginKey(String(index), entry));
+  }
+  const selected: DaemonContributionRegistryProjectionDescribeResponse['projection']['actionsById'] = {};
+  for (const key of keys) {
+    if (Object.hasOwn(allActions, key)) selected[key] = allActions[key]!;
+  }
+  return selected;
+}
+
 /** The one producer rule for which plugins a Session presents. */
 function sessionFacingPluginIds(response: DaemonContributionRegistryProjectionDescribeResponse): string[] {
   const plugins = new Set<string>();
   for (const [key, action] of Object.entries(response.projection.actionsById)) {
     if (action.scopes.some(scope => scope === 'session' || scope === 'message')
-      || (action.placementBindings ?? []).some(binding => binding.startsWith('composer.') || binding.startsWith('message.'))) {
+      || (action.placementBindings ?? []).some(binding => binding.startsWith('composer.') || binding.startsWith('message.'))
+      || action.slash !== undefined) {
       plugins.add(pluginKey(key, action));
     }
   }
@@ -514,7 +660,10 @@ function sessionFacingPluginIds(response: DaemonContributionRegistryProjectionDe
     const row = record(entry);
     const binding = record(row?.binding);
     if (SESSION_UI_KINDS.has(String(row?.contributionKind))
-      || (row?.contributionKind === 'surfacePlacement' && binding?.targetKind === 'session')) plugins.add(pluginKey(key, entry));
+      || SESSION_OPEN_UI_KINDS.has(String(row?.contributionKind))
+      || (row?.contributionKind === 'surfacePlacement' && SESSION_OPEN_SURFACE_TARGET_KINDS.has(String(binding?.targetKind ?? '')))) {
+      plugins.add(pluginKey(key, entry));
+    }
   }
   for (const family of SESSION_FAMILIES) {
     for (const [key, entry] of Object.entries(record(record(record(response.projection.familiesById)?.[family])?.entriesById) ?? {})) {
@@ -537,18 +686,26 @@ export function readDaemonProjectionSectionIndexDigest(
   section: string,
 ): string | undefined {
   if (section === DAEMON_PROJECTION_LIST_EXTENSIONS) return manifest.listExtensions;
+  if (section === DAEMON_PROJECTION_SESSION_ACTIONS) return manifest.sessionActions;
+  if (section === DAEMON_PROJECTION_SESSION_PLUGIN_UI) return manifest.sessionPluginUi;
+  if (section === DAEMON_PROJECTION_SESSION_INBOX_RESOURCES) return manifest.sessionInboxResources;
   return Object.hasOwn(manifest.sections, section) ? manifest.sections[section] : undefined;
 }
 
 /** Demand is explicit; absent declarations are never advertised as complete. */
 export function demandedDaemonProjectionSections(manifest: DaemonProjectionDeferredSectionsResponse, sections?: readonly string[]): readonly string[] {
   const requested = sections === undefined ? Object.keys(manifest.sections).filter(id => id !== 'searchProviders') : sections;
-  // A Session token reads the manifest's Session plugins; an older manifest without them reads the section.
+  const expandSessionToken = (section: string) =>
+    manifest.sessionPluginIds ? manifest.sessionPluginIds.map(plugin => `${section}#${plugin}`) : [section];
+  // A Session token or opt-in narrow section falls back to whole/plugin-sliced sections on older manifests.
   const demand = requested.flatMap(id => {
     if (id === DAEMON_PROJECTION_LIST_EXTENSIONS && manifest.listExtensions === undefined) return ['familiesById.pluginUi'];
+    if (id === DAEMON_PROJECTION_SESSION_ACTIONS && manifest.sessionActions === undefined) return expandSessionToken('actionsById');
+    if (id === DAEMON_PROJECTION_SESSION_PLUGIN_UI && manifest.sessionPluginUi === undefined) return expandSessionToken('familiesById.pluginUi');
+    if (id === DAEMON_PROJECTION_SESSION_INBOX_RESOURCES && manifest.sessionInboxResources === undefined) return ['resourcesById'];
     const { section, pluginId } = parsePluginSectionId(id);
     if (pluginId !== DAEMON_PROJECTION_SESSION_PLUGINS) return [id];
-    return manifest.sessionPluginIds ? manifest.sessionPluginIds.map(plugin => `${section}#${plugin}`) : [section];
+    return expandSessionToken(section);
   });
   const whole = new Set(demand.filter(id => parsePluginSectionId(id).pluginId === null));
   // Overlapping narrow fragments assemble first so a combined demand keeps
@@ -557,7 +714,10 @@ export function demandedDaemonProjectionSections(manifest: DaemonProjectionDefer
     ...(demand.includes('searchProviders') ? ['searchProviders'] : []), ...demand])].filter(id => {
     const { section, pluginId } = parsePluginSectionId(id);
     return readDaemonProjectionSectionIndexDigest(manifest, section) !== undefined && (pluginId === null || !whole.has(section))
-      && (id !== DAEMON_PROJECTION_LIST_EXTENSIONS || !whole.has('familiesById.pluginUi'));
+      && (id !== DAEMON_PROJECTION_LIST_EXTENSIONS || !whole.has('familiesById.pluginUi'))
+      && (id !== DAEMON_PROJECTION_SESSION_ACTIONS || !whole.has('actionsById'))
+      && (id !== DAEMON_PROJECTION_SESSION_PLUGIN_UI || !whole.has('familiesById.pluginUi'))
+      && (id !== DAEMON_PROJECTION_SESSION_INBOX_RESOURCES || !whole.has('resourcesById'));
   });
 }
 
@@ -570,6 +730,13 @@ export function daemonProjectionSectionsCover(
   return demandedDaemonProjectionSections(manifest, requested).every(id => loaded.includes(id)
     || (parsePluginSectionId(id).pluginId !== null && loaded.includes(parsePluginSectionId(id).section))
     || (id === DAEMON_PROJECTION_LIST_EXTENSIONS && loaded.includes('familiesById.pluginUi'))
+    || (id === DAEMON_PROJECTION_SESSION_ACTIONS && (loaded.includes('actionsById')
+      || (Array.isArray(manifest.sessionPluginIds) && manifest.sessionPluginIds.length > 0
+        && manifest.sessionPluginIds.every(plugin => loaded.includes(`actionsById#${plugin}`)))))
+    || (id === DAEMON_PROJECTION_SESSION_PLUGIN_UI && (loaded.includes('familiesById.pluginUi')
+      || (Array.isArray(manifest.sessionPluginIds) && manifest.sessionPluginIds.length > 0
+        && manifest.sessionPluginIds.every(plugin => loaded.includes(`familiesById.pluginUi#${plugin}`)))))
+    || (id === DAEMON_PROJECTION_SESSION_INBOX_RESOURCES && loaded.includes('resourcesById'))
     || (id === 'searchProviders' && loaded.includes('actionsById') && loaded.includes('familiesById.pluginUi')));
 }
 

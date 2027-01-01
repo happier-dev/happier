@@ -1,4 +1,11 @@
-import { DAEMON_PROJECTION_LIST_EXTENSIONS, daemonProjectionSectionsCover, readDaemonProjectionSectionPlugins } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import {
+    DAEMON_PROJECTION_LIST_EXTENSIONS,
+    DAEMON_PROJECTION_SESSION_ACTIONS,
+    DAEMON_PROJECTION_SESSION_INBOX_RESOURCES,
+    DAEMON_PROJECTION_SESSION_PLUGIN_UI,
+    daemonProjectionSectionsCover,
+    readDaemonProjectionSectionPlugins,
+} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { MachineContributionRegistryProjectionDescribeResult } from '@/sync/ops/machineContributionRegistryProjection';
 
 type ReadyProjection = Extract<MachineContributionRegistryProjectionDescribeResult, { supported: true }>;
@@ -21,9 +28,14 @@ export function mergeProjectionSections(incoming: ReadyProjection, previous: Rea
     const joined = <T extends object>(section: string, before: T | undefined, after: T | undefined): T | undefined =>
         sliced(section) ? { ...before, ...after } as T : undefined;
     const partialPluginUi = !loaded.has('familiesById.pluginUi') && (sliced('familiesById.pluginUi')
-        || loaded.has('searchProviders') || loaded.has(DAEMON_PROJECTION_LIST_EXTENSIONS));
+        || loaded.has('searchProviders') || loaded.has(DAEMON_PROJECTION_LIST_EXTENSIONS)
+        || loaded.has(DAEMON_PROJECTION_SESSION_PLUGIN_UI));
     const pluginUi = partialPluginUi ? { ...previous.projection.familiesById.pluginUi?.entriesById,
         ...incoming.projection.familiesById.pluginUi?.entriesById } : undefined;
+    const partialActions = !loaded.has('actionsById')
+        && (loaded.has('searchProviders') || loaded.has(DAEMON_PROJECTION_SESSION_ACTIONS) || sliced('actionsById'));
+    const partialResources = !loaded.has('resourcesById')
+        && (loaded.has(DAEMON_PROJECTION_SESSION_INBOX_RESOURCES) || sliced('resourcesById'));
     const machineProvisioners = joined('familiesById.machineProvisioners',
         previous.projection.familiesById.machineProvisioners?.entriesById,
         incoming.projection.familiesById.machineProvisioners?.entriesById);
@@ -38,10 +50,10 @@ export function mergeProjectionSections(incoming: ReadyProjection, previous: Rea
             ...incoming.projection,
             installedPackagesById: field('installedPackagesById'),
             agentsById: field('agentsById'),
-            actionsById: (loaded.has('searchProviders') && !loaded.has('actionsById')) || sliced('actionsById')
+            actionsById: partialActions
                 ? { ...previous.projection.actionsById, ...incoming.projection.actionsById } : field('actionsById'),
-            resourcesById: joined('resourcesById', previous.projection.resourcesById, incoming.projection.resourcesById)
-                ?? field('resourcesById'),
+            resourcesById: partialResources
+                ? { ...previous.projection.resourcesById, ...incoming.projection.resourcesById } : field('resourcesById'),
             settingsById: field('settingsById'),
             familiesById: { ...previous.projection.familiesById, ...incoming.projection.familiesById,
                 ...(pluginUi ? { pluginUi: { family: 'pluginUi' as const, entriesById: pluginUi } } : {}),

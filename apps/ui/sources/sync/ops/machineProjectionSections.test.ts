@@ -287,13 +287,18 @@ describe('deferred Machine projection demand', () => {
         const session = await cost(SESSION_MESSAGE_ACTION_PROJECTION_SECTIONS);
         console.info('SESSION_SLICE_COST', JSON.stringify({ whole: { ...whole, loaded: undefined }, session: { ...session, loaded: undefined } }));
         expect(snapshot.manifest.sessionPluginIds).toEqual(['qa.paged-3', 'qa.paged-9']);
-        // The Session holds both plugins' 16 Actions, read in a bounded number of frames.
-        expect(session.actions).toBe(16);
-        expect(session.loaded).toContain('actionsById#qa.paged-3');
+        // The Session message-action demand reads only the 2 Session/Message Actions (not the 14 global palette Actions).
+        expect(session.actions).toBe(2);
+        expect(session.loaded).toContain('sessionActions');
+        expect(session.loaded).not.toContain('actionsById#qa.paged-3');
         expect(session.loaded).not.toContain('actionsById');
+        // An explicit plugin-wide @session slice demand still reads both Session plugins' 16 Actions.
+        const pluginWideSession = await cost(['actionsById#@session', 'familiesById.pluginUi#@session', 'resourcesById#@session']);
+        expect(pluginWideSession.actions).toBe(16);
+        expect(pluginWideSession.loaded).toContain('actionsById#qa.paged-3');
         expect(whole.actions).toBe(616);
-        // Package and Action index frames, then two pages per selected ~85 KB plugin body at 48 KiB.
-        expect(session.pages).toBeLessThanOrEqual(6);
+        // Package and narrow Session frames stay tiny compared to whole-catalogue hydration.
+        expect(session.pages).toBeLessThanOrEqual(4);
         expect(session.pages * 10).toBeLessThan(whole.pages);
     });
 

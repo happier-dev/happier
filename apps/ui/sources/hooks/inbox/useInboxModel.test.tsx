@@ -348,7 +348,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
                 const { cancelledRead, read } = reads;
                 await vi.waitFor(() => expect(described).toHaveLength(1));
                 expect(described[0]).toMatchObject({
-                    machineId, sectionDemand: ['resourcesById'],
+                    machineId, sectionDemand: ['sessionInboxResources'],
                 });
                 expect(settled).toBe(false);
                 await act(async () => cancelled.abort());

@@ -147,7 +147,7 @@ import { createRunnerActivationClient } from '@/sync/api/ephemeralRunner/runnerA
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { readAgentControllerWorkspaceSupport } from '@/agents/backendCatalog/currentAgentCapabilities';
-import { COMPOSER_HOST_PROJECTION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
+import { COMPOSER_HOST_PROJECTION_SECTIONS, CONNECTED_ACCOUNT_PROJECTION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 import { INSTALLABLES_PROJECTION_SECTIONS } from '@/capabilities/installablesRegistry';
 import { AGENT_SCOPED_PLUGIN_SETTINGS_SECTIONS } from '@/agents/registry/agentScopedPluginSettingsDeclarations';
 import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
@@ -488,6 +488,7 @@ import { showAgentSetupSheet } from '@/components/machines/agents/AgentSetupShee
 // catalogue and provider declarations, connected-account options, managed
 // dependency availability and the selected Agent's scoped plugin settings.
 const NEW_SESSION_PROJECTION_SECTIONS = [...COMPOSER_HOST_PROJECTION_SECTIONS,
+    ...CONNECTED_ACCOUNT_PROJECTION_SECTIONS,
     ...INSTALLABLES_PROJECTION_SECTIONS, ...AGENT_SCOPED_PLUGIN_SETTINGS_SECTIONS] as const;
 
 // Configuration constants

@@ -1,7 +1,8 @@
 import { DaemonContributionRegistryProjectionSectionsResponseSchema, reassembleDaemonProjectionSections,
     applyDaemonProjectionSectionBindings,
     DaemonProjectionSectionBodyResponseSchema, computeDaemonProjectionSectionDigestAsync, demandedDaemonProjectionSections, readDaemonProjectionSectionIndexDigest,
-    DAEMON_PROJECTION_LIST_EXTENSIONS, DAEMON_PROJECTION_SECTION_STALE_CODE, DAEMON_PROJECTION_SECTION_FRAME_BYTES,
+    DAEMON_PROJECTION_LIST_EXTENSIONS, DAEMON_PROJECTION_SESSION_ACTIONS, DAEMON_PROJECTION_SESSION_PLUGIN_UI, DAEMON_PROJECTION_SESSION_INBOX_RESOURCES,
+    DAEMON_PROJECTION_SECTION_STALE_CODE, DAEMON_PROJECTION_SECTION_FRAME_BYTES,
     groupDaemonProjectionSectionDemand, isDaemonProjectionSectionPartDemanded,
     type DaemonProjectionDeferredSectionsResponse, type PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { digest as platformDigest } from '@/platform/digest';
@@ -384,9 +385,13 @@ export async function readDeferredProjection(params: Readonly<{
         const validFragment = section === 'searchProviders'
             ? keysAre(fragment, ['projection']) && keysAre(fragment.projection, ['actionsById', 'familiesById'])
                 && keysAre(fragment.projection.familiesById, ['pluginUi'])
-            : section === DAEMON_PROJECTION_LIST_EXTENSIONS
+            : section === DAEMON_PROJECTION_LIST_EXTENSIONS || section === DAEMON_PROJECTION_SESSION_PLUGIN_UI
                 ? keysAre(fragment, ['projection']) && keysAre(fragment.projection, ['familiesById'])
                     && keysAre(fragment.projection.familiesById, ['pluginUi'])
+            : section === DAEMON_PROJECTION_SESSION_ACTIONS
+                ? keysAre(fragment, ['projection']) && keysAre(fragment.projection, ['actionsById'])
+            : section === DAEMON_PROJECTION_SESSION_INBOX_RESOURCES
+                ? keysAre(fragment, ['projection']) && keysAre(fragment.projection, ['resourcesById'])
             : section === 'base'
             ? keysAre(fragment, ['protocolVersion', 'projectionDigest', 'projection'])
                 && keysAre(fragment.projection, ['v', 'generation', 'diagnostics'])
@@ -400,7 +405,13 @@ export async function readDeferredProjection(params: Readonly<{
             else {
                 if (!value || typeof value !== 'object' || Array.isArray(value)) throw new InvalidDaemonProjectionSection('section-projection');
                 for (const [field, child] of Object.entries(value)) Object.defineProperty(projection, field, {
-                    value: field === 'familiesById' ? mergeProjectionFamilies(projection.familiesById, child) : child,
+                    value: field === 'familiesById'
+                        ? mergeProjectionFamilies(projection.familiesById, child)
+                        : (field === 'actionsById' || field === 'resourcesById')
+                            && projection[field] && typeof projection[field] === 'object' && !Array.isArray(projection[field])
+                            && child && typeof child === 'object' && !Array.isArray(child)
+                            ? { ...(projection[field] as Record<string, unknown>), ...(child as Record<string, unknown>) }
+                            : child,
                     enumerable: true, configurable: true,
                 });
             }

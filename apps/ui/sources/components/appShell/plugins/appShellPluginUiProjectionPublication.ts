@@ -1,4 +1,5 @@
 import { APP_SHELL_PRESENTATION_FIELDS_BY_SECTION, type AppShellPresentationSection } from '@/sync/domains/plugins/ui/projectionSections';
+import { DAEMON_PROJECTION_SESSION_INBOX_RESOURCES } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
 import { getPluginMachineExecutionOriginRef, type PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import type { PluginMachineMaterializationV1 } from '@happier-dev/protocol/plugins/availability/v1';
@@ -155,7 +156,15 @@ function withReadPresentationFamilies(retained: PluginUiProjectionModel | null, 
         themesById: themes ? read.themesById : base.themesById,
         listExtensionsById: listExtensions ? read.listExtensionsById : base.listExtensionsById,
         ...Object.fromEntries((sections ?? []).flatMap(section => APP_SHELL_PRESENTATION_FIELDS_BY_SECTION[section]
-            .map(field => [field, read[field]] as const))) });
+            .map(field => [
+                field,
+                section === DAEMON_PROJECTION_SESSION_INBOX_RESOURCES && field === 'resourcesById' && !(sections ?? []).includes('resourcesById')
+                    ? Object.freeze({
+                        ...Object.fromEntries(Object.entries(base.resourcesById).filter(([, entry]) => entry.sessionInbox === undefined)),
+                        ...read.resourcesById,
+                    })
+                    : read[field],
+            ] as const))) });
     partialPresentationByRead.set(read, { retained: base, registrySources, skills, themes, listExtensions, sections, model });
     return model;
 }

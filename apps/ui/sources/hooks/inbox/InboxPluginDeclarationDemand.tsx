@@ -1,16 +1,16 @@
 import * as React from 'react';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useMachinePresenceMembership } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
-import { PRESENTED_PLUGIN_SLICE_SECTIONS, slicePluginSections } from '@/sync/domains/plugins/ui/projectionSections';
+import { PRESENTED_PLUGIN_SLICE_SECTIONS, SESSION_INBOX_RESOURCE_PROJECTION_SECTIONS, slicePluginSections } from '@/sync/domains/plugins/ui/projectionSections';
 import { usePluginUiProjectionCurrentness } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { useAppShellMachinePresentationCoverage } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { subscribeCommittedAppShellPluginUiExecutionOriginCandidates } from '@/components/appShell/plugins/committedPluginUiProjection';
 
-// Inbox discovers session-inbox providers from Resource declarations first and
-// demands Action/UI slices only for plugins that actually declare `sessionInbox`,
-// avoiding whole-catalogue Action/UI hydration for unrelated plugins.
-const INBOX_DISCOVERY_SECTIONS = ['resourcesById'] as const;
+// Inbox discovers session-inbox providers from only `sessionInbox` Resource declarations
+// and demands Action/UI slices only for plugins that actually declare `sessionInbox`,
+// avoiding whole-catalogue Resource/Action/UI hydration for unrelated plugins.
+const INBOX_DISCOVERY_SECTIONS = SESSION_INBOX_RESOURCE_PROJECTION_SECTIONS;
 
 export function useInboxPluginDeclarationCoverage() {
     const lifetime = useActiveServerAccountScopeLifetime();
