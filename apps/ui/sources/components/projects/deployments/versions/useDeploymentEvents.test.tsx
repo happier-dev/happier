@@ -110,6 +110,26 @@ describe('Deployment Events', () => {
         expect(hook.getCurrent().items).toMatchObject([{ name: 'offer_opened', lastArrivedAtMs: 101, missing: null }]);
     });
 
+    it.each([false, true])('uses one published declaration for the event label, place and missing notice (reversed: %s)', async (reversed) => {
+        const declaration = (key: string, off: boolean, publishedAtMs: number) => {
+            const row = version(environmentId, key, {
+                pageEvents: pageEvents.map(event => ({ ...event, meaning: key, ruleId: key, address: address + '/' + key })),
+            });
+            return { ...row, environment: { ...row.environment, off, publishedAtMs } };
+        };
+        const items = [declaration('off', true, 300), declaration('published', false, 200), declaration('earlier', false, 100)];
+        transport.listVersionRows.mockResolvedValue({ ok: true, value: { items: reversed ? items.slice().reverse() : items } });
+        const hook = await fixture(async ({ input }) => (
+            typeof input === 'object' && input !== null && 'pageEventObservations' in input
+                ? { events: [], hasMore: false, pageEventObservations: [{ ruleId: 'off', sinceMs: 350 }, { ruleId: 'published', sinceMs: 210 }] }
+                : { events: [arrival('offer_opened', 205), arrival(missingName, 350)], hasMore: false, pageEventObservations: [] }
+        ));
+        await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ status: 'ready', items: [{
+            name: 'offer_opened', meaning: 'published', place: { key: 'published', address: address + '/published' },
+            missing: { address: address + '/published', sinceMs: 210 },
+        }] }));
+    });
+
     it('shows every goal and limit once per test in this Environment', async () => {
         transport.listVersionRows.mockResolvedValue({ ok: true, value: { items: [
             version(environmentId, 'offer', { title: 'Offer', testReading: comparison('purchase', 'returns', ['cart', 'purchase']) }),

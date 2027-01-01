@@ -24,12 +24,24 @@ export type DeploymentEventReference = Readonly<{ name: string; use: DeploymentE
 export type DeploymentPageEventDeclaration = DeploymentVersionPageEventV1 & Readonly<{ key: string }>;
 
 export function deploymentVersionEvents(changes: readonly DeploymentChangeView[], environmentId: string | null) {
-    const declarations: DeploymentPageEventDeclaration[] = [];
+    // Of several changes that count one event, one tells its name and places; it may have a place in each of its versions.
+    const winners = new Map<string, {
+        declarations: DeploymentPageEventDeclaration[];
+        off: boolean;
+        publishedAtMs: number;
+    }>();
     const references: DeploymentEventReference[] = [];
     for (const change of changes) {
         const version = change.environments.find(row => row.environmentId === environmentId);
         if (!version) continue;
-        if (version.pageEvents) declarations.push(...version.pageEvents.map((event) => ({ ...event, key: change.key })));
+        const publishedAtMs = version.publishedAtMs ?? -Infinity;
+        for (const event of version.pageEvents ?? []) {
+            const previous = winners.get(event.name), declaration = { ...event, key: change.key };
+            if (previous?.declarations[0]?.key === change.key) previous.declarations.push(declaration);
+            else if (!previous || (previous.off === version.off ? publishedAtMs >= previous.publishedAtMs : !version.off)) {
+                winners.set(event.name, { declarations: [declaration], off: version.off, publishedAtMs });
+            }
+        }
         const comparison = version.testReading?.comparison;
         if (!comparison) continue;
         const use = { kind: 'test' as const, id: change.key, title: change.title ?? change.key };
@@ -37,7 +49,7 @@ export function deploymentVersionEvents(changes: readonly DeploymentChangeView[]
             if (measure.step) references.push({ name: measure.step.event, use });
         }
     }
-    return { declarations, references };
+    return { declarations: [...winners.values()].flatMap(({ declarations }) => declarations), references };
 }
 
 export function readDeploymentEventWeek(event: Pick<DeploymentEventView, 'days'>): number {
