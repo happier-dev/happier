@@ -2248,6 +2248,21 @@ async function runSdkStreamUntilEof() {
       continue;
     }
 
+    // Answers with what the Provider of this launch says, as the real CLI does.
+    if (scenario === 'provider-inference') {
+      const response = await fetch(`${process.env.ANTHROPIC_BASE_URL.replace(/\/+$/u, '')}/v1/messages`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'anthropic-version': '2023-06-01',
+          authorization: `Bearer ${process.env.ANTHROPIC_AUTH_TOKEN}` },
+        body: JSON.stringify({ model: sdkModel, max_tokens: 1024, messages: [{ role: 'user', content: promptText }] }),
+      });
+      if (!response.ok) throw new Error(`Provider returned HTTP ${response.status}`);
+      const { content } = await response.json();
+      emitSdk(createAssistantMessage([{ type: 'text', text: content.find(part => part.type === 'text').text }]));
+      emitSdk(createResultSuccess());
+      continue;
+    }
+
     if (scenario === 'echo-user-text' || echoesAndDrivesSessionMcp) {
       // An Agent that says what it was started with, for tests that this never reaches a transcript.
       const said = /say environment (\w+)/u.exec(promptText);

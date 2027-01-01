@@ -28,6 +28,7 @@ import { serializeSessionModelSelection } from '@happier-dev/protocol/providers'
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
 import { startTestDaemon, type DaemonState } from '../../src/testkit/daemon/daemon';
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
+import { createIsolatedFakeClaudeControlShim } from '../../src/testkit/fakeClaude';
 import { fetchJson } from '../../src/testkit/http';
 import { resolveCliTestLaunchSpec } from '../../src/testkit/process/cliLaunchSpec';
 import { startConnectedAccountTlsRecordingProxy, writeConnectedAccountTlsProxyPreload } from '../../src/testkit/providers/connectedAccountTlsRecordingProxy';
@@ -36,6 +37,57 @@ import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchSessionV2, fetchSessionsV2 } from '../../src/testkit/sessions';
 import { waitFor } from '../../src/testkit/timing';
 import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
+
+/** Oh My Pi is not installed in this lane. Its stand-in loads the Provider extension Happier wrote and calls that Provider. */
+async function installOhMyPiBoundary(dir: string): Promise<string> {
+  const script = join(dir, 'omp.mjs');
+  await writeFile(script, `#!${process.execPath}
+import { createInterface } from 'node:readline';
+import { pathToFileURL } from 'node:url';
+if (process.argv.includes('--version')) { console.log('19.8.14'); process.exit(0); }
+if (process.argv.includes('--help')) { console.log('omp acp'); process.exit(0); }
+const arg = flag => { const i = process.argv.indexOf(flag); return i < 0 ? undefined : process.argv[i + 1]; };
+const providers = new Map();
+const extension = await import(pathToFileURL(arg('--extension')).href);
+await extension.default({ registerProvider: (name, config) => providers.set(name, config), on: () => {} });
+let selected = arg('--model');
+const sessionId = 'restart-fixture-native-session';
+const configOptions = () => [{ id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: selected,
+  options: [{ value: selected, name: 'Test model' }] }];
+const send = item => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...item }) + '\\n');
+async function infer(prompt) {
+  const slash = selected.indexOf('/');
+  const provider = providers.get(selected.slice(0, slash));
+  const model = provider.models.find(({ id }) => id === selected.slice(slash + 1));
+  if (provider.api !== 'openai-completions' || !model) throw new Error('Unexpected Provider registration');
+  const response = await fetch(provider.baseUrl + '/chat/completions', { method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: 'Bearer ' + process.env[provider.apiKey] },
+    body: JSON.stringify({ model: model.id, messages: [{ role: 'user', content: prompt }] }) });
+  if (!response.ok) throw new Error('Provider returned HTTP ' + response.status);
+  return (await response.json()).choices[0].message.content;
+}
+createInterface({ input: process.stdin }).on('line', async line => {
+  const request = JSON.parse(line);
+  if (request.id === undefined || request.method === undefined) return;
+  const respond = result => send({ id: request.id, result });
+  if (request.method === 'initialize') return respond({ protocolVersion: 1, agentCapabilities: { loadSession: true } });
+  if (request.method === 'session/new') return respond({ sessionId, configOptions: configOptions() });
+  if (request.method === 'session/set_config_option' && request.params.configId === 'model') selected = request.params.value;
+  if (request.method === 'session/load' || request.method === 'session/set_config_option') return respond({ configOptions: configOptions() });
+  if (request.method !== 'session/prompt') return respond({});
+  try {
+    const text = await infer(request.params.prompt.filter(part => part.type === 'text').map(part => part.text).join('\\n'));
+    send({ method: 'session/update', params: { sessionId,
+      update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } } });
+    respond({ stopReason: 'end_turn' });
+  } catch (error) { send({ id: request.id, error: { code: -32603, message: String(error) } }); }
+});
+`, { mode: 0o755 });
+  if (process.platform !== 'win32') return script;
+  const executable = join(dir, 'omp.cmd');
+  await writeFile(executable, `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`);
+  return executable;
+}
 
 it.each([
   { agent: 'pi', endpoint: 'cliproxyapi-openai-chat', executableVariable: 'HAPPIER_PI_PATH', scenario: 'profile' },
@@ -72,10 +124,14 @@ it.each([
       if (request.method !== 'POST' || request.path !== '/api/v1/chat/completions') {
         return { statusCode: 404, body: { error: { message: 'Unexpected endpoint' } } };
       }
-      const { model: requestedModel, messages } = JSON.parse(request.body);
+      const { model: requestedModel, messages, stream } = JSON.parse(request.body);
       const prompt = [...messages].reverse().find(message => message.role === 'user')?.content;
       const marker = typeof prompt === 'string' ? prompt : JSON.stringify(prompt);
       const turn = ['after-restart', 'after-switch', 'before-restart'].find(candidate => marker?.includes(candidate));
+      if (stream !== true) {
+        return { statusCode: 200, body: { id: 'restart-test', created: 1, model: requestedModel, object: 'chat.completion',
+          choices: [{ index: 0, message: { role: 'assistant', content: `Vendor replied to ${turn}` }, finish_reason: 'stop' }] } };
+      }
       const rawBody = [[{ role: 'assistant', content: `Vendor replied to ${turn}` }, null], [{}, 'stop']].map(([delta, finish]) =>
         `data: ${JSON.stringify({ id: 'restart-test', created: 1, model: requestedModel,
           object: 'chat.completion.chunk', choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`).join('')
@@ -203,10 +259,13 @@ it.each([
   const preload = await writeConnectedAccountTlsProxyPreload(
     testDir, vendor, ['openrouter.ai'], 'happier-cliproxyapi-managed',
   );
+  const executable = agent === 'claude'
+    ? (await createIsolatedFakeClaudeControlShim({ testDir, scenario: 'provider-inference', captureEnvironmentKeys: [], logFullStdin: false })).executablePath
+    : agent === 'ohmypi' ? await installOhMyPiBoundary(testDir) : process.env[executableVariable];
   const daemonOptions = {
     preserveRuntimeOnRestart: true,
     env: {
-      ...(process.env[executableVariable] ? { [executableVariable]: process.env[executableVariable] } : {}),
+      ...(executable ? { [executableVariable]: executable } : {}),
       NODE_OPTIONS: `${fixture.sourceOptions} --import ${preload}`,
       HTTPS_PROXY: vendor.url, https_proxy: vendor.url, HTTP_PROXY: vendor.url, http_proxy: vendor.url,
       NO_PROXY: '127.0.0.1,localhost', no_proxy: '127.0.0.1,localhost',
