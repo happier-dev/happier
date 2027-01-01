@@ -5224,7 +5224,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             expect(unsent()).toEqual([]);
             return;
         }
-        expect(relayedReviewStarts).toHaveLength(1);
+        expect(relayedReviewStarts).toHaveLength(outcome === 'uncertain' ? 2 : 1);
         if (outcome === 'accepted') {
             expect(reviewRouterPush).toHaveBeenCalledWith(reviewViewRoute(acceptedReviewRound().reviewId, { serverId }));
             expect(details().tabs).toEqual([]);
@@ -6246,6 +6246,43 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
     });
 
     it.each([
+        ['session', 'recovers'], ['workspace', 'recovers'], ['workspace', 'loses both answers'],
+    ] as const)('checks a lost Review Start reply itself (%s, %s)', async (owner, outcome) => {
+        const admittedReviews = new Map<string, { receipt: unknown; reviewId: string }>();
+        const requestIds: string[] = [];
+        answerReviewStart = (request, requestId) => {
+            if (!requestId) throw new Error('Expected the Home-admitted request identity');
+            requestIds.push(requestId);
+            breakReviewStartReply = requestIds.length === 1 || outcome === 'loses both answers';
+            const accepted = admittedReviews.get(requestId);
+            if (accepted) return accepted.receipt;
+            const receipt = acceptedReviewStart(request);
+            admittedReviews.set(requestId, { receipt, reviewId: acceptedReviewRound().reviewId });
+            return receipt;
+        };
+        await mount({ intent: 'review', ...(owner === 'workspace'
+            ? { sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' } } : {}) });
+        await reviewers(['claude']);
+        await send('Inspect the change');
+
+        const posts = home.requests.filter(request => request.method === 'POST' && request.path === '/v1/actions/review.start');
+        expect(posts).toHaveLength(2);
+        expect(posts[1]!.body).toEqual(posts[0]!.body);
+        expect(requestIds).toEqual([requestIds[0], requestIds[0]]);
+        expect(admittedReviews.size).toBe(1);
+        const unconfirmed = t('sessionDrafts.executionRunStart.reviewUnconfirmed');
+        if (outcome === 'loses both answers') {
+            expect(screen.getTextContent()).toContain(unconfirmed);
+            expect(reviewRouterPush).not.toHaveBeenCalled();
+            expect(input().props.value).toBe('Inspect the change');
+        } else {
+            expect(screen.getTextContent()).not.toContain(unconfirmed);
+            expect(reviewRouterPush).toHaveBeenCalledExactlyOnceWith(
+                reviewViewRoute(admittedReviews.get(requestIds[0]!)!.reviewId, { serverId }));
+        }
+    });
+
+    it.each([
         ['session', 'single', 'unchanged'], ['session', 'workflow', 'unchanged'],
         ['workspace', 'single', 'unchanged'], ['workspace', 'workflow', 'unchanged'],
         ['session', 'single', 'changed'], ['session', 'single', 'refused'],
@@ -6274,7 +6311,8 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             ? { sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' } } : {}) });
         await reviewers(shape === 'workflow' ? ['claude', 'codex'] : ['claude']);
         await send('Inspect the change');
-        expect(requestIds).toHaveLength(1);
+        const attempts = next === 'refused' ? 1 : 2;
+        expect(requestIds).toEqual(Array.from({ length: attempts }, () => requestIds[0]));
         expect(reviewRouterPush).not.toHaveBeenCalled();
         loseReviewStartAcknowledgement = false;
         breakReviewStartReply = false;
@@ -6296,15 +6334,15 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             await setSessionActive(false);
             await send('Inspect the change');
             expect(failedResume).toHaveBeenCalledOnce();
-            expect(reviewPosts()).toHaveLength(1);
+            expect(reviewPosts()).toHaveLength(attempts);
             expect(reviewRouterPush).not.toHaveBeenCalled();
             await setSessionActive(true);
         }
         if (next === 'effect not attempted') {
             refuseReviewStartBeforeDispatch = true;
             await send('Inspect the change');
-            expect(reviewPosts()).toHaveLength(2);
-            expect(requestIds).toHaveLength(1);
+            expect(reviewPosts()).toHaveLength(attempts + 1);
+            expect(requestIds).toHaveLength(attempts);
             expect(reviewRouterPush).not.toHaveBeenCalled();
             refuseReviewStartBeforeDispatch = false;
         }
@@ -6312,23 +6350,23 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             await cutHomeOff();
             await send('Inspect the change');
             expect(screen.getTextContent()).toContain(t('settingsPlugins.targetSelection.unreachableThisHome'));
-            expect(requestIds).toHaveLength(1);
+            expect(requestIds).toHaveLength(attempts);
             expect(reviewRouterPush).not.toHaveBeenCalled();
             homeOffline = false;
         }
         if (next === 'another one refused') {
             await send('Inspect something else');
-            expect(requestIds).toHaveLength(2);
-            expect(requestIds[1]).not.toBe(requestIds[0]);
-            requestIds.splice(1);
+            expect(requestIds).toHaveLength(attempts + 1);
+            expect(requestIds.pop()).not.toBe(requestIds[0]);
         }
         await send(next === 'changed' ? 'Inspect the revised change' : 'Inspect the change');
-        expect(requestIds).toHaveLength(2);
-        if (next === 'changed' || next === 'refused') expect(requestIds[1]).not.toBe(requestIds[0]);
-        else expect(requestIds[1]).toBe(requestIds[0]);
+        expect(requestIds).toHaveLength(attempts + 1);
+        const resumedRequest = requestIds[attempts]!;
+        if (next === 'changed' || next === 'refused') expect(resumedRequest).not.toBe(requestIds[0]);
+        else expect(resumedRequest).toBe(requestIds[0]);
         expect(admittedReviews.size).toBe(next === 'changed' ? 2 : 1);
         expect(reviewRouterPush).toHaveBeenCalledExactlyOnceWith(
-            reviewViewRoute(admittedReviews.get(requestIds[1]!)!.reviewId, { serverId }));
+            reviewViewRoute(admittedReviews.get(resumedRequest)!.reviewId, { serverId }));
     });
 
     it.each([
@@ -6351,14 +6389,14 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await send('Keep this review request');
         await waitFor(() => expect(screen.getTextContent()).toContain('sessionDrafts.executionRunStart.reviewUnconfirmed'));
         expect(screen.getTextContent()).not.toContain('action_outcome_unknown');
-        expect(requestIds).toHaveLength(1);
+        expect(requestIds).toEqual([requestIds[0], requestIds[0]]);
         expect(onStarted).not.toHaveBeenCalled();
         expect(input().props.value).toBe('Keep this review request');
         loseReviewStartAcknowledgement = false;
         await send('Keep this review request');
-        await waitFor(() => expect(requestIds).toHaveLength(2));
+        await waitFor(() => expect(requestIds).toHaveLength(3));
         expect(requestIds[0]).toBeTypeOf('string');
-        expect(requestIds[1]).toBe(requestIds[0]);
+        expect(requestIds).toEqual([requestIds[0], requestIds[0], requestIds[0]]);
         expect(screen.getTextContent()).not.toContain('sessionDrafts.executionRunStart.reviewUnconfirmed');
     });
     it.each([

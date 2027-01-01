@@ -4040,7 +4040,19 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         scope: account.accountLifetime.scope,
         credentialKey: resolveAuthCredentialsScopeKey(account.credentials),
     }) : undefined;
-    const initial = await settleSync(await issue(account, params.signal, params.onTransportIssued));
+    let receipt = await issue(account, params.signal, params.onTransportIssued);
+    if (binding.actionId === REVIEW_START_ACTION_ID_V1 && !receipt.ok && receipt.effectAttempted !== false
+        && isActionOutcomeUnknownErrorCodeV1(receipt.errorCode)
+        && !params.signal?.aborted && account.accountLifetime.isCurrent()) {
+        // Ask for the same admitted Review with the exact envelope the Home already received.
+        const recovered = await issue(account, params.signal).catch((error: unknown) => {
+            if (params.signal?.aborted) return receipt;
+            throw error;
+        });
+        if (recovered.ok || recovered.effectAttempted !== false && recovered.errorCode !== invalid
+            && !isActionOutcomeUnknownErrorCodeV1(recovered.errorCode)) receipt = recovered;
+    }
+    const initial = await settleSync(receipt);
     if (params.onLostRolloutResponse && isDeploymentRolloutActionIdV1(binding.actionId)
         && !initial.ok && initial.effectAttempted !== false && isActionOutcomeUnknownErrorCodeV1(initial.errorCode)) {
         // Reuse the issued envelope, including its confirmation when this was the confirmed press.

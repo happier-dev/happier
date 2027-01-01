@@ -228,6 +228,10 @@ type ReviewRequest = Readonly<{
   /** After the reply was lost, the person stops the Run. */
   stopAfterCancel?: true;
   replayAfterLostReply?: boolean;
+  /** 'left': the first caller is gone by the time the held write goes on. */
+  replayDuringPreparation?: 'waiting' | 'left';
+  /** The repeat arrives the moment the first caller leaves, while its start is still ending. */
+  repeatWhileEnding?: true;
   attachedEngine?: boolean;
   isolatedReviewer?: 'role' | 'engine';
   /** As the command line asks: the Session's uncommitted changes, without naming its folder. */
@@ -626,6 +630,10 @@ async function startReview(request: ReviewRequest = {}) {
       return path.startsWith('/v1/artifacts/') && artifact ? { status: 200, data: artifact } : { status: 404, data: {} };
     });
     let accessTakenAway = false;
+    const preparing = createDeferred();
+    const repeatPreparation = createDeferred();
+    const allowPreparation = createDeferred();
+    let reviewPrepareCount = 0;
     const findingPrepares: { body: unknown; signature: unknown }[] = [];
     const preparedFindings = new Map<string, ReviewCommentPreparedRecordV1>();
     const savedFindings: StoredReviewCommentV1[] = [];
@@ -767,6 +775,12 @@ async function startReview(request: ReviewRequest = {}) {
         return { status: 200, data: { items } };
       }
       if (!path.startsWith('/v1/artifacts')) return { status: 404, data: {} };
+      if (request.replayDuringPreparation && path === '/v1/artifacts') {
+        reviewPrepareCount++;
+        if (reviewPrepareCount === 1) preparing.resolve();
+        else repeatPreparation.resolve();
+        await allowPreparation.promise;
+      }
       const mutation = readCarrierMutation(body);
       const id = String(mutation.id ?? path.split('/')[3]);
       const previous = artifacts.get(id);
@@ -1094,6 +1108,7 @@ async function startReview(request: ReviewRequest = {}) {
     }
     const settleWorkflows: Array<() => Promise<void>> = [];
     let settledArtifactId: string | undefined;
+    let repeated: Promise<unknown> | undefined;
     let reviewerWorkflow: ReturnType<typeof WorkflowRunStartRequestV1Schema.parse> | undefined;
     const createNativeExecutor = (admitted?: RequesterAccountActionContext) => {
           if (request.encrypted) expect(admitted).toBeUndefined();
@@ -1120,6 +1135,7 @@ async function startReview(request: ReviewRequest = {}) {
                 const metadata = currentArtifact.reviewMetadata as { state?: string } | undefined;
                 if (request.transportDisconnected) runRpc.cancelTransportRequests();
                 else runRpc.cancelTransportRequest(outerRequestId);
+                if (request.repeatWhileEnding) repeated = dispatchOnSocket(randomBytes(16).toString('hex'));
                 beforeCut = { state: metadata?.state ?? 'missing', runIds: executionRuns?.listPublic().map(run => run.runId) ?? [] };
               };
               if (request.cancelReviewAt === 'readiness' && artifacts.size > 0
@@ -1402,11 +1418,11 @@ async function startReview(request: ReviewRequest = {}) {
       method: `${machineId}:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`,
       requestId, callerAuthority: 'present_user', authorization: ACTION_API_SERVER_ORIGIN, machineAdmission, params: dispatch,
     }, undefined, 'authenticated_home_socket');
-    const dispatchReview = (requestId: string): Promise<unknown> => request.cancelReviewAt && runRpc
+    const dispatchReview = (requestId: string, signal = new AbortController().signal): Promise<unknown> => request.cancelReviewAt && runRpc
       ? dispatchOnSocket(requestId)
       : Promise.resolve(handlers.get(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)!(dispatch, { authorization: ACTION_API_SERVER_ORIGIN,
         ...(nativeEngine && (request.encrypted || request.restrictedInstallation)
-          ? { signal: new AbortController().signal, machineAdmission } : {}),
+          ? { signal, machineAdmission } : {}),
       }));
     const openReply = (raw: unknown) => {
       const result = parseExternalActionDaemonDispatchResult(raw);
@@ -1416,16 +1432,39 @@ async function startReview(request: ReviewRequest = {}) {
         material: invocationMaterial! })
         : response?.v === 1 ? response.execution : raw;
     };
-    const raw = await dispatchReview(outerRequestId);
+    const firstCaller = new AbortController();
+    const first = dispatchReview(outerRequestId, firstCaller.signal);
+    let second: Promise<unknown> | undefined;
+    if (request.replayDuringPreparation) {
+      await Promise.race([preparing.promise, first.then(() => {
+        throw new Error('The first Review did not reach its held Home write');
+      })]);
+      second = dispatchReview(randomBytes(16).toString('hex'));
+      await Promise.race([repeatPreparation.promise, new Promise(resolve => setTimeout(resolve, 750))]);
+      if (request.replayDuringPreparation === 'left') firstCaller.abort();
+      allowPreparation.resolve();
+    }
+    const raw = await first;
+    if (second) {
+      const repeat = openReply(await second);
+      expect(repeat, JSON.stringify(repeat)).toMatchObject({ ok: true, result: { reviewRound: { roundOrdinal: 1 } } });
+      if (request.replayDuringPreparation === 'waiting') {
+        expect(openReply(raw)).toEqual(repeat);
+        expect(reviewPrepareCount).toBe(1);
+      }
+      expect(artifacts.size).toBe(1);
+      expect(executionRuns!.listPublic()).toHaveLength(1);
+    }
     receiverStages.push('signed action returned');
     if (request.replayAfterLostReply) {
       // The first caller never saw its result. Resend the same Action envelope using a fresh transport ID.
+      const early = request.cancelReviewAt === 'readiness' ? openReply(await repeated!) : undefined;
       const [run] = executionRuns!.listPublic();
       const [reviewId] = artifacts.keys();
       const [workflowId] = launched;
       expect(reviewId).toBeTypeOf('string');
       expect(request.twoReviewers ? workflowId : run?.runId).toBeTypeOf('string');
-      const replay = openReply(await dispatchReview(randomBytes(16).toString('hex')));
+      const replay = early ?? openReply(await (repeated ?? dispatchReview(randomBytes(16).toString('hex'))));
       expect(artifacts.size).toBe(1);
       if (request.twoReviewers) expect(new Set(launched)).toEqual(new Set([workflowId]));
       else expect(executionRuns!.listPublic().map(run => run.runId)).toEqual([run!.runId]);
@@ -1433,7 +1472,8 @@ async function startReview(request: ReviewRequest = {}) {
         ...(request.twoReviewers ? {} : { results: [{ ok: true, result: { runId: run!.runId } }] }),
       } });
     }
-    const execution = openReply(raw);
+    // A caller that left gets no Review; the one that asked again does.
+    const execution = openReply(request.replayDuringPreparation === 'left' ? await second : raw);
     if (request.encrypted && artifacts.size && !request.cancelReviewAt) expect(execution, JSON.stringify(execution)).toMatchObject({ ok: true });
     for (const settle of settleWorkflows) await settle();
     if (request.encrypted && artifacts.size) {
@@ -2124,6 +2164,16 @@ describe('a Review with a model reviewer sent to the Machine that holds its Sess
     // The requester's own computer saves findings with their sign-in; the signed path is another person's computer.
     reviewReturnsFinding = request.cancelReviewAt === 'started' && 'installedAccountId' in request;
     await startReview({ detachedEngine: true, ...request });
+  });
+
+  it.each(['waiting', 'left'] as const)('prepares one Review when Start arrives again while its first write is held (first caller %s)', async replayDuringPreparation => {
+    await startReview({ detachedEngine: true, installedAccountId: 'machine-custodian',
+      encrypted: true, replayDuringPreparation });
+  });
+
+  it.each(['readiness', 'started'] as const)('gives one Review and Run to a repeat that arrives while the first start, left at %s, is still ending', async cancelReviewAt => {
+    await startReview({ detachedEngine: true, installedAccountId: 'machine-custodian',
+      cancelReviewAt, replayAfterLostReply: true, repeatWhileEnding: true });
   });
 
   it('returns the same Review and Run when Start is replayed after its reply was lost', async () => {

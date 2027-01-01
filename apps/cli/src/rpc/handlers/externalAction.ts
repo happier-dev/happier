@@ -140,7 +140,7 @@ export function registerExternalActionRpcHandler(
   rpc: RpcHandlerRegistrar,
   options: ExternalActionRpcRegistrationOptions,
 ): void {
-  const rolloutsInFlight = new Map<string, ReturnType<typeof executeExternalAction>>();
+  const startsInFlight = new Map<string, Readonly<{ execution: ReturnType<typeof executeExternalAction>; caller?: AbortSignal }>>();
   const register = (method: typeof EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1 | typeof RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW) =>
     rpc.registerHandler(method, async (raw, context) => {
     const sender = method === RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW ? context?.sendHostResourceWatchFrame : undefined;
@@ -275,21 +275,25 @@ export function registerExternalActionRpcHandler(
       ...(context?.ownerShareUnlisted ? { ownerShareUnlisted: true } : {}),
       ...(signal ? { signal } : {}),
     });
-    // After a lost reply the App sends the identical rollout again. While the first is still preparing there is
-    // no operation to observe yet, so the repeat joins it here; a second preparation would collide with its files.
-    const repeatKey = isDeploymentRolloutActionIdV1(request.actionId)
-      ? JSON.stringify([binding.accountId, request.actionId, binding.requestId, binding.requestEnvelopeDigest]) : null;
-    let execution = repeatKey === null ? undefined : rolloutsInFlight.get(repeatKey);
-    if (!execution) {
-      execution = execute();
-      if (repeatKey !== null) rolloutsInFlight.set(repeatKey, execution);
+    // After a lost reply the App sends the identical rollout or Review start again, often while the first is still
+    // preparing. The repeat waits for that one and takes its answer; a second preparation would collide with it.
+    // If the first caller of a Review start had left, that start may have been stopped halfway, so the repeat then
+    // asks for itself: what was started is returned, what was stopped starts.
+    const isReviewStart = request.actionId === REVIEW_START_ACTION_ID_V1;
+    const repeatKey = isReviewStart || isDeploymentRolloutActionIdV1(request.actionId)
+      ? JSON.stringify([binding.accountId, request.actionId, binding.requestId, binding.requestEnvelopeDigest,
+        ...(isReviewStart ? [request.principal] : [])]) : null;
+    let running = repeatKey === null ? undefined : startsInFlight.get(repeatKey);
+    while (repeatKey !== null && running) {
+      await running.execution.catch(() => undefined);
+      if (!isReviewStart || !running.caller?.aborted) break;
+      running = startsInFlight.get(repeatKey);
     }
-    let result: Awaited<typeof execution>;
-    try {
-      result = await execution;
-    } finally {
-      if (repeatKey !== null && rolloutsInFlight.get(repeatKey) === execution) rolloutsInFlight.delete(repeatKey);
+    if (!running) {
+      running = { execution: execute().finally(() => { if (repeatKey !== null) startsInFlight.delete(repeatKey); }), caller: signal };
+      if (repeatKey !== null) startsInFlight.set(repeatKey, running);
     }
+    const result = await running.execution;
     trace('rpc.completed');
     if (result.kind === 'invalid_request') return result;
     return createExternalActionDaemonDispatchResponse(result.prepared);
