@@ -2138,9 +2138,11 @@ describe('composed CLI managed Action origination', () => {
         const credentials = { token: owner.token, credentialProvenance: 'stored_session' as const, encryption: null };
         const storedSettings = { actionsSettingsV1: policy === 'ask' ? { v: 1, actions: {} }
             : { v: 1, actions: {}, approvalWaivedSurfaces: { [actionId]: ['cli', 'mcp', 'api'] } } };
-        setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse(storedSettings),
-            rawSettings: storedSettings, settingsVersion: 1, loadedAtMs: Date.now(), settingsSecretsReadKeys: [],
-            scopeKey: resolveAccountSettingsScopeKey(credentials) });
+        runWithServerHttpBaseUrl({ serverId: homeId, serverApiUrl: serverUrl }, () => {
+            setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse(storedSettings),
+                rawSettings: storedSettings, settingsVersion: 1, loadedAtMs: Date.now(), settingsSecretsReadKeys: [],
+                scopeKey: resolveAccountSettingsScopeKey(credentials) });
+        });
         const rows = () => db.managedMachine.findMany({ where: { presetId }, select: { id: true, controllerMachineId: true, admittedActionRequestId: true } });
         const connection = { token: owner.token, serverUrl, homeId, controller: owner.controller,
             externalActionMachineRequestPrivateKey: owner.keys.secretKey } as ManagedMachineAcquisitionDriverInput;
@@ -2161,7 +2163,7 @@ describe('composed CLI managed Action origination', () => {
                 return { managedId: machine.id };
             })(),
         });
-        const receiver = createReceiver();
+        const receiver = runWithServerHttpBaseUrl({ serverId: homeId, serverApiUrl: serverUrl }, () => createReceiver());
         const instance = await app(async request => {
             const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, ...ExternalActionDaemonDispatchRequestSchema.parse(request.callParams), executor: receiver,
                 currentAccountId: owner.account.id, currentMachineId: owner.controller.machineId, currentInstallationId: owner.controller.installationId,
