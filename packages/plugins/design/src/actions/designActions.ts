@@ -1,4 +1,4 @@
-import { z } from 'zod/v4';
+import { z } from 'zod';
 import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
 import type { JsonValue, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { PluginActionDeclaration } from '@happier-dev/plugin-sdk/actions';

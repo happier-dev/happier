@@ -1,7 +1,7 @@
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { ArtifactBlobReferenceV1Schema, type ArtifactRevisionV1, type CanvasNodeRefV1 } from '@happier-dev/plugin-sdk/resources';
-import { z } from 'zod/v4';
+import { z } from 'zod';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 
 import type { DesignBuildChangeSource } from '../../actions/designBuildActions.js';

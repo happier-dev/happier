@@ -1,7 +1,7 @@
 import type { JsonValue, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { PluginActionDeclaration } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { z } from 'zod/v4';
+import { z } from 'zod';
 
 import { createDesignImageAsset, decodeDesignImageAsset, DesignPickedImageV1Schema, DesignUploadedImageV1Schema } from '../artifacts/designMediaImport.js';
 import { designPackageAssetIdFromSha256 } from '../artifacts/designPackageV1.js';

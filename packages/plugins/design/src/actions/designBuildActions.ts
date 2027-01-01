@@ -1,4 +1,4 @@
-import { z } from 'zod/v4';
+import { z } from 'zod';
 import { DesignBuildChangeV1Schema, DesignBuildDecisionsV1Schema, DesignBuildFailedLookV1Schema, DesignBuildRepairV1Schema } from '@happier-dev/plugin-sdk/actions';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';

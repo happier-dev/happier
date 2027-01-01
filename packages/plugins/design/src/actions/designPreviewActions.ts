@@ -11,7 +11,7 @@ import {
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { encodeBase64, pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
-import { z } from 'zod/v4';
+import { z } from 'zod';
 
 import { DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 import { freezeDesignPreview } from '../artifacts/freezeDesignPreview.js';

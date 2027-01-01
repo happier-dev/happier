@@ -3,7 +3,7 @@
  * these locations through `openSurface`, and the hosted page reads them back. Every Studio location is a page-local
  * sub-path, so Back, Forward and a restored page land on the same view.
  */
-import { z } from 'zod/v4';
+import { z } from 'zod';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { DiscussionMessageRefV1Schema, type WorkspaceAddressV1 } from '@happier-dev/plugin-sdk/actions';

@@ -1,5 +1,5 @@
 import { AppFeaturePageV1Schema } from '@happier-dev/plugin-sdk/resources';
-import { z } from 'zod/v4';
+import { z } from 'zod';
 
 export const AppMapReadInputSchema = z.strictObject({
     workspaceId: z.string().min(1),

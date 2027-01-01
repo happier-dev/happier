@@ -4,7 +4,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { CanvasEditDecisionInputV1Schema, CanvasEditProposeInputV1Schema,
     prepareCanvasDiscussionMutationV1, type PrepareCanvasEditCandidateV1 } from '@happier-dev/plugin-sdk/actions';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
-import { z } from 'zod/v4';
+import { z } from 'zod';
 
 import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
 import { conflict, decodeDesignWorkContent, defineDesignAccountAction, designActionJsonSchema, openDesignArtifactRef } from './designActions.js';

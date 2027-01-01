@@ -1,4 +1,4 @@
-import { z } from 'zod/v4';
+import { z } from 'zod';
 import { DesignBuildFailedLookV1Schema } from '@happier-dev/plugin-sdk/actions';
 import { ArtifactBlobReferenceV1Schema, ArtifactRevisionV1Schema, ArtifactSavedByV1Schema } from '@happier-dev/plugin-sdk/resources';
 import { ComputerProviderIdV1Schema, ComputerTargetV1Schema, SessionImageFileReferenceV1Schema,

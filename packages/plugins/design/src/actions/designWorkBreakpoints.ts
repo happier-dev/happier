@@ -1,5 +1,5 @@
 import type { ArtifactRevisionProvenanceV1 } from '@happier-dev/plugin-sdk/resources';
-import { z } from 'zod/v4';
+import { z } from 'zod';
 
 import { DesignBreakpointsV1Schema, projectDesignBreakpoints } from '../artifacts/designSystemV1.js';
 import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';

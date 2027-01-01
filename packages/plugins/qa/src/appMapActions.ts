@@ -3,7 +3,7 @@ import type { PluginActionDeclaration } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { encodeBase64, type PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
 import { APP_FEATURE_PAGE_FOLDER, parseAppFeaturePageV1 } from '@happier-dev/plugin-sdk/resources';
-import { z } from 'zod/v4';
+import { z } from 'zod';
 
 import { APP_MAP_ACTION_IDS } from './appMapActionIds.js';
 import { AppMapReadInputSchema, AppMapReadResultSchema, type AppMapReadResult } from './appMapReadContract.js';

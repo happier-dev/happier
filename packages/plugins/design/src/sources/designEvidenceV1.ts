@@ -1,4 +1,4 @@
-import { z } from 'zod/v4';
+import { z } from 'zod';
 import { DesignTokenModesV1Schema } from '../artifacts/designSystemV1.js';
 
 export const DESIGN_ASPECTS = ['voice', 'colors', 'typography', 'spacing', 'shape', 'components'] as const;

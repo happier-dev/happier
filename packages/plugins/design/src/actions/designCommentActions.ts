@@ -1,6 +1,6 @@
 import { parsePluginHostActionInvocation, parseQualifiedPluginActionId, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { z } from 'zod/v4';
+import { z } from 'zod';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import {
     CanvasCommentAskAgentInputV1Schema, CanvasCommentListInputV1Schema, CanvasCommentReplyInputV1Schema,

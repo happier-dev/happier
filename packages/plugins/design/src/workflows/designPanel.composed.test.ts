@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { createHash, randomUUID } from 'node:crypto';
-import type { z } from 'zod/v4';
+import type { z } from 'zod';
 import { act } from 'react';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';

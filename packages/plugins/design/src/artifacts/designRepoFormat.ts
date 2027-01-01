@@ -1,7 +1,7 @@
 import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createPortablePathCollisionRegistry, isPortableRelativePath } from '@happier-dev/plugin-sdk/protocol';
-import { z } from 'zod/v4';
+import { z } from 'zod';
 
 import type { DesignRepoMarkupDiagnostic } from '../actions/designRepoContracts.js';
 import { escapeDesignMarkupText, inlineDesignCascade, serializeDesignAttributes, serializeDesignInlineStyles } from './designCode.js';

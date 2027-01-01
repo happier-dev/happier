@@ -1,4 +1,4 @@
-import { z } from 'zod/v4';
+import { z } from 'zod';
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { designCssCustomPropertyPattern, designId, DesignLayerTreeV1Schema, isDesignCssValue, sameDesignLayerTree } from './designMarkup.js';

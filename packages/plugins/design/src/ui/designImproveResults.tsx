@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { ArtifactRevisionV1Schema, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
-import type { z } from 'zod/v4';
+import type { z } from 'zod';
 
 import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
 import { designImprovementMediaSource, designPanelVariantRevisionKey, type DesignPanelImproveInputSchema, type projectDesignImprovementRounds } from '../workflows/designPanelResults.js';

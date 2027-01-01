@@ -1,4 +1,4 @@
-import { z } from 'zod/v4';
+import { z } from 'zod';
 import type { $ZodType } from 'zod/v4/core';
 import { ArtifactRevisionV1Schema } from '@happier-dev/plugin-sdk/resources';
 import { PluginJsonSchemaV2Schema } from '@happier-dev/plugin-sdk/manifest';

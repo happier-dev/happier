@@ -1,5 +1,5 @@
 import { CloudDesignPreviewDestinationV1Schema } from '@happier-dev/plugin-sdk/resources';
-import { z } from 'zod/v4';
+import { z } from 'zod';
 
 /** What the Home copy asks about its photos, and that copy's own stamp. */
 const question = z.object({ text: z.string(), at: z.number() }).optional();

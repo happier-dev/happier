@@ -1,6 +1,6 @@
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import valueParser from 'postcss-value-parser';
-import { z } from 'zod/v4';
+import { z } from 'zod';
 import { designBlockProvenanceAttribute, designBlockProvenanceAttributes, DesignLayerTreeV1Schema, mapDesignSvgPresentationAttributes, renameDesignCssVariables,
     type DesignLayerTreeV1, type DesignLayerV1 } from './designMarkup.js';
 import { DESIGN_GRADIENT_VECTOR_ATTRIBUTE } from '../render/designGradients.js';

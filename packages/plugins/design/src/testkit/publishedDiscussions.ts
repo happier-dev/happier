@@ -1,4 +1,4 @@
-import { z } from 'zod/v4';
+import { z } from 'zod';
 import {
     DiscussionCreateInputV1Schema, DiscussionCreateResultV1Schema, DiscussionListResultV1Schema,
 } from '@happier-dev/plugin-sdk/actions';

@@ -1,4 +1,4 @@
-import { z } from 'zod/v4';
+import { z } from 'zod';
 import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
 
 export function designActionJsonSchema(input: z.core.$ZodType): PluginJsonSchema {

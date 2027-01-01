@@ -1,5 +1,5 @@
 import type { PluginUiDeviceStateRequestV1, PluginUiDeviceStateResultV1, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
-import { z } from 'zod/v4';
+import { z } from 'zod';
 
 import { DesignPinnedFrameSchema } from '../artifacts/designExplore.js';
 import type { DesignMixPart } from './editor/designNavigation.js';

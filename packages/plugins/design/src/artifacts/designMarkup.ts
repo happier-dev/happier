@@ -3,7 +3,7 @@ import { computeSha256HexDigest, isRecord } from '@happier-dev/plugin-sdk';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import postcss from 'postcss';
 import valueParser from 'postcss-value-parser';
-import { z } from 'zod/v4';
+import { z } from 'zod';
 import { CanvasDesignIdV1Schema, CanvasLayerElementV1Schema, CanvasLayerTextV1Schema, CanvasLayerTreeV1Schema } from '@happier-dev/plugin-sdk/resources';
 
 export const designId = CanvasDesignIdV1Schema;

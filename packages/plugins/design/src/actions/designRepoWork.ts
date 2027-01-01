@@ -2,7 +2,7 @@ import { computeSha256HexDigest, type JsonValue, type PluginInvocationContext } 
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { encodeBase64, pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { createPortablePathCollisionRegistry, isPortableRelativePath } from '@happier-dev/plugin-sdk/protocol';
-import type { z } from 'zod/v4';
+import type { z } from 'zod';
 import { designBlockParameterKey, designPlacementResetAssetIds } from '../artifacts/designBlocks.js';
 import { projectDesignFrameHandoff } from '../artifacts/designExport.js';
 import { sameDesignInlineStyles, sameDesignLayerTree } from '../artifacts/designMarkup.js';

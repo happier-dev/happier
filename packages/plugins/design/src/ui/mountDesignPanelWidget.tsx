@@ -11,7 +11,7 @@ import { designBrowserMedia } from '../render/designBrowserMedia.js';
 import type { ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/plugin-sdk/automations';
-import type { z } from 'zod/v4';
+import type { z } from 'zod';
 
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
 import { projectDesignDiscussionMessage, readDesignCanvasDiscussions } from '../actions/designCommentActions.js';

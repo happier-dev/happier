@@ -1,6 +1,6 @@
 import { isRecord } from '@happier-dev/plugin-sdk';
 import { DeploymentEnvironmentRefV1Schema } from '@happier-dev/plugin-sdk/resources';
-import { z } from 'zod/v4';
+import { z } from 'zod';
 
 import { designId } from '../artifacts/designMarkup.js';
 

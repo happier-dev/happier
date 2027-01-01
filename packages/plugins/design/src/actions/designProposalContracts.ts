@@ -1,5 +1,5 @@
 import { CanvasEditProposeInputV1Schema, DiscussionCreateResultV1Schema, DiscussionPostResultV1Schema } from '@happier-dev/plugin-sdk/actions';
-import { z } from 'zod/v4';
+import { z } from 'zod';
 import { z as mini } from 'zod/mini';
 
 import { DesignImprovementRoundIdentitySchema } from '../ui/designDisplayedRevision.js';

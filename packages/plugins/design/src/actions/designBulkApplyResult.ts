@@ -1,4 +1,4 @@
-import { z } from 'zod/v4';
+import { z } from 'zod';
 import type { $ZodType } from 'zod/v4/core';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import {

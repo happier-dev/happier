@@ -1,4 +1,4 @@
-import { z } from 'zod/v4';
+import { z } from 'zod';
 import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { decodeBase64, readPaddedBase64DecodedLength } from '@happier-dev/plugin-sdk/protocol';

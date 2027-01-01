@@ -1,6 +1,6 @@
 import { isPluginError, isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
-import { z } from 'zod/v4';
+import { z } from 'zod';
 
 import { DesignLayerEditV1Schema, type DesignLayerEditV1 } from '../../artifacts/designWorkV1.js';
 import { isDesignNetworkFailure } from '../designMessages.js';

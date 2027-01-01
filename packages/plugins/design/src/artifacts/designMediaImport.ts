@@ -4,7 +4,7 @@ import type { HttpService } from '@happier-dev/plugin-sdk/http';
 import { decodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import postcss from 'postcss';
 import valueParser from 'postcss-value-parser';
-import { z } from 'zod/v4';
+import { z } from 'zod';
 
 import { createDesignPackageAssetV1, type DesignPackageAssetV1, type DesignPackageFontFaceV1 } from './designPackageV1.js';
 import { importDesignSvg, validateDesignSvgDocument, type DesignLayerTreeV1 } from './designMarkup.js';

@@ -1,7 +1,7 @@
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { ArtifactRevisionV1Schema, type ArtifactRevisionV1, type CanvasNodeRefV1 } from '@happier-dev/plugin-sdk/resources';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
-import { z } from 'zod/v4';
+import { z } from 'zod';
 
 const roundNumber = z.number().int().nonnegative();
 const runSelectionSchema = z.object({ selectedRound: roundNumber.default(0) }).catchall(z.unknown());
