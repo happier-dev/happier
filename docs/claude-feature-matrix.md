@@ -332,11 +332,7 @@ the session. Claude evaluates native modes, rules, and the Auto classifier befor
 requesting host input. The remote permission handler can reuse an existing session
 grant only when Claude offers a matching reusable rule for the call. A request
 without that offer waits for its own answer. In YOLO (`bypassPermissions`), the
-handler refuses the removals that Claude's own `rm`/`rmdir` safety check flags and
-returns the reason to Claude, so the turn continues without waiting for the user.
-`utils/claudeRemovalSafetyCheck.ts` recognizes that check by its reason text. The
-stream-json runner excludes requests from hooks; the pinned Agent SDK does not say
-who wrote the reason, so a hook that opens with Claude's wording is refused there.
+same handler can apply the Account's [file removal safety check preference](../apps/docs/content/docs/agents/claude.mdx#file-removal-safety-checks-in-yolo) to an individual Bash request. Both runners read Claude's `safetyCheck` origin and the removal-specific reason. The pinned Agent SDK omits the origin from its callback, so its process observer correlates the original control frame with that callback. Requests with unknown provenance or an explicit human-interaction requirement cannot use the automatic choices.
 
 The local permission bridge uses `utils/buildClaudePermissionHookResponse.ts`.
 Its `PermissionRequest` approvals include `updatedInput` only for changed
