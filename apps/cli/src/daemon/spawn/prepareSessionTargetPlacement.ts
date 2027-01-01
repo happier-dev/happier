@@ -683,7 +683,7 @@ export async function prepareSessionTargetWorkspace(
                 workspace = { hostRoot: sourceWorkspace.rootPath, targetRoot: keptRoot };
                 assertSessionTargetWorkspaceUnambiguous(workspace);
                 retainedCopy = input.projectFiles.selection?.kind === 'sync' ? undefined
-                    : await readRetainedCopy(input, keptRoot, signal);
+                    : await readRetainedCopy(input, keptRoot, signal, await input.projectFiles.resolveScmRegistry?.(signal));
                 return { workspace, directory: workspace.targetRoot, ...(retainedCopy ? { retainedCopy } : {}) };
             }
             workspace = { hostRoot: sourceWorkspace.rootPath, targetRoot: targetRootPath };
@@ -703,16 +703,17 @@ export async function prepareSessionTargetWorkspace(
             if (input.projectFiles.projectFilesSource) throw refusal('workspace_source_operation_unavailable', 'The selected Project files source is unavailable');
             const sourcePath = await realpath(input.workspace.hostRoot);
             const { materializeManagedWorkspaceSyncSeed } = await import('@/workspaces/sync/materializeManagedWorkspaceSyncSeed');
+            const registry = await input.projectFiles.resolveScmRegistry?.(signal);
             const materialized = await materializeManagedWorkspaceSyncSeed({ target: input.target,
                 sourcePath, targetPath: targetPathForCopy, retainedTargetPath: input.projectFiles.retainedCopyRoot,
                 activeServerDir: input.projectFiles.activeServerDir,
-                registry: await input.projectFiles.resolveScmRegistry?.(signal), signal, onProgress: input.projectFiles.onProgress,
+                registry, signal, onProgress: input.projectFiles.onProgress,
                 ...(input.projectFiles.selection && 'contentPolicy' in input.projectFiles.selection
                     && input.projectFiles.selection.contentPolicy ? { contentPolicy: input.projectFiles.selection.contentPolicy } : {}) });
             workspace = materialized.workspace;
             if (input.projectFiles.selection?.kind !== 'sync') copiedDirectory = materialized.targetRoot;
             if (materialized.outcome === 'copied') input.projectFiles.onWorkspaceSeed?.(materialized.baseline ?? null);
-            else if (input.projectFiles.selection?.kind !== 'sync') retainedCopy = await readRetainedCopy(input, workspace.targetRoot, signal);
+            else if (input.projectFiles.selection?.kind !== 'sync') retainedCopy = await readRetainedCopy(input, workspace.targetRoot, signal, registry);
         }
         if (input.projectFiles.selection?.kind === 'sync') {
             const materialized = await input.projectFiles.prepareSync!({ sourceRootPath: workspace.hostRoot, targetRootPath: workspace.targetRoot,
@@ -732,8 +733,8 @@ async function readRetainedCopy(
     input: Pick<Parameters<typeof deliverSessionTargetLaunch>[0], 'target' | 'projectFiles'>,
     folder: string,
     signal: AbortSignal,
+    registry: ScmBackendRegistry | undefined,
 ): Promise<SessionRetainedCopyFactV1> {
-    const registry = await input.projectFiles?.resolveScmRegistry?.(signal);
     const gitMarker = await input.target.exec(`if [ -e ${safeBashSingleQuote(posix.join(folder, '.git'))} ]; then printf git; fi`, signal);
     const factInput = { folder, registry, signal,
         origin: folder === input.projectFiles?.retainedCopyRoot ? input.projectFiles.retainedCopyOrigin ?? null : null };
