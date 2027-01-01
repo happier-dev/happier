@@ -3497,6 +3497,16 @@ describe('isApprovalRequiredByActionsSettings', () => {
       }
     },
   );
+  it.each(['widgets.definition.create', 'widgets.definition.duplicate'] as const)(
+    'asks before an Agent adds a widget to the library with %s, unless Agents may do it', (actionId) => {
+      const spec = getActionSpec(actionId);
+      const context = { surface: 'agent', authority: 'account_automation' } as const;
+      const waived = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [actionId]: ['agent'] } });
+      expect(resolveActionApprovalRouting({ actionId, spec, settings: EMPTY_SETTINGS, context }).required).toBe(true);
+      expect(resolveActionApprovalRouting({ actionId, spec, settings: waived, context }).required).toBe(false);
+    },
+  );
+
   it('keeps dangerous widget edits configurable while reversible UI defaults are direct', () => {
     const context = { surface: 'ui', authority: 'present_user' } as const;
     const confirmedByDefault = new Set<ActionId>([

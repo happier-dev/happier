@@ -451,7 +451,7 @@ export const WIDGET_DEFINITION_ACTION_SPECS_V1: readonly (PreNormalizedActionSpe
         : id === 'widgets.definition.delete'
           ? 'Delete the Account widget definition while retaining its placements for repair or removal.'
           : 'Read or author a reusable Account widget through the existing mode-aware Artifact owner.',
-    safety: id === 'widgets.definition.update' || id === 'widgets.definition.delete' || id === 'widgets.definition.saveFromSession' ? 'danger' : 'safe',
+    safety: read ? 'safe' : 'danger',
     returnsContent: 'none',
     sideEffectClass: read ? 'read' : 'write', changesAccount: !read, executionPlacement: 'account', requiredAuthority: 'account_automation',
     placements: [], bindings: { mcpToolName: id.replaceAll('.', '_'), rpcMethod: id },
