@@ -97,8 +97,8 @@ function matchConsoleStatements(before: readonly string[], after: readonly strin
     const matched: (number | undefined)[] = after.map(() => undefined);
     for (const [sql, indices] of indicesOf(after)) {
         const sources = earlier.get(sql) ?? [];
-        // Equal statements keep their order. When one of several was added or removed, nothing tells which.
-        if (sources.length !== 1 && sources.length !== indices.length) continue;
+        // Equal statements keep their order. When one was copied or removed, nothing tells which is the earlier one.
+        if (sources.length !== indices.length) continue;
         sources.forEach((source, position) => { matched[indices[position]!] = source; });
     }
     return matched;

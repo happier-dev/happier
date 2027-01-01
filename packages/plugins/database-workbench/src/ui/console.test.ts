@@ -107,6 +107,7 @@ it.each([
     { edit: 'changes the first of two equal statements', from: [setNote(1), setNote(1)], to: [setNote(3), setNote(1)], sent: ['alpha', 'beta'] },
     { edit: 'removes one of two equal statements', from: [setNote(1), setNote(1)], to: [setNote(1)], sent: [null] },
     { edit: 'adds a third equal statement', from: [setNote(1), setNote(1)], to: [setNote(1), setNote(1), setNote(1)], sent: [null, null, null] },
+    { edit: 'copies the second statement before the first', from: [setNote(1), setNote(2)], to: [setNote(2), setNote(1), setNote(2)], sent: [null, 'alpha', null] },
     { edit: 'adds a statement before the others', from: [setNote(1), setNote(2)], to: [setNote(4), ` ${setNote(1)}`, setNote(2)], sent: [null, 'alpha', 'beta'] },
     { edit: 'removes a statement and changes the other', from: [setNote(1), setNote(2)], to: [`${setNote(2)} and true`], sent: [null] },
 ])('sends a typed value only with the statement it was typed for when one edit $edit', async ({ from, to, sent }) => {
