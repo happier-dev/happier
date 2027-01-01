@@ -28,6 +28,7 @@ import { resolveExplicitSpawnScopedEnvironmentFromProcessEnv } from '@/daemon/sp
 import { takeCliApiTokenEnvironment } from '@/auth/cliApiTokenEnvironment';
 import type { EphemeralResolvedServerSelection } from '@/server/serverSelection';
 import { argvBeforeOptionTerminator, isHomeSelectionFlag, readFlagValue } from '@/cli/commands/shared/argvFlags';
+import { ACTION_CLI_SERVER_ID_FLAG } from '@/cli/actions/flags';
 import { readCliInvocationOptionArgs } from './invocationOptionArgs';
 import { isFamilyHelpRequest, isPlainTerminalCommand, isRootPromptFlag, isTopLevelHelpRequest } from './processArgs';
 import { resolveReleasedRegistryAgentCommand } from './releasedRegistryAgentCommand';
@@ -377,10 +378,16 @@ export async function dispatchCli(params: Readonly<{
   if (!isPrimaryRunner && !isCredentialFreeInvocation(params.args) && !isTopLevelHelpRequest(params.args)
     && ownsHomeConnection !== true && !ownsHomeConnection?.includes(params.args[1] ?? '')) {
     const { configuration } = await import('@/configuration');
-    if (configuration.apiServerUrl.startsWith('http://')) {
+    const optionArgs = readCliInvocationOptionArgs(params.args);
+    const http = configuration.apiServerUrl.startsWith('http://');
+    // HTTPS leaf selections keep their own route, as before typed HTTPS carrier selection.
+    if (http || (configuration.apiServerUrl.startsWith('https://') && !readFlagValue(optionArgs, ACTION_CLI_SERVER_ID_FLAG))) {
       const { runWithTypedCommandHomeTransport } = await import('@/api/connection/runWithRunnerHomeTransport');
-      return await runWithTypedCommandHomeTransport(() => dispatchSelectedCli(params),
-        { signal: params.signal, waitingLine: !wantsJson(readCliInvocationOptionArgs(params.args)) });
+      return await runWithTypedCommandHomeTransport(() => dispatchSelectedCli(params), {
+        signal: params.signal,
+        waitingLine: !wantsJson(optionArgs),
+        namedSavedHome: params.explicitServerSelection?.homeTarget.authority === 'saved_profile',
+      });
     }
     const endHomeWaits = (await import('@/api/client/silentHomeWait')).waitOnceForSilentHomes();
     try {

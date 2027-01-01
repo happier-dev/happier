@@ -1,9 +1,13 @@
+import { resolveDescriptorApplicationOrigin } from '@happier-dev/cli-common/homeEnrollment';
+import { readExplicitServerTlsOrigin } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 import { createNodeIrohHomeTunnelSession, readIrohRelayConfigFromEnv, type NodeIrohHomeTunnelSession } from '@happier-dev/iroh-native/node';
 import { readHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
 import { endSavedHttpHomeComparisons } from '@/api/client/savedHttpHomeAnswer';
-import { recordSilentHome, waitOnceForSilentHomes } from '@/api/client/silentHomeWait';
+import { recordSilentHome, resolveHomeAnswerTimeoutMs, waitOnceForSilentHomes } from '@/api/client/silentHomeWait';
 import { readServerHttpRuntimeHomeRecovery, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
+import { matchesServerProfileAddress } from '@/configuration/serverSelection';
+import type { DaemonHomeReadinessError } from '@/daemon/peer/iroh/failureClassification';
 import { requireCliIrohNative } from '@/packagedRuntime/installables/resolveCliIrohNative';
 import { resolveCurrentCliHomeTargetWithProfile } from '@/server/homeTarget';
 import { ACCOUNT_SETTINGS_REQUEST_TIMEOUT_MS } from '@/settings/accountSettings/accountSettingsRequestTimeout';
@@ -30,14 +34,9 @@ export async function runWithRunnerHomeTransport<T>(run: () => Promise<T>, signa
   }
 }
 
-/**
- * A command a person typed. A plain http address names the Home only near it: on a second computer nothing, or another
- * Home, answers there. Such a command holds the same connection as a runner until it ends. Where that fails as well,
- * the command runs as before and reports the outage in its own words, unless `onUnavailable` ends it: one that keeps
- * running would never get the connection back.
- */
 export async function runWithTypedCommandHomeTransport<T>(run: () => Promise<T>, options: Readonly<{
   signal?: AbortSignal;
+  namedSavedHome?: boolean;
   onUnavailable?: (error: unknown) => never;
   /** Names the Home in the terminal while the person waits for the connection. */
   waitingLine?: boolean;
@@ -60,8 +59,9 @@ export async function runWithTypedCommandHomeTransport<T>(run: () => Promise<T>,
 
 const WAITING_LINE_AFTER_MS = 2_000;
 
-async function openTypedCommandHomeConnection({ signal, waitingLine }: Readonly<{
-  signal?: AbortSignal; waitingLine?: boolean }>): Promise<RunnerHomeConnection | null> {
+async function openTypedCommandHomeConnection({ signal, waitingLine, namedSavedHome }: Readonly<{
+  signal?: AbortSignal; waitingLine?: boolean; namedSavedHome?: boolean;
+}>): Promise<RunnerHomeConnection | null> {
   // An added Session inherits the connection of its Session Host.
   if (!configuration.serverUrl || readHostedSessionScope()?.end) return null;
   const { profile } = await resolveCurrentCliHomeTargetWithProfile();
@@ -71,13 +71,30 @@ async function openTypedCommandHomeConnection({ signal, waitingLine }: Readonly<
   const line = waitingLine && process.stdout.isTTY && process.stderr.isTTY
     ? setTimeout(() => process.stderr.write(`Connecting to ${profile?.name ?? 'your Home'}…\n`), WAITING_LINE_AFTER_MS) : undefined;
   // Something can accept the connection and never answer. The private connection doesn't wait longer than a read would.
-  const patience = AbortSignal.timeout(ACCOUNT_SETTINGS_REQUEST_TIMEOUT_MS);
+  const serverUrl = resolveServerHttpBaseUrl();
+  const selectHttps = readExplicitServerTlsOrigin(serverUrl);
+  const patience = AbortSignal.timeout((selectHttps ? resolveHomeAnswerTimeoutMs() : undefined)
+    ?? ACCOUNT_SETTINGS_REQUEST_TIMEOUT_MS);
   try {
-    const nearby = await createLoopbackHomeIdentityProbe({ serverUrl: resolveServerHttpBaseUrl(),
+    const nearby = await createLoopbackHomeIdentityProbe({ serverUrl,
       expectedServerIdentityId: descriptor.homeServerIdentityId, signal: signal ? AbortSignal.any([signal, patience]) : patience })();
     if (nearby.status === 'ready') return null;
-    if (patience.aborted) recordSilentHome(resolveServerHttpBaseUrl());
-    return await openRunnerHomeConnection(signal);
+    if (!selectHttps) {
+      if (patience.aborted) recordSilentHome(serverUrl);
+      return await openRunnerHomeConnection(signal);
+    }
+    if (nearby.status !== 'server_unreachable') return null;
+
+    const { classifyDaemonHomeCarrierFailure, DaemonHomeReadinessError } =
+      await import('@/daemon/peer/iroh/failureClassification');
+    const failure = new DaemonHomeReadinessError(nearby);
+    const matchesAddress = (url: string | null | undefined) => Boolean(url && matchesServerProfileAddress({ serverUrl }, url));
+    const announcedOrigin = resolveDescriptorApplicationOrigin(descriptor);
+    if ((!namedSavedHome && (matchesAddress(process.env.HAPPIER_SERVER_URL) || matchesAddress(process.env.HAPPIER_LOCAL_SERVER_URL)))
+      || (!matchesAddress(announcedOrigin) && !matchesAddress(descriptor.canonicalServerUrl))) return null;
+
+    if (!classifyDaemonHomeCarrierFailure(failure).fallbackAllowed) return null;
+    return await openRunnerHomeConnection(signal, { serverUrl, failure });
   } finally {
     clearTimeout(line);
   }
@@ -85,7 +102,10 @@ async function openTypedCommandHomeConnection({ signal, waitingLine }: Readonly<
 
 type RunnerHomeConnection = Readonly<{ close(): Promise<void> }>;
 
-async function openRunnerHomeConnection(signal?: AbortSignal): Promise<RunnerHomeConnection | null> {
+async function openRunnerHomeConnection(
+  signal?: AbortSignal,
+  firstHttpsAnswer?: Readonly<{ serverUrl: string; failure: DaemonHomeReadinessError }>,
+): Promise<RunnerHomeConnection | null> {
   const { target, profile } = await resolveCurrentCliHomeTargetWithProfile();
   // Released URL-only Homes retain the configured invocation route.
   if (!profile || !target.descriptor) return null;
@@ -99,6 +119,7 @@ async function openRunnerHomeConnection(signal?: AbortSignal): Promise<RunnerHom
     const transport = await prepareDaemonHomeIrohTransport({
       profile,
       runner: true,
+      firstHttpsAnswer,
       signal,
       runtime: {
         get endpoint() { return { relayUrls }; },

@@ -111,6 +111,8 @@ type PrepareDaemonHomeIrohTransportInput = Readonly<{
   }>) | null;
   profile: DaemonHomeProfile;
   runner?: true;
+  /** The typed HTTPS command already attempted this direct address. Only initial selection uses that answer. */
+  firstHttpsAnswer?: Readonly<{ serverUrl: string; failure: DaemonHomeReadinessError }>;
   applicationCarrierEligibility?: HomeApplicationCarrierEligibility;
   token?: string;
   readProfile?: () => Promise<DaemonHomeProfile>;
@@ -496,12 +498,14 @@ async function prepareDaemonHomeIrohTransportOnce(
       readActiveServerFromSettingsFile(configuration.settingsFile)?.servers[profile.id]?.pairingServerUrl,
     ).data : undefined;
 
+  const firstHttpsAnswer = options.initialSelection ? input.firstHttpsAnswer : undefined;
   let verifiedApplicationOrigin: string | undefined;
   let missingCertificate: DaemonHomeReadinessError | undefined;
   const verifyDirectOrigin = async (runtimeOrigin: string): Promise<void> => {
     if (input.runner && !HomeApplicationOriginV1Schema.safeParse(runtimeOrigin).success) {
       throw new HomeCarrierPolicyError('unavailable', 'Selected Home application origin is unavailable');
     }
+    if (firstHttpsAnswer && matchesServerProfileAddress(firstHttpsAnswer, runtimeOrigin)) throw firstHttpsAnswer.failure;
     const token = readToken();
     const readiness = token
       ? await verifyAuthenticatedConnection(runtimeOrigin, token)
@@ -519,6 +523,7 @@ async function prepareDaemonHomeIrohTransportOnce(
       await verifyDirectOrigin(savedOrigin);
       return true;
     } catch (error) {
+      if (firstHttpsAnswer && error instanceof DaemonHomeReadinessError && error.code === 'client_certificate_unavailable') throw error;
       if (classifyDaemonHomeCarrierFailure(error, { named, certificateConfigured }).fallbackAllowed) return false;
       throw error;
     }
@@ -723,7 +728,9 @@ export async function prepareDaemonHomeIrohTransport(
     // outage, an unreachable declared origin must not strand startup on HTTPS.
     // The existing connection supervisor owns the only retry/backoff lifecycle.
     if (input.runner) {
-      initial = await prepareDaemonHomeIrohTransportOnce(routedInput, input.profile, { initialSelection: true, awaitDeclaredOrigin: true });
+      initial = await prepareDaemonHomeIrohTransportOnce(routedInput, input.profile, {
+        initialSelection: true, awaitDeclaredOrigin: !input.firstHttpsAnswer,
+      });
     } else if ((input.profile.homeConnectionDescriptor && resolveDescriptorApplicationOrigin(input.profile.homeConnectionDescriptor))
       || hasConfiguredHomeCertificateForUrl(resolveServerProfileApiUrl(input.profile))) {
       let lastError: unknown;
