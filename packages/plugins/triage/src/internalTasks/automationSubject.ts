@@ -5,6 +5,7 @@ import {
 } from '@happier-dev/plugin-sdk/automations';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { TaskSubjectIdentityV1Schema } from '@happier-dev/plugin-sdk/events';
+import { canPickUpTodoV1 } from '@happier-dev/plugin-sdk/protocol';
 import { TRIAGE_DATA_ACTION_EXECUTION_V1 } from '../accountExecution.js';
 import type { TaskList } from './source.js';
 
@@ -20,9 +21,9 @@ export const taskSubjectKinds = {
   },
 } as const;
 
-type OwnedTaskAutomationInventory = Pick<TaskList, 'scope' | 'todos'> & Readonly<{
+type OwnedTaskAutomationInventory = Pick<TaskList, 'scope'> & Readonly<{
+  todos: readonly (TaskList['todos'][number] & { canPickUp?: boolean })[];
   unavailableTasks: NonNullable<TaskList['unavailableTasks']>;
-  manualStartOnlyTasks: NonNullable<TaskList['manualStartOnlyTasks']>;
 }>;
 
 type TaskInventoryContext = Pick<PluginAccountActionContext, 'signal'> & Readonly<{
@@ -38,11 +39,16 @@ export async function readOwnedTaskAutomationInventory(
     code: 'reason' in list ? list.reason : 'task_storage_unavailable',
   });
   const { scope } = list;
+  const owned = list.todos.filter(task => (task.ownerAccountId ?? scope.accountId) === scope.accountId);
+  const manualOnly = input.includeAutomationReadiness
+    ? new Set(list.manualStartOnlyTasks?.filter(task => task.ownerAccountId === scope.accountId).map(task => task.taskId))
+    : undefined;
   return {
     scope,
-    todos: list.todos.filter(task => (task.ownerAccountId ?? scope.accountId) === scope.accountId),
+    todos: manualOnly === undefined ? owned : owned.map(task => task.readiness === undefined ? task : {
+      ...task, canPickUp: canPickUpTodoV1(task.state, task.readiness.ready) && !manualOnly.has(task.id),
+    }),
     unavailableTasks: list.unavailableTasks?.filter(task => task.ownerAccountId === scope.accountId) ?? [],
-    manualStartOnlyTasks: list.manualStartOnlyTasks?.filter(task => task.ownerAccountId === scope.accountId) ?? [],
   };
 }
 

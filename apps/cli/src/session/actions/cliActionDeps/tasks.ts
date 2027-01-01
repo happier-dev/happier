@@ -11,6 +11,7 @@ import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/ac
 import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import { configuration } from '@/configuration';
 import { REVIEW_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { readInitiatingActionCallerV1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { readAdmittedActionRequesterAccountId } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { readRequesterTokenAccountKvCredentials, requireSignedRequesterAccountContentCredentials } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createCliTaskResourceOptions, createCliTaskResourceClient } from '@/api/client/taskResourceTransport';
@@ -67,10 +68,14 @@ export function createCliTasksActionDeps(
         if (!shouldContinue()) throw Object.assign(new Error('task_scope_mismatch'), { code: 'task_scope_mismatch' });
       };
       const { createCliAccountKvJsonCollectionTransport, withCliReadRecoveryHistory } = await import('@/api/client/accountKvJsonTransport');
+      const caller = readInitiatingActionCallerV1(context?.actionCaller);
+      const workflowAutomationCause = context?.workflowAutomationCause
+        ?? (caller?.kind === 'workflowRun' && 'automation' in caller ? caller.automation?.cause
+          : caller?.kind === 'automationRun' ? caller.cause : undefined);
       const run = (readHistory?: ResourceDataKeyHistory) => executeInternalTaskAction({
         actionId, input, scope: { serverId: actionHomeId, accountId }, requireCurrent, createId: randomUUID,
         ...(workflowPlanSave ? { workflowPlanOrigin: workflowPlanSave.origin } : {}),
-        claimant, acceptanceAuthor, linkedEvidence, shares, admittedTaskStart: context?.admittedTaskStart,
+        claimant, acceptanceAuthor, linkedEvidence, shares, admittedTaskStart: context?.admittedTaskStart, workflowAutomationCause,
         ...(!tokenCreate && readOutsideBlockers ? { readOutsideBlockers } : {}),
         ...(context && isTodoWorkSpendingTakerV1(acceptanceAuthor) && !tokenCreate ? {
           spending: {

@@ -1,3 +1,4 @@
+import { canPickUpTodoV1 } from '@happier-dev/plugin-sdk/protocol';
 import { projectTriageRowPreview, sameTriagePreviewAddressV1, type TriageListPreviewMemberV1 } from './listWindowPreview.js';
 import type { PluginContributionIdentity } from '@happier-dev/plugin-sdk/manifest';
 import type { TriageListInvocationErrorV1 } from '../actions/listEntriesProtocol.js';
@@ -586,14 +587,14 @@ export function createTriageListLensMatcherV1(
         if (!('presence' in entry) || entry.presence.kind !== 'present') return false;
         const snapshot = entry.content?.outcome.snapshot;
         const readiness = snapshot?.taskReadiness;
-        if (lens.filters.ready === 'unstarted') {
-            return snapshot?.state.presentation === 'active' && snapshot.state.stage === 'unstarted' && readiness?.ready === true;
-        }
+        const stage = snapshot?.state.presentation === 'active' ? snapshot.state.stage : undefined;
+        const canPickUp = canPickUpTodoV1(stage, readiness?.ready);
+        if (lens.filters.ready === 'unstarted') return stage === 'unstarted' && canPickUp;
         if (notReadyReasonCounts && readiness?.ready === false
             && (readiness.reason === 'blocker_not_terminal' || readiness.reason === 'blocker_unreadable' || readiness.reason === 'on_hold')) {
             notReadyReasonCounts[readiness.reason] += 1;
         }
-        return readiness?.ready === lens.filters.ready;
+        return readiness !== undefined && canPickUp === lens.filters.ready;
     };
 }
 

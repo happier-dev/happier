@@ -8,7 +8,7 @@ import { triageTaskStatusCategoryV1 } from '@happier-dev/triage-protocol/v1';
 import { internalTaskStateV1 } from '../../../internalTasks/source.js';
 import type { TodoReadinessV1 } from '@happier-dev/plugin-sdk/protocol';
 import { projectTriageDisplayTextV1 } from '@happier-dev/triage-protocol/v1';
-import { readTriageJobProgressPieces, type TriageJobModel, type TriageJobPhase, type TriageJobPiece, type TriageJobTask } from './jobModel.js';
+import { isFinishedTriageJobGroup, readTriageJobProgressPieces, triageJobGroupMark, type TriageJobGroup, type TriageJobModel, type TriageJobPhase, type TriageJobPiece, type TriageJobTask } from './jobModel.js';
 
 /** Who has a Task, as its rows name them. */
 export type TriageJobDoer = Readonly<{ name: string; you: boolean }>;
@@ -17,7 +17,7 @@ export type TriageJobDoer = Readonly<{ name: string; you: boolean }>;
 export type TriageJobWords = Readonly<{
   text: ReturnType<typeof usePluginTranslation>;
   count: TriagePluralCountV1;
-  group: Readonly<Record<PieceGroup, string>>;
+  group: Readonly<Record<TriageJobGroup, string>>;
   phaseTitle: (phase: TriageJobPhase) => string;
   /** Progress when the phase’s full membership is known: under its picture, a phase nobody began only says its size. */
   phaseSummary: (phase: TriageJobPhase) => string;
@@ -37,21 +37,20 @@ export type TriageJobWords = Readonly<{
 }>;
 
 /** The Task's own status mark: a piece's group says more in words, never in a second mark. */
-export const TRIAGE_JOB_GROUP_STATUS: Readonly<Record<PieceGroup, TaskStatusCategory>> = Object.freeze({
+export const TRIAGE_JOB_GROUP_STATUS: Readonly<Record<TriageJobGroup, TaskStatusCategory>> = Object.freeze({
   needs_you: 'started', failed: 'started', working: 'started', ready_for_review: 'started', stopped: 'started',
-  can_start: 'unstarted', waiting: 'unstarted', done: 'completed', canceled: 'canceled',
+  can_start: 'unstarted', waiting: 'unstarted', backlog: 'backlog', done: 'completed', canceled: 'canceled',
 });
 
 /** A finished Task says its day where the reader is. */
 const DONE_DAY: Intl.DateTimeFormatOptions = { day: 'numeric', month: 'long' };
-const NOW_ORDER = ['needs_you', 'ready_for_review', 'working', 'can_start', 'stopped', 'failed'] as const satisfies readonly PieceGroup[];
-const FINISHED: ReadonlySet<PieceGroup> = new Set(['done', 'canceled']);
+const NOW_ORDER = ['needs_you', 'ready_for_review', 'working', 'can_start', 'stopped', 'failed'] as const satisfies readonly TriageJobGroup[];
 
 export function triageJobPhaseTally(pieces: readonly Pick<TriageJobPiece, 'group'>[]): Readonly<{ done: number; total: number; begun: boolean }> {
   let done = 0;
   let begun = false;
   for (const piece of pieces) {
-    if (FINISHED.has(piece.group)) done += 1;
+    if (isFinishedTriageJobGroup(piece.group)) done += 1;
     else if (piece.group === 'working' || piece.group === 'ready_for_review') begun = true;
   }
   return { done, total: pieces.length, begun: begun || done > 0 };
@@ -78,13 +77,15 @@ export function triageJobPhaseMark(phase: TriageJobPhase, complete: boolean): Pi
   if (status === 'completed') return 'done';
   if (status === 'canceled') return 'canceled';
   if (phase.questionWaiting) return 'needs_you';
-  const left = readTriageJobProgressPieces(phase).filter(piece => !FINISHED.has(piece.group));
+  const left = readTriageJobProgressPieces(phase).filter(piece => !isFinishedTriageJobGroup(piece.group));
   if (left.length > 0 && left.every(piece => piece.group === 'ready_for_review')) return 'ready_for_review';
-  return status === 'started' ? 'working' : 'can_start';
+  if (status === 'started') return 'working';
+  if (status === 'backlog' || (left.length > 0 && left.every(piece => piece.group === 'backlog'))) return 'waiting';
+  return 'can_start';
 }
 
 export function triageJobPhaseMarks(phase: TriageJobPhase): readonly PiecePictureMark[] {
-  return readTriageJobProgressPieces(phase).map(piece => ({ key: piece.key, state: piece.group, step: piece.column }));
+  return readTriageJobProgressPieces(phase).map(piece => ({ key: piece.key, state: triageJobGroupMark(piece.group), step: piece.column }));
 }
 
 export function readTriageUnseenTaskWaitLabelV1(text: ReturnType<typeof usePluginTranslation>): string {
@@ -119,13 +120,14 @@ export function useTriageJobWords(model: TriageJobModel): TriageJobWords {
     const titles = new Map<string, string>();
     for (const phase of model.phases) if (phase.task !== null) titles.set(phase.key, phase.task.title);
     for (const piece of model.pieces) titles.set(piece.key, piece.title);
-    const open = new Set(model.pieces.filter(piece => !FINISHED.has(piece.group)).map(piece => piece.key));
-    const group: Record<PieceGroup, string> = {
+    const open = new Set(model.pieces.filter(piece => !isFinishedTriageJobGroup(piece.group)).map(piece => piece.key));
+    const group: Record<TriageJobGroup, string> = {
       needs_you: text('plugins.triage.tasks.job.needsYou', 'Needs you'),
       failed: text('plugins.triage.tasks.job.failed', 'Failed'),
       can_start: text('plugins.triage.tasks.job.canStart', 'Can start'),
       working: text('plugins.triage.tasks.job.working', 'Working'),
       waiting: text('plugins.triage.tasks.job.waiting', 'Waiting'),
+      backlog: text('plugins.triage.tasks.backlog', 'Backlog'),
       ready_for_review: text('plugins.triage.status.readyForReview', 'Ready for review'),
       done: text('plugins.triage.tasks.job.done', 'Done'),
       stopped: describeTriageStoppedTask(undefined, text),
@@ -144,7 +146,7 @@ export function useTriageJobWords(model: TriageJobModel): TriageJobWords {
       return value === 0 ? [] : [some[key](value)];
     }).join(' · ');
     const pieceReason: TriageJobWords['pieceReason'] = piece => {
-      if (piece.group === 'waiting') {
+      if (piece.group === 'waiting' || piece.group === 'backlog') {
         const names = piece.after.flatMap(key => open.has(key) ? [titles.get(key) ?? ''] : []).filter(name => name !== '');
         if (names.length === 0 && piece.readiness?.ready === false && piece.readiness.reason === 'blocker_unreadable' && piece.waitsFor.some(wait => wait.kind === 'outside')) {
           return text('plugins.triage.tasks.job.waitsSourceCheck', 'Waiting for a source check');
@@ -155,7 +157,7 @@ export function useTriageJobWords(model: TriageJobModel): TriageJobWords {
         return readTriageTaskWaitLabelV1(readiness, text, count, names)
           ?? (piece.sessionLoading === true ? nameSession({ status: 'loading' }, undefined) : undefined);
       }
-      return FINISHED.has(piece.group) || piece.heldCount === 0 ? undefined
+      return isFinishedTriageJobGroup(piece.group) || piece.heldCount === 0 ? undefined
         : count('tasks.job.heldBy', piece.heldCount, { one: '{count} waits for it', other: '{count} wait for it' });
     };
     const share = (done: number, total: number) => text('plugins.triage.tasks.job.tally', '{done} of {total}', { done, total });
@@ -202,6 +204,7 @@ export function useTriageJobWords(model: TriageJobModel): TriageJobWords {
             : text('plugins.triage.tasks.job.works', '{name} works on it', { name: doer.name });
           case 'can_start': return pieceReason(piece) ?? group.can_start;
           case 'waiting': return pieceReason(piece);
+          case 'backlog': return [group.backlog, pieceReason(piece)].filter(Boolean).join(' · ');
           default: return [
             ...(doer === undefined ? [] : [doer.you ? text('plugins.triage.surface.row.you', 'You') : doer.name]),
             ...(piece.completedAt === undefined ? [] : [formatTriageDateTime(locale, 'day-month', DONE_DAY, piece.completedAt)]),

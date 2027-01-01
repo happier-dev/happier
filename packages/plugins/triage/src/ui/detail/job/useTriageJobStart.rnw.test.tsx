@@ -13,8 +13,10 @@ import { testkitTriageActionId } from '../../../sessions/testkit/entrySessionTes
 import { TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1 } from '../../../settings/actions.js';
 import { createTestkitAccountKv } from '../../../settings/testkit/accountKv.test-support.js';
 import { useTriageActions } from '../../actions/useTriageActions.js';
-import { TriageJobLead, TriageJobStartScope } from './JobStart.js';
+import { TriageJobLead, TriageJobStartScope, useTriageJobStartHere } from './JobStart.js';
 import { buildTriageJob } from './jobModel.js';
+import { TriageJobTop, TRIAGE_JOB_TOP_TEST_ID_V1 } from './JobTop.js';
+import { useTriageJobWords } from './jobWords.js';
 import { useTriageJobStart } from './useTriageJobStart.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -135,7 +137,8 @@ it.each([
   { name: 'the editable Task Project over a fixed Preset', mixed: false, reachable: true },
   { name: 'separate places for Tasks with different Projects or none', mixed: true, reachable: true },
   { name: 'the ordinary Start when a saved Project is unreachable', mixed: false, reachable: false },
-])('offers $name from the job Start', async ({ mixed, reachable }) => {
+  { name: 'one manual Start for a ready Backlog Task', mixed: false, reachable: true, backlog: true },
+])('offers $name from the job Start', async ({ mixed, reachable, backlog }) => {
   const agentTarget: AgentExecutionTargetV1 = { kind: 'agent', identity: { pluginId: 'happier.test.agent', localId: 'agent' } };
   const targetKey = buildAgentTargetKeyV2(agentTarget);
   const presetTarget = { serverId: 'server-a', machineId: 'machine-a' };
@@ -144,7 +147,13 @@ it.each([
   const root = { id: 'job', title: 'Build', state: 'unstarted', done: false, createdAt: 1, updatedAt: 1 } as const;
   const piece = { ...root, id: 'piece', parentId: root.id, readiness: { ready: true }, version: 3 } as const;
   const list: TaskList = { status: 'ok', scope: { accountId: 'owner', serverId: 'server-a' },
-    todos: [{ ...root, group: true }, { ...piece, startWorkspaceRefId: 'project-b' },
+    todos: [{ ...root, group: true }, { ...piece, state: backlog ? 'backlog' : 'unstarted', startWorkspaceRefId: 'project-b' },
+      ...(backlog ? [
+        { ...piece, id: 'blocked-backlog', state: 'backlog' as const,
+          readiness: { ready: false as const, reason: 'blocker_not_terminal' as const } },
+        { ...root, id: 'working', parentId: root.id, state: 'started' as const },
+        ...Array.from({ length: 6 }, (_, index) => ({ ...root, id: `done-${index}`, parentId: root.id, state: 'completed' as const, done: true })),
+      ] : []),
       ...(mixed ? [{ ...piece, id: 'other', startWorkspaceRefId: 'project-c' }, { ...piece, id: 'no-project' }] : [])],
     undoneOrder: [], completedOrder: [] };
   const model = buildTriageJob(list, internalTaskRef(root.id, 'owner', 'owner'))!;
@@ -156,11 +165,18 @@ it.each([
   const starts: ReturnType<typeof TriageStartEntrySessionInputV1Schema.parse>[] = [];
   const drafts: unknown[] = [];
   const calls: unknown[] = [];
+  function Top() {
+    const start = useTriageJobStartHere();
+    const words = useTriageJobWords(model);
+    return <TriageJobTop model={model} words={words} start={start} questionSessionId={() => undefined}
+      onOpen={() => undefined} onSeeCanStart={() => undefined} renderWho={() => null} />;
+  }
   function Surface() {
     const configuredActions = useTriageActions();
     return <TriageJobStartScope model={model} sourceInstanceId="11111111-1111-4111-8111-111111111111" canStart
       configuredActions={{ ...configuredActions, actions: configuredActions.actions.filter(action => action.actionId === 'fix') }}>
       <TriageJobLead model={model} isPhase={false} />
+      {backlog ? <Top /> : null}
     </TriageJobStartScope>;
   }
   let fixture!: PluginUiTestkit;
@@ -207,6 +223,12 @@ it.each([
   }); });
   try {
     const name = mixed ? 'Start 3 Tasks' : 'Start 1 Task';
+    if (backlog) {
+      expect(await fixture.getByRole('button', { name })).toBeDefined();
+      const summary = document.querySelector(`[data-testid="${TRIAGE_JOB_TOP_TEST_ID_V1}"]`)?.textContent;
+      expect(summary).not.toContain('Nothing can start right now');
+      expect(summary).toContain('Backlog');
+    }
     await act(async () => { await fixture.press(await fixture.getByRole('button', { name })); });
     const firstTarget = reachable ? taskTarget : presetTarget;
     const draftFor = (executionTarget: typeof taskTarget, directory: string) => expect.objectContaining({ executionTarget, directory });

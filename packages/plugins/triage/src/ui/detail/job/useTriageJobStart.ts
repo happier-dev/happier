@@ -195,10 +195,14 @@ export function presentTriageJobStartPiece(piece: TriageJobPiece, readyKeys?: Re
     ? { ...piece, group: 'waiting' } : piece;
 }
 
+export function canStartTriageJobPiece(piece: TriageJobPiece): boolean {
+  return piece.group === 'can_start' || (piece.group === 'backlog' && piece.readiness?.ready === true);
+}
+
 // A projected Task can still be offered while its deletion rewrite is waiting for a new version.
 function buildStartEntries(model: TriageJobModel | null, sourceInstanceId: string, allowRewritten: boolean): TriageBulkSessionsRequestV1['entries'] {
   return model?.pieces.flatMap(piece => {
-    if (piece.group !== 'can_start' || piece.access === 'view' || (piece.version === undefined && !allowRewritten)) return [];
+    if (!canStartTriageJobPiece(piece) || piece.access === 'view' || (piece.version === undefined && !allowRewritten)) return [];
     const { ref, title, version, startWorkspaceRefId } = piece;
     const display = projectInternalTaskSessionDisplayV1(ref.entryId, title);
     return [{

@@ -2,7 +2,7 @@ import type { InternalTaskGraphPreviewV1 } from '../actions/internalTaskActions.
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { buildTaskAddressKeyV1, readTaskBlockerAddressV1, type TaskResourceAddressV1 } from './taskResourceV1.js';
 import { indexTodoChildrenV1, readTodoDescendantIdsV1, readTodoReadinessGraphV1, type TaskGraphRow } from './todoReadinessGraphV1.js';
-import { resolveTodoStateV1, type TodoItemV1 } from './todoSessionLinkV1.js';
+import { canPickUpTodoV1, resolveTodoStateV1, type TodoItemV1 } from './todoSessionLinkV1.js';
 
 export type VersionedTodoV1 = Readonly<{ todo: TodoItemV1; version: number }>;
 type Blocker = NonNullable<TodoItemV1['blockedBy']>[number];
@@ -38,7 +38,10 @@ async function previewGraphChange(
     ]);
     const previousById = new Map(previousRows.map(row => [row.todo.id, row]));
     for (const row of nextRows) {
-      if (!row.todo.group && next.readiness(row).ready && !previous.readiness(previousById.get(row.todo.id)!).ready) {
+      if (row.todo.group) continue;
+      const before = previousById.get(row.todo.id)!;
+      if (canPickUpTodoV1(next.state(row)?.state, next.readiness(row).ready)
+        && !canPickUpTodoV1(previous.state(before)?.state, previous.readiness(before).ready)) {
         released.push({ taskId: row.todo.id, title: row.todo.title });
       }
     }

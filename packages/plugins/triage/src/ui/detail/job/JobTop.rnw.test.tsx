@@ -10,7 +10,7 @@ import { PluginUiPresentationHostProviderInternal, useOptionalPluginUiPresentati
 import { internalTaskRef, type TaskList } from '../../../internalTasks/source.js';
 import { phaseCameBackModel } from './phaseCameBackModel.js';
 import { TriageJobTop } from './JobTop.js';
-import { buildTriageJob, type TriageJobPiece } from './jobModel.js';
+import { buildTriageJob, localRefKey, type TriageJobActivity, type TriageJobPiece } from './jobModel.js';
 import { useTriageJobWords } from './jobWords.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -57,11 +57,11 @@ function QuestionHost(props: React.PropsWithChildren<{ answerable: string; about
 }
 
 async function show(sessions: Readonly<Record<string, string>>, answerable: string,
-  options: Readonly<{ tasks?: TaskList; phase?: boolean; open?: string; about?: Address; onCandidates?: (sessionIds: string[]) => void; working?: Readonly<Record<string, string>>; onWorkers?: (names: string[]) => void; onPreview?: (editions: readonly string[]) => void }> = {}) {
+  options: Readonly<{ tasks?: TaskList; activity?: ReadonlyMap<string, TriageJobActivity>; phase?: boolean; open?: string; about?: Address; onCandidates?: (sessionIds: string[]) => void; working?: Readonly<Record<string, string>>; onWorkers?: (names: string[]) => void; onPreview?: (editions: readonly string[]) => void }> = {}) {
   const tasks = options.tasks ?? list;
-  const job = buildTriageJob(tasks, internalTaskRef('job', 'owner', 'owner'))!;
+  const job = buildTriageJob(tasks, internalTaskRef('job', 'owner', 'owner'), { activity: options.activity })!;
   const built = options.open === undefined ? job : buildTriageJob(tasks, internalTaskRef(options.open, 'owner', 'owner'))!;
-  const pieces = built.pieces.map(piece => piece.title in sessions
+  const pieces = options.activity !== undefined ? built.pieces : built.pieces.map(piece => piece.title in sessions
     ? { ...piece, group: 'needs_you' as const }
     : piece.title in (options.working ?? {}) ? { ...piece, group: 'working' as const, takenBySessionId: options.working![piece.title]! } : piece);
   const model = { ...built, pieces };
@@ -94,6 +94,30 @@ async function candidates(sessions: Readonly<Record<string, string>>, tasks: Tas
 it('names the Task whose agent asks, also in a short job', async () => {
   expect(await show({ 'Agree on the texts': 'session-texts', 'Build the cart': 'session-cart' }, 'session-texts'))
     .toContain('Agree on the texts');
+});
+
+it('keeps questions and active work visible even when the Tasks are in Backlog', async () => {
+  const tasks: TaskList = { ...list, todos: list.todos.map(row => ['texts', 'cart', 'gift'].includes(row.id)
+    ? { ...row, state: 'backlog', ...(row.id === 'cart' ? { claimedAt: 1, attemptBinding: { sessionId: 'session-cart' } } : {}) }
+    : row) };
+  const key = (id: string) => localRefKey(internalTaskRef(id, 'owner', 'owner'), 'owner');
+  const activity = new Map<string, TriageJobActivity>([
+    [key('texts'), { questionWaiting: true }],
+    [key('cart'), { running: true }],
+  ]);
+  let workers: string[] = [];
+  const shown = await show({ 'Agree on the texts': 'session-texts' }, 'session-texts', {
+    tasks, activity, onWorkers: names => { workers = names; },
+  });
+  expect(shown).toContain('Agree on the texts');
+  expect(shown).toContain('The question');
+  expect(workers).toEqual(['Build the cart: session-cart']);
+  expect(buildTriageJob(tasks, internalTaskRef('job', 'owner', 'owner'), { activity })?.pieces)
+    .toEqual(expect.arrayContaining([
+      expect.objectContaining({ key: key('texts'), group: 'needs_you' }),
+      expect.objectContaining({ key: key('cart'), group: 'working' }),
+      expect.objectContaining({ key: key('gift'), group: 'backlog' }),
+    ]));
 });
 
 it('names the Task that holds the most up when one Session works on several', async () => {

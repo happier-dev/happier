@@ -3,8 +3,8 @@ import {
   Button, Collection, EmptyState, Form, Row, Select, Stack, Text, useHappierCollection, usePluginTheme,
   type CollectionAnatomy, type CollectionRowActions, type HappierCollectionGrouping,
 } from '@happier-dev/plugin-ui';
-import { HappierFilterChip, isFinishedTaskFlowState, PIECE_GROUP_ORDER, PieceMark, PiecePictureMini, projectTaskFlow, type PieceGroup } from '@happier-dev/plugin-ui/components';
-import { isShortTriageJob, readTriageJobProgressPieces, phaseNeighbours, type TriageJobModel, type TriageJobPhase, type TriageJobPiece, type TriageJobTask } from './jobModel.js';
+import { HappierFilterChip, PieceMark, PiecePictureMini, projectTaskFlow } from '@happier-dev/plugin-ui/components';
+import { isFinishedTriageJobGroup, isShortTriageJob, readTriageJobProgressPieces, phaseNeighbours, triageJobGroupMark, TRIAGE_JOB_GROUP_ORDER, type TriageJobGroup, type TriageJobModel, type TriageJobPhase, type TriageJobPiece, type TriageJobTask } from './jobModel.js';
 import type { TriageJobEditing } from './JobEditing.js';
 import { TriageJobFlow } from './JobFlow.js';
 import { useTriageJobStartHere } from './JobStart.js';
@@ -51,7 +51,7 @@ const FILTER_RADIUS_PX = 9;
 const FILTERS_NARROW = Object.freeze({ marginLeft: -10 });
 /** From here a phase's row has room for its small picture in the middle. */
 const PICTURE_ROW_MIN_PX = 600;
-const ATTENTION: ReadonlySet<PieceGroup> = new Set(['needs_you']);
+const ATTENTION: ReadonlySet<TriageJobGroup> = new Set(['needs_you']);
 
 /** List, Board and Flow: how the same Tasks are drawn, beside the section's name. */
 export function TriageJobViewSwitch(props: Readonly<{ words: TriageJobWords; view: TriageJobViewV1; onViewChange: (view: TriageJobViewV1) => void; fill?: boolean }>): React.ReactElement {
@@ -86,7 +86,7 @@ function Filters(props: Readonly<{
 }
 
 /** Columns a person expects on every job; the others stand only while something is in them. */
-const STANDING: ReadonlySet<PieceGroup> = new Set(['needs_you', 'can_start', 'working', 'waiting', 'ready_for_review', 'done']);
+const STANDING: ReadonlySet<TriageJobGroup> = new Set(['needs_you', 'can_start', 'working', 'waiting', 'ready_for_review', 'done']);
 const keyOf = (item: Readonly<{ key: string }>) => item.key;
 
 export function TriageJobSubTasks(props: TriageJobSubTasksProps): React.ReactElement {
@@ -253,7 +253,7 @@ type StepKey = (typeof STEP_KEYS)[number];
 
 /** How far each open Task is from now: what waits for nothing open, what waits only for that, and so on. */
 function stepsAhead(pieces: readonly TriageJobPiece[]): ReadonlyMap<string, StepKey> {
-  const open = pieces.filter(piece => !isFinishedTaskFlowState(piece.group));
+  const open = pieces.filter(piece => !isFinishedTriageJobGroup(piece.group));
   const { columns } = projectTaskFlow(open.map(({ key: id, after: blockedBy }) => ({ id, blockedBy })));
   return new Map(pieces.map(({ key }) => {
     const column = columns.get(key);
@@ -272,7 +272,7 @@ function stepWord(key: StepKey, { text, group }: TriageJobWords): string {
 }
 
 /** So many of a group stand at once; the rest is one press away. One or two more than that are simply shown. */
-const LISTED: Partial<Record<PieceGroup, number>> = { done: 4, waiting: 8 };
+const LISTED: Partial<Record<TriageJobGroup, number>> = { done: 4, waiting: 8 };
 const LISTED_ELSE = 12;
 const ON_BOARD = 5;
 
@@ -288,14 +288,14 @@ function JobPieces(props: TriageJobSubTasksProps & Readonly<{
 }>): React.ReactElement {
   const { model, words, onOpen, view, narrow = false } = props;
   const { text } = words;
-  const [unfolded, setUnfolded] = React.useState<ReadonlySet<PieceGroup>>(() => new Set());
+  const [unfolded, setUnfolded] = React.useState<ReadonlySet<TriageJobGroup>>(() => new Set());
   const pieces = React.useMemo(() => view === 'flow' ? props.pieces : [...props.pieces].sort(byWeight), [props.pieces, view]);
   // A long group shows its first Tasks and says under the last of them how many more there are.
   const { shown, totals, rest } = React.useMemo(() => {
-    const totals = new Map<PieceGroup, number>();
+    const totals = new Map<TriageJobGroup, number>();
     for (const piece of pieces) totals.set(piece.group, (totals.get(piece.group) ?? 0) + 1);
-    const rest = new Map<string, Readonly<{ group: PieceGroup; count: number }>>();
-    const seen = new Map<PieceGroup, number>();
+    const rest = new Map<string, Readonly<{ group: TriageJobGroup; count: number }>>();
+    const seen = new Map<TriageJobGroup, number>();
     const shown = view === 'flow' ? pieces : pieces.filter(piece => {
       const total = totals.get(piece.group)!;
       const most = view === 'board' ? ON_BOARD : LISTED[piece.group] ?? LISTED_ELSE;
@@ -314,8 +314,8 @@ function JobPieces(props: TriageJobSubTasksProps & Readonly<{
     groupOf: piece => steps.get(piece.key)!,
     retainEmpty: false,
   } : ({
-    axis: PIECE_GROUP_ORDER.filter(group => STANDING.has(group) && view === 'board' && !(narrow && group === 'needs_you') || pieces.some(piece => piece.group === group))
-      .map(group => ({ key: group, title: words.group[group], count: totals.get(group) ?? 0, mark: <PieceMark state={group} size={TRIAGE_JOB_ROW_MARK_PX} quiet={!totals.has(group)} />,
+    axis: TRIAGE_JOB_GROUP_ORDER.filter(group => STANDING.has(group) && view === 'board' && !(narrow && group === 'needs_you') || pieces.some(piece => piece.group === group))
+      .map(group => ({ key: group, title: words.group[group], count: totals.get(group) ?? 0, mark: <PieceMark state={triageJobGroupMark(group)} size={TRIAGE_JOB_ROW_MARK_PX} quiet={!totals.has(group)} />,
         ...(view === 'board' ? { emptyStatement: text('plugins.triage.tasks.job.nothingHere', 'Nothing here') } : {}),
         ...(ATTENTION.has(group) ? { tone: 'attention' as const } : {}) })),
     groupOf: piece => piece.group,

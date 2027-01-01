@@ -1,3 +1,4 @@
+import { canPickUpTodoV1 } from '@happier-dev/plugin-sdk/protocol';
 import { arePluginMachineMaterializationRefsEqual, computeCanonicalDomainSeparatedDigest, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import {
   runCheckpointedPluginEventObserverV1,
@@ -314,7 +315,7 @@ export function createTaskEventSourceAdapter(
       let list: Awaited<ReturnType<typeof readOwnedTaskAutomationInventory>>;
       try {
         list = await readOwnedTaskAutomationInventory(context, {
-          ...(event === taskReady ? { includeAutomationReadiness: true as const } : {}),
+          ...(event === taskReady || workExisting ? { includeAutomationReadiness: true as const } : {}),
           ...(full || accountId === undefined ? {} : {
             selection: { kind: 'ids' as const, tasks: [...pending].map(taskId => ({ ownerAccountId: accountId, taskId })) },
           }),
@@ -335,13 +336,12 @@ export function createTaskEventSourceAdapter(
       const present = new Set(unavailable.map(task => task.taskId));
       const markers = new Map<string, string>();
       const ownerAccountId = list.scope.accountId;
-      const manualOnly = new Set(list.manualStartOnlyTasks.map(task => task.taskId));
       for (const item of list.todos) {
         present.add(item.id);
-        const ready = item.readiness === undefined ? undefined : item.readiness.ready && !manualOnly.has(item.id);
+        const ready = item.canPickUp;
         const prior = state.readiness?.tasks.get(item.id);
         const oldParent = prior?.parent;
-        const rememberedReady = item.readiness?.ready === false && item.readiness.reason === 'blocker_unreadable'
+        const rememberedReady = canPickUpTodoV1(item.state, true) && item.readiness?.ready === false && item.readiness.reason === 'blocker_unreadable'
           ? prior?.ready ?? ready : ready;
         const previous = state.readiness === undefined ? undefined
           : updateReadinessIndex(state.readiness, item.id, { task: item, ownerAccountId, ready: rememberedReady });
@@ -363,7 +363,9 @@ export function createTaskEventSourceAdapter(
           }
         }
         else if (event === taskLabeled) {
-          if (!workExisting || (item.state === 'unstarted' && ready === true)) fact = item.labelChange;
+          if (workExisting ? item.state === 'unstarted' && ready === true : canPickUpTodoV1(item.state, true)) {
+            fact = item.labelChange;
+          }
         } else if ('fact' in declaration) {
           const lifecycle = TaskLifecycleFactsV1Schema.optional().parse('lifecycle' in item ? item.lifecycle : undefined);
           fact = lifecycle?.[declaration.fact];

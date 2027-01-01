@@ -7,7 +7,10 @@ import {
     type InternalTaskPlanCreateInputSchema,
     type InternalTaskScope,
 } from '@happier-dev/protocol/actions/internalTaskActions';
-import { isTodoBlockerFinishedV1, readTodoClaimedSessionIdV1, readTodoResponsibleAccountIdV1, resolveTodoStateV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import {
+    isTodoBlockerFinishedV1, makeTodoGiveBackTakeKeyV1, readTodoClaimedSessionIdV1, readTodoResponsibleAccountIdV1,
+    resolveTodoStateV1, type TodoBeforeTakeV1ProtocolSchema,
+} from '@happier-dev/protocol/todos/todoSessionLinkV1';
 
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { log } from '@/log';
@@ -15,7 +18,12 @@ import { t } from '@/text';
 
 import type { SavedPlanStepAssignment } from './planStepAssignments';
 
-type BoundTaskVersion = Readonly<{ taskId: string; scope: InternalTaskScope; expectedVersion: number }>;
+type BoundTaskVersion = Readonly<{
+    taskId: string;
+    scope: InternalTaskScope;
+    expectedVersion: number;
+    beforeTake?: ReturnType<typeof TodoBeforeTakeV1ProtocolSchema.parse>;
+}>;
 type ExecuteTask = (action: 'tasks.internal.read' | 'tasks.internal.list' | 'tasks.internal.transition', input: unknown) => Promise<unknown>;
 
 /** Why the plan's Tasks weren't taken, in the words the card shows. Nothing was started. */
@@ -32,11 +40,13 @@ async function readTask(executeValue: ExecuteTask, taskId: string) {
     throw taskFailure('reason' in reply ? reply.reason : 'task_read_unavailable');
 }
 
-async function releasePlanTakes(execute: ExecuteTask, takes: readonly BoundTaskVersion[], sessionId: string) {
-    for (const take of takes) {
+async function releasePlanTakes(execute: ExecuteTask, takes: readonly BoundTaskVersion[], sessionId: string, releasedState?: 'backlog') {
+    for (const { beforeTake, ...take } of takes) {
         try {
+            const restore = beforeTake && releasedState ? { ...beforeTake, state: releasedState } : beforeTake;
             const reply = InternalTaskTransitionOutputSchema.parse(await execute('tasks.internal.transition', {
-                ...take, state: 'unstarted', claim: { kind: 'release', attemptBinding: { sessionId } },
+                ...take, state: 'unstarted',
+                claim: { kind: 'release', attemptBinding: { sessionId }, ...(restore === undefined ? {} : { beforeTake: restore }) },
             }));
             if (reply.status !== 'applied') throw taskFailure('reason' in reply ? reply.reason : 'unavailable');
         } catch (error) {
@@ -117,11 +127,12 @@ export async function takePlanTasks(
     taskIds: readonly string[],
     markTakeUnconfirmed: (check: () => Promise<boolean>) => void,
     route: (rows: readonly PlanStartTask[], outside: ReadonlySet<string>) => Promise<ReadonlySet<string> | undefined>,
-): Promise<{ release?: () => Promise<void> } | null> {
+): Promise<{ release?: () => Promise<void>; releaseAcquired?: () => Promise<void> } | null> {
     if (!taskIds.length) {
         await route([], new Set());
         return {};
     }
+    const needsGiveBack = source.kind === 'session_plan_offer';
     const takes: BoundTaskVersion[] = [];
     const acquired: BoundTaskVersion[] = [];
     try {
@@ -139,7 +150,8 @@ export async function takePlanTasks(
         for (const { todo, scope } of [...claimed, ...ready]) {
             if (todo.version === undefined) throw taskFailure('task_version_unavailable');
             const taskId = todo.id;
-            const takeKey = JSON.stringify([source.kind, sessionId, source.id, taskId]);
+            const key = JSON.stringify([source.kind, sessionId, source.id, taskId]);
+            const takeKey = needsGiveBack ? makeTodoGiveBackTakeKeyV1(key) : key;
             const reply = await execute('tasks.internal.transition', {
                 taskId, scope, expectedVersion: todo.version, state: 'started',
                 claim: { kind: 'take', attemptBinding: { sessionId }, takeKey },
@@ -154,7 +166,8 @@ export async function takePlanTasks(
             if (reply?.status === 'applied' && reply.todo.version !== undefined) {
                 const take = { taskId, scope: reply.scope, expectedVersion: reply.todo.version };
                 takes.push(take);
-                if (todo.readiness?.ready === true) acquired.push(take);
+                if (reply.beforeTake !== undefined) acquired.push({ ...take, beforeTake: reply.beforeTake });
+                else if (!needsGiveBack && todo.readiness?.ready === true) acquired.push(take);
                 continue;
             }
             if (!reply || reply.status === 'uncertain' || reply.status === 'applied') {
@@ -167,5 +180,8 @@ export async function takePlanTasks(
         await releasePlanTakes(execute, acquired, sessionId);
         throw error;
     }
-    return takes.length > 0 ? { release: () => releasePlanTakes(execute, takes, sessionId) } : {};
+    return {
+        ...(takes.length > 0 ? { release: () => releasePlanTakes(execute, takes, sessionId) } : {}),
+        ...(needsGiveBack && acquired.length > 0 ? { releaseAcquired: () => releasePlanTakes(execute, acquired, sessionId, 'backlog') } : {}),
+    };
 }

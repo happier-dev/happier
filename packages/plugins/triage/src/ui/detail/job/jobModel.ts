@@ -1,4 +1,4 @@
-import { PIECE_GROUP_ORDER, projectTaskFlow, resolvePieceGroup, type PieceGroup, type PieceGroupInput } from '@happier-dev/plugin-ui/components';
+import { PIECE_GROUP_ORDER, isFinishedTaskFlowState, projectTaskFlow, resolvePieceGroup, type PieceGroup, type PieceGroupInput } from '@happier-dev/plugin-ui/components';
 import { readTaskBlockerAddressV1 } from '@happier-dev/plugin-sdk/events';
 import { readBundledPlanAgentKindV1, readTodoReturnAcceptanceV1, validateTodoGraphV1 } from '@happier-dev/plugin-sdk/protocol';
 import { projectTriageDisplayTextV1, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
@@ -7,6 +7,18 @@ import { internalTaskBlockerRef, internalTaskRef, internalTaskSessionLinks, orde
 import { triageEntryRowKey } from '../../../projection/listWindow.js';
 
 type Task = TaskList['todos'][number];
+
+export const TRIAGE_JOB_GROUP_ORDER = [...PIECE_GROUP_ORDER, 'backlog'] as const;
+export type TriageJobGroup = (typeof TRIAGE_JOB_GROUP_ORDER)[number];
+
+/** Backlog uses the existing quiet mark for work nobody has begun. */
+export function triageJobGroupMark(group: TriageJobGroup): PieceGroup {
+  return group === 'backlog' ? 'waiting' : group;
+}
+
+export function isFinishedTriageJobGroup(group: TriageJobGroup): boolean {
+  return isFinishedTaskFlowState(triageJobGroupMark(group));
+}
 export type TriageJobActivity = Readonly<Pick<PieceGroupInput, 'running' | 'questionWaiting' | 'lastAttempt' | 'held' | 'atRest' | 'sessionLoading'>>;
 export type TriageJobWait = Readonly<{ kind: 'outside'; ref: TriageEntryRefV1 }> | Readonly<{ kind: 'unreadable' }>;
 export type TriageJobTask = Readonly<{
@@ -40,7 +52,7 @@ function isUnfinished(state: Task['state']): boolean {
 
 type JobEdges = Readonly<{ after: readonly string[]; before: readonly string[]; waitsFor: readonly TriageJobWait[] }>;
 export type TriageJobPiece = TriageJobTask & JobEdges & Readonly<{
-  group: PieceGroup;
+  group: TriageJobGroup;
   phaseKey: string;
   column: number;
   heldCount: number;
@@ -75,7 +87,7 @@ export type TriageJobModel = JobProgress & Readonly<{
   root: TriageJobTask;
   phases: readonly TriageJobPhase[];
   childPhases: readonly TriageJobPhase[];
-  counts: Readonly<Record<PieceGroup, number>>;
+  counts: Readonly<Record<TriageJobGroup, number>>;
   complete: boolean;
   /** Visible descendants of an opened phase, including groups and their own returns. */
   readPhaseMembers?: () => readonly TriageJobTask[];
@@ -103,7 +115,7 @@ export function phaseNeighbours(model: TriageJobModel, phaseKey: string): { befo
 }
 
 type Row = { task: Task; ref: TriageEntryRefV1; key: string; group?: true; children: Row[]; parent?: Row };
-type Node = { row: Row; phaseKey: string; group: PieceGroup | null; column: number; after: readonly string[]; before: readonly string[]; waitsFor: TriageJobWait[]; blockers: TriageEntryRefV1[] };
+type Node = { row: Row; phaseKey: string; group: TriageJobGroup | null; column: number; after: readonly string[]; before: readonly string[]; waitsFor: TriageJobWait[]; blockers: TriageEntryRefV1[] };
 type ProjectedGraph = ReadonlyMap<string, { before: readonly string[]; after: readonly string[]; piece: boolean }>;
 type FlowRefusal = 'task_dependency_cycle' | 'task_blocker_added_after_start';
 const previewConnections = new WeakMap<TriageJobModel, (from: string, to: string) => FlowRefusal | null>();
@@ -353,7 +365,7 @@ function projectRoot(root: Row, viewer: string): TriageJobTask {
 }
 
 type JobPieceVisitor = Readonly<{
-  piece(row: Row, group: PieceGroup): void;
+  piece(row: Row, group: TriageJobGroup): void;
   openPhase(row: Row, start: number): void;
   closePhase(row: Row, end: number): void;
 }>;
@@ -386,11 +398,12 @@ function visitJobPieces(root: Row, activity?: JobOptions['activity'], visitor?: 
       continue;
     }
     const current = activity?.get(row.key);
-    const group = resolvePieceGroup({
+    const resolvedGroup = resolvePieceGroup({
       state: row.task.state, readiness: row.task.readiness, ...current,
       lastAttempt: row.task.state === 'completed' ? undefined : current?.lastAttempt,
     });
-    if (group === null) continue;
+    if (resolvedGroup === null) continue;
+    const group = row.task.state === 'backlog' && resolvedGroup === 'waiting' ? 'backlog' : resolvedGroup;
     count += 1;
     visitor?.piece(row, group);
   }
@@ -406,7 +419,7 @@ function projectJob(list: TaskList, rows: ReadonlyMap<string, Row>, root: Row, o
   const nodes = new Map<string, Node>();
   const pieceNodes: Node[] = [];
   const phaseRanges = new Map<Row, { start: number; end: number }>();
-  function addNode(row: Row, phaseKey: string, group: PieceGroup | null): Node {
+  function addNode(row: Row, phaseKey: string, group: TriageJobGroup | null): Node {
     const node: Node = { row, phaseKey, group, after: [], before: [], waitsFor: [], blockers: [], column: 0 };
     nodes.set(row.key, node);
     return node;
@@ -442,7 +455,7 @@ function projectJob(list: TaskList, rows: ReadonlyMap<string, Row>, root: Row, o
   const flow = projectTaskFlow([...nodes.values()].map(({ row, phaseKey, group, blockers }) => ({
     id: row.key,
     ...(group === null ? { group: true } : {
-      state: group, ...(phaseKey === directKey ? {} : { parentId: phaseKey }),
+      state: triageJobGroupMark(group), ...(phaseKey === directKey ? {} : { parentId: phaseKey }),
     }),
     blockedBy: blockers.map(ref => localRefKey(ref, viewer)),
   })));
@@ -457,7 +470,7 @@ function projectJob(list: TaskList, rows: ReadonlyMap<string, Row>, root: Row, o
   const graph = new Map([...nodes].map(([key, node]) => [key, { before: node.before, after: node.after, piece: node.group !== null }]));
   const affectedCounts = affectedHeldCounts(previousGraph, graph);
   const previousPieces = new Map(previous?.pieces.map(piece => [piece.key, piece]));
-  const counts = Object.fromEntries(PIECE_GROUP_ORDER.map(group => [group, 0])) as Record<PieceGroup, number>;
+  const counts = Object.fromEntries(TRIAGE_JOB_GROUP_ORDER.map(group => [group, 0])) as Record<TriageJobGroup, number>;
   const pieces: TriageJobPiece[] = [];
   const byPhase = new Map<string, TriageJobPiece[]>();
   for (const node of pieceNodes) {

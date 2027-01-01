@@ -780,6 +780,24 @@ describe('Internal Task Action revisions', () => {
     expect(reopened).not.toHaveProperty('todo.workSpendingLimitReachedAt');
   });
 
+  it('rejoins a plan Take saved by an older App without acquiring it', async () => {
+    const { port, rows } = planGraphFixture();
+    rows.set('todo.task', { key: 'todo.task', version: 4, value: createTodoItemV1({ id: 'task', title: 'Saved step' }, 1) });
+    const run = (input: unknown) => executeInternalTaskAction({ actionId: 'tasks.internal.transition',
+      input, scope: { serverId: 'home', accountId: 'account' }, port, createId: () => 'unused', requireCurrent() {} });
+    const originalKey = JSON.stringify(['session_plan_offer', 'lead', 'offer', 'task']);
+    const giveBackKey = makeTodoGiveBackTakeKeyV1(originalKey);
+    const take = (key: string) => run({ taskId: 'task', expectedVersion: 4, state: 'started',
+      claim: { kind: 'take', attemptBinding: { sessionId: 'lead' }, takeKey: key } });
+    await expect(take(originalKey)).resolves.toMatchObject({ status: 'applied', todo: { version: 5 } });
+    const replay = await take(giveBackKey);
+    expect(replay).toMatchObject({ status: 'applied', todo: { version: 5 } });
+    expect(replay).not.toHaveProperty('beforeTake');
+    expect(rows.get('todo.task')?.version).toBe(5);
+    await expect(take(makeTodoGiveBackTakeKeyV1(JSON.stringify(['session_plan_offer', 'lead', 'another-offer', 'task']))))
+      .resolves.toMatchObject({ status: 'refused', reason: 'task_claimed' });
+  });
+
   it('returns the pre-Take facts only for the committing call and refuses a stale give-back', async () => {
     const { port, rows } = planGraphFixture();
     const previous = { sessionId: 'original' };

@@ -49,6 +49,15 @@ describe('Triage job model', () => {
       .toEqual(['e', 'f']);
   });
 
+  it('puts Backlog in the Job picture and unfinished count without adding to Can start', () => {
+    const model = buildTriageJob(inventory([task('job', { group: true }),
+      task('ready', { parentId: 'job' }), task('saved', { parentId: 'job', state: 'backlog' }),
+    ]), ref('job'))!;
+    expect(model.counts).toMatchObject({ can_start: 1, backlog: 1 });
+    expect(triageJobPhaseMarks(model.phases[0]!).map(mark => mark.state)).toEqual(['can_start', 'waiting']);
+    expect(triageJobPhaseTally(model.pieces)).toEqual({ done: 0, total: 2, begun: false });
+  });
+
   it('keeps the existing flat job tally and piece identities after a refresh', () => {
     const list = inventory([task('job', { group: true }),
       task('done', { parentId: 'job', state: 'completed', done: true }), task('open', { parentId: 'job' })]);

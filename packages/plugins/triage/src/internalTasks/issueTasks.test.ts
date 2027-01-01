@@ -105,6 +105,7 @@ function outsideTakeFixture(...todos: TodoItemV1[]) {
     take: (replay?: ReturnType<typeof address>) => run('tasks.internal.create', {
       fields: { title: 'New work', about }, claim: { ...claim, ...(replay === undefined ? {} : { replay }) },
     }),
+    adopt: () => run('tasks.internal.create', { fields: { title: 'Imported issue', parentId: 'job', about } }),
     takePiece: () => run('tasks.internal.transition', { ...address('piece'), state: 'started', expectedVersion: 7, claim }),
     page: async () => {
       const list = await run('tasks.internal.list', {});
@@ -114,10 +115,17 @@ function outsideTakeFixture(...todos: TodoItemV1[]) {
   };
 }
 
+it('creates an unstarted Task when a tracker issue is added to a job without starting work', async () => {
+  const fixture = outsideTakeFixture(item('job', { group: true }));
+  await expect(fixture.adopt()).resolves.toMatchObject({
+    status: 'applied', todo: { id: 'new', state: 'unstarted', parentId: 'job', about },
+  });
+});
+
 it('starts loose work beside an unstarted job piece and projects its claim on the issue', async () => {
   const fixture = outsideTakeFixture(item('job'), item('piece', { parentId: 'job' }));
   await expect(fixture.take()).resolves.toMatchObject({
-    status: 'applied', todo: { id: 'new', attemptBinding },
+    status: 'applied', todo: { id: 'new', state: 'started', attemptBinding },
   });
   expect(fixture.version('job')).toBe(7);
   expect(fixture.version('piece')).toBe(7);

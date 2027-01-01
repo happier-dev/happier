@@ -1,3 +1,4 @@
+import { makeTodoGiveBackTakeKeyV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { describe, expect, it, vi } from 'vitest';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
 import type { BackgroundServiceContext, PluginCheckpointedEventSourceDefinitionV1 } from '@happier-dev/plugin-sdk/background-services';
@@ -299,8 +300,9 @@ describe('Task event source', () => {
   it('works existing ready Tasks once after opting in on the saved trigger', async () => {
     const f = await observeFixture('task-labeled', async ({ create, execute }) => {
       vi.setSystemTime(10_000);
-      for (const taskId of ['free', 'finished']) await create(taskId, { title: taskId });
-      for (const taskId of ['free', 'task', 'finished']) {
+      for (const taskId of ['free', 'finished', 'backlog']) await create(taskId, { title: taskId });
+      await execute('tasks.internal.transition', { taskId: 'backlog', state: 'backlog' });
+      for (const taskId of ['free', 'task', 'finished', 'backlog']) {
         await expect(execute('tasks.internal.edit', { taskId, fields: { labels: ['agent-ok'] } }))
           .resolves.toMatchObject({ status: 'applied' });
       }
@@ -329,6 +331,32 @@ describe('Task event source', () => {
       f.setIncludeExisting(false);
       expect(await f.observe()).toEqual([]);
     } finally { vi.useRealTimers(); await f.dispose(); }
+  });
+
+  it('reports a label set in Backlog once after the Task moves to To do', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const f = await observeFixture('task-labeled');
+    try {
+      vi.setSystemTime(Date.now() + 1_000);
+      await f.create('backlog', { title: 'Saved for later' });
+      await f.execute('tasks.internal.transition', { taskId: 'backlog', state: 'backlog' });
+      expect(await f.observe()).toEqual([]);
+      await expect(f.execute('tasks.internal.edit', { taskId: 'backlog', fields: { labels: ['agent-ok'] } }))
+        .resolves.toMatchObject({ status: 'applied', todo: { state: 'backlog' } });
+      await f.notify('todo.backlog');
+      expect(await f.observe()).toEqual([]);
+      await f.reconnect();
+      expect(await f.observe()).toEqual([]);
+
+      await expect(f.execute('tasks.internal.transition', { taskId: 'backlog', state: 'unstarted' }))
+        .resolves.toMatchObject({ status: 'applied', todo: { state: 'unstarted' } });
+      await f.notify('todo.backlog');
+      expect((await f.observe()).map(event => event.payload)).toEqual([
+        { task: { ownerAccountId: scope.accountId, taskId: 'backlog' }, labels: ['agent-ok'] },
+      ]);
+      await f.reconnect();
+      expect(await f.observe()).toEqual([]);
+    } finally { await f.dispose(); vi.useRealTimers(); }
   });
 
   it('reports a direct label edit once and reads only the invalidated Task', async () => {
@@ -380,6 +408,48 @@ describe('Task event source', () => {
       await f.notify(`todo.${open}`, `todo.${stopped}`);
       expect((await f.observe()).map(event => event.payload.task.taskId)).toEqual([open]);
     } finally { vi.useRealTimers(); await f.dispose(); }
+  });
+
+  it.each(['automatic', 'manual', 'moved to Ready'] as const)('handles a plan step given back to Backlog when start is %s', async mode => {
+    const f = await observeFixture('task-ready', f => f.create('plan-step', { title: 'Build' }));
+    try {
+      expect(await f.observe()).toEqual([]);
+      const address = { taskId: 'plan-step', ownerAccountId: scope.accountId };
+      const attemptBinding = { sessionId: 'lead' };
+      const takeKey = makeTodoGiveBackTakeKeyV1('start-press');
+      const read = await f.execute('tasks.internal.read', address);
+      if (read.status !== 'applied') throw new Error(JSON.stringify(read));
+      const taken = await f.execute('tasks.internal.transition', { ...address, expectedVersion: read.todo.version,
+        state: 'started', claim: { kind: 'take', takeKey, attemptBinding } });
+      if (taken.status !== 'applied' || !('beforeTake' in taken) || !taken.beforeTake) throw new Error(JSON.stringify(taken));
+      await f.notify('todo.plan-step');
+      expect(await f.observe()).toEqual([]);
+      await expect(f.execute('tasks.internal.transition', { ...address, expectedVersion: taken.todo.version,
+        state: 'unstarted', claim: { kind: 'release', attemptBinding, beforeTake: { ...taken.beforeTake, state: 'backlog' } },
+      })).resolves.toMatchObject({ status: 'applied', todo: { state: 'backlog' } });
+
+      await f.notify('todo.plan-step');
+      const afterGiveBack = await f.observe();
+      if (mode === 'automatic') {
+        expect(afterGiveBack).toEqual([]);
+        return;
+      }
+      if (mode === 'moved to Ready') {
+        await expect(f.execute('tasks.internal.transition', { ...address, state: 'unstarted' }))
+          .resolves.toMatchObject({ status: 'applied', todo: { state: 'unstarted' } });
+        await f.notify('todo.plan-step');
+        expect(await f.observe()).toMatchObject([{ payload: { task: address } }]);
+        await f.notify('todo.plan-step');
+        expect(await f.observe()).toEqual([]);
+        return;
+      }
+
+      const manual = await f.execute('tasks.internal.read', { ...address, start: {} });
+      if (manual.status !== 'applied' || !('start' in manual)) throw new Error(JSON.stringify(manual));
+      await expect(f.execute('tasks.internal.transition', { ...address, expectedVersion: manual.todo.version, start: {},
+        state: 'started', claim: { kind: 'take', attemptBinding: { sessionId: 'manual-worker' } },
+      })).resolves.toMatchObject({ status: 'applied', todo: { state: 'started', attemptBinding: { sessionId: 'manual-worker' } } });
+    } finally { await f.dispose(); }
   });
 
   it('rechecks descendants after a grandparent hold, a move, and Allow', async () => {

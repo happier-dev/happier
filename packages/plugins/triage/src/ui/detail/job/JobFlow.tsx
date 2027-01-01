@@ -2,9 +2,9 @@ import * as React from 'react';
 import {
   Collection, Row, Stack, Text, useHappierCollection, type CollectionAnatomy, type CollectionProps,
 } from '@happier-dev/plugin-ui';
-import { isFinishedTaskFlowState, PieceMark, PiecePictureMini } from '@happier-dev/plugin-ui/components';
+import { PieceMark, PiecePictureMini } from '@happier-dev/plugin-ui/components';
 import { taskWriteMessage } from '../../taskWriteMessage.js';
-import { previewTriageJobConnection, readTriageJobFlow, readTriageJobProgressPieces, type TriageJobModel, type TriageJobPhase, type TriageJobPiece, type TriageJobTask } from './jobModel.js';
+import { isFinishedTriageJobGroup, previewTriageJobConnection, readTriageJobFlow, readTriageJobProgressPieces, type TriageJobModel, type TriageJobPhase, type TriageJobPiece, type TriageJobTask } from './jobModel.js';
 import type { TriageJobEditing } from './JobEditing.js';
 import { useTriageJobIssue, type TriageJobIssue } from './jobIssues.js';
 import { TRIAGE_JOB_ROW_MARK_PX, TriageJobOutsideMark, TriageJobPieceMark, TriageJobQuietRow } from './JobRows.js';
@@ -41,8 +41,8 @@ export function TriageJobFlow(props: Readonly<{
     const rows = projection.rows.flat().map(({ id, members }) => {
       const phase = byId.get(id ?? model.root.key)!;
       const tasks = members.map(key => byPiece.get(key)!);
-      const begun = tasks.some(piece => !isFinishedTaskFlowState(piece.group));
-      const pieces = tasks.filter(piece => visible(piece) && (showDone || !begun || !isFinishedTaskFlowState(piece.group)));
+      const begun = tasks.some(piece => !isFinishedTriageJobGroup(piece.group));
+      const pieces = tasks.filter(piece => visible(piece) && (showDone || !begun || !isFinishedTriageJobGroup(piece.group)));
       return { phase, pieces };
     });
     const shown = new Set(rows.filter(({ phase, pieces }) => pieces.length > 0 || phase.pieces.length === 0).map(({ phase }) => phase.key));
@@ -130,8 +130,8 @@ export function TriageJobFlow(props: Readonly<{
   }), [columns, connect, edges, model, openGroups, tasks, text, words]);
   const closed = openGroups.size === 0 && items.some(item => item.kind === 'phase');
   // Finished Tasks step aside while others are open: they wait for nothing, and what waited for them can go on.
-  const aside = closed ? 0 : model.phases.filter(phase => (phase.task === null || openGroups.has(phase.key)) && phase.pieces.some(piece => !isFinishedTaskFlowState(piece.group)))
-    .reduce((sum, phase) => sum + phase.pieces.filter(piece => visible(piece) && isFinishedTaskFlowState(piece.group)).length, 0);
+  const aside = closed ? 0 : model.phases.filter(phase => (phase.task === null || openGroups.has(phase.key)) && phase.pieces.some(piece => !isFinishedTriageJobGroup(piece.group)))
+    .reduce((sum, phase) => sum + phase.pieces.filter(piece => visible(piece) && isFinishedTriageJobGroup(piece.group)).length, 0);
   return <Stack gap="small">
     {closed ? <Text tone="secondary"
       value={text('plugins.triage.tasks.job.flowHint', 'Press a phase to see its Tasks, and what waits for what.')} />

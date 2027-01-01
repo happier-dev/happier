@@ -1,3 +1,6 @@
+import type { TranscriptMessageLookupResult } from '@happier-dev/session-core/transcript';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { ACCOUNT_STORED_CONTENT_SESSION_TURN_WAITING_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import * as React from 'react';
 import { z } from 'zod';
 import { buildAskMeApprovalProfileIdV1 } from '@happier-dev/protocol/actions/approvalProfileIdV1';
@@ -273,7 +276,7 @@ async function renderPlan(options: { sessionId?: string; graph?: unknown; retain
     const replies = options.offer ? installSessionActionRpcBoundary(async request => {
         const { method, params } = request;
         if (!method.endsWith(':session.planOffer.respond.v1')) throw new Error(`Unexpected RPC ${method}`);
-        expect(params).toMatchObject({ offerId: 'published-offer' });
+        expect(params).toHaveProperty('offerId');
         if (!runtimeRunning) return { ok: false, errorCode: 'action_outcome_unknown' };
         await beforeOfferReply?.(request);
         const answer = params as { decision: string; responseId?: string };
@@ -360,6 +363,7 @@ async function renderPlan(options: { sessionId?: string; graph?: unknown; retain
         }
     }
     const kv = createAccountKvHttpFixture({ rows });
+    let beforeTaskSaveReply: (() => Promise<void>) | undefined;
     let beforeKvReply: (() => Promise<void>) | undefined;
     const answerKv = async (_input: unknown, { url, init }: { url: string; init?: RequestInit }) => {
         const response = await kv.handleFetch(url, init);
@@ -370,7 +374,11 @@ async function renderPlan(options: { sessionId?: string; graph?: unknown; retain
             homes.answer(serverId, `GET ${path}`, { status: 404,
                 body: { statusCode: 404, error: 'Not Found', message: `Route GET:${path} not found` } });
         }
-        if (init?.method === 'POST' && new URL(url).pathname === '/v1/kv') await beforeKvReply?.();
+        if (init?.method === 'POST') {
+            const path = new URL(url).pathname;
+            if (path === '/v1/kv/bulk') await beforeTaskSaveReply?.();
+            if (path === '/v1/kv') await beforeKvReply?.();
+        }
         return { status: response.status, body: await response.json() };
     };
     const allowTaskBatches = () => homes.answer(serverId, 'POST /v1/kv/bulk', { select: answerKv });
@@ -598,6 +606,7 @@ async function renderPlan(options: { sessionId?: string; graph?: unknown; retain
         },
     });
     const endedOfferWaits: string[] = [];
+    let publishRevisedOffer: (() => Promise<unknown>) | undefined;
     const computer = options.realOfferSource ? await (async () => {
         const { BasePermissionHandler } = await import('../../../../../../cli/src/agent/permissions/BasePermissionHandler');
         const { RpcHandlerManager } = await import('../../../../../../cli/src/api/rpc/RpcHandlerManager');
@@ -606,6 +615,14 @@ async function renderPlan(options: { sessionId?: string; graph?: unknown; retain
             protected getLogPrefix() { return '[plan offer card]'; }
         }
         const rpc = new RpcHandlerManager({ scopePrefix: source.sessionId, scopeKind: 'session', encryptionMode: 'plain', logger: () => {} });
+        const journal = new Map<string, TranscriptMessageLookupResult>();
+        const features = createRootLayoutFeaturesResponse();
+        features.capabilities.accountStoredContentCompatibility = {
+            v: 1,
+            minimumProtocolVersion: ACCOUNT_STORED_CONTENT_SESSION_TURN_WAITING_PROTOCOL_VERSION,
+            currentProtocolVersion: ACCOUNT_STORED_CONTENT_SESSION_TURN_WAITING_PROTOCOL_VERSION,
+            declarationTransport: 'http-header-and-socket-auth-v1',
+        };
         const client = createMutableApiSessionClientFixture({
             sessionId: source.sessionId,
             metadata: options.continuingOffer ? {} : applyAcpSessionModeIntentSessionMetadata({}, { v: 1, modeId: 'plan', updatedAt: 1 }),
@@ -617,10 +634,29 @@ async function renderPlan(options: { sessionId?: string; graph?: unknown; retain
             },
             overrides: {
                 rpcHandlerManager: rpc,
+                getServerFeaturesSnapshot: () => ({ status: 'ready', features }),
+                prepareQuestionTurnYield: () => async () => true,
+                getStoredContentEncryptionContext: () => ({ mode: 'plain', ctx: null }),
+                enqueueAgentMessageCommitted: async (provider: string, body: unknown, opts: { localId: string; meta?: unknown }) => {
+                    const { localId, meta } = opts;
+                    journal.set(localId, { id: localId, seq: 1, localId, sidechainId: null, createdAt: 1, updatedAt: 1,
+                        content: { t: 'plain', v: { role: 'agent', content: { type: 'output', data: body, provider }, meta } } });
+                    return { persisted: true, delivered: true };
+                },
+                readCommittedTranscriptMessageByLocalId: async (localId: string) => {
+                    const message = journal.get(localId);
+                    return message ? { type: 'found', message } : { type: 'not_found' };
+                },
                 clearQuestionWaitTurn: async (turns: readonly string[] = []) => { endedOfferWaits.push(...turns); },
             },
         });
         new PlanOfferHandler(client);
+        publishRevisedOffer = () => rpc.invokeLocal(SESSION_RPC_METHODS.SESSION_PLAN_OFFER, {
+            mode: 'wait', plan: projectedOffer().plan,
+        }, { rpcContext: { sessionActionOrigin: {
+            v: 1, caller: { kind: 'session', sessionId: source.sessionId, starterDepth: 0, turnDepth: 0 },
+            sourceTurnId: 'revised-turn', requestId: 'revision-offer', callerPermissionMode: 'default',
+        } } });
         respondAtSource = ({ method, params }) => rpc.handleRequest({
             method, params, actingAccountId: accountId, callerAuthority: 'present_user',
             authorization: { kind: 'session.write', sessionId: source.sessionId, authority: 'sessionOwner' },
@@ -762,7 +798,7 @@ async function renderPlan(options: { sessionId?: string; graph?: unknown; retain
     const arrivalReads = () => homes.requests.filter(entry => entry.method === 'GET'
         && entry.path.includes('/messages/by-local-id/'));
     const removeOffer = () => source.update({ messages: [], reducerState: null, metadata: null, agentState: { requests: {} } });
-    return { screen, computer, respondAtSource, endedOfferWaits, sessionId: source.sessionId, mount, mountOffer, replies, credentials, removeOffer, readTasks, allowTaskBatches,
+    return { screen, computer, respondAtSource, publishRevisedOffer, endedOfferWaits, sessionId: source.sessionId, mount, mountOffer, replies, credentials, removeOffer, readTasks, allowTaskBatches,
         readTaskRows: () => [...rows.values()],
         replaceOffer: () => { offerStatus = 'replaced'; }, startBesideRow, respondToPermission, serverId, navigate, publishReplacement, reopenStarted, openLaterOffer,
         takeForAutomation, pending, publishApproved, deliveries, arrivalReads, storeReferences,
@@ -770,6 +806,7 @@ async function renderPlan(options: { sessionId?: string; graph?: unknown; retain
         onOfferReply: (check: NonNullable<typeof beforeOfferReply>) => { beforeOfferReply = check; }, refuseReferences: (refuse: boolean) => { refuseReferences = refuse ? 'forbidden' : false; },
         setHistoryLoaded: (isLoaded: boolean) => source.update({ messages: [], reducerState: null, metadata: null, agentState: null, historyState: { isLoaded, hasOlder: false, isLoadingOlder: false } }),
         conflictOnReferences: () => { refuseReferences = 'conflict'; },
+        onTaskSaveReply: (hook: () => Promise<void>) => { beforeTaskSaveReply = hook; },
         onKvReply: (hook: () => Promise<void>) => { beforeKvReply = hook; },
         refuseTaskWrites: (refuse: boolean) => { refuseTaskWrites = refuse; },
         refuseNextTake: () => { refuseTake = true; },
@@ -2306,7 +2343,78 @@ it('can press Start again when the read-only source check receives no answer', a
     expect(plan.endedOfferWaits).toEqual(['plan-turn']);
 });
 
-it.each(['change', 'start'] as const)('keeps saved Tasks and Takes if another client can %s the live offer after the check', async decision => {
+it.each(['decline', 'change'] as const)('gives back only this Start’s Takes when the live offer answers %s during Save', async decision => {
+    const plan = await renderPlan({ graph: tasks, receiveReferences: true, offer: true, realOfferSource: true });
+    let saved: ReturnType<typeof plan.readTasks> = [];
+    let closed: unknown;
+    plan.onTaskSaveReply(async () => {
+        // The Home can answer a bulk read as well as a write at this URL.
+        const rows = plan.readTasks();
+        if (saved.length || rows.length === 0) return;
+        saved = rows;
+        closed = await plan.respondAtSource!({ ...plan.replies[0]!, params: {
+            offerId: 'published-offer', decision, responseId: '23ecb70e-093e-4282-85a3-4f4d0a956d7f',
+        } });
+    });
+    await plan.screen.pressByTestIdAsync('plan-card-start');
+    await waitForHomeGovernance(() => expect(closed).toMatchObject({ ok: true }));
+    expect(saved).toHaveLength(3);
+    expect(saved.map(task => task.state)).toEqual(['unstarted', 'unstarted', 'unstarted']);
+    expect(saved.every(task => !task.attemptBinding)).toBe(true);
+    await waitForHomeGovernance(() => expect(plan.replies).toHaveLength(2));
+    expect(plan.computer?.getAgentStateSnapshot()?.waitingSessionPlanOfferV1?.offer.status).toBe(decision === 'decline' ? 'declined' : 'changed');
+    expect(plan.endedOfferWaits).toEqual(['plan-turn']);
+    expect(plan.replies.map(reply => reply.params)).toEqual([
+        expect.objectContaining({ decision: 'check_start' }), expect.objectContaining({ decision: 'start' }),
+    ]);
+    await waitForHomeGovernance(() => expect(plan.readTasks().every(task => !task.attemptBinding)).toBe(true));
+    const final = plan.readTasks();
+    expect(final.map(task => task.id)).toEqual(saved.map(task => task.id));
+    expect(final.every(task => !task.attemptBinding)).toBe(true);
+    expect(final.map((task, i) => task.version - saved[i]!.version).sort()).toEqual([0, 0, 2]);
+    for (const [index, task] of final.entries()) {
+        const previous = saved[index]!;
+        if (task.version === previous.version) continue;
+        expect(task.state).toBe('backlog');
+        expect(task.assignee).toEqual(previous.assignee);
+        expect(task.owner).toEqual(previous.owner);
+    }
+    expect(plan.deliveries()).toEqual([]);
+    expect(plan.pending.enqueued.size).toBe(0);
+});
+
+it.each(['waiting', 'changed'] as const)('keeps the revised plan’s Takes when Retry follows a %s offer', async prior => {
+    const plan = await renderPlan({ graph: tasks, receiveReferences: true, offer: true, realOfferSource: true, offerReply: 'lost-before-answer' });
+    await plan.screen.pressByTestIdAsync('plan-card-start');
+    await waitForHomeGovernance(() => expect(plan.screen.findByTestId('plan-card-retry')).toBeTruthy());
+    const taken = plan.readTasks().find(task => task.attemptBinding?.sessionId === 'lead-session');
+    expect(taken).toBeDefined();
+    expect(plan.deliveries()).toEqual([]);
+
+    if (prior === 'changed') {
+        await expect(plan.respondAtSource!({ ...plan.replies[0]!, params: {
+            offerId: 'published-offer', decision: 'change', responseId: '23ecb70e-093e-4282-85a3-4f4d0a956d7f',
+        } })).resolves.toMatchObject({ ok: true });
+        expect(plan.computer?.getAgentStateSnapshot()?.waitingSessionPlanOfferV1?.offer.status).toBe('changed');
+    }
+    await expect(plan.publishRevisedOffer!()).resolves.toEqual({ offerId: 'revision-offer' });
+    expect(plan.computer?.getAgentStateSnapshot()?.waitingSessionPlanOfferV1?.offer.revisesOfferId).toBe('published-offer');
+    const revision = await plan.mountOffer();
+    await revision.pressByTestIdAsync('plan-card-start');
+    await waitForHomeGovernance(() => expect(plan.pending.enqueued.size).toBe(1));
+    expect(plan.computer?.getAgentStateSnapshot()?.waitingSessionPlanOfferV1?.offer.status).toBe('started');
+    expect(plan.readTasks().find(task => task.id === taken?.id)).toMatchObject({
+        version: taken?.version, takeReceipt: taken?.takeReceipt,
+    });
+
+    await plan.screen.pressByTestIdAsync('plan-card-retry');
+    await waitForHomeGovernance(() => expect(collectHostText(plan.screen.tree)).toContain('session.planOutput.overtaken'));
+    expect(plan.readTasks().find(task => task.id === taken?.id)).toMatchObject({
+        version: taken?.version, attemptBinding: { sessionId: 'lead-session' }, takeReceipt: taken?.takeReceipt,
+    });
+});
+
+it('keeps the Takes for the same Tasks when another client wins Start', async () => {
     const plan = await renderPlan({ graph: tasks, receiveReferences: true, offer: true, realOfferSource: true });
     plan.onOfferReply(async request => {
         if ((request.params as { decision: string }).decision !== 'start') return;
@@ -2315,13 +2423,16 @@ it.each(['change', 'start'] as const)('keeps saved Tasks and Takes if another cl
             state: 'started', attemptBinding: { sessionId: 'lead-session' },
         }));
         await expect(plan.respondAtSource!({ ...request, params: {
-            offerId: 'published-offer', decision, responseId: '23ecb70e-093e-4282-85a3-4f4d0a956d7f',
+            offerId: 'published-offer', decision: 'start', responseId: '23ecb70e-093e-4282-85a3-4f4d0a956d7f',
         } })).resolves.toMatchObject({ ok: true });
     });
     await plan.screen.pressByTestIdAsync('plan-card-start');
-    expect(plan.computer?.getAgentStateSnapshot()?.waitingSessionPlanOfferV1?.offer.status).toBe(decision === 'start' ? 'started' : 'changed');
+    expect(plan.computer?.getAgentStateSnapshot()?.waitingSessionPlanOfferV1?.offer.status).toBe('started');
     expect(plan.endedOfferWaits).toEqual(['plan-turn']);
     expect(plan.readTasks()).toHaveLength(3);
+    expect(plan.readTasks()).toContainEqual(expect.objectContaining({
+        state: 'started', attemptBinding: { sessionId: 'lead-session' },
+    }));
     expect(plan.deliveries()).toEqual([]);
     expect(plan.pending.enqueued.size).toBe(0);
 });

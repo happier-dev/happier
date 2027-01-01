@@ -342,6 +342,7 @@ export { buildComposerExpressionAttachmentV1 } from './discussionContent.js';
 export { buildDeploymentPreviewEnvironmentQueryV1 } from './deployment.js';
 export { buildDiscussionPublicReviewDisplayV1 } from './discussionContent.js';
 export { buildTranscriptAnnotationPresentationV1 } from './transcriptAnnotation.js';
+export { canPickUpTodoV1 } from './taskClaims.js';
 export { classifyAcceptedDeploymentObservationFailureV1 } from './deployment.js';
 export { computeCanonicalDomainSeparatedDigest } from '../identity.js';
 export { computeSha256HexDigest } from '../identity.js';

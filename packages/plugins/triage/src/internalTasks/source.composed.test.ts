@@ -478,6 +478,12 @@ describe('registered internal Happier task source', () => {
       throw new PluginError({ code: 'task_not_ready', retryable: false });
     });
   });
+  it('creates an unstarted Task from the App when no state is chosen', async () => {
+    const { kit, rows } = await fixture();
+    await expect(kit.invokeAction('internal/tasks/create-v1', { v: 1, instance, kindId: 'task',
+      fields: { title: 'New Task from the App' } })).resolves.toMatchObject({ kind: 'applied' });
+    expect(rows.get('todo.new')?.value).toMatchObject({ title: 'New Task from the App', state: 'unstarted' });
+  });
   it('answers a taken Task in its published result when the call names its own take', async () => {
     const { kit, rows } = await fixture();
     const result = await kit.invokeAction('internal/tasks/transition-v1', { v: 1, instance,

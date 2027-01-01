@@ -185,10 +185,11 @@ function WorkingJobTop(props: TriageJobTopProps): React.ReactElement {
   const phase = around != null;
   const returned = phase ? [] : byHeld('ready_for_review');
   const shown = asked ? SHOWN - 1 : SHOWN;
-  const nothingFree = props.start?.heldCount === undefined && free.length === 0 && model.counts.working > 0;
+  const backlogCanStart = readyKeys !== undefined && pieces.some(piece => piece.group === 'backlog' && readyKeys.has(piece.key));
+  const nothingFree = !backlogCanStart && props.start?.heldCount === undefined && free.length === 0 && model.counts.working > 0;
   // A phase's Tasks stand right below, grouped the same way: only the one that waits for a yes is lifted out of them.
   const back = phase ? selectTriagePhaseTopReturn(model) : undefined;
-  const next = phase || isShortTriageJob(model) || (free.length === 0 && returned.length === 0 && !nothingFree) ? null : (
+  const next = phase || isShortTriageJob(model) || (free.length === 0 && returned.length === 0 && !backlogCanStart && !nothingFree) ? null : (
     <Stack gap="medium">
       {returned.length === 0 ? null : <TriageJobRows title={words.group.ready_for_review} total={returned.length} pieces={returned}
         model={model} words={words} onOpen={props.onOpen} renderWho={props.renderWho} doerOf={props.doerOf} />}
@@ -196,6 +197,8 @@ function WorkingJobTop(props: TriageJobTopProps): React.ReactElement {
         <TriageJobRows title={words.group.can_start} total={free.length} pieces={free.slice(0, shown)}
           model={model} words={words} onOpen={props.onOpen} renderWho={props.renderWho} doerOf={props.doerOf}
           {...(free.length > shown ? { onSeeAll: props.onSeeCanStart } : {})} />
+      ) : backlogCanStart ? (
+        <Text tone="secondary" value={words.group.backlog} />
       ) : nothingFree ? (
         <Text tone="secondary" value={text('plugins.triage.tasks.job.nothingFree',
           'Nothing can start right now. Others are at work, and more can start when they are done.')} />

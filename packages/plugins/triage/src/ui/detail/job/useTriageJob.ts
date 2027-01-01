@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
-import { PIECE_GROUP_ORDER, type PieceGroup } from '@happier-dev/plugin-ui/components';
 import { usePluginHostApi, usePluginSurfaceVisible } from '@happier-dev/plugin-ui';
 import type { SavedJobTrackerDestination, TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import { internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1 } from '../../../internalTasks/identity.js';
 import { triageEntryRowKey } from '../../../projection/listWindow.js';
 import { internalTaskRef } from '../../../internalTasks/source.js';
 import type { TriageListSessionReads } from '../../list/useListSessionActivity.js';
-import { buildTriageJobContext, EMPTY_TRIAGE_JOB_CONTEXT, projectJobInventoryRemoval, type TriageJobContext, type TriageJobModel, type TriageJobTask } from './jobModel.js';
+import { buildTriageJobContext, EMPTY_TRIAGE_JOB_CONTEXT, projectJobInventoryRemoval, TRIAGE_JOB_GROUP_ORDER, type TriageJobGroup, type TriageJobContext, type TriageJobModel, type TriageJobTask } from './jobModel.js';
 import { useTriageJobActivity, type TriageJobPieceActivity } from './useTriageJobActivity.js';
 
 import type { TriageTaskInventory } from './useTriageTaskInventory.js';
@@ -16,7 +15,7 @@ const NONE_REMOVED: readonly string[] = Object.freeze([]);
 
 export function emptyPhaseModel(root: TriageJobTask, job: TriageJobModel): TriageJobModel {
   return { root, phases: [], childPhases: [], pieces: [], complete: job.complete,
-    counts: Object.fromEntries(PIECE_GROUP_ORDER.map(group => [group, 0])) as Record<PieceGroup, number> };
+    counts: Object.fromEntries(TRIAGE_JOB_GROUP_ORDER.map(group => [group, 0])) as Record<TriageJobGroup, number> };
 }
 
 export type TriageJobRead = TriageJobContext & Readonly<{

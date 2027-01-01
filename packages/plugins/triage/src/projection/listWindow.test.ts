@@ -72,6 +72,7 @@ it('filters labels before bounding a page and keeps labels discoverable after na
 it('filters by source-confirmed readiness and keeps unreadable blockers out of Ready', () => {
     const observations = [
         ['ready', { ready: true }],
+        ['backlog', { ready: true }],
         ['unreadable', { ready: false, reason: 'blocker_unreadable' }],
         ['blocked', { ready: false, reason: 'blocker_not_terminal' }],
         ['released', { ready: false, reason: 'task_claimed' }],
@@ -81,11 +82,14 @@ it('filters by source-confirmed readiness and keeps unreadable blockers out of R
     ] as const;
     const rows = observations.map(([entryId, taskReadiness]) => ({
         entryRef: testkitEntryRef({ entryId, kindId: 'task' }), sourceInstanceId: INSTANCE[0]!, observedAtMs: 1_000,
-        outcome: testkitPresentOutcome({ snapshot: testkitSnapshot(taskReadiness === undefined ? {} : { taskReadiness, version: 2 }) }),
+        outcome: testkitPresentOutcome({ snapshot: testkitSnapshot({
+            state: { presentation: 'active', stage: entryId === 'backlog' ? 'backlog' : 'unstarted' },
+            ...(taskReadiness === undefined ? {} : { taskReadiness, version: 2 }),
+        }) }),
     }));
     const releasedClaimVersions = Object.fromEntries(rows.filter(({ entryRef }) => entryRef.entryId !== 'ready')
         .map(({ entryRef }) => [triageEntryRowKey(entryRef), entryRef.entryId === 'later-claim' ? 1 : 2]));
-    for (const [ready, expected] of [[true, ['ready']], [false, ['blocked', 'later-claim', 'paused', 'released', 'unreadable']]] as const) {
+    for (const [ready, expected] of [[true, ['ready']], ['unstarted', ['ready']], [false, ['backlog', 'blocked', 'later-claim', 'paused', 'released', 'unreadable']]] as const) {
         const filters = TriageListFilterSelectionV1Schema.parse({ ...TRIAGE_LIST_NO_FILTERS_V1, ready });
         const lens = { filters, releasedClaimVersions };
         expect(fold({ observations: rows, lens }).rows.map(row => row.entryRef.entryId).sort())

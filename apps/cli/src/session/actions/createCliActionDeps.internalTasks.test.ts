@@ -4,6 +4,18 @@ import tweetnacl from 'tweetnacl';
 import { afterEach, expect, it, vi } from 'vitest';
 import { z } from 'zod/mini';
 import { createActionExecutor } from '@happier-dev/protocol';
+import { InternalTaskActionIdSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { TaskResourceAddressV1Schema, TaskResourceSelectionV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
+import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/automationRunCause';
+import { buildAutomationPluginEventOccurrenceEvidenceV1, deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import type { PluginServices } from '@happier-dev/plugin-sdk';
+import type { BackgroundServiceContext, PluginCheckpointedEventSourceDefinitionV1 } from '@happier-dev/plugin-sdk/background-services';
+import { PluginEventAutomationSetupResultV1Schema, type HostEvents } from '@happier-dev/plugin-sdk/events';
+import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { PLUGIN_MANIFEST, TRIAGE_PLUGIN } from '../../../../../packages/plugins/triage/src/manifest';
+import { createTaskEventSourceAdapter } from '../../../../../packages/plugins/triage/src/internalTasks/automationEvents';
+import { TASK_EVENT_CHECKPOINTS } from '../../../../../packages/plugins/triage/src/internalTasks/eventCheckpoints';
 import { createCliActionDeps } from './createCliActionDeps';
 import { createCliActionExecutorFromCredentials } from './createCliActionExecutorFromCredentials';
 import { registerAccountHomeHttp } from './widgetApproval.testkit';
@@ -359,7 +371,7 @@ it.each([
   });
   const installedToken = `header.${Buffer.from(JSON.stringify({ sub: installed })).toString('base64url')}.signature`;
   const installedCredentials = { token: installedToken, encryption: null };
-  const workspace = { machineId, workspaceRefId: 'project-b', directory: '/project-b' };
+  const workspace = { machineId, workspaceRefId: 'project-b', directory: '/project-b', checkoutRootPath: '/project-b' };
   const actionId = 'tasks.internal.create' as const;
   const workflowPlanSave = projectWorkflowPlanSave({ actionId, runId, invocationRecordId, project: workspace,
     requesterAccountId: scope.accountId });
@@ -519,6 +531,169 @@ it('replays a Workflow Task result for the accepted origin Session and exact Run
   } finally { restore(); await app.close(); }
 });
 
+it('labels a new Backlog Task from its Created rule and keeps work for its Ready rule', async () => {
+  const app = fastify(), endpoint = 'http://task-rule.test';
+  const features = registerAccountHomeHttp(app, { accountId: scope.accountId, serverId: scope.serverId });
+  const rows = new Map<string, { value: string; version: number }>();
+  const row = (key: string) => rows.get(key);
+  const items = (keys: string[]) => keys.flatMap(key => {
+    const value = row(key);
+    return value ? [{ key, ...value }] : [];
+  });
+  const resource = (taskId: string) => {
+    const value = row(`todo.${taskId}`);
+    return value && TaskResourceV1Schema.parse({ ownerAccountId: scope.accountId, taskId, version: value.version,
+      content: { t: 'plain', v: decode(value.value) }, access: 'owner', encryptionMode: 'plain', encryptedDataKey: null });
+  };
+  app.get<{ Querystring: { keys?: string | string[] } }>('/v1/kv', async ({ query }) => ({
+    items: items(query.keys === undefined ? [...rows.keys()] : [query.keys].flat()),
+  }));
+  app.get<{ Params: { key: string } }>('/v1/kv/:key', async ({ params }, reply) =>
+    items([params.key])[0] ?? reply.code(404).send({ error: 'not_found' }));
+  app.post('/v1/kv', async request => {
+    const { mutations } = z.strictObject({ mutations: z.array(z.strictObject({ key: z.string(), value: z.string(), version: z.number() })) }).parse(request.body);
+    return { success: true, results: mutations.map(({ key, value, version }) => {
+      expect(row(key)?.version ?? -1).toBe(version);
+      rows.set(key, { value, version: version + 1 });
+      return { key, version: version + 1 };
+    }) };
+  });
+  app.get<{ Querystring: { selection?: string } }>('/v1/tasks', async ({ query }) => {
+    const selection = query.selection === undefined ? undefined : TaskResourceSelectionV1Schema.parse(JSON.parse(query.selection));
+    const ids = selection?.tasks.filter(task => task.ownerAccountId === scope.accountId).map(task => task.taskId)
+      ?? [...rows.keys()].filter(key => key.startsWith('todo.') && key !== 'todo.index' && key !== TODO_LABEL_CATALOG_KEY_V1)
+        .map(key => key.slice('todo.'.length));
+    return { tasks: ids.flatMap(id => resource(id) ?? []), ...(selection === undefined ? {} : { selectionApplied: true }) };
+  });
+  const path = `/v1/tasks/${scope.accountId}/:taskId`;
+  app.get<{ Params: { taskId: string } }>(path, async ({ params }, reply) =>
+    resource(params.taskId) ?? reply.code(404).send({ error: 'task_not_found' }));
+  app.put<{ Params: { taskId: string } }>(path, async ({ params, body }, reply) => {
+    const mutation = TaskResourceMutateRequestV1Schema.parse(body);
+    const current = resource(params.taskId);
+    if (!current || mutation.expectedVersion !== current.version) return reply.code(409).send({ error: 'task_version_conflict' });
+    if (mutation.content.t !== 'plain') throw new Error('Expected a plain Task');
+    rows.set(`todo.${params.taskId}`, { value: encode(mutation.content.v), version: current.version + 1 });
+    return resource(params.taskId);
+  });
+  await app.ready();
+  const restore = installAxiosFastifyAdapter({ app, origin: endpoint });
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(features));
+  const personSession = 'person-agent';
+  const executor = createActionExecutor(createCliActionDeps({ token, credentials: { token, encryption: null },
+    sessionId: personSession, mode: 'plain', ctx: null, serverId: scope.serverId, serverHttpBaseUrl: endpoint }));
+  const agent = { surface: 'agent', authority: 'account_automation', bypassApprovals: true, defaultSessionId: personSession,
+    serverId: scope.serverId, runtimeAccountId: scope.accountId, approvalProfileId: null,
+    actionCaller: { kind: 'session', sessionId: personSession, starterDepth: 0, turnDepth: 0 } } as const;
+  const actions = { async execute(id: string, input: unknown) {
+    const result = await executor.execute(InternalTaskActionIdSchema.parse(id), input, agent);
+    if (!result.ok) throw new Error(JSON.stringify(result));
+    return result.result;
+  } } as unknown as PluginServices['actions'];
+  const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: TRIAGE_PLUGIN, services: { actions } });
+  vi.useFakeTimers({ toFake: ['Date'] });
+  const { collection } = createInMemoryAccountCollection({ definition: TASK_EVENT_CHECKPOINTS, pluginId: PLUGIN_MANIFEST.id });
+  const materialization = { pluginId: PLUGIN_MANIFEST.id, machineId: 'machine', materializationId: 'triage' };
+  const watcher = { services: { actions, storage: { account: { collection: () => collection } } },
+    signal: new AbortController().signal, materialization } as BackgroundServiceContext;
+  const listeners = new Set<(event: { payload: unknown }) => Promise<void>>();
+  const host = { subscribe(target: { eventId: string }, callback: (event: { payload: unknown }) => Promise<void>) {
+    if (target.eventId === '@happier/account/entities-invalidated') listeners.add(callback);
+    return { dispose() { listeners.delete(callback); } };
+  } } as HostEvents;
+  const notify = (taskId: string) => Promise.all([...listeners].map(listener =>
+    listener({ payload: { entityIds: [], accountKvChanges: [{ keys: [`todo.${taskId}`] }] } })));
+  const subscriptions: { dispose(): void }[] = [];
+  const setup = async (localId: string): Promise<PluginCheckpointedEventSourceDefinitionV1> => {
+    const source = PluginEventAutomationSetupResultV1Schema.parse(await kit.invokeAction(`${localId}/setup`, { v: 1, serverId: scope.serverId }));
+    return { automationId: localId, triggerId: `${localId}-trigger`, triggerRevision: 1, sourceSelectorId: '318b21c0-cf9b-4bb3-9bc5-b675ef3b226e',
+      eventRef: { pluginId: PLUGIN_MANIFEST.id, localId }, sourceInstanceId: source.sourceInstanceId,
+      sourceContractVersion: source.sourceContractVersion, sourceConfig: source.sourceConfig,
+      observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: materialization },
+      filter: null, maximumObservationAgeMs: null };
+  };
+  const rule = (definition: PluginCheckpointedEventSourceDefinitionV1) => {
+    const adapter = createTaskEventSourceAdapter(host, () => Date.now() + 1);
+    subscriptions.push(adapter.subscribeWake!(async () => {}));
+    const source = adapter.decode(definition);
+    if (!source) throw new Error('Task source setup did not decode');
+    const attempt = { context: watcher, definition, definitions: [definition], source, isCurrent: async () => true };
+    return async () => {
+      const reading = await adapter.observe(attempt);
+      if (reading.checkpoint !== undefined) await adapter.save({ ...attempt, checkpoint: reading.checkpoint });
+      return reading.observations.map(observed => {
+        const { eventRef, occurredAt, occurrenceId, payload } = observed;
+        const { automationId, triggerId, triggerRevision, sourceSelectorId } = definition;
+        const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'pluginEvent', triggerId, triggerRevision, occurredAt,
+          evidence: { eventRef, sourceSelectorId }, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId,
+            evidence: buildAutomationPluginEventOccurrenceEvidenceV1({ eventRef, sourceSelectorId, occurredAt, occurrenceId, payload }) }) });
+        // The workflow executor receives the accepted Run's cause from Home; exercise its real Action context and Task port.
+        const context = { ...buildWorkflowActionContext({ runId: `run-${automationId}`, automationId, automationCause: cause,
+          authorization: { principal: { kind: 'session', sessionId: `worker-${automationId}` }, admittedPermissionCeiling: 'default' } }),
+          defaultSessionId: `worker-${automationId}`, serverId: scope.serverId, runtimeAccountId: scope.accountId, bypassApprovals: true };
+        return { context, task: TaskResourceAddressV1Schema.parse(z.object({ task: z.unknown() }).parse(payload).task) };
+      });
+    };
+  };
+  try {
+    const created = await setup('task-created'), ready = await setup('task-ready');
+    const observeCreated = rule(created), observeReady = rule(ready);
+    expect(await observeReady()).toEqual([]);
+    vi.setSystemTime(Date.now() + 1_000);
+    const saved = await executor.execute('tasks.internal.create', { fields: { title: 'Saved for later', state: 'backlog' } }, agent);
+    expect(saved).toMatchObject({ ok: true, result: { status: 'applied', todo: { state: 'backlog' } } });
+    const [opening, ...duplicate] = await observeCreated();
+    expect(duplicate).toEqual([]);
+    if (!opening) throw new Error('Expected a Task Created observation');
+    const { task } = opening;
+    expect(await executor.execute('tasks.internal.edit', { ...task, fields: { labels: ['reviewed'] } }, opening.context))
+      .toMatchObject({ ok: true, result: { status: 'applied', todo: { state: 'backlog', labels: ['reviewed'] } } });
+    await notify(task.taskId);
+    expect(await observeCreated()).toEqual([]);
+    expect(await observeReady()).toEqual([]);
+
+    const start = () => executor.execute('tasks.internal.read', { ...task, start: {} }, opening.context);
+    const take = async (context: typeof opening.context) => {
+      const current = await executor.execute('tasks.internal.read', task, context);
+      const { result: { todo: { version: expectedVersion } } } = z.object({
+        result: z.object({ todo: z.object({ version: z.number() }) }),
+      }).parse(current);
+      return executor.execute('tasks.internal.transition', { ...task, expectedVersion, state: 'started', claim: { kind: 'take' } }, context);
+    };
+    const refused = { ok: false, errorCode: 'task_not_ready' };
+    const planStart = await start();
+    const directTake = await take(opening.context);
+    expect([planStart, directTake]).toMatchObject([refused, refused]);
+    const unchanged = resource(task.taskId)?.content;
+    expect(unchanged).toMatchObject({ t: 'plain', v: { state: 'backlog' } });
+    expect(unchanged).not.toHaveProperty('v.attemptBinding');
+
+    vi.setSystemTime(Date.now() + 1_000);
+    expect(await executor.execute('tasks.internal.transition', { ...task, state: 'unstarted' }, agent))
+      .toMatchObject({ ok: true, result: { status: 'applied' } });
+    await notify(task.taskId);
+    const [work, ...extra] = await observeReady();
+    expect(extra).toEqual([]);
+    expect(work?.task).toEqual(task);
+    if (!work) throw new Error('Expected a Task Ready observation');
+    expect(await take(work.context)).toMatchObject({ ok: true, result: { status: 'applied', todo: { state: 'started' } } });
+    await notify(task.taskId);
+    expect(await observeReady()).toEqual([]);
+
+    const named = await executor.execute('tasks.internal.create', { fields: { title: 'Named by the person', state: 'backlog' } }, agent);
+    const namedResult = z.object({ result: z.object({ todo: z.object({ id: z.string(), version: z.number() }) }) }).parse(named);
+    expect(await executor.execute('tasks.internal.transition',
+      { taskId: namedResult.result.todo.id, expectedVersion: namedResult.result.todo.version, state: 'started', claim: { kind: 'take' } }, agent))
+      .toMatchObject({ ok: true, result: { status: 'applied', todo: { state: 'started' } } });
+  } finally {
+    subscriptions.forEach(subscription => subscription.dispose());
+    vi.useRealTimers();
+    await kit.dispose();
+    restore();
+    await app.close();
+  }
+});
+
 it.each(['cli', 'agent'] as const)('persists personal reorder through the public %s executor without a Machine', async surface => {
   const app = fastify();
   const endpoint = 'http://task-reorder.test';
@@ -638,7 +813,7 @@ it('creates a Task in the admitted PAT Account without using the daemon Account'
   } finally { projection?.dispose(); retire(); }
 });
 
-it('executes public task Actions against released Account rows, rebasing atomic index changes and confirming a create whose reply was lost', async () => {
+it.each(['agent', 'cli'] as const)('creates Tasks through %s, rebasing atomic index changes and confirming a create whose reply was lost', async surface => {
   unsupportedTaskResourceApi();
   const rows = new Map<string, { value: string; version: number }>([
     ['todo.index', { value: encode({ undoneOrder: ['old'], completedOrder: [] }), version: 1 }],
@@ -675,7 +850,7 @@ it('executes public task Actions against released Account rows, rebasing atomic 
   });
   const executor = createActionExecutor(createCliActionDeps({ token, credentials: { token, encryption: null },
     sessionId: 'cli-global', mode: 'plain', ctx: null, serverId: scope.serverId, serverHttpBaseUrl: 'https://task-home.test' }));
-  const context = { surface: 'agent', authority: 'account_automation', bypassApprovals: true } as const;
+  const context = { surface, authority: 'account_automation', bypassApprovals: true } as const;
   expect(await executor.execute('tasks.internal.list', {}, context)).toMatchObject({ ok: true, result: { status: 'ok', scope,
     todos: [{ id: 'old', state: 'unstarted' }], undoneOrder: ['old'] } });
   expect(await executor.execute('tasks.internal.create', { fields: { title: 'New task', notes: 'Notes' } }, context))

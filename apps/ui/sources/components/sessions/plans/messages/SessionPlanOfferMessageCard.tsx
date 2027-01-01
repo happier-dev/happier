@@ -108,6 +108,7 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
                 const acceptedStatus = decision === 'start' ? 'started' : 'changed';
                 const accepted = decision === 'start' ? 'native_answer' : 'changed_offer';
                 let settle: ((approved: boolean) => void) | null = null;
+                let releaseAcquired: (() => Promise<void>) | undefined;
                 const respond = async (responseDecision: SessionPlanOfferResponseV1['decision']): Promise<PlanSubmission | undefined> => {
                     const checking = responseDecision === 'check_start';
                     try {
@@ -122,7 +123,13 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
                                 && (status === acceptedStatus || (decision === 'change' && status === 'replaced'));
                             settle?.(Boolean(ours));
                             if (ours) return accepted;
+                            // A winning Start may have rejoined the same Takes.
                             if (status === 'started') return 'native_answer';
+                            if (status === 'declined' || status === 'changed') {
+                                const giveBack = releaseAcquired;
+                                releaseAcquired = undefined;
+                                await giveBack?.();
+                            }
                             if (status === 'changed') return 'changed_offer';
                             if (status === 'declined') return 'declined_offer';
                             return 'overtaken';
@@ -159,6 +166,7 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
                         ? await taskSave.prepareStart(account, stepAgents.draftTasks, stepAgents.assignments, 'offer', plannedTracker?.destination)
                         : null;
                     if (startsTasks && !work) return 'not_released';
+                    releaseAcquired = work?.releaseAcquired;
                     let afterRelease = work?.afterRelease;
                     const submit = revisedPlan
                         ? () => sendConfirmedPlanInput(target, changedPlanAnswer('session_plan_offer', revisedPlan), t('session.planOutput.changedInChat'))

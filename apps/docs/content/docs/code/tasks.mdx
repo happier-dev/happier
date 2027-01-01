@@ -29,6 +29,11 @@ A Task has one of these statuses: **Backlog**, **To do**, **In progress**,
 **Ready for review**, **Done** or **Canceled**. Most of them change as the work
 goes on, and you can also set them yourself.
 
+Rules and agents don't start tasks in Backlog by themselves. Move a task to
+**To do** to make it eligible for matching Ready rules and rules for labels
+added while the task was in Backlog. An agent still takes one when you, or the
+instructions you wrote for a rule, tell it to.
+
 On a Task's page you also find its sub-tasks, what it is **Blocked by**, and
 **Activity**: who took it, who brought it back, and what people wrote about it.
 Everybody who can open the Task can read those comments. To write one, a person
@@ -53,7 +58,7 @@ Switch between three views of the same job:
 
 - **List** shows the phases with their Tasks.
 - **Board** sorts the Tasks by where they stand: **Needs you**, **Can start**,
-  **Working**, **Waiting**, **Ready for review** and **Done**.
+  **Working**, **Waiting**, **Backlog**, **Ready for review** and **Done**.
 - **Flow** draws what waits for what. Press a phase to see its Tasks.
 
 In a job you may change, use **Add a phase** and **Add a Task** to build it up.

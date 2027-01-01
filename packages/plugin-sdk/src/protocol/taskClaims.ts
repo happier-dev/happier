@@ -21,6 +21,7 @@ export {
     type TodoOutsideTakeFailureV1,
     TodoReadinessV1ProtocolSchema,
     WorkerKeptArtifactAddressV1ProtocolSchema,
+    canPickUpTodoV1,
     deriveTodoClaimReleaseV1,
     hasCompleteTodoMembershipV1,
     hasTodoEarlierWorkV1,

@@ -1,5 +1,5 @@
-import { changeTodoAskV1, hasTodoEarlierWorkV1, matchTodoFormerWorkerSessionsV1, createTodoItemV1, handoverTodoSavedLeadV1, readTodoLeadSessionIdV1, updateTodoItemV1, transitionTodoItemV1, resolveTodoStateV1, sameTodoAttempt,
-  isTodoBlockerFinishedV1, transitionTodoClaimV1, readTodoBeforeTakeV1, readTodoClaimedSessionIdV1, isTodoGiveBackTakeKeyV1, selectTodoOutsideTakeV1, readTodoOutsideTakeWorkBlockV1, isSupersededTodoClaimV1, readTodoResponsibleAccountIdV1, isTodoResponsibleOrAskedV1, readTodoClaimResultReplayV1, matchesTodoActiveTakeV1, matchesTodoTakeIdentityV1, matchesTodoTakeReplayV1, TodoItemV1StoredSchema, TodoIndexV1StoredSchema, type TodoAcceptanceActorV1, type TodoClaimAttemptBindingV1, type TodoClaimMutationV1,
+import { changeTodoAskV1, hasTodoEarlierWorkV1, matchTodoFormerWorkerSessionsV1, createTodoItemV1, handoverTodoSavedLeadV1, readTodoLeadSessionIdV1, updateTodoItemV1, transitionTodoItemV1, canPickUpTodoV1, resolveTodoStateV1, sameTodoAttempt,
+  isTodoBlockerFinishedV1, transitionTodoClaimV1, readTodoBeforeTakeV1, readTodoClaimedSessionIdV1, isTodoGiveBackTakeKeyV1, makeTodoGiveBackTakeKeyV1, selectTodoOutsideTakeV1, readTodoOutsideTakeWorkBlockV1, isSupersededTodoClaimV1, readTodoResponsibleAccountIdV1, isTodoResponsibleOrAskedV1, readTodoClaimResultReplayV1, matchesTodoActiveTakeV1, matchesTodoTakeIdentityV1, matchesTodoTakeReplayV1, TodoItemV1StoredSchema, TodoIndexV1StoredSchema, type TodoAcceptanceActorV1, type TodoClaimAttemptBindingV1, type TodoClaimMutationV1,
   buildTodoSessionLinkKeyV1, buildTodoSessionLinkValueV1, TodoSessionLinkErrorV1, type TodoItemV1, type TodoIndexV1 } from './todoSessionLinkV1.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { SessionEffectiveAccessV1Schema } from '../sessions/access/sessionEffectiveAccessV1.js';
@@ -21,6 +21,7 @@ import { addsTodoGraphEdgesV1, blockerKey, validateTodoGraphV1 } from './todoGra
 import { planTodoRemovalV1, previewTodoMoveV1, type VersionedTodoV1 } from './todoRemovalV1.js';
 import { sameStrictJsonValue } from '../json/sameStrictJsonValue.js';
 import type { PrincipalRefV1 } from '../teams/principal.js';
+import type { AutomationRunCause } from '../automations/automationRunCause.js';
 import { hasResourceAccessLevelV1, type ResourceCallerAccessV1 } from '../teams/resourceGrantAccessV1.js';
 import { admitItemRecipientsV1, type ItemSharesV1 } from '../teams/itemShareRecordV1.js';
 import { readTodoPlanOriginSessionIdV1, type TodoWorkflowPlanOriginV1 } from './todoSessionLinkV1.js';
@@ -251,6 +252,7 @@ type InternalTaskActionArgs = Readonly<{
   spending?: TodoWorkSpendingPortV1;
   admittedTaskStart?: InternalTaskStartAdmissionV1;
   workflowPlanOrigin?: TodoWorkflowPlanOriginV1;
+  workflowAutomationCause?: AutomationRunCause;
   /** Whom this person chose for their Tasks, as the press step hands it over. Without it a share delivers no key. */
   shares?: ItemSharesV1;
 }>;
@@ -264,6 +266,8 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
   try {
     args.requireCurrent();
     const resources = args.resources ? createTaskResourceClientV1(args.resources) : null;
+    const permitsPickup = (todo: TodoItemV1) => args.workflowAutomationCause?.kind !== 'trigger'
+      || canPickUpTodoV1(resolveTodoStateV1(todo), true);
     const projectOwned = (todo: TodoItemV1, version: number) => project(todo, version, args.scope.accountId, args.scope.accountId);
     const projectResource = ({ todo, resource }: OpenedTaskResourceV1, sharePreview = false) => ({
       ...project(todo, resource.version, sharePreview ? null : args.scope.accountId, resource.ownerAccountId, resource.ownerDisplayName),
@@ -431,6 +435,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
       }
       if (!decision.readiness.ready && !(replaceAttempt && (decision.readiness.reason === 'task_claimed'
         || decision.readiness.reason === 'task_review_pending'))) return refused(decision.readiness.reason);
+      if (!permitsPickup(row.todo)) return refused('task_not_ready');
       if (decision.missingBase) {
         return internalTaskBaseUnavailableV1(decision.missingBase.predecessor, decision.missingBase.title);
       }
@@ -477,8 +482,6 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
           (owner === undefined || owner === readTodoResponsibleAccountIdV1(todo))
           && (label === undefined || todo.labels?.includes(label)));
         const reportAutomationReadiness = ready !== undefined || includeAutomationReadiness;
-        const manualStarts = new Set(reportAutomationReadiness ? inventory.rows.flatMap(({ ownerAccountId, todo }) =>
-          todo.workSaveEndedAttempt ? [buildTaskAddressKeyV1({ ownerAccountId, taskId: todo.id })] : []) : []);
         const graphRows = matching.map(todo => ({ todo, ownerAccountId: todo.ownerAccountId ?? args.scope.accountId }));
         const graph = await readTodoReadinessGraphV1(graphRows, inventory, args.scope.accountId,
           partial ? graphLoader(useResources) : undefined, true, partial && selection !== undefined);
@@ -511,13 +514,17 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
         if (args.spending && (ready === true || admitStarts !== undefined || includeStartAdmissions)) {
           const jobs = new Map<string, TodoItemV1>();
           for (const row of visibleRows) {
+            if (!permitsPickup(row.todo)) continue;
             if (state !== undefined && state !== (graph.state(row)?.state ?? row.todo.state)) continue;
             const ancestors = spendingJobs(row, graph);
             if (ancestors.length === 0) continue;
-            const readiness = graph.readiness(row);
-            const manualOnly = admitStarts === undefined
-              && manualStarts.has(buildTaskAddressKeyV1({ ownerAccountId: row.ownerAccountId, taskId: row.todo.id }));
-            if ((readiness.ready || (admitStarts !== undefined && readTodoOutsideTakeWorkBlockV1(readiness))) && !manualOnly) {
+            const { readiness, missingBase } = graph.start(row);
+            const resolvedState = graph.state(row)?.state ?? resolveTodoStateV1(row.todo);
+            const eligible = admitStarts !== undefined
+              ? readiness.ready || readTodoOutsideTakeWorkBlockV1(readiness)
+              : includeStartAdmissions ? readiness.ready
+                : canPickUpTodoV1(resolvedState, readiness.ready) && !missingBase;
+            if (eligible) {
               for (const job of ancestors) jobs.set(job.id, job);
             }
           }
@@ -542,25 +549,19 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
           const effectiveRow = changed ? { ...row, todo: changed.todo } : row;
           const decision = graph.start(effectiveRow);
           const { readiness } = decision;
-          if (reportAutomationReadiness && decision.missingBase) {
-            manualStarts.add(buildTaskAddressKeyV1({ ownerAccountId: row.ownerAccountId, taskId: row.todo.id }));
-          }
+          const canPickUp = canPickUpTodoV1(presented.state, readiness.ready) && !decision.missingBase;
           const admission = includeStartAdmissions && readiness.ready && todo.version !== undefined
             && (todo.access === undefined || hasResourceAccessLevelV1(todo.access, 'edit'))
             ? taskStart(decision, effectiveRow, todo.version, undefined, unknownSpendingLimits)
             : undefined;
           const savedPlanJobTaskId = row.ownerAccountId === args.scope.accountId ? planJobs.get(todo.id) : undefined;
-          return [withColors({ ...presented, readiness, ...(savedPlanJobTaskId === undefined ? {} : { savedPlanJobTaskId }),
-            ...(admission?.status === 'admitted' ? { start: admission.admission } : {}) })];
+          return [{ canPickUp, todo: withColors({ ...presented, readiness, ...(savedPlanJobTaskId === undefined ? {} : { savedPlanJobTaskId }),
+            ...(admission?.status === 'admitted' ? { start: admission.admission } : {}) }) }];
         });
-        const manualStartOnlyTasks: TaskResourceAddressV1[] = [];
-        const displayed = reportAutomationReadiness ? projected.filter(todo => {
-          const address = { ownerAccountId: todo.ownerAccountId ?? args.scope.accountId, taskId: todo.id };
-          const manualOnly = todo.readiness.ready && manualStarts.has(buildTaskAddressKeyV1(address));
-          if (manualOnly && includeAutomationReadiness) manualStartOnlyTasks.push(address);
-          return ready === undefined || ready === (todo.readiness.ready && !manualOnly);
-        }) : projected;
-        const notReadyTasks = ready !== true ? [] : projected.flatMap(todo => todo.readiness.ready ? [] : [{
+        const manualStartOnlyTasks = !includeAutomationReadiness ? [] : projected.flatMap(({ todo, canPickUp }) =>
+          todo.readiness.ready && !canPickUp ? [{ ownerAccountId: todo.ownerAccountId ?? args.scope.accountId, taskId: todo.id }] : []);
+        const displayed = projected.flatMap(({ todo, canPickUp }) => ready === undefined || ready === canPickUp ? [todo] : []);
+        const notReadyTasks = ready !== true ? [] : projected.flatMap(({ todo }) => todo.readiness.ready ? [] : [{
           ownerAccountId: todo.ownerAccountId ?? args.scope.accountId, taskId: todo.id, reason: todo.readiness.reason,
         }]);
         const { undoneOrder, completedOrder } = resolveTodoIndexForItemsV1(
@@ -862,6 +863,11 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
         && matchesTodoLinkedFactReplayV1(todo, fact, submittedVersion, acceptedBy, transition?.state)) return { todo, version };
       if (takeReplay && transition?.state === 'started') {
         if (matchesTodoTakeReplayV1({ ...takeReplay, todo, version })) return { todo, version };
+        // A current plan can rejoin a Take saved by an older App without acquiring its receipt.
+        const storedKey = todo.takeReceipt?.key;
+        if (storedKey?.startsWith('["session_plan_offer",')
+          && makeTodoGiveBackTakeKeyV1(storedKey) === takeReplay.key
+          && matchesTodoTakeReplayV1({ ...takeReplay, key: storedKey, todo, version })) return { todo, version };
         // Follow-up Session sends (including retries) use the active claim without changing its receipt.
         if (takeReplay.attempt.runId === undefined && matchesTodoActiveTakeV1({ ...takeReplay, todo })
           && (outsideClaim !== undefined || (takeClaim?.returnVersion !== undefined
@@ -1113,6 +1119,9 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
           ...(clearedHold === undefined ? {} : { clearedHold }) };
       }
       const claim = transition?.claim ?? initialTake ?? completionAcceptance(existing);
+      if (claim?.kind === 'take' && !permitsPickup(existing)) {
+        return { ok: false as const, reason: 'task_not_ready' };
+      }
       const state = initialTake ? 'started' : transition?.state;
       if (claim?.kind === 'release' && claim.beforeTake !== undefined
         && (acceptedBy.kind !== 'person' || !claim.attemptBinding || !isTodoGiveBackTakeKeyV1(claim.beforeTake.takeKey)

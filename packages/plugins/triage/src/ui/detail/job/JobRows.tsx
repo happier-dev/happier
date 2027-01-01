@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Button, Collection, Icon, Row, Spinner, Stack, Text, useHappierCollection, usePluginTheme, type CollectionAnatomy } from '@happier-dev/plugin-ui';
 import { HappierFilterChip, PieceMark } from '@happier-dev/plugin-ui/components';
-import { isShortTriageJob, type TriageJobModel, type TriageJobPiece, type TriageJobTask } from './jobModel.js';
+import { isShortTriageJob, triageJobGroupMark, type TriageJobModel, type TriageJobPiece, type TriageJobTask } from './jobModel.js';
 import type { TriageJobDoer, TriageJobWords } from './jobWords.js';
 import type { TriageJobTracker } from './JobTracker.js';
 import { TriageSourceMark } from '../../list/sourceMark.js';
@@ -12,7 +12,7 @@ export const TRIAGE_JOB_ROW_MARK_PX = 16;
 /** A Task's mark in front of its name. A few Tasks turn while somebody works on them (lab 3); a large job stays still (lab 13). */
 export function TriageJobPieceMark({ model, piece }: Readonly<{ model: TriageJobModel; piece: TriageJobPiece }>): React.ReactElement {
   return piece.group === 'working' && isShortTriageJob(model) ? <Spinner size={TRIAGE_JOB_ROW_MARK_PX} variant="work" />
-    : <PieceMark state={piece.group} size={TRIAGE_JOB_ROW_MARK_PX} />;
+    : <PieceMark state={triageJobGroupMark(piece.group)} size={TRIAGE_JOB_ROW_MARK_PX} />;
 }
 
 export const TRIAGE_JOB_ROW_MARK = Object.freeze({ widthPx: TRIAGE_JOB_ROW_MARK_PX, heightPx: TRIAGE_JOB_ROW_MARK_PX });
@@ -99,7 +99,7 @@ export function useTriageJobPieceAnatomy({ model, words, renderWho, doerOf, trac
       glyphPicture: TRIAGE_JOB_ROW_MARK,
       columnTitles: { title: text('plugins.triage.tasks.job.task', 'Task') },
       title: piece => piece.title,
-      titleQuiet: piece => piece.group === 'waiting' || piece.group === 'done' || piece.group === 'canceled',
+      titleQuiet: piece => triageJobGroupMark(piece.group) === 'waiting' || piece.group === 'done' || piece.group === 'canceled',
       ...(tracker === null ? {} : {
         titleSuffix: (piece: TriageJobPieceRow) => <TriageJobPieceIssue piece={piece} tracker={tracker} words={words} />,
         titleSuffixOnTitleLine: () => true,

@@ -302,6 +302,11 @@ export function resolveTodoStateV1(todo: Pick<TodoItemV1, 'done' | 'state' | 'wo
   return state === 'unstarted' && todo.workSaveEndedAttempt ? 'backlog' : state;
 }
 
+/** Whether a ready Task is offered for pickup without a person's explicit Start or Take. */
+export function canPickUpTodoV1(state: TodoStateV1 | undefined, ready: boolean | undefined): boolean {
+  return ready === true && state !== 'backlog';
+}
+
 export function isTodoBlockerFinishedV1(state: TodoStateV1 | undefined): boolean {
   return state === 'completed' || state === 'canceled';
 }
