@@ -128,6 +128,28 @@ describe('CLI Action approval presenter', () => {
       .rejects.toMatchObject({ errorCode: 'approval_context_unavailable' });
   });
 
+  it('tells an unattended caller how to review a changed repository Workflow', async () => {
+    const present = createCliActionApprovalPresenter({
+      actionId: workflowReview.actionId, json: false, envelopeKind: 'actions_invoke', approve: true,
+    }).presentPreparedWorkflowStart;
+    expect(present, 'prepared Workflow confirmation').toBeTypeOf('function');
+    const path = '.happier/workflows/release.yaml';
+    const file = {
+      workflow: `repo:${path}`, path, digest: 'b'.repeat(64), consent: 'changed_since_approved',
+      document: { kind: 'happier.workflow', version: 1, definition: { version: 1,
+        blocks: [{ kind: 'wait', id: 'check', document: { text: 'Review the revised plan' } }] } },
+      yaml: 'kind: happier.workflow\n',
+    };
+    await expect(present?.({ ...workflowReview, preview: {
+      ...workflowReview.preview,
+      hostReviewedContent: { repositoryWorkflowReview: { files: [file] } },
+    } })).rejects.toMatchObject({
+      errorCode: 'action_interactive_review_required',
+      effectAttempted: false,
+      message: expect.stringMatching(/review.*(?:file|workflow).*--yes/i),
+    });
+  });
+
   it('asks before confirming the prepared Workflow Start and accepts an ordinary terminal y', async () => {
     const input = Object.assign(new PassThrough(), { isTTY: true });
     const output = Object.assign(new PassThrough(), { isTTY: true });

@@ -46,11 +46,14 @@ export function createCliActionApprovalPresenter(options: CliActionApprovalPrese
         const files = readRepositoryWorkflowReviewFilesV1(preview);
         if (files && options.approve === true) {
           throw createActionExecuteFailureError({ ok: false, errorCode: 'action_interactive_review_required',
-            error: 'action_interactive_review_required', effectAttempted: false });
+            error: 'Review the Workflow files in an interactive terminal by running this command again without --yes.',
+            effectAttempted: false });
         }
         const prompt = options.approve === true ? null : await import('@/terminal/prompts/promptInput');
         if (prompt && !prompt.isInteractiveTerminal('stderr')) {
-          throw createActionExecuteFailureError({ ok: false, errorCode: 'action_interactive_review_required', error: 'action_interactive_review_required' });
+          throw createActionExecuteFailureError({ ok: false, errorCode: 'action_interactive_review_required',
+            error: files ? 'Review the Workflow files by running this command in an interactive terminal.'
+              : 'Confirm this Workflow Run in an interactive terminal, or run the command again with --yes.' });
         }
         const label = readNonEmptyString(custodian.displayName) ?? custodianId;
         console.error(`Workflow Run ${terminalText(runId)} will use ${disclosure.fullSignIn ? 'your full sign-in' : 'a sign-in limited to this Run'} on Machine ${terminalText(machineId)}, operated by ${terminalText(label)}. Its operator can inspect the local process.`);
