@@ -209,7 +209,7 @@ export function createPluginSurfaceLocalHostHandlers(
                 const { accountLifetime, mountSignal } = input;
                 if (!accountLifetime?.isCurrent()) return unavailable('plugin_surface_resource_open_unavailable');
                 if (!options?.activeHostedWebUi) return createPluginSurfaceHostApiError('inactive_surface');
-                const listing = resolvePublicPackAssetStoreReference(resource);
+                const listing = resolvePublicPackAssetStoreReference(resource, accountLifetime.scope.serverId);
                 if (!listing) return unavailable('plugin_surface_resource_open_unavailable');
                 const { showHostedPackListingCallout } = await import('@/components/expressions/PackListingCallout');
                 const retired = preflight(input, options, 'plugin_surface_resource_open_cancelled');

@@ -94,12 +94,12 @@ export function DiscussionMessageContent(props: Readonly<{
                 } else if (reference?.entry) {
                     props.onOpenTaskSource?.(reference.entry);
                 } else if (reference?.packAsset) {
-                    const storeReference = resolvePublicPackAssetStoreReference(reference.packAsset);
+                    const storeReference = resolvePublicPackAssetStoreReference(reference.packAsset, lifetime?.scope.serverId);
                     if (storeReference) setPackListing(storeReference);
                 }
             },
         };
-    }, [ink, openedAssets, projection, props.onOpenTaskSource, props.resolveSessionLabel, props.serverId, router]);
+    }, [ink, lifetime, openedAssets, projection, props.onOpenTaskSource, props.resolveSessionLabel, props.serverId, router]);
     // Every message body is Markdown, with or without mentions: an Agent's answer keeps its emphasis and code blocks.
     if (!projection) return <Text testID={testID} selectable style={props.textStyle}>
         {t('session.collaboration.discussion.contentUnavailable')}

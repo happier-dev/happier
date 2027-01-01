@@ -88,13 +88,7 @@ describe('DiscussionMessageContent public sticker pack tap (E-C7)', () => {
             assetId: 'ship',
             version: '2',
             label: 'Ship it',
-        })).toEqual({
-            type: 'registryItem',
-            kind: 'asset',
-            sourceId: HAPPIER_COMMUNITY_SOURCE_ID,
-            itemId: 'party-pack',
-            version: '2',
-        });
+        }, undefined)).toBeNull();
 
         expect(resolvePublicPackAssetStoreReference({
             kind: 'pack_asset',
@@ -102,11 +96,11 @@ describe('DiscussionMessageContent public sticker pack tap (E-C7)', () => {
             assetId: 'secret-wave',
             version: '3',
             label: 'Secret wave',
-        })).toBeNull();
+        }, undefined)).toBeNull();
     });
 
     it.each([
-        { packId: 'party-pack', sourceId: HAPPIER_COMMUNITY_SOURCE_ID },
+        { packId: `${HAPPIER_COMMUNITY_SOURCE_ID}/party-pack`, sourceId: HAPPIER_COMMUNITY_SOURCE_ID },
         { packId: 'community:configured/party-pack', sourceId: 'community:configured' },
     ])('names the pack of a posted sticker from $packId and opens its exact Store listing from Get pack', async ({ packId, sourceId }) => {
         const screen = await renderScreen(

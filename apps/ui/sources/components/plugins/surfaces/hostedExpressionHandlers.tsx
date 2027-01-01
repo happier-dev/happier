@@ -134,7 +134,7 @@ export function createHostedExpressionHandlers(input: Readonly<{
         if (expression.kind === 'pack_asset') {
             const [member] = await readDiscussionAssetMembers(scope, [expression], options?.signal);
             if (!canRespond() || options?.signal?.aborted) return { kind: 'unavailable' };
-            const opensPack = includePackAction && resolvePublicPackAssetStoreReference(expression) !== null;
+            const opensPack = includePackAction && resolvePublicPackAssetStoreReference(expression, scope.serverId) !== null;
             return member
                 ? { kind: 'pack_asset', mediaType: member.mediaType, contentBase64: encodeBase64(member.bytes),
                     ...(opensPack ? { canOpenPack: true as const } : {}) }

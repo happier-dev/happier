@@ -248,7 +248,11 @@ it('resolves a posted Studio GIF only with the mounted Home consent and provider
     expect(media.execute).toHaveBeenCalledTimes(3);
 });
 
-it.each(['get', 'manage'] as const)('opens a posted Studio sticker’s pack with %s on the viewer’s Home', async (action) => {
+it.each([
+    { action: 'get', legacy: false },
+    { action: 'manage', legacy: false },
+    { action: 'get', legacy: true },
+] as const)('opens a posted Studio sticker’s pack on the viewer’s Home ($action, legacy: $legacy)', async ({ action, legacy }) => {
     pushRoute.mockClear();
     const accounts = { studio: 'sticker-reader', focused: 'different-account' };
     const installedHome = action === 'manage' ? 'studio' : 'focused';
@@ -288,6 +292,11 @@ it.each(['get', 'manage'] as const)('opens a posted Studio sticker’s pack with
             if (request.home === 'studio' && request.path === '/v1/community-index/listings/party-pack/versions/2') {
                 return Response.json({ fetchedAt: 1, summary: { ...source, kind: 'asset', title,
                     assetPackMetadata: projectRegistryAssetPackListingV1(pack) }, payload: pack });
+            }
+            if (request.home === 'studio' && request.path === '/v1/community-index/assets/party-pack/versions/2/ship') {
+                return new Response(Uint8Array.from(atob(pack.items[0].contentBase64), char => char.charCodeAt(0)), {
+                    headers: { 'content-type': 'image/png' },
+                });
             }
             const catalogResponse = request.home === 'studio' && await catalog.handle(request.path, { method: request.method, headers: request.headers });
             if (catalogResponse) return catalogResponse;
@@ -350,13 +359,17 @@ it.each(['get', 'manage'] as const)('opens a posted Studio sticker’s pack with
     const viewer = mount(accountLifetime);
     await viewer.ready();
     expect(getActiveServerSnapshot().serverId).toBe(homes.homes.focused!.id);
-    const packId = makeRegistryPublishedAssetPackIdV1(source);
+    const packId = legacy ? source.itemId : makeRegistryPublishedAssetPackIdV1(source);
     if (!packId) throw new Error('Missing published pack identity');
     const expression = { kind: 'pack_asset', packId, assetId: 'ship', version: '2', label: 'Ship it' };
     const privateExpression = { ...expression, packId: '7d858a53-4679-41b5-ade6-58ca8e9ae465' };
     await expect(viewer.request('resolveExpression', { expression, includePackAction: true })).resolves.toMatchObject({
         payload: { kind: 'result', result: { canOpenPack: true } },
     });
+    if (legacy) {
+        expect(homes.requests.some(request => request.home === 'studio'
+            && request.path === '/v1/community-index/assets/party-pack/versions/2/ship')).toBe(true);
+    }
     const privateResult = await viewer.request('resolveExpression', { expression: privateExpression, includePackAction: true });
     expect(privateResult).toMatchObject({ payload: { kind: 'result' } });
     expect(privateResult?.payload).toHaveProperty('result', { kind: 'unavailable' });

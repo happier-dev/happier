@@ -65,7 +65,7 @@ export function PostedExpressionList(props: Readonly<{
         if (expressionItemType === 'emoji') {
           return <PackEmojiGlyph key={key} testID={testID} expression={expression} assetUri={uri} />;
         }
-        const listing = resolvePublicPackAssetStoreReference(expression);
+        const listing = resolvePublicPackAssetStoreReference(expression, props.accountLifetime?.scope.serverId);
         const content = uri ? (
           <MediaPicture
             testID={listing ? undefined : testID}
