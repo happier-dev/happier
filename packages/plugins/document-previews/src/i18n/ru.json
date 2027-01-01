@@ -166,6 +166,7 @@
   "plugins.documentPreviews.office.approvalPlace": "Описание места",
   "plugins.documentPreviews.office.approvalSheet": "Лист",
   "plugins.documentPreviews.office.approvalParagraph": "Абзац",
+  "plugins.documentPreviews.office.approvalHeading": "Под заголовком",
   "plugins.documentPreviews.office.approvalSlide": "Слайд",
   "plugins.documentPreviews.office.approvalPictureNow": "Изображение на слайде",
   "plugins.documentPreviews.office.approvalCell": "Ячейка",

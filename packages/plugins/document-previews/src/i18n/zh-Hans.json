@@ -166,6 +166,7 @@
   "plugins.documentPreviews.office.approvalPlace": "位置说明",
   "plugins.documentPreviews.office.approvalSheet": "工作表",
   "plugins.documentPreviews.office.approvalParagraph": "段落",
+  "plugins.documentPreviews.office.approvalHeading": "所在标题",
   "plugins.documentPreviews.office.approvalSlide": "幻灯片",
   "plugins.documentPreviews.office.approvalPictureNow": "幻灯片上的图片",
   "plugins.documentPreviews.office.approvalCell": "单元格",

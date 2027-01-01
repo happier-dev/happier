@@ -166,6 +166,7 @@
   "plugins.documentPreviews.office.approvalPlace": "Opisane jako",
   "plugins.documentPreviews.office.approvalSheet": "Arkusz",
   "plugins.documentPreviews.office.approvalParagraph": "Akapit",
+  "plugins.documentPreviews.office.approvalHeading": "Pod nagłówkiem",
   "plugins.documentPreviews.office.approvalSlide": "Slajd",
   "plugins.documentPreviews.office.approvalPictureNow": "Obraz na slajdzie",
   "plugins.documentPreviews.office.approvalCell": "Komórka",

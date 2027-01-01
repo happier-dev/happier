@@ -50,8 +50,8 @@ function placed(operations: OfficeEditInput['operations']): readonly OfficeEditO
             return { ...operation, place: { ...place, slide: slideNumber - 1 } };
         }
         if (operation.place.format === 'docx') {
-            const { paragraphNumber, ...place } = operation.place;
-            return { ...operation, place: { ...place, paragraph: paragraphNumber - 1 } };
+            const { paragraphNumber, shownAs, ...place } = operation.place;
+            return { ...operation, shownAs, place: { ...place, paragraph: paragraphNumber - 1 } };
         }
         const { slideNumber, ...place } = operation.place;
         return { ...operation, place: { ...place, slide: slideNumber - 1 } };
@@ -661,7 +661,8 @@ export async function inspectOffice(input: OfficeInspectInput, context: PluginIn
         if (place.format === 'docx') {
             const read = await inspectDocx(context, path, place, asked.sha256 === undefined);
             return { kind: 'inspected', address: { ...address, place: read.place }, outline: read.outline, paragraphs: read.paragraphs,
-                operationPlace: { format: 'docx', paragraphNumber: read.place.paragraph + 1, text: read.place.text } };
+                operationPlace: { format: 'docx', paragraphNumber: read.place.paragraph + 1, text: read.place.text,
+                    ...(read.shownAs && { shownAs: read.shownAs }) } };
         }
         const run = await acquireBetterOffice(context);
         const inspected = await inspectXlsx(run, path, place.sheet, place.range, opened.bytes, context.signal);

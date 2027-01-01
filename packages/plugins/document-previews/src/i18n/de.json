@@ -166,6 +166,7 @@
   "plugins.documentPreviews.office.approvalPlace": "Beschrieben als",
   "plugins.documentPreviews.office.approvalSheet": "Blatt",
   "plugins.documentPreviews.office.approvalParagraph": "Absatz",
+  "plugins.documentPreviews.office.approvalHeading": "Unter der Überschrift",
   "plugins.documentPreviews.office.approvalSlide": "Folie",
   "plugins.documentPreviews.office.approvalPictureNow": "Bild auf der Folie",
   "plugins.documentPreviews.office.approvalCell": "Zelle",

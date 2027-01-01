@@ -44,7 +44,10 @@ const trackedCopy = object({ changeId, afterSha256: OfficeHashSchema, hadPriorRe
 // The question shows a place to write from these fields as they are, so paragraphs and slides count from 1 here.
 const writtenSlide = { format: literal('pptx'), slideNumber: number({ integer: true, minimum: 1 }), shapeId: nonempty };
 // `text`: the present words. The question shows them, and the edit refuses when the file holds others.
-const writtenParagraph = object({ format: literal('docx'), paragraphNumber: number({ integer: true, minimum: 1 }), text: string() }, closed);
+const writtenParagraph = object({ format: literal('docx'), paragraphNumber: number({ integer: true, minimum: 1 }), text: string(),
+    // The paragraph as the page counts it for a reader, as Inspect gives it. It is checked like the words.
+    shownAs: object({ paragraph: number({ integer: true, minimum: 1 }), under: nonempty.optional() }, closed).optional(),
+}, closed);
 const writtenSlideText = object({ ...writtenSlide, text: string() }, closed);
 const writtenText = union([writtenParagraph, writtenSlideText]);
 // `picture`: which picture of the slide this is, as Inspect names it. It is checked like the words.
@@ -129,7 +132,7 @@ export type OfficeSettleInput = ReturnType<typeof OfficeSettleInputSchema.parse>
 export type OfficeEditResult = ReturnType<typeof OfficeEditResultSchema.parse>;
 /** An operation at the place the engine reads, counted from 0. */
 export type ReplaceTextOperation = Omit<ReturnType<typeof replaceText.parse>, 'place'>
-    & { place: Extract<OfficePlace, { format: 'docx' }> | PptxPicturePlace & { text: string } };
+    & Pick<ReturnType<typeof writtenParagraph.parse>, 'shownAs'> & { place: Extract<OfficePlace, { format: 'docx' }> | PptxPicturePlace & { text: string } };
 export type OfficeEditOperation = SetCells | ReplaceTextOperation
     | Omit<Extract<PptxOperation, { kind: 'replacePicture' }>, 'place'> & { place: PptxPicturePlace & { picture: string } };
 type SetCells = ReturnType<typeof setCells.parse>;

@@ -20,7 +20,7 @@ test('asks about a change by its file, place and new content, with ids and hashe
     ]);
     const letter = { ...address, source: { ...address.source, path: 'shop/letter.docx' }, place: { format: 'docx', paragraph: 2, text: 'We open on Tuesday.' }, label: 'The opening day' };
     expect(read({ address: letter, operations: [
-        { kind: 'replaceText', place: { format: 'docx', paragraphNumber: 3, text: 'We open on Tuesday.' }, match: 'Tuesday', text: 'Thursday' }] })).toEqual([
+        { kind: 'replaceText', place: { format: 'docx', paragraphNumber: 6, text: 'We open on Tuesday.', shownAs: { paragraph: 3 } }, match: 'Tuesday', text: 'Thursday' }] })).toEqual([
         ['File', 'shop/letter.docx'], ['Paragraph', '3'], ['Now', 'We open on Tuesday.'], ['Replaces', 'Tuesday'], ['New words', 'Thursday'],
         ['Described as', 'The opening day'],
     ]);
@@ -54,9 +54,18 @@ test('shows the place that will be written, whatever the caller calls it', () =>
 
 test('shows a paragraph and a slide as a person counts them, with their present words', () => {
     const change = (operation: object) => ({ address, operations: [operation] });
-    const paragraph = { format: 'docx', paragraphNumber: 3, text: 'We open on Tuesday.' };
-    expect(read(change({ kind: 'replaceText', place: paragraph, text: 'We open on Thursday.' }), true))
-        .toEqual([['Paragraph', '3'], ['Now', 'We open on Tuesday.'], ['New words', 'We open on Thursday.']]);
+    // The sixth of the file, with the name, the date and the greeting; the page calls it the third, and so does the question.
+    const paragraph = { format: 'docx', paragraphNumber: 6, text: 'We open on Tuesday.' };
+    const words = [['Now', 'We open on Tuesday.'], ['New words', 'We open on Thursday.']];
+    for (const [shownAs, rows] of [
+        [{ paragraph: 3 }, [['Paragraph', '3']]],
+        [{ paragraph: 2, under: 'Opening hours' }, [['Paragraph', '2'], ['Under the heading', 'Opening hours']]],
+        [undefined, []],
+    ] as const) {
+        const asked = change({ kind: 'replaceText', place: { ...paragraph, ...(shownAs && { shownAs }) }, text: 'We open on Thursday.' });
+        expect(OfficeEditInputSchema.safeParse(asked).success).toBe(true);
+        expect(read(asked, true)).toEqual([...rows, ...words]);
+    }
     const title = { format: 'pptx', slideNumber: 1, shapeId: 'slide:0:256:shape:0', text: 'Spring prices' };
     expect(read(change({ kind: 'replaceText', place: title, text: 'Summer prices' }), true))
         .toEqual([['Slide', '1'], ['Now', 'Spring prices'], ['New words', 'Summer prices']]);
@@ -78,7 +87,7 @@ test('shows a paragraph and a slide as a person counts them, with their present 
 test('names the file kept in Happier that will change, and leaves the Agent\'s own words under Details', () => {
     const kept = { ...address, source: { kind: 'artifact', artifactId: 'kept-letter', revision: '4' }, label: 'The harmless draft' };
     const asked = { address: kept, operations: [
-        { kind: 'replaceText', place: { format: 'docx', paragraphNumber: 3, text: 'We open on Tuesday.' }, text: 'We open on Thursday.' }] };
+        { kind: 'replaceText', place: { format: 'docx', paragraphNumber: 6, text: 'We open on Tuesday.', shownAs: { paragraph: 3 } }, text: 'We open on Thursday.' }] };
     const shown = rows(asked);
     // The App reads the reference as the file's name, and says so when the name can't be shown (ActionApprovalFieldsCard.test.tsx).
     expect(shown[0]).toMatchObject({ title: 'File kept in Happier', reference: { kind: 'artifact', id: 'kept-letter', unavailableWithoutName: true } });

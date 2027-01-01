@@ -44,7 +44,9 @@ type Confirmation = NonNullable<PluginActionDeclaration['confirmation']>;
 /** What will be written, read from the operations themselves. Ids and hashes stay in the details. */
 const writtenFields = [
     { path: 'operations.[].sheet', title: { key: 'plugins.documentPreviews.office.approvalSheet', fallback: 'Sheet' }, lead: true },
-    { path: 'operations.[].place.paragraphNumber', title: { key: 'plugins.documentPreviews.office.approvalParagraph', fallback: 'Paragraph' }, lead: true },
+    // The page's own count. A date or a signature has none there and goes by its words alone.
+    { path: 'operations.[].place.shownAs.paragraph', title: { key: 'plugins.documentPreviews.office.approvalParagraph', fallback: 'Paragraph' }, lead: true },
+    { path: 'operations.[].place.shownAs.under', title: { key: 'plugins.documentPreviews.office.approvalHeading', fallback: 'Under the heading' }, lead: true },
     { path: 'operations.[].place.slideNumber', title: { key: 'plugins.documentPreviews.office.approvalSlide', fallback: 'Slide' }, lead: true },
     { path: 'operations.[].place.picture', title: { key: 'plugins.documentPreviews.office.approvalPictureNow', fallback: 'Picture on the slide' }, lead: true },
     { path: 'operations.[].cells.[].ref', title: { key: 'plugins.documentPreviews.office.approvalCell', fallback: 'Cell' }, lead: true },

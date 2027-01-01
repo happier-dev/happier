@@ -166,6 +166,7 @@
   "plugins.documentPreviews.office.approvalPlace": "場所の説明",
   "plugins.documentPreviews.office.approvalSheet": "シート",
   "plugins.documentPreviews.office.approvalParagraph": "段落",
+  "plugins.documentPreviews.office.approvalHeading": "見出し",
   "plugins.documentPreviews.office.approvalSlide": "スライド",
   "plugins.documentPreviews.office.approvalPictureNow": "スライド上の画像",
   "plugins.documentPreviews.office.approvalCell": "セル",

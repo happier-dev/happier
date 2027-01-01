@@ -19,7 +19,7 @@ const execute = promisify(execFile);
 const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 const requesterAccount = { accountId: 'word-requester' };
 
-async function fixture(onCleanup: (callback: () => Promise<void>) => void, losesSectionNote: boolean, artifact = false) {
+async function fixture(onCleanup: (callback: () => Promise<void>) => void, losesSectionNote: boolean, artifact = false, above: readonly string[] = []) {
     const root = await mkdtemp(join(tmpdir(), 'happier-office-word-'));
     onCleanup(() => rm(root, { force: true, recursive: true }));
     const source = { kind: 'workspaceFile', workspaceId: 'word-project', machineId: 'word-machine', path: 'example.docx' } as const;
@@ -27,7 +27,7 @@ async function fixture(onCleanup: (callback: () => Promise<void>) => void, loses
     const xml = strFromU8(zip['word/document.xml']!);
     const paragraph = xml.match(/<w:p>.*?<\/w:p>/u)?.[0];
     if (!paragraph?.includes('Trial sentence ')) throw new Error('Word test fixture has changed');
-    const updated = xml.replace(paragraph, paragraph + paragraph).replaceAll(/<w:sectPrChange\b.*?<\/w:sectPrChange>/gu, '');
+    const updated = xml.replace(paragraph, above.join('') + paragraph + paragraph).replaceAll(/<w:sectPrChange\b.*?<\/w:sectPrChange>/gu, '');
     zip['word/document.xml'] = strToU8(updated.replace(/<w:sectPr w:rsidR=/u,
         '<w:p><w:ins w:id="99" w:author="Earlier"><w:r><w:t>tracked</w:t></w:r></w:ins></w:p><w:sectPr w:rsidR='));
     const original = losesSectionNote
@@ -37,7 +37,7 @@ async function fixture(onCleanup: (callback: () => Promise<void>) => void, loses
     const documents = new Map<string, Uint8Array>();
     const originalText = losesSectionNote ? 'Duplicate before.' : 'Trial sentence before.';
     const replacement = originalText.replace('before', 'after');
-    const place = { format: 'docx', paragraph: 1, text: originalText } as const;
+    const place = { format: 'docx', paragraph: above.length + 1, text: originalText } as const;
     const address = { v: 1, source, sha256: digest(original), place, label: 'Second paragraph' } as const;
     const editions = new Map<number, Uint8Array>([[6, original]]);
     const headers = new Map<number, Record<string, unknown>>([[6, { title: 'Returned Word letter' }]]);
@@ -155,9 +155,10 @@ async function fixture(onCleanup: (callback: () => Promise<void>) => void, loses
     const kit = await createPluginTestkit({ manifest, module: { activate }, services });
     onCleanup(() => kit.dispose());
     const inspect = (edition: Omit<typeof address, 'source' | 'sha256'> & { sha256?: string; source: typeof source | typeof artifactSource | (Omit<typeof artifactSource, 'revision'> & { revision: string }) } = address) => kit.invokeAction(OFFICE_ACTION_IDS.inspect, { address: edition }, { requesterAccount, surface: 'ui' });
-    const edit = (edition: Parameters<typeof inspect>[0] = address, forAgent = true, changeId?: string) => kit.invokeAction(OFFICE_ACTION_IDS.edit, {
-        address: edition, ...(changeId === undefined ? {} : { changeId }), operations: [{ kind: 'replaceText', text: replacement,
-            place: { format: 'docx', paragraphNumber: edition.place.paragraph + 1, text: edition.place.text } }],
+    const edit = (edition: Parameters<typeof inspect>[0] = address, forAgent = true, changeId?: string, place: object = {
+        format: 'docx', paragraphNumber: edition.place.paragraph + 1, text: edition.place.text, shownAs: { paragraph: edition.place.paragraph + 1 },
+    }) => kit.invokeAction(OFFICE_ACTION_IDS.edit, {
+        address: edition, ...(changeId === undefined ? {} : { changeId }), operations: [{ kind: 'replaceText', text: replacement, place }],
     }, { requesterAccount, agentCaller: forAgent, surface: forAgent ? 'agent' : 'ui', sessionId: 'word-agent' });
     const review = (changeId: string) => kit.invokeAction(OFFICE_ACTION_IDS.inspect, { changeId }, { requesterAccount, surface: 'ui' });
     const follow = (changeId: string, operation: object) => kit.invokeAction(OFFICE_ACTION_IDS.settle, { changeId, operation }, { requesterAccount, surface: 'ui' });
@@ -173,13 +174,34 @@ async function fixture(onCleanup: (callback: () => Promise<void>) => void, loses
         if (header) headers.set(head, header);
         return { ...artifactSource, revision: String(head) };
     }
-    return { address, inspect, edit, review, follow, original, originalText, replacement, addEdition,
+    return { address, inspect, edit, editAt: (place: object) => edit(address, true, undefined, place), review, follow, original, originalText, replacement, addEdition,
         artifactSource, editions, headers, loseNextUpdateReply() { loseUpdateReply = true; },
         reopen: (source: NonNullable<Parameters<typeof inspect>[0]>['source'], observedSha256: string) =>
             kit.invokeAction(OFFICE_ACTION_IDS.inspect, { source, observedSha256 }, { requesterAccount, surface: 'ui' }),
         opened: () => opened, reopenReview, copyPair,
         keptDirectory: join(root, 'office', digest(Buffer.from(requesterAccount.accountId))) };
 }
+
+test('gives the question the name the page has for a paragraph, and refuses a wrong or a missing one', async ({ onTestFinished }) => {
+    const paragraph = (text: string, style = '') => `<w:p>${style && `<w:pPr><w:pStyle w:val="${style}"/></w:pPr>`}<w:r><w:t>${text}</w:t></w:r></w:p>`;
+    const file = await fixture(onTestFinished, false, false, [
+        paragraph('We are an old house by the river.'), paragraph('Opening hours', 'Heading1'), paragraph('1 March 2027'), paragraph('We open on Tuesday.'),
+    ]);
+    const read = await file.inspect();
+    // The sixth of the file; below the heading the date doesn't count.
+    expect(read).toMatchObject({ kind: 'inspected', operationPlace: { format: 'docx', paragraphNumber: 6, text: file.originalText,
+        shownAs: { paragraph: 3, under: 'Opening hours' } } });
+    if (read.kind !== 'inspected' || read.operationPlace?.format !== 'docx') throw new Error('Expected the read paragraph');
+    const place = read.operationPlace;
+    await expect(file.editAt({ ...place, shownAs: { paragraph: 2, under: 'Opening hours' } })).rejects.toMatchObject({ code: 'STALE_TARGET' });
+    await expect(file.editAt({ ...place, shownAs: { paragraph: 3 } })).rejects.toMatchObject({ code: 'STALE_TARGET' });
+    // The same words stand twice, so a place without its name would leave the person guessing which one is meant.
+    const { shownAs: _, ...unnamed } = place;
+    await expect(file.editAt(unnamed)).rejects.toMatchObject({ code: 'STALE_TARGET' });
+    expect(file.opened()).toEqual(file.original);
+    expect(await file.editAt(place)).toMatchObject({ kind: 'edited', change: {
+        changes: [{ place: file.address.place, before: file.originalText, after: file.replacement }] } });
+}, 30_000);
 
 test('inspects neighboring root paragraphs and edits the selected duplicate through the native engine', async ({ onTestFinished }) => {
     const file = await fixture(onTestFinished, false);

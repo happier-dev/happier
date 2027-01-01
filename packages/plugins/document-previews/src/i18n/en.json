@@ -166,6 +166,7 @@
   "plugins.documentPreviews.office.approvalPlace": "Described as",
   "plugins.documentPreviews.office.approvalSheet": "Sheet",
   "plugins.documentPreviews.office.approvalParagraph": "Paragraph",
+  "plugins.documentPreviews.office.approvalHeading": "Under the heading",
   "plugins.documentPreviews.office.approvalSlide": "Slide",
   "plugins.documentPreviews.office.approvalPictureNow": "Picture on the slide",
   "plugins.documentPreviews.office.approvalCell": "Cell",

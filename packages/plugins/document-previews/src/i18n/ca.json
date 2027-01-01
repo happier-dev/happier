@@ -166,6 +166,7 @@
   "plugins.documentPreviews.office.approvalPlace": "Descrit com a",
   "plugins.documentPreviews.office.approvalSheet": "Full",
   "plugins.documentPreviews.office.approvalParagraph": "Paràgraf",
+  "plugins.documentPreviews.office.approvalHeading": "Sota el títol",
   "plugins.documentPreviews.office.approvalSlide": "Diapositiva",
   "plugins.documentPreviews.office.approvalPictureNow": "Imatge de la diapositiva",
   "plugins.documentPreviews.office.approvalCell": "Cel·la",
