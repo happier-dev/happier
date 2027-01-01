@@ -1008,6 +1008,24 @@ describe('ShareSheet full presentation', () => {
         });
     });
 
+    it('shows whoever is chosen but not shared with yet while browsing for the next person', async () => {
+        const nora = presentSharePrincipal({ ref: { kind: 'account', accountId: 'nora' }, name: 'Nora', username: 'nora-k' });
+        const staged = (chosen: boolean): ShareSheetModel => ({ ...model, draft: true, revision: chosen ? 1 : 0,
+            grants: chosen ? [{ grant: nora.ref, principal: nora, level: { kind: 'editable', value: 'view', options: ['view'] },
+                removal: { kind: 'allowed' }, operation: { kind: 'idle' }, upcoming: true }] : [],
+            directory: { query: '', sections: [{ kind: 'account', title: 'People', status: 'idle', cursor: null, hasMore: false,
+                loadingMore: false, resolveCandidates: async () => [{ principal: nora, addition: { kind: 'allowed' }, operation: { kind: 'idle' } }],
+                candidates: [] }] } });
+        const sheet = (chosen: boolean) => <ShareSheet host={SHARE_SHEET_HOST} model={staged(chosen)} actions={actions}
+            adapter={adapter} presentation="full" testID="document-share-editor" openDirectoryRequest="account" />;
+        const screen = await renderScreen(sheet(false));
+        expect(screen.findByTestId(`document-share-grant-${nora.key}`)).toBeNull();
+        await screen.update(sheet(true));
+        expect(screen.findByTestId('document-share-editor:list:header:leading:back-chip')).not.toBeNull();
+        expect(screen.findByTestId(`document-share-grant-${nora.key}`)).not.toBeNull();
+        await screen.unmount();
+    });
+
     it('retains an adapter before-grant disclosure when browsing a pushed directory step', async () => {
         const disclosureAdapter = { ...adapter, showLeadingOnDirectorySteps: true,
             sections: () => ({ leading: [{ kind: 'static' as const, id: 'trust', options: [{

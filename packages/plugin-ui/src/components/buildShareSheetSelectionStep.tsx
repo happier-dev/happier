@@ -264,12 +264,16 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
     // access follows them instead of pushing them below the fold.
     const searching = !input.directoryKind && model.directory.query.trim().length > 0;
     const roster: SelectionListSectionDescriptor[] = [];
-    if (!input.directoryKind) {
+    // Whoever is chosen but not shared with yet stands above a directory too: the commit can be pressed from there.
+    const chosen: readonly SelectionListSectionDescriptor[] = upcoming.length > 0
+        ? [{ kind: 'static', id: 'upcoming', title: host.text('shareSheet.folders.moveOut.gains'), options: upcoming }] : [];
+    if (input.directoryKind) sections.push(...chosen);
+    else {
         // Last-good rows stay while the owner cannot be reached, but must not read as the current answer.
         // Last-good rows keep their heading on a People tab too: it is the only word saying they may be out of date.
         roster.push({ kind: 'static', id: 'current', ...(model.stale ? { title: host.text('shareSheet.whoHasAccessStale') }
             : input.tabbed ? {} : { title: rosterOnly?.title ?? host.text('shareSheet.whoHasAccess') }), options: current });
-        if (upcoming.length > 0) roster.push({ kind: 'static', id: 'upcoming', title: host.text('shareSheet.folders.moveOut.gains'), options: upcoming });
+        roster.push(...chosen);
         roster.push(...adapterSections.afterAccess ?? []);
         const publicLink = adapter.publicLink;
         if (publicLink) roster.push({ kind: 'static', id: 'public-link', options: [{
