@@ -418,12 +418,12 @@ function TesterStepWho(props: Omit<React.ComponentProps<typeof StepWho>, 'step'>
     const accountLifetime = props.source.where?.accountLifetime;
     const testers = {
         step,
-        replace: (reviewers: ReviewTryItStep['reviewers']) => updateTryIt(stepIndex, current => ({ ...current, reviewers })),
+        change: (next: ChangeReviewers) => updateTryIt(stepIndex, current => ({ ...current, reviewers: next(current.reviewers) })),
         options: (index: number) => <ReviewTesterOptions testID={`review-start-tester:${index}:sizes`} sizes={readReviewTesterSizes(step, index)}
             onSizesChange={sizes => updateTryIt(stepIndex, current => setReviewTesterSizes(current, index, sizes))} />,
     };
     const source: ContextualStartSource = { ...props.source, where: null, busy: props.disabled || props.source.busy, selectedIds: NOBODY,
-        sections: testerAgentSections(props, props.placement, selection => testers.replace([...step.reviewers, selection])) };
+        sections: testerAgentSections(props, props.placement, selection => testers.change(current => [...current, selection])) };
     const details = props.stepDetails?.({ reviewers: [] }, NO_PROJECT_CHANGE);
     return accountLifetime && props.participantDiscovery ? <ParticipantStepWho {...props} accountLifetime={accountLifetime} source={source}
         participantDiscovery={props.participantDiscovery} input={{ reviewers: [] }} details={details} testers={testers} />
@@ -458,6 +458,8 @@ function joinReviewSections(saved: ContextualStartSource['sections'], own: Conte
     return [...later, ...own.filter(entry => entry.category !== 'role' || !later.some(other => other.category === 'role'))];
 }
 
+type ChangeReviewers = (reviewers: ReviewTryItStep['reviewers']) => ReviewTryItStep['reviewers'];
+
 /** Each visible step consumes the same exact-Home participant and recipe owner as second opinions. */
 function ParticipantStepWho(props: Props & Readonly<{
     accountLifetime: ServerAccountScopeLifetime;
@@ -466,14 +468,16 @@ function ParticipantStepWho(props: Props & Readonly<{
     startAsChoices: ParticipantStartAsSources | null;
     stepIndex: number;
     /** The step's participants try the app instead of reading the changes: no people, and options of their own. */
-    testers?: Readonly<{ step: ReviewTryItStep; replace: (reviewers: ReviewTryItStep['reviewers']) => void; options: (index: number) => React.ReactNode }>;
+    testers?: Readonly<{ step: ReviewTryItStep; change: (next: ChangeReviewers) => void; options: (index: number) => React.ReactNode }>;
 }>) {
     const { testers } = props;
     const reviewers = testers?.step.reviewers ?? readReviewLauncherSteps(props.input)[0]!.reviewers;
     const selected = reviewers.filter((reviewer): reviewer is AuthoredExecutableParticipantSelectionV1 =>
         reviewer.kind === 'session' || reviewer.kind === 'model' || reviewer.kind === 'agent');
-    const replace = (next: typeof reviewers) => testers ? testers.replace(next) : props.onChange(previous => ({ ...previous, reviewers: next }));
-    const onChoose = (selection: AuthoredExecutableParticipantSelectionV1) => replace(toggleReviewParticipant(reviewers, selection));
+    // An open setup keeps the callback it was opened with, so each change starts from the participants of that moment.
+    const change = (next: ChangeReviewers) => testers ? testers.change(next)
+        : props.onChange(previous => ({ ...previous, reviewers: next(readReviewLauncherSteps(previous)[0]!.reviewers) }));
+    const onChoose = (selection: AuthoredExecutableParticipantSelectionV1) => change(current => toggleReviewParticipant(current, selection));
     const people = {
         includeModels: true,
         title: t('session.collaboration.discussion.participants.peopleGroup'),
@@ -486,21 +490,21 @@ function ParticipantStepWho(props: Props & Readonly<{
             const reviewer = reviewers.find(value => value.kind === 'person' && sharePrincipalKey(value.principal) === key);
             return reviewer?.kind === 'person' ? <ReviewPersonRequirementControl testID={`review-start-required:${key}`}
                 name={principal.displayName} required={reviewer.required} disabled={props.disabled}
-                onChange={required => replace(reviewers.map(value => value === reviewer ? { ...reviewer, required } : value))} /> : null;
+                onChange={required => change(current => current.map(value => value.kind === 'person' && sharePrincipalKey(value.principal) === key
+                    ? { ...value, required } : value))} /> : null;
         },
         onChoose: (principal: Readonly<{ kind: 'account'; accountId: string }>) => {
             const has = (reviewer: typeof reviewers[number]) => reviewer.kind === 'person'
                 && reviewer.principal.kind === 'account' && reviewer.principal.accountId === principal.accountId;
-            replace(reviewers.some(has) ? reviewers.filter(reviewer => !has(reviewer))
-                : [...reviewers, { kind: 'person', principal, required: false }]);
+            change(current => current.some(has) ? current.filter(reviewer => !has(reviewer))
+                : [...current, { kind: 'person', principal, required: false }]);
         },
     };
     const participantSource = useContextualStartParticipantSourceFromDiscovery({ accountLifetime: props.accountLifetime,
         enabled: props.source.enabled, busy: props.disabled, selected, onChoose, people: testers ? undefined : people,
         startAs: { kinds: AUTHORED_REVIEWERS, sources: props.startAsChoices, placement: props.placement },
         requireWorkspaceWriteDenial: true,
-        onReplace: (previous, next) => replace(testers ? replaceReviewTester(reviewers, previous, next)
-            : reviewers.map(reviewer => reviewer === previous ? next : reviewer)),
+        onReplace: (previous, next) => change(current => replaceReviewTester(current, previous, next)),
         consumerSessionId: props.consumerSessionId,
         question: '', onQuestionChange: NO_PROJECT_CHANGE, showWhere: false, onProject: NO_PROJECT_CHANGE,
         sessionsContext: t('session.collaboration.discussion.secondOpinion.yourSession'),

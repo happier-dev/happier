@@ -5,6 +5,7 @@ import type { ReviewReviewerSelectionV1 } from '@happier-dev/protocol/reviews/re
 import { executableParticipantOptionId } from '@/components/discussions/useExecutableParticipantSections';
 import type { ContextualStartComposerBody, ContextualStartSource } from '@/components/sessions/authoring/ContextualStartComposer';
 import { participantStartAsKey } from '@/components/sessions/authoring/useParticipantStartAs';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
 
 import { describeReviewTester } from './ReviewTesterOptions';
 import { readReviewTesterSizes, type ReviewTryItStep } from './reviewTryItDraft';
@@ -22,14 +23,16 @@ export function toggleReviewParticipant(
   return reviewers.some(has) ? reviewers.filter(reviewer => !has(reviewer)) : [...reviewers, selection];
 }
 
-/** Another setup for the same tester keeps what it tries the app on. */
+/** Another setup for the same participant; a tester keeps what it tries the app on. A step can be read anew in between, so its content names it. */
 export function replaceReviewTester(
   reviewers: readonly ReviewReviewerSelectionV1[],
   previous: ReviewReviewerSelectionV1,
   next: AuthoredExecutableParticipantSelectionV1,
 ): ReviewReviewerSelectionV1[] {
-  return reviewers.map(reviewer => reviewer !== previous ? reviewer
-    : 'targetIds' in previous ? Object.assign({}, next, { targetIds: previous.targetIds }) : next);
+  const same = reviewers.indexOf(previous);
+  const at = same >= 0 ? same : reviewers.findIndex(reviewer => retainDeep(reviewer, previous) === reviewer);
+  return reviewers.map((reviewer, index) => index !== at ? reviewer
+    : 'targetIds' in reviewer ? Object.assign({}, next, { targetIds: reviewer.targetIds }) : next);
 }
 
 /** A chosen tester's own options hang from its row's line, whatever kind of row it is. */
