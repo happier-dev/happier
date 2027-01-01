@@ -836,7 +836,7 @@ run_there() {
       [ "$named" -gt 3 ] || brief=yes
       # One to three files get a small place, whatever was asked, until one of them was stopped there at 8 GB. --large counts
       # when a script around them may build something first. Of 24 slow journeys on 1 January 2027, 16 stayed below 8 GB.
-      direct='^(env ([A-Z0-9_]+=[^ ]* )+)?(pnpm ([^ ]+ )*exec |npx )?(vitest run|node ([^ ]+ )*(--test|[^ ]*run-vitest-with-heartbeat\.mjs)) '
+      direct='^(env ([A-Z0-9_]+=[^ ]* )+)?(pnpm ([^ ]+ )*exec |npx )?(vitest run|node ([^ ]+ )*(--test|[^ ]*run-vitest-with-heartbeat\.mjs|[^ ]*run-extended-db-docker\.mjs --db [a-z]+ --mode e2e)) '
       known=''; if [[ "$*" =~ $direct ]] && [ -n "$brief" ]; then
         large='' within=''; [[ "$*" =~ pnpm\ ([^ ]+\ )*(--dir|-C)[\ =]([^ ]+) ]] && within=${BASH_REMATCH[3]}
         # Their paths from the top of the repository, whatever folder they are named from. A few cases of a file need

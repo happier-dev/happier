@@ -1031,6 +1031,11 @@ test('a test file gets a large place once a small run of it was stopped for memo
   write('suites/a.slow.e2e.test.ts', '');
   const from = run('--worker', '--cwd=suites', '--', 'node', '../run-vitest-with-heartbeat.mjs', './a.slow.e2e.test.ts');
   assert.match(from.stdout, /runs\/large-/u);
+  // On a database in a container a journey starts from source like the others.
+  write('run-extended-db-docker.mjs', 'console.log(process.cwd());');
+  const database = (mode, file) => run('--worker', '--large', '--', 'node', 'run-extended-db-docker.mjs', '--db', 'postgres', '--mode', mode, `--${mode}-file`, file).stdout;
+  assert.match(database('e2e', 'suites/b.slow.e2e.test.ts'), /runs\/small-/u);
+  assert.match(database('ui', 'suites/b.spec.ts'), /runs\/large-/u);
 });
 
 test('package builds of a run know whether it only executes tests', { skip }, t => {
