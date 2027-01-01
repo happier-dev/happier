@@ -113,6 +113,104 @@ beforeEach(async () => {
 afterEach(async () => { standardCleanup(); await fixture?.dispose(); portalBoundary?.restore(); restoreEngineLoader?.(); vi.unstubAllGlobals(); });
 
 describe('File page View → Edit swap', () => {
+    it.each(['fresh', 'retained'] as const)('recovers unsaved Project file text after reloading a %s preview', async scenario => {
+        const { FilePageHeader } = await import('../file/FilePageHeader');
+        const { FileMarkdownEditorPanel } = await import('../file/editor/FileEditorPanel');
+        const { MonacoFallbackSurface } = await import('@/components/ui/code/editor/surfaces/MonacoFallbackSurface.web');
+        const { KeyboardShortcutProvider } = await import('@/keyboard/KeyboardShortcutProvider');
+        const { DestinationInstanceHost, useDestinationPaneScopeId } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+        const { WorkspaceProvider } = await import('@/components/appShell/workspace/WorkspaceProvider');
+        const { workspaceLayoutScopeKey } = await import('@/components/appShell/workspace/workspacePersistence');
+        const { resolveCompactAppDestinations } = await import('@/components/appShell/destinations/compactAppDestinationCatalog');
+        const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
+        const { useProjectInitialResource } = await import('@/components/projects/detail/useProjectInitialResource');
+        const { buildProjectPaneScopeId } = await import('@/components/projects/detail/projectPaneScope');
+        const { readWorkspaceFileLinkView } = await import('@/utils/url/sessionFileDeepLink');
+        const { paneUiState, workspaceLayoutsState } = await import('@/sync/domains/state/filePaneUiState');
+        const { useActiveServerAccountScope } = await import('@/sync/domains/state/storage');
+        const path = 'kiln-notes.md';
+        const diskText = 'Kiln notes\n';
+        const unsaved = 'Kiln notes Unsaved words\n';
+        const project = { ...fixture.scope, id: 'editor-reload', createdAtMs: 1 };
+        const layoutKey = workspaceLayoutScopeKey({ serverId: project.serverId, accountId: 'alice', windowId: 'main' });
+        const previousLayout = workspaceLayoutsState.readStrict(layoutKey);
+        const previousLocation = window.location.href;
+        const previousHistoryState = window.history.state;
+        const pathname = `/projects/${project.id}/code`;
+        const address = `${pathname}?initialFile=${path}&serverId=${encodeURIComponent(project.serverId)}`;
+        const resourceScopeId = buildProjectPaneScopeId(project.id, project.serverId);
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: true, workflows: false, friends: false } });
+        const tabKey = `file:${path}`;
+        const paneIds = new Set<string>();
+        let paneScopeId = '';
+        let accountsAtFirstRender: (string | null)[] = [];
+        let navigation: DestinationNavigation | undefined;
+        function ProjectFile() {
+            const scopeId = useDestinationPaneScopeId(resourceScopeId);
+            const account = useActiveServerAccountScope(project.serverId);
+            const pane = useAppPaneScope(scopeId);
+            useProjectInitialResource(pane, project);
+            const [firstAccount] = React.useState(() => account?.accountId ?? null);
+            React.useLayoutEffect(() => { accountsAtFirstRender.push(firstAccount); }, [firstAccount]);
+            paneScopeId = scopeId;
+            paneIds.add(scopeId);
+            const file = pane.scopeState?.details.tabs.find(tab => tab.key === pane.scopeState?.details.activeTabKey);
+            return file?.kind === 'file' && file.key === tabKey ? <WorkspaceFileDetailsView scopeId={scopeId} scope={fixture.scope}
+                filePath={path} initialView={readWorkspaceFileLinkView(file.resource)} sessionIdForAugmentation={null} /> : null;
+        }
+        // Keep the address and device stores across an unmount, as the cold address harness does.
+        const mount = () => fixture.render(<ModalProvider><KeyboardShortcutProvider handlers={{}}>
+            <WorkspaceProvider enabled catalog={catalog}>{workspace => {
+                const state = workspace.state;
+                const tab = state.tabs[state.groups[state.focusedGroupId].activeTabId];
+                if (!workspace.active || tab?.target.kind !== 'project' || tab.target.params.workspaceRefId !== project.id) return null;
+                navigation = workspace.navigationForTab(tab.id);
+                return <DestinationInstanceHost key={tab.id} tabId={tab.id} ref={tab.target} pathname={pathname} visible focused
+                    navigation={navigation}><ProjectFile /></DestinationInstanceHost>;
+            }}</WorkspaceProvider>
+        </KeyboardShortcutProvider></ModalProvider>);
+        workspaceLayoutsState.remove(layoutKey);
+        transfer.setPayload(new TextEncoder().encode(diskText), path);
+        fixture.storage.getState().updateWorkspaceScmSnapshot(fixture.scope, fileViewSnapshot({ entries: [
+            ScmWorkingEntrySchema.parse({ path, kind: 'modified', includeStatus: ' ', pendingStatus: 'M', hasPendingDelta: true }),
+        ] }));
+        scmDiff = '--- a/kiln-notes.md\n+++ b/kiln-notes.md\n@@ -1 +1 @@\n-Kiln\n+Kiln notes\n';
+        fixture.storage.getState().applySettingsLocal({ markdownDefaultEditMode: 'raw' });
+        fixture.storage.setState({ isDataReady: true });
+        await act(async () => { window.history.replaceState(null, '', address); });
+        let screen: Awaited<ReturnType<typeof mount>> | undefined;
+        try {
+            screen = await mount();
+            const first = screen;
+            await vi.waitFor(() => expect(first.findByType(FilePageHeader).props.edit?.kind).toBe('edit'));
+            expect(accountsAtFirstRender).toEqual(['alice']);
+            const editedScopeId = paneScopeId;
+            await act(async () => { first.findByType(FilePageHeader).props.edit.onPress(); });
+            await vi.waitFor(() => expect(first.findByType(MonacoFallbackSurface).props.value).toBe(diskText));
+            await act(async () => { first.findByType(MonacoFallbackSurface).props.onChangeText(unsaved); });
+            await act(async () => { globalThis.dispatchEvent(new Event('pagehide')); });
+            const savedDraft = { accountId: 'alice', isEditingFile: true, editorOriginalHash: expect.any(String),
+                editorText: unsaved, view: { mode: 'edit' } };
+            expect(paneUiState.readOwn(editedScopeId)?.details.tabState[tabKey]).toMatchObject(savedDraft);
+            if (scenario === 'retained') await act(async () => { navigation!.persistDraftPreview!(); });
+            await first.unmount();
+            screen = undefined;
+            expect(window.location.pathname + window.location.search).toBe(address);
+            accountsAtFirstRender = [];
+            screen = await mount();
+            expect(accountsAtFirstRender).toEqual(['alice']);
+            expect(paneUiState.readOwn(editedScopeId)?.details.tabState[tabKey]).toMatchObject(savedDraft);
+            expect(paneScopeId, 'the cold address must reuse the pane that owns the device draft').toBe(editedScopeId);
+            expect(screen.findByType(FileMarkdownEditorPanel).props.value).toBe(unsaved);
+        } finally {
+            await screen?.unmount();
+            for (const id of paneIds) paneUiState.remove(id);
+            if (previousLayout === undefined) workspaceLayoutsState.remove(layoutKey);
+            else workspaceLayoutsState.set(layoutKey, previousLayout);
+            await act(async () => { window.history.replaceState(previousHistoryState, '', previousLocation); });
+        }
+    });
+
     it.each(['session', 'project'] as const)('hands a cold %s edit launch seed to the native editor while its engine is warming', async host => {
         const { FileEditorPanel } = await import('../file/editor/FileEditorPanel');
         const { KeyboardShortcutProvider } = await import('@/keyboard/KeyboardShortcutProvider');

@@ -96,6 +96,8 @@ import { ScrollEdgeFades } from '@/components/ui/scroll/ScrollEdgeFades';
 import { ScrollEdgeIndicators } from '@/components/ui/scroll/ScrollEdgeIndicators';
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import { AppPaneContext } from '@/components/appShell/panes/AppPaneContext';
+import { readPaneScopeInstanceKey } from '@/components/appShell/panes/paneScopeIdentity';
+import { useDestinationInstanceIdentity } from '@/components/appShell/workspace/destinationInstanceContext';
 import { useDestinationFocus } from '@/components/appShell/workspace/DestinationInstanceHost';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import {
@@ -814,12 +816,17 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
         [paneContext, props.scopeId, tabKey]);
     // Mirrors the editor state (declared below, after the content it needs) for the loader's diff request.
     const [diffWhileEditing, setDiffWhileEditing] = React.useState(persistedDraft?.isEditingFile === true);
+    const destination = useDestinationInstanceIdentity();
+    const persistDraftPreview = destination && destination.tabId === readPaneScopeInstanceKey(props.scopeId)
+        ? destination.navigation?.persistDraftPreview : undefined;
     const persistDraft = React.useCallback((draft: WorkspaceFileDetailsPersistedDraft | null, options?: Readonly<{ persist?: boolean }>) => {
         patchDetailsTabState(tabKey, draft ?? {
             accountId: null, isEditingFile: false, editorOriginalText: undefined,
             editorOriginalHash: undefined, editorText: undefined,
         }, options);
-    }, [patchDetailsTabState, tabKey]);
+        // A browser reload needs the preview identity to find this pane's saved draft.
+        if (draft && options?.persist !== false) persistDraftPreview?.();
+    }, [patchDetailsTabState, persistDraftPreview, tabKey]);
 
     const deepLinkAnchor = props.deepLinkAnchor ?? null;
     const deepLinkKey = React.useMemo(() => {
