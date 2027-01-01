@@ -30,7 +30,7 @@ import { isMachineOnline } from '@/utils/sessions/machineUtils';
 import { joinList } from '@/utils/text/joinList';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { DEPLOYMENT_TARGET_REQUIRES_REPOSITORY_DEFINITION, type PublishTargetRecommendationInput } from '@happier-dev/protocol/deployments/resolvePublishTargetRecommendation';
-import { deploymentRevisionLabelV1 as deploymentRevisionLabel } from '@happier-dev/deployments';
+import { deploymentRevisionLabelV1 as deploymentRevisionLabel, readDeploymentServerJoinV1, type DeploymentServerJoinV1 } from '@happier-dev/deployments';
 import { deploymentReceiptTitleV1, deploymentSettledReceiptStateV1 as deploymentSettledReceiptState } from '@happier-dev/deployment-protocol/v1';
 export { deploymentRevisionLabel, deploymentSettledReceiptState };
 
@@ -288,6 +288,27 @@ function deployFailureTitle(phase: DeploymentReceiptFailureV1['phase'] | undefin
   }
 }
 
+type KnownMachineName = (machineId: string) => string | null;
+
+/** The servers by name ("vps-2 and vps-3"), or null while one of them has no name here. */
+function knownMachineNames(machineIds: readonly string[], machineName: KnownMachineName | undefined): string | null {
+  const names = machineIds.flatMap(machineId => machineName?.(machineId) ?? []);
+  return names.length > 0 && names.length === machineIds.length ? joinList(names) : null;
+}
+
+/** What became of adding a server, by name where it is known ("Added vps-3", "Couldn’t add vps-3"). */
+export function deploymentServerJoinTitle(join: DeploymentServerJoinV1, machineName?: KnownMachineName): string {
+  const server = knownMachineNames(join.machineIds, machineName);
+  if (join.outcome === 'succeeded') return server ? t('projects.deployments.receipt.addedServer', { server }) : t('projects.deployments.receipt.addedAServer');
+  return server ? t('projects.deployments.receipt.couldntAddServer', { server }) : t('projects.deployments.receipt.couldntAddAServer');
+}
+
+/** Where the app was left running; null when the receipt does not show it. */
+export function deploymentServerJoinKeepsRunning(join: DeploymentServerJoinV1, machineName: KnownMachineName | undefined): string | null {
+  const servers = knownMachineNames(join.servingMachineIds, machineName);
+  return servers ? t('projects.deployments.receipt.keepsRunningOn', { servers }) : null;
+}
+
 /**
  * What a history row says after its title: the recorded cause when available, or the failed step's title.
  * Healthy settled says nothing.
@@ -300,7 +321,11 @@ export function deploymentHistoryLead(
     // The catch-all code says only that it failed; the step it failed at says more (R6 D13: "The build failed").
     const remedy = failure.code === DEPLOYMENT_FAILED_CODE && failure.phase in PHASE_TITLED ? undefined
       : readDeploymentRefusalRecovery(failure.code, failure)?.remedy;
-    return { tone: 'danger', text: remedy ?? deploymentFailureTitle(failure, receipt.operation) };
+    const join = readDeploymentServerJoinV1(receipt);
+    // Adding the server was all it had to do: the row's title already says that this failed.
+    const text = remedy ?? (!join ? deploymentFailureTitle(failure, receipt.operation)
+      : join.sameRelease ? deploymentStateLabel(receipt.state) : deploymentServerJoinTitle(join));
+    return { tone: 'danger', text };
   }
   if (receipt.state === 'outcome_unknown' && failure?.code === 'deployment_activation_not_observed') {
     return deploymentStateNotice(receipt.state, failure);
@@ -438,6 +463,7 @@ export function deploymentCardRunWords(
   latest: (Pick<DeploymentReceiptHeaderV1, 'state' | 'operation'> & Parameters<typeof deploymentHistorySubject>[0]) | null,
   kind: 'running' | 'failed',
   failure: DeploymentReceiptFailureV1 | null | undefined,
+  machineName?: KnownMachineName,
 ): Readonly<{ title: string; lead: string | null }> {
   if (kind === 'running') return {
     title: latest?.source ? deploymentReceiptTitle(latest, deploymentRevisionLabel(latest.source))
@@ -445,6 +471,14 @@ export function deploymentCardRunWords(
     lead: latest ? deploymentHistorySubject(latest) : null,
   };
   const lead = latest && failure ? deploymentHistoryLead(latest, failure)?.text : undefined;
+  const join = latest && readDeploymentServerJoinV1(latest);
+  if (join) {
+    const title = deploymentServerJoinTitle(join, machineName);
+    const keepsRunning = deploymentServerJoinKeepsRunning(join, machineName);
+    const reason = lead === deploymentStateLabel('failed') || lead === deploymentServerJoinTitle(join) ? null : lead;
+    return join.sameRelease ? { title, lead: reason ?? keepsRunning }
+      : { title: deploymentFailedAttemptTitle(latest.operation), lead: reason ?? title };
+  }
   return {
     title: deploymentFailedAttemptTitle(latest?.operation),
     lead: lead && lead !== t('projects.deployments.failureGeneric') ? lead : null,
@@ -460,7 +494,10 @@ function deploymentFailedAttemptTitle(operation: DeploymentReceiptHeaderV1['oper
 export function deploymentReceiptTitle(
   receipt: Parameters<typeof deploymentReceiptTitleV1>[0],
   revisionLabel: string | null,
+  machineName?: KnownMachineName,
 ): string {
+  const join = readDeploymentServerJoinV1(receipt);
+  if (join?.sameRelease) return deploymentServerJoinTitle(join, machineName);
   return deploymentReceiptTitleV1(receipt, revisionLabel, receiptTitleCopy);
 }
 
@@ -494,7 +531,8 @@ export function deploymentStateNotice(
  * here: the Overview's Health says it once, with its action (R15-D1). One rule, so a list never disagrees with the page.
  */
 export function deploymentEnvironmentRowState(item: EnvironmentHealthPresentationInput & Readonly<{
-  currentDeployment?: (Pick<DeploymentReceiptHeaderV1, 'state'> & Partial<Pick<DeploymentReceiptHeaderV1, 'id' | 'operation'>>) | null;
+  currentDeployment?: (Pick<DeploymentReceiptHeaderV1, 'state'> & Partial<Pick<DeploymentReceiptHeaderV1, 'id' | 'operation'>>
+    & Readonly<{ failedServerJoin?: true }>) | null;
   runtimeTargetLink?: Pick<DeploymentTargetLinkHeaderV1, 'activeDeploymentId'> | null;
 }>): Readonly<{ tone: 'danger' | 'warning' | null; text: string; causeTitle?: string }> | null {
   const latest = item.currentDeployment ?? null;
@@ -504,7 +542,8 @@ export function deploymentEnvironmentRowState(item: EnvironmentHealthPresentatio
   // in amber and its second line says what couldn't be done. That version being down comes first.
   if (state === 'failed' && servingId && servingId !== latest?.id) {
     if (deploymentHealthFact(item.healthAggregate).tone !== 'danger') {
-      return { tone: 'warning', text: deploymentStateLabel(state), causeTitle: deploymentFailedAttemptTitle(latest?.operation) };
+      return { tone: 'warning', text: deploymentStateLabel(state), causeTitle: latest?.failedServerJoin
+        ? t('projects.deployments.receipt.couldntAddAServer') : deploymentFailedAttemptTitle(latest?.operation) };
     }
   } else if (state === 'failed' || state === 'outcome_unknown' || state === 'queued' || state === 'running') return deploymentRailState(state);
   const { fact, causeTitle } = deploymentEnvironmentHealthPresentation(item);

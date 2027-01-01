@@ -444,12 +444,13 @@ export function useDeploymentReceipt(controller: DeploymentReadControllerV1 | nu
     const targetLinks = detail?.targetLinks;
     const retention = detail?.content?.retainPreviousDeployments;
     const receipt = read.snapshot.value?.deployment;
+    const content = read.snapshot.value?.content;
     const placement = read.snapshot.value?.facts?.placement;
     React.useLayoutEffect(() => {
         historyLease?.setContext(receipt && runtime && targetLinks && retention !== undefined && placement
-            ? { receipt, runtime, targetLinks: targetLinks.map(row => row.targetLink), retainPreviousDeployments: retention, placement }
+            ? { receipt, content, runtime, targetLinks: targetLinks.map(row => row.targetLink), retainPreviousDeployments: retention, placement }
             : null);
-    }, [historyLease, receipt, runtime, targetLinks, retention, placement]);
+    }, [historyLease, receipt, content, runtime, targetLinks, retention, placement]);
     return useDeploymentReceiptProjection(read, environment, history,
         history.snapshot.status === 'ready' ? history.snapshot.value : null);
 }
@@ -460,7 +461,7 @@ export function useDeploymentReceiptWithContext(read: ReturnType<typeof useRecei
     const runtime = detail?.runtimeTargetLink;
     const value = read.snapshot.value;
     const selection = React.useMemo(() => value?.facts && detail?.content && runtime && history.snapshot.status === 'ready' && history.snapshot.value
-        ? selectDeploymentReceiptRetainedHistoryV1({ receipt: value.deployment, items: history.snapshot.value.items,
+        ? selectDeploymentReceiptRetainedHistoryV1({ receipt: value.deployment, content: value.content, items: history.snapshot.value.items,
             complete: !history.snapshot.value.hasNextPage && history.snapshot.value.coverage !== 'partial',
             runtime, targetLinks: detail.targetLinks.map(row => row.targetLink),
             retainPreviousDeployments: detail.content.retainPreviousDeployments, placement: value.facts.placement }) : null,

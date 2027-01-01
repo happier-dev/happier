@@ -2480,7 +2480,12 @@ step-to-operation log references and sink-recorded step ranges. Its typed restor
 consequence reconciles the recorded failure with all captured member outcomes:
 a restore-phase failure cannot claim restoration succeeded, and a restored version
 without verified health remains explicitly unverified. The receipt banner and
-recovery choice consume that same consequence. Historical evidence
+recovery choice consume that same consequence. Adding a server to an app that
+already runs elsewhere restores the serving release there first, so its receipt
+records the restore phase although no version was taken away.
+`projectDeploymentServerJoinV1` is the one reader that recognises it, failed or
+finished: such a receipt has no restoration, no replaced version and no rollback,
+and names the added or refused server instead. Historical evidence
 needs no additional request. In 0.3 development, the receipt hook also joins the
 Environment's runtime pointer with its shared retained-history page. That page
 opens visible receipt contents in one Account batch, projecting revision and

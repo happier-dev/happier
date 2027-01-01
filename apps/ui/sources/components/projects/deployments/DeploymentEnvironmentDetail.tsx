@@ -1665,7 +1665,7 @@ export const DeploymentEnvironmentDetail = React.memo(
       const running = attention.kind !== 'latestFailed';
       const failure = latest?.failure ?? null;
       // Running, the commit subject it deploys (the title already names its revision); failed, the cause in words.
-      const words = deploymentCardRunWords(latest, running ? 'running' : 'failed', failure);
+      const words = deploymentCardRunWords(latest, running ? 'running' : 'failed', failure, knownMachine);
       const lead = words.lead;
       const openRun = { label: t('projects.deployments.overviewStatus.openReceipt'), testID: 'project-deployments.environment.run.receipt',
         onPress: () => props.onOpenReceipt(runId) };
@@ -2335,7 +2335,7 @@ export const DeploymentEnvironmentDetail = React.memo(
                   }
                 >
                   <SectionContentRow>
-                    <DeploymentActivityTimeline receipts={recentReceipts} accountId={props.accountId}
+                    <DeploymentActivityTimeline receipts={recentReceipts} machineNames={machineNames} accountId={props.accountId}
                       lifetime={props.lifetime ?? null} onOpen={openReceipt} />
                   </SectionContentRow>
                 </ItemGroup>
@@ -2408,6 +2408,7 @@ export const DeploymentEnvironmentDetail = React.memo(
               activeId={uniformId}
               removalSubject={deploymentEnvironmentSubject(props.project?.name, detail.content.name)}
               detail={detail}
+              machineNames={machineNames}
               phone={props.phone}
               onOpen={openReceipt}
             />
@@ -2965,6 +2966,8 @@ export function describeReceipt(
   return parts.join(' · ');
 }
 
+type MachineNames = ReturnType<typeof useMachineDisplayNamesById>;
+
 const DeploymentReceiptRow = React.memo(function DeploymentReceiptRow(
   props: Readonly<{
     receipt: DeploymentReceiptHeaderV1 & Readonly<{ title?: string; failure?: DeploymentReceiptFailureV1 | null;
@@ -2972,6 +2975,8 @@ const DeploymentReceiptRow = React.memo(function DeploymentReceiptRow(
     live: boolean;
     /** What a settled removal removed ("Team Wiki Production"): its row reads "… removed", never "Removed <sha>". */
     removalSubject?: string | null;
+    /** Names the server an attempt added. */
+    machineNames?: MachineNames;
     /** Who acted, first on the facts line (dHist KEEP "by"): "by you", a name, an agent or a workflow; never guessed. */
     actor: string | null;
     phone: boolean;
@@ -3008,7 +3013,7 @@ const DeploymentReceiptRow = React.memo(function DeploymentReceiptRow(
       // The receipt's own title names what was deployed; without one its state is the title.
       // What the operation did to which version ("Rolled back to 302cf72"), so same-revision rows read apart.
       title={deploymentRemovalTitle(receipt, props.removalSubject)
-        ?? (receipt.source ? deploymentReceiptTitle(receipt, deploymentRevisionLabel(receipt.source))
+        ?? (receipt.source ? deploymentReceiptTitle(receipt, deploymentRevisionLabel(receipt.source), machineId => props.machineNames?.[machineId] ?? null)
           : receipt.title ?? (headerOnly ? deploymentOperationLabel(receipt.operation) : deploymentReceiptTitle(receipt, null)))}
       accessibilityRole={onOpen ? 'button' : undefined}
       titleAccessory={
@@ -3061,6 +3066,7 @@ function DeploymentHistoryPage(
     /** What a settled removal in this History removed ("Team Wiki Production"), for its row's title. */
     removalSubject: string | null;
     detail?: DeploymentEnvironmentDetailV1;
+    machineNames?: MachineNames;
     phone: boolean;
     onOpen?: (deploymentId: string) => void;
   }>,
@@ -3163,6 +3169,7 @@ function DeploymentHistoryPage(
                 receipt={row.receipt}
                 live={row.receipt.id === props.activeId}
                 removalSubject={props.removalSubject}
+                machineNames={props.machineNames}
                 actor={actor}
                 age={age}
                 phone={props.phone}

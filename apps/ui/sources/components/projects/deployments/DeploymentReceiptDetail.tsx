@@ -95,6 +95,8 @@ import {
   deploymentReceiptAtMs,
   deploymentReceiptPageTitle,
   deploymentEnvironmentSubject,
+  deploymentServerJoinKeepsRunning,
+  deploymentServerJoinTitle,
   formatDeploymentClockTime,
   readDeploymentMachineOfflineSinceMs,
   readDeploymentMachineOnline,
@@ -432,7 +434,8 @@ export const DeploymentReceiptDetail = React.memo(
       ?? nativeComposeCause
       ?? (recovery && (('remedyIsCause' in recovery && recovery.remedyIsCause)
         || facts.failure?.nativeActivation || recovery.nextAction.destination === 'registryCredentials') ? recovery.remedy
-      : facts.failure ? resolveActionExecutionErrorMessage(facts.failure, recovery ? '' : (failureCode ?? ''))
+      // A server that couldn't be added keeps its bare code under Details.
+      : facts.failure ? resolveActionExecutionErrorMessage(facts.failure, recovery || facts.serverJoin ? '' : (failureCode ?? ''))
       : t('workflows.recovery.causeNotRecorded'));
     // One Machine reads as one list of steps; several Machines each get their own section, in rollout order.
     const perMachine = content.machineResults.length > 1;
@@ -502,7 +505,13 @@ export const DeploymentReceiptDetail = React.memo(
     const retryTeardown = deployment.operation === 'teardown'
       && (deployment.state === 'failed' || deployment.state === 'outcome_unknown')
       && teardown != null && content.teardown !== undefined;
-    const againTarget = deployment.operation !== 'teardown' && !removedPromotionSource
+    const { serverJoin } = facts;
+    const join = serverJoin?.outcome === 'failed' ? serverJoin : undefined;
+    // Adding it again is the same exact release, while the server still waits to join the one that serves.
+    const joinLink = join?.sameRelease ? environmentValue?.runtimeTargetLink : undefined;
+    const joinStillWaits = joinLink?.activeDeploymentId != null && joinLink.activeDeploymentId === facts.rollbackTarget?.deploymentId
+      && joinLink.members.some(member => member.state === 'joining' && content.machines.includes(member.machineId));
+    const againTarget = deployment.operation !== 'teardown' && (!join?.sameRelease || joinStillWaits) && !removedPromotionSource
       && (deployment.state === 'failed' || releasePruned)
       && (retryPromotion || (deploy && (hosted ? hostedSource !== null : againSha !== null || againSourceIntent !== null)))
       && availability?.kind === 'ready' ? availability.targetLinkId : null;
@@ -529,6 +538,12 @@ export const DeploymentReceiptDetail = React.memo(
         void againPress.press(() => deploy({ environmentId, ...(reviewed ?? hosted), ...hostedSource, requestKey }), options);
       } else if (deploy && !hosted) {
         const placement = { environmentId, targetLinkId: againTarget, requestKey };
+        if (join?.sameRelease && content.sourceIntent) {
+          const { sourceIntent } = content;
+          const services = 'services' in content && content.services ? { services: content.services } : {};
+          void againPress.press(() => deploy({ ...placement, ...services, sourceIntent }), options);
+          return;
+        }
         if (prunedStoredDefinitionChanged) {
           void againPress.press(() => deploy(placement), options);
           return;
@@ -543,6 +558,7 @@ export const DeploymentReceiptDetail = React.memo(
         else if (againSourceIntent) void againPress.press(() => deploy({ ...retry, sourceIntent: againSourceIntent }), options);
       }
     };
+    const knownMachineName = (machineId: string) => machineNames[machineId] ?? null;
     const machineName = (machineId: string) =>
       machineNames[machineId] ?? t('projects.deployments.aMachine');
     const images = 'images' in content ? content.images : NO_IMAGES;
@@ -634,6 +650,7 @@ export const DeploymentReceiptDetail = React.memo(
     const bannerRollbackId = pressAttention ? null : rollbackTarget?.deploymentId ?? retryRollbackTo?.deploymentId ?? null;
     // A narrow banner stacks its ways forward; the split controls stack with them at the same width.
     // The cause's own fix leads when the receipt names one (R15-D7); Investigate is then the quiet way to find out more.
+    const joinAgainLeads = join?.sameRelease === true && againTarget !== null;
     const investigateControl = ({ stacked }: Readonly<{ stacked: boolean }>) => (
       <InvestigationAgentActionButtons
         actions={investigation.actions ?? []}
@@ -641,7 +658,7 @@ export const DeploymentReceiptDetail = React.memo(
         catalogOutcome={investigation.catalogOutcome}
         onRetry={investigation.retryCatalog}
         compact={phone || stacked}
-        emphasis={recoveryLeads || recoveryNext !== null ? 'secondary' : 'primary'}
+        emphasis={recoveryLeads || joinAgainLeads || recoveryNext !== null ? 'secondary' : 'primary'}
         onLaunch={(mode, actionId) => { void investigation.launch(mode, actionId); }}
       />
     );
@@ -690,16 +707,17 @@ export const DeploymentReceiptDetail = React.memo(
         onPress={() => { rollBack(retainedTarget.deploymentId); }}
       />
     ) : null;
-    const againLabel = retryTeardown || homeStorageUnavailable ? t('common.retry') : t('projects.deployments.deployAgain');
+    const againLabel = join?.sameRelease ? t('projects.deployments.receipt.addServerAgain')
+      : retryTeardown || homeStorageUnavailable ? t('common.retry') : t('projects.deployments.deployAgain');
     // A failed receipt's way forward beside Roll back (lab d3 `failed` header).
     const againButton = retryTeardown || (againTarget && deployment.state === 'failed') ? (
       <RoundButton
         testID="project-deployments.receipt.deployAgain"
         size="normal"
-        display="secondary"
+        display={joinAgainLeads ? 'default' : 'secondary'}
         style={phone ? styles.phoneAction : undefined}
         title={againLabel}
-        leading={<Icon name="arrow-clockwise" size={14} color={theme.colors.text.secondary} />}
+        leading={joinAgainLeads ? undefined : <Icon name="arrow-clockwise" size={14} color={theme.colors.text.secondary} />}
         loading={againPress.running}
         disabled={againPress.running || againPress.reviewPending}
         onPress={pressAgain}
@@ -743,7 +761,7 @@ export const DeploymentReceiptDetail = React.memo(
     // A failed deploy's notice offers its recovery choices on this, its one page; when the failure card already leads
     // with the rollback they would repeat, the card's own button is that choice.
     // A notice that offers its own rollback replaces the header's: one Roll back per page (R14-D5).
-    const noticeRecovery = !pressAttention && deployment.state === 'failed' && !recoveryLeads && !restoredAfterFailure
+    const noticeRecovery = !pressAttention && deployment.state === 'failed' && !join && !recoveryLeads && !restoredAfterFailure
       ? <DeploymentNoticeRecoveryChoices scope={props.controller?.scope ?? null} environmentId={environmentId}
           deploymentId={deployment.id} notices={noticeHeaders.items} testID="project-deployments.receipt.noticeRecovery" fallback={rollbackButton} onReview={review.request} /> : null;
     const headerRecovery = noticeRecovery ?? rollbackButton;
@@ -829,7 +847,7 @@ export const DeploymentReceiptDetail = React.memo(
             {withReceiptMenu((menu) => <PageHeader
               testID="project-deployments.receipt.header"
               // A removed Environment may have left the Project's list: its own record still names it.
-              title={deploymentReceiptPageTitle(deployment, sourceLabel,
+              title={serverJoin?.sameRelease ? deploymentServerJoinTitle(serverJoin, knownMachineName) : deploymentReceiptPageTitle(deployment, sourceLabel,
                 deploymentEnvironmentSubject(props.projectName, props.environmentName ?? environmentValue?.content?.name))}
               alwaysShowTitle
               // The commit's own subject says what this version is; a stored definition has none.
@@ -869,13 +887,14 @@ export const DeploymentReceiptDetail = React.memo(
                 testID="project-deployments.receipt.outcome.failed"
                 tone="danger"
                 iconName="x-circle"
-                title={deploymentFailureTitle(facts.failure, deployment.operation)}
+                title={join ? deploymentServerJoinTitle(join, knownMachineName) : deploymentFailureTitle(facts.failure, deployment.operation)}
                 // Cause, consequence and remedy each stand on their own line: a consequence can be a fragment without a
                 // full stop ("… · Running, not verified"), which ran into the next sentence when joined by a space.
                 description={[causeFromLog === null ? recordedCause : causeFromLog, ...(facts.failure?.validation?.issues.map(issue =>
                   issue.path.length ? `${issue.path.join('.')} · ${issue.code}` : issue.code) ?? []),
                   // What it left behind is over once a later release serves; the facts below name that one.
-                  laterReleaseServes || restorationSaidByMembers ? null : failureConsequence(facts, deployment, platform ? platformTitle : firstMachine,
+                  laterReleaseServes || restorationSaidByMembers ? null
+                    : join ? deploymentServerJoinKeepsRunning(join, knownMachineName) : failureConsequence(facts, deployment, platform ? platformTitle : firstMachine,
                     Boolean(content.ownServer) && isDeploymentHomeSignInRefusedV1(failureCause) && !hasNativeDeploymentCommitStartedV1(content)),
                   // Without a recovery nothing put the data back; the version that kept serving meets it as the migration left it.
                   !laterReleaseServes && !automaticRecovery && facts.failure?.code === 'deployment_migration_failed'
@@ -905,7 +924,8 @@ export const DeploymentReceiptDetail = React.memo(
                   loading: requestingRollback,
                   disabled: requestingRollback || reviewPending,
                   onPress: () => rollBack(retryRollbackTo.deploymentId),
-                } : recoveryNext ? { ...recoveryNext, display: 'default' } : againAction}
+                } : recoveryNext && !(joinAgainLeads && againAction) ? { ...recoveryNext, display: 'default' }
+                  : againAction && joinAgainLeads ? { ...againAction, display: 'default' } : againAction}
                 // Recovery leads when there is one; finding out why is the way forward beside it.
                 control={investigateControl}
                 secondaryAction={automaticRecovery ? {
@@ -916,7 +936,7 @@ export const DeploymentReceiptDetail = React.memo(
                 // One way forward leads (lab envFail: Investigate, then the cause's fix, then a quiet Deploy again):
                 // beside a rollback the cause's fix stays quiet; beside the cause's fix, Deploy again does.
                 moreActions={rollbackTarget || retryRollbackTo ? [rollbackCodeAction, recoveryNext].filter(action => action !== null)
-                  : recoveryNext && againAction ? [{ ...againAction, testID: 'project-deployments.receipt.outcome.failed.deployAgain' }]
+                  : recoveryNext && againAction ? joinAgainLeads ? [recoveryNext] : [{ ...againAction, testID: 'project-deployments.receipt.outcome.failed.deployAgain' }]
                   : undefined}
                 details={failureDetails.length ? failureDetails : undefined}
               />
@@ -930,8 +950,8 @@ export const DeploymentReceiptDetail = React.memo(
                 accountId={props.accountId}
                 facts={facts}
                 live={live}
-                machine={firstMachine}
-                serving={serving}
+                machine={serverJoin ? serverJoin.machineIds.map(machineName).join(', ') : firstMachine}
+                serving={serving || serverJoin?.sameRelease === true && activeId === facts.rollbackTarget?.deploymentId}
                 platform={platform}
                 onOpenDomains={props.onOpenRecoveryDestination ? () => props.onOpenRecoveryDestination?.('domains') : undefined}
               />
@@ -1002,7 +1022,7 @@ export const DeploymentReceiptDetail = React.memo(
               <ItemGroup testID="project-deployments.receipt.servers" title={t('projects.deployments.servingNow')}>
                 {Object.entries(differingMembers).map(([machineId, member]) => {
                   const row = servingMemberRow(member, content.machineResults.find(result => result.machineId === machineId),
-                    deployment.requestedAtMs);
+                    deployment.requestedAtMs, join);
                   return (
                     <Item
                       key={machineId}
@@ -1064,7 +1084,7 @@ export const DeploymentReceiptDetail = React.memo(
                   title={t('projects.deployments.stepsOn', { machine: machineName(result.machineId) })}
                   machineName={machineName(result.machineId)}
                   machineNames={machineNames}
-                  outcome={machineOutcome(result) ?? undefined}
+                  outcome={machineOutcome(result, serverJoin) ?? undefined}
                   machineId={result.machineId}
                   steps={result.steps}
                   {...stepLogs}
@@ -1448,22 +1468,24 @@ function receiptFacts(input: Readonly<{
 type ServingMember = NonNullable<DeploymentReceiptFactsV1['servingMembers']>[string];
 
 /** One server of a partly failed rollout: what this attempt did to it, unless a later release replaced that, and its health. */
-function servingMemberRow(member: ServingMember, result: DeploymentMachineResultV1 | undefined, requestedAtMs: number) {
+function servingMemberRow(member: ServingMember, result: DeploymentMachineResultV1 | undefined, requestedAtMs: number,
+  join: DeploymentReceiptFactsV1['serverJoin']) {
   const attempt = member.version && member.version.requestedAtMs > requestedAtMs ? undefined : result;
   const failed = attempt !== undefined && (attempt.activation === 'failed' || attempt.health === 'unhealthy'
     || attempt.restoration === 'failed' || attempt.restoration === 'unreachable');
   return {
     state: failed || member.health === 'unhealthy' ? 'failed' as const : !member.version ? 'outcome_unknown' as const
       : member.health === 'healthy' ? 'succeeded' as const : 'running_unverified' as const,
-    facts: [failed ? t('projects.deployments.stateFailed') : null, restorationLabel(attempt?.restoration),
+    facts: [failed ? t('projects.deployments.stateFailed') : null, join ? null : restorationLabel(attempt?.restoration),
       deploymentMachineHealthLabel(member)].filter(Boolean).join(' · '),
     version: member.version?.revision ? deploymentRevisionLabel(member.version.revision) : null,
   };
 }
 
 /** What happened on one Machine, once there is something to say: restored, else its known health. */
-function machineOutcome(result: DeploymentMachineResultV1): string | null {
-  return restorationLabel(result.restoration)
+function machineOutcome(result: DeploymentMachineResultV1, join: DeploymentReceiptFactsV1['serverJoin']): string | null {
+  if (join?.outcome === 'failed' && join.machineIds.includes(result.machineId)) return t('projects.deployments.stateFailed');
+  return (join ? null : restorationLabel(result.restoration))
     ?? (result.health === 'unknown' ? null : deploymentMachineHealthLabel(result));
 }
 

@@ -3,6 +3,7 @@ import type { DeploymentRailpackBuildV1 } from '@happier-dev/protocol/deployment
 import * as React from 'react';
 import {
   createDeploymentReadControllerV1,
+  projectOpenedDeploymentHistoryEntryV1,
   type DeploymentReadTransportV1,
 } from '@happier-dev/deployments';
 import type { DeploymentReceiptHeaderV1, DeploymentSecretRecipientV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -50,7 +51,7 @@ import type { OpenProjectInputV1 } from '@happier-dev/protocol/projects/openProj
 /**
  * Dev-only specimen of Project → Deployments (lab d1/d3) drawn through the real page over a fixture network
  * boundary: two Environments, a short receipt history and the serving receipt in `?receipt=<state>`.
- * `?state=empty|error|loading` shows the page states, `?state=missing-volume` a deploy that found its data volume gone, `?state=map|map-one|map-many` an app with declared links. `?cancellable=true|false` is the receipt read's cancel fact
+ * `?state=empty|error|loading` shows the page states, `?state=missing-volume` a deploy that found its data volume gone, `?state=map|map-one|map-many` an app with declared links, `?state=server-not-added` a server that couldn't join the one already serving (`-new-release`: ahead of a new version), `?state=server-added` (with `&receipt=succeeded`) one that did. `?cancellable=true|false` is the receipt read's cancel fact
  * (absent: an older server that does not say). It proves composition only; the loaded page is judged
  * on the QA Account's real Environments.
  */
@@ -359,6 +360,25 @@ const RECEIPT_TITLES = [
  * The fixtures name one Machine (`machine-a`); the specimen swaps in a real Machine of the signed-in Account,
  * so names, their length and their wrapping are the real ones, never a placeholder.
  */
+/** The receipt a real "Add server" left: the serving server untouched, the new one refused while it fetched the release. */
+const isServerJoin = (state: string) => state.startsWith('server-not-added') || state === 'server-added';
+function withServerJoin(receipt: ReturnType<typeof receiptFor>, state: string): ReturnType<typeof receiptFor> {
+  const sameRelease = state !== 'server-not-added-new-release';
+  const added = state === 'server-added';
+  const { content } = receipt;
+  const pending = { steps: [], activation: 'pending' as const, health: 'unknown' as const };
+  return { deployment: { ...receipt.deployment, predecessorDeploymentId: 'deployment-b' }, content: { ...content, steps: [],
+    ...(sameRelease ? { commitSubject: RECEIPT_TITLES[1] } : {}),
+    sourceIntent: sameRelease && content.sourceIntent.kind === 'repository' ? { ...content.sourceIntent, sha: shaOf('deployment-b') } : content.sourceIntent,
+    ...(added ? {} : { failure: { code: 'action_request_input_conflict', phase: 'restore' as const } }), machines: SERVER_JOIN_MEMBERS.map(({ machineId }) => machineId),
+    machineResults: [{ ...pending, machineId: 'machine-a', installationId: 'installation-a', currentDeploymentId: 'deployment-b', ...(added ? { health: 'healthy' as const } : {}) },
+      { ...pending, machineId: 'machine-b', installationId: 'installation-b', restoration: 'failed',
+        ...(added ? { restoration: 'succeeded' as const, health: 'healthy' as const, currentDeploymentId: 'deployment-b' } : {}) }],
+    ...(content.ownServer ? { ownServer: { ...content.ownServer, stageLogs: [] } } : {}) } };
+}
+const SERVER_JOIN_MEMBERS = [{ machineId: 'machine-a', installationId: 'installation-a', state: 'active' as const },
+  { machineId: 'machine-b', installationId: 'installation-b', state: 'joining' as const }];
+
 function onMachine<T>(value: T, machineId: string | null): T {
   return machineId ? JSON.parse(JSON.stringify(value).replaceAll('"machine-a"', JSON.stringify(machineId))) as T : value;
 }
@@ -576,6 +596,7 @@ function transportFor(
 ): DeploymentReadTransportV1 {
   const base = createDeploymentEnvironmentDetailV1();
   const railpack = state === 'railpack';
+  const serverJoin = isServerJoin(state);
   const connections = SPECIMEN_CONNECTIONS[state] ?? null;
   const railway = railwayTabs(tabs);
   const incumbentServes = receiptState === 'running' || receiptState === 'queued' || receiptState === 'skipped';
@@ -612,8 +633,8 @@ function transportFor(
       ...(telemetry ? { telemetry: { metrics: true, appLlmCost: true, exceptions: true } } : {}) },
     // The one supplied availability fact (P40): one server, passing (down while a failed deploy left it so).
     healthAggregate: { v: 1, environmentId: stagingHeader.id, targetLinkId: stagingHeader.runtimeTargetLinkId!,
-      protection: stagingHeader.protection, status: receiptState === 'failed' ? 'down' : 'up', n: 1,
-      down: receiptState === 'failed' ? 1 : 0, degraded: 0, unknown: 0,
+      protection: stagingHeader.protection, status: receiptState === 'failed' && !serverJoin ? 'down' : 'up', n: 1,
+      down: receiptState === 'failed' && !serverJoin ? 1 : 0, degraded: 0, unknown: 0,
       members: [], affectedMachineIds: [], edgeUnreachable: false, authoritativeRecovery: false },
     environment: state === 'reader'
       ? { ...stagingHeader, capabilities: { ...stagingHeader.capabilities, role: 'reader', deploy: false, manage: false } }
@@ -621,6 +642,9 @@ function transportFor(
     // While a deploy runs, the incumbent it replaces still serves.
     ...(incumbentServes ? { targetLinks: base.targetLinks.map((link) => ({
       ...link, targetLink: { ...link.targetLink, activeDeploymentId: 'deployment-b' } })) } : {}),
+    ...(serverJoin ? { targetLinks: base.targetLinks.map((link) => ({ ...link, targetLink: { ...link.targetLink,
+      machines: SERVER_JOIN_MEMBERS.map(({ machineId }) => machineId), members: SERVER_JOIN_MEMBERS.map(member => state === 'server-added' ? { ...member, state: 'active' as const } : member),
+      activeDeploymentId: 'deployment-b' } })) } : {}),
     ...(railway ? { targetLinks: base.targetLinks.map((link) => ({ targetLink: {
       ...link.targetLink, source: { kind: 'plugin' as const, contribution: RAILWAY_TARGET }, targetKind: 'railway', machines: [], members: [],
       activeDeploymentId: incumbentServes ? 'deployment-b' : 'deployment-a',
@@ -705,6 +729,7 @@ function transportFor(
     receiptFixtures[0] = { ...first!, content: { ...first!.content, machineResults: first!.content.machineResults.map(result => ({
       ...result, missingNamedVolumes: [{ volume: 'orders-data', physicalName: 'store-api-staging_orders-data' }] })) } };
   }
+  if (serverJoin) receiptFixtures[0] = withServerJoin(receiptFixtures[0]!, state);
   const receipts = onMachine(railway ? receiptFixtures.map(railwayReceipt) : receiptFixtures.map(delivered), machineId);
   const latestAttempt = receipts[receiptState === 'skipped' ? 1 : 0]!;
   const never = new Promise<never>(() => {});
@@ -763,7 +788,7 @@ function transportFor(
       ok: true,
       value: {
         ok: true,
-        items: receipts.map((receipt, index) => ({
+        items: serverJoin ? receipts.map((receipt, index) => projectOpenedDeploymentHistoryEntryV1(receipt, RECEIPT_TITLES[index] ?? '')) : receipts.map((receipt, index) => ({
           ...receipt.deployment,
           title: RECEIPT_TITLES[index],
           // What the server projects from each receipt's opened contents: its steps and the version it deployed.
@@ -1124,11 +1149,13 @@ export function DeploymentsSpecimen(
   }, [props.state]);
   // A real Machine of the signed-in Account: `?machine=` names one, else the longest name (the hardest wrap).
   const wanted = props.machine?.toLowerCase() ?? null;
-  const machineId = useAllMachines((machines) => {
+  const accountMachineId = useAllMachines((machines) => {
     const named = machines.map((machine) => ({ id: machine.id, name: machine.metadata?.displayName ?? machine.metadata?.host ?? '' }));
     const match = wanted ? named.find((machine) => machine.name.toLowerCase().includes(wanted)) : null;
     return (match ?? [...named].sort((a, b) => b.name.length - a.name.length)[0])?.id ?? null;
   });
+  // This state shows its own two servers.
+  const machineId = isServerJoin(props.state) ? null : accountMachineId;
   const preview = React.useMemo(() => createSpecimenPreview(props.preview), [props.preview]);
   const actions = React.useMemo(() => ({ ...specimenActions(props.deploy ?? 'unsupported', ordinaryRestore, props.tabs),
     ...(preview ? specimenPreviewActions(preview) : {}) }), [props.deploy, ordinaryRestore, props.tabs, preview]);
@@ -1178,6 +1205,7 @@ export function DeploymentsSpecimen(
     })]);
   }, [props.telemetry, machineId]);
   // The connection map names the computer its services run on; an Account without Machines gets one by that name.
+  const serverJoin = isServerJoin(props.state);
   const linked = SPECIMEN_CONNECTIONS[props.state] !== undefined;
   React.useEffect(() => {
     if (!linked || machineId) return;
@@ -1186,6 +1214,14 @@ export function DeploymentsSpecimen(
       metadata: { ...createMachineMetadataFixture(), host: 'hetzner-fsn1', displayName: 'hetzner-fsn1' },
     })]);
   }, [linked, machineId]);
+  React.useEffect(() => {
+    if (!serverJoin) return;
+    void publishMachineInventoryForTest({ serverId: 'home', accountId: ACCOUNT }, SERVER_JOIN_MEMBERS.map(({ machineId, installationId }, index) => {
+      const name = ['hetzner-fsn1', 'hetzner-nbg1'][index]!;
+      return createMachineFixture({ id: machineId, installationId, active: true, activeAt: Date.now(),
+        metadata: { ...createMachineMetadataFixture(), host: name, displayName: name } });
+    }));
+  }, [serverJoin]);
   const telemetryInvoke = React.useMemo(() => props.telemetry
     ? createTelemetryCaptureFixtureInvoke(props.telemetry === 'offline' || props.telemetry === 'waiting' ? props.telemetry : 'populated')
     : null, [props.telemetry]);
@@ -1218,11 +1254,11 @@ export function DeploymentsSpecimen(
     </ListPresentationProvider>;
   }
   if (props.state.startsWith('prepare-railpack')) return <RailpackPrepareSpecimen state={props.state} />;
-  if (props.state === 'paged-rollback') return <DeploymentReceiptDetail controller={controller} demand={SHOWN}
+  if (props.state === 'paged-rollback' || serverJoin && props.tabs === 'receipt') return <DeploymentReceiptDetail controller={controller} demand={SHOWN}
     environmentId="environment-staging" environmentName="Staging" deploymentId="deployment-a"
     accountId={ACCOUNT} serverId="home" phone={phone} linkPath={null} onBack={NO_OP} onOpenReceipt={NO_OP}
     review={{ pendingId: null, request: NO_OP, open: NO_OP }} rollback={actions.rollback} cancel={null}
-    deploy={null} readLogs={actions.readLogs} />;
+    deploy={serverJoin ? actions.deploy : null} readLogs={actions.readLogs} />;
   // `?state=handoff&receipt=running|succeeded|failed|cancelled`: Deploy an app's hand-off card over the same fixture reads.
   if (props.state === 'handoff') return <ListPresentationProvider value="page" pageInsets="contained">
     <ItemGroup>

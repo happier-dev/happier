@@ -67,6 +67,8 @@ function row(
     /** What the latest attempt did, and whether an earlier version still serves after it. */
     operation?: DeploymentReceiptHeaderV1['operation'];
     earlierServes?: boolean;
+    /** The latest attempt couldn't add a server to it. */
+    serverNotAdded?: boolean;
   }>,
 ) {
   return {
@@ -93,6 +95,7 @@ function row(
           settledAtMs: input.state === 'running' || input.state === 'queued' ? undefined : NOW - input.ageHours * HOUR + 60_000,
           }),
           ...(input.steps ? { steps: input.steps } : {}),
+          ...(input.serverNotAdded ? { failedServerJoin: true as const } : {}),
           ...(input.state === 'running' ? { actor: { actorKind: 'person' as const, accountId: 'account-owner' } } : {}),
         }
       : null,
@@ -156,6 +159,17 @@ function transportFor(state: string, machineId: string): DeploymentReadTransport
       state: 'failed',
       operation: 'rollback',
       earlierServes: true,
+    }),
+    row({
+      id: 'env-api-europe',
+      sourceId: b,
+      title: 'Europe',
+      machineId,
+      ageHours: 0.5,
+      production: true,
+      state: 'failed',
+      earlierServes: true,
+      serverNotAdded: true,
     }),
   ];
   const later = [

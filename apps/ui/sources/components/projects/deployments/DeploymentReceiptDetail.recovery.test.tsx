@@ -518,6 +518,93 @@ describe('failed deployment migration recovery', () => {
       } finally { controller.retire(); }
     });
 
+  it.each([{ version: 'serving', waits: true }, { version: 'serving', waits: false }, { version: 'new', waits: true },
+    { version: 'serving', waits: false, added: true }] as const)(
+    'names the server it tried to add and offers no way back from it ($version version, still waiting: $waits, added: $added)', async ({ version, waits, ...rest }) => {
+      const added = 'added' in rest;
+      const homeId = `srv_${'a'.repeat(32)}`;
+      const accountId = 'account-owner';
+      const serverId = await homes.addHome({ name: 'Join', serverUrl: 'https://receipt-join.test',
+        serverIdentityId: homeId, accountId, currentAccount: true });
+      const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+      const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+      const names = { 'server-a': 'vps-2', 'server-b': 'vps-3' };
+      const members = Object.keys(names).map(machineId => ({ machineId, installationId: `${machineId}-installation`,
+        state: machineId === 'server-b' && waits ? 'joining' as const : 'active' as const }));
+      await publishMachineInventoryForTest({ serverId, accountId }, members.map(({ machineId, installationId }) => {
+        const machine = createMachineFixture({ id: machineId, installationId, active: true, activeAt: Date.now(), storageMode: 'plain' });
+        return { ...machine, metadata: { ...machine.metadata!, displayName: names[machineId as keyof typeof names] } };
+      }));
+      const base = createDeploymentReceiptDetailV1();
+      if (base.content.sourceIntent.kind !== 'repository') throw new Error('Expected repository fixture');
+      const read = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId: homeId }) });
+      const runtime = read.targetLinks[0]!.targetLink;
+      const sourceIntent = { ...base.content.sourceIntent, sha: (version === 'serving' ? 'b' : 'e').repeat(40) };
+      const pending = (index: number, over: object) => ({ machineId: members[index]!.machineId, installationId: members[index]!.installationId,
+        steps: [], activation: 'pending', health: 'unknown', ...over });
+      const release = (id: string, requestedAtMs: number, over: object) => createDeploymentReceiptDetailV1({
+        deployment: createOpenedReceiptHeaderV1({ id, state: id === 'join' && !added ? 'failed' : 'succeeded', requestedAtMs, startedAtMs: requestedAtMs + 1,
+          settledAtMs: requestedAtMs + 2, ...(id === 'join' ? { predecessorDeploymentId: 'serving' } : {}) }),
+        content: DeploymentOwnServerContentV1Schema.parse({ ...base.content, ...over }) });
+      // The receipt a real "Add server" left: the serving server untouched, the new one refused while it fetched the release.
+      const history = [release('join', 3000, { sourceIntent, machines: members.map(member => member.machineId),
+        ...(added ? {} : { failure: { code: 'action_request_input_conflict', phase: 'restore' } }),
+        machineResults: [pending(0, { currentDeploymentId: 'serving' }), pending(1, added
+          ? { restoration: 'succeeded', health: 'healthy', currentDeploymentId: 'serving' } : { restoration: 'failed' })],
+        ownServer: { approvedInputBasis: {
+          v: 1, environmentId: read.environment.id, environmentRevision: 1, targetLinkId: runtime.id, targetLinkRevision: 1,
+          sourceIntent, manifestFingerprint: 'manifest', configInputDigests: [], physicalProjectName: 'project', toolVersion: '2.40.1',
+          services: ['app'], profiles: [], members: members.map(({ machineId, installationId }) => ({ machineId, installationId })),
+          bindings: [], images: [],
+        }, rollbackTarget: { deploymentId: 'serving', revision: { kind: 'repository', sha: 'b'.repeat(40) } } } }),
+      release('serving', 2000, { sourceIntent: { ...sourceIntent, sha: 'b'.repeat(40) }, machines: ['server-a'],
+        machineResults: [pending(0, { activation: 'succeeded', health: 'healthy', currentDeploymentId: 'serving' })] }),
+      release('older', 1000, { sourceIntent: { ...sourceIntent, sha: 'c'.repeat(40) } })];
+      const targetLink = { ...runtime, machines: members.map(member => member.machineId), members, activeDeploymentId: 'serving' };
+      const environment = { ...read, targetLinks: [{ ...read.targetLinks[0]!, targetLink }], runtimeTargetLink: targetLink };
+      const controller = createDeploymentReadControllerV1({ scope: { serverId: homeId, accountId, projectSourceId: 'source-app' }, transport: {
+        listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+        readEnvironment: async () => ({ ok: true, value: environment }),
+        listHistory: async () => ({ ok: true, value: { ok: true,
+          items: history.map(row => projectOpenedDeploymentHistoryEntryV1(row, row.deployment.id)), nextCursor: null } }),
+        readReceipt: async (_scope, _environmentId, id) => ({ ok: true, value: history.find(row => row.deployment.id === id)! }),
+      } });
+      const deploy = vi.fn(async () => { throw new HappyError('deployment_conflict', false); });
+      try {
+        const screen = await renderScreen(<DeploymentReceiptDetail controller={controller} environmentId={environment.environment.id}
+          deploymentId="join" environmentName="Production" demand={{ mounted: true, visible: true, focused: true }}
+          accountId={accountId} serverId={serverId} readLogs={null} onBack={() => {}} rollback={vi.fn()}
+          cancel={null} deploy={deploy as never} phone={false} linkPath={null} review={{ pendingId: null, request() {}, open() {} }} onOpenReceipt={() => {}} />);
+        const named = t(added ? 'projects.deployments.receipt.addedServer' : 'projects.deployments.receipt.couldntAddServer', { server: 'vps-3' });
+        await vi.waitFor(async () => {
+          await act(async () => {});
+          expect(screen.getTextContent()).toContain(named);
+          if (!added) expect(screen.getTextContent()).toContain(t('projects.deployments.servingNow'));
+        });
+        const said = screen.getTextContent();
+        expect(said).not.toContain(t('projects.deployments.factFirstDeploy'));
+        expect(said).not.toContain(t('projects.deployments.ranOn', { machine: 'vps-2' }));
+        if (added) expect(said).toContain(t('projects.deployments.servingOn', { machine: 'vps-3' }));
+        expect(said).not.toContain(t('projects.deployments.restoredPrevious'));
+        if (!added) expect(said).toContain(t('projects.deployments.receipt.keepsRunningOn', { servers: 'vps-2' }));
+        expect(said).not.toContain(t('projects.deployments.restoreFailed'));
+        expect(said).not.toContain(t('projects.deployments.failureRestore'));
+        expect(said, 'the raw code stays under Details').not.toContain('action_request_input_conflict');
+        expect(said).not.toContain(t('projects.deployments.rollbackTo', { version: 'bbbbbbb' }));
+        expect(screen.findByTestId('project-deployments.receipt.rollback')).toBeNull();
+        expect(said.includes(t('projects.deployments.headlineFailed', { sha: 'eeeeeee' }))).toBe(version === 'new');
+        const again = t('projects.deployments.receipt.addServerAgain');
+        expect(said.includes(again)).toBe(version === 'serving' && waits);
+        if (version === 'serving' && waits) {
+          await screen.pressByTestIdAsync('project-deployments.receipt.outcome.failed.action');
+          // The Workflow's own last step: the exact serving release on the same link, never a retry of the failed copy.
+          expect(deploy).toHaveBeenCalledWith({ environmentId: environment.environment.id, targetLinkId: runtime.id,
+            requestKey: expect.any(String), sourceIntent });
+        }
+        await screen.unmount();
+      } finally { controller.retire(); }
+    });
+
   it.each([['b', false], ['e', true]] as const)('names the kept version on the serving card only when it is another one (%s)', async (kept, named) => {
     const { t } = await import('@/text');
     const { DeploymentServingReceipt } = await import('./DeploymentServingReceipt');

@@ -3,10 +3,10 @@ import { createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testin
 import { createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { DeploymentReceiptMetadataV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentDataTeardownContentV1Schema } from '@happier-dev/deployments/contracts/v1';
-import { projectDeploymentReceiptSourceFactsV1 } from '@happier-dev/deployments';
+import { projectDeploymentReceiptSourceFactsV1, projectOpenedDeploymentHistoryEntryV1 } from '@happier-dev/deployments';
 import { deploymentReceiptTitleV1 } from '@happier-dev/deployment-protocol/v1';
 import { t } from '@/text';
-import { deploymentDeployAvailability, deploymentFailureTitle, deploymentReceiptTitle, deploymentRevisionLabel, deploymentStateLabel, deploymentHistoryLead, deploymentStateNotice, deploymentRailState, deploymentEnvironmentAttention, DEPLOYMENT_ENVIRONMENT_ATTENTION_ORDER, deploymentAttentionLeaves, deploymentEnvironmentRowState, deploymentHealthFact, deploymentSettledStateLabel, readDeploymentRefusalRecovery, readDeploymentReadRefusalRecovery } from './deploymentPresentation';
+import { deploymentCardRunWords, deploymentDeployAvailability, deploymentFailureTitle, deploymentReceiptTitle, deploymentRevisionLabel, deploymentStateLabel, deploymentHistoryLead, deploymentStateNotice, deploymentRailState, deploymentEnvironmentAttention, DEPLOYMENT_ENVIRONMENT_ATTENTION_ORDER, deploymentAttentionLeaves, deploymentEnvironmentRowState, deploymentHealthFact, deploymentSettledStateLabel, readDeploymentRefusalRecovery, readDeploymentReadRefusalRecovery } from './deploymentPresentation';
 
 it('presents the recorded interruption reason on the receipt and its history row', () => {
     const receipt = createDeploymentReceiptHeaderV1({ state: 'outcome_unknown' });
@@ -153,6 +153,61 @@ describe('a failed attempt while an earlier version keeps serving', () => {
     it('says the serving version is down before it says what could not be done', () => {
         expect(deploymentEnvironmentRowState({ currentDeployment: attempt('rollback'), runtimeTargetLink: serving,
             healthAggregate: { status: 'down' } as never })).toEqual({ tone: 'danger', text: t('projects.deployments.healthDown') });
+    });
+});
+
+describe('a server that could not join', () => {
+    const opened = (servingSha: string) => {
+        const base = createDeploymentReceiptDetailV1();
+        const failure = { code: 'action_request_input_conflict', phase: 'restore' as const };
+        const pending = { steps: [], activation: 'pending' as const, health: 'unknown' as const };
+        return { failure, row: projectOpenedDeploymentHistoryEntryV1({
+            deployment: createDeploymentReceiptHeaderV1({ id: 'join', state: 'failed', predecessorDeploymentId: 'serving' }),
+            content: { ...base.content, failure, machines: ['server-a', 'server-b'], machineResults: [
+                { ...pending, machineId: 'server-a', installationId: 'install-a', currentDeploymentId: 'serving' },
+                { ...pending, machineId: 'server-b', installationId: 'install-b', restoration: 'failed' },
+            ], ownServer: { ...base.content.ownServer!, rollbackTarget: { deploymentId: 'serving', revision: { kind: 'repository', sha: servingSha } } } },
+        }, 'Site') };
+    };
+    const names: Record<string, string> = { 'server-a': 'vps-2', 'server-b': 'vps-3' };
+    const unnamed = t('projects.deployments.receipt.couldntAddAServer');
+
+    it('is what the history row and the deploy card say when adding it was the whole attempt', () => {
+        const { row, failure } = opened('a'.repeat(40));
+        expect(deploymentReceiptTitle(row, 'aaaaaaa')).toBe(unnamed);
+        expect(deploymentHistoryLead(row, failure)).toEqual({ tone: 'danger', text: deploymentStateLabel('failed') });
+        expect(deploymentCardRunWords(row, 'failed', failure, id => names[id] ?? null)).toEqual({
+            title: t('projects.deployments.receipt.couldntAddServer', { server: 'vps-3' }),
+            lead: t('projects.deployments.receipt.keepsRunningOn', { servers: 'vps-2' }),
+        });
+    });
+
+    it('reads as the server it added once it joined', () => {
+        const base = createDeploymentReceiptDetailV1();
+        const row = projectOpenedDeploymentHistoryEntryV1({ deployment: createDeploymentReceiptHeaderV1({ id: 'join', predecessorDeploymentId: 'serving' }),
+            content: { ...base.content, machines: ['server-a', 'server-b'], machineResults: ['server-a', 'server-b'].map(machineId => ({
+                machineId, installationId: `install-${machineId}`, steps: [], activation: 'pending', health: 'healthy', currentDeploymentId: 'serving',
+                ...(machineId === 'server-b' ? { restoration: 'succeeded' as const } : {}) })),
+            ownServer: { ...base.content.ownServer!, rollbackTarget: { deploymentId: 'serving', revision: { kind: 'repository', sha: 'a'.repeat(40) } } } },
+        }, 'Site');
+        expect(deploymentReceiptTitle(row, 'aaaaaaa', id => names[id] ?? null)).toBe(t('projects.deployments.receipt.addedServer', { server: 'vps-3' }));
+        expect(deploymentReceiptTitle(row, 'aaaaaaa')).toBe(t('projects.deployments.receipt.addedAServer'));
+    });
+
+    it('is the cause of a failed deploy that asked for another version too', () => {
+        const { row, failure } = opened('b'.repeat(40));
+        expect(deploymentReceiptTitle(row, 'aaaaaaa')).toBe(t('projects.deployments.headlineFailed', { sha: 'aaaaaaa' }));
+        expect(deploymentHistoryLead(row, failure)).toEqual({ tone: 'danger', text: unnamed });
+        expect(deploymentCardRunWords(row, 'failed', failure, id => names[id] ?? null)).toEqual({
+            title: t('projects.deployments.deployFailedTitle'),
+            lead: t('projects.deployments.receipt.couldntAddServer', { server: 'vps-3' }),
+        });
+    });
+
+    it('is what the Projects list says beside the version that keeps serving', () => {
+        expect(deploymentEnvironmentRowState({ runtimeTargetLink: { activeDeploymentId: 'serving' },
+            currentDeployment: { id: 'join', state: 'failed', operation: 'deploy', failedServerJoin: true } }))
+            .toEqual({ tone: 'warning', text: deploymentStateLabel('failed'), causeTitle: unnamed });
     });
 });
 

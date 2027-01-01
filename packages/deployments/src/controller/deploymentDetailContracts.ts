@@ -66,6 +66,8 @@ export const DeploymentEnvironmentCollectionV1Schema = z.strictObject({
             commitSubject: z.optional(z.nullable(z.string())),
             source: z.optional(z.nullable(DeploymentReviewRevisionV1Schema)),
             steps: z.optional(z.nullable(z.array(DeploymentStepV1Schema))),
+            /** The attempt could not add a server; the ones already serving were left alone. */
+            failedServerJoin: z.optional(z.literal(true)),
         }))) })),
     nextCursor: z.nullable(DeploymentIdentifierV1Schema),
     /** Canonical collection total when explicitly requested and available. */

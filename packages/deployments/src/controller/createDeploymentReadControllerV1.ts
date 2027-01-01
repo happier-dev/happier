@@ -16,7 +16,7 @@ import { createDeploymentReadFactLeaseV1 } from './deploymentReadFactLease.js';
 import { projectDeploymentChipV1 } from '../projection/deploymentSurfaceFacts.js';
 import { projectDeploymentVersionChangesV1, type DeploymentVersionChangesPageV1 } from '../projection/deploymentVersionViews.js';
 import { projectDeploymentReceiptFactsV1, projectDeploymentReceiptUrlFactsV1, projectDeploymentServingMembersV1, projectOpenedDeploymentHistoryEntryV1,
-    readOpenedDeploymentHistoryReceiptV1 } from '../projection/deploymentReceiptFacts.js';
+    readOpenedDeploymentHistoryReceiptV1, retainOpenedDeploymentHistoryReceiptV1 } from '../projection/deploymentReceiptFacts.js';
 import { readDeploymentSecretRevisionFacts } from '../secrets/readDeploymentSecretRevisionFacts.js';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { deploymentInProgressStates } from '@happier-dev/protocol/deployments/deploymentStateV1';
@@ -945,8 +945,12 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
                             owners: {
                                 listEnvironments: async () => ({ items: [environment], nextCursor: null }),
                                 listReceipts: async (id, receiptCursor, receiptFilters) => {
-                                    const page = DeploymentReceiptHistoryV1Schema.parse(unwrap(await transport.listHistory(
-                                        scope, id, { ...receiptFilters, cursor: receiptCursor }, { signal })));
+                                    const listed = unwrap(await transport.listHistory(
+                                        scope, id, { ...receiptFilters, cursor: receiptCursor }, { signal }));
+                                    const page = DeploymentReceiptHistoryV1Schema.parse(listed);
+                                    // Parsing copies each row; an opened one keeps its receipt.
+                                    page.items.forEach((item, index) => retainOpenedDeploymentHistoryReceiptV1(
+                                        (listed as DeploymentReceiptHistoryV1).items[index]!, item));
                                     if (!page.items.every(receipt => receipt.environmentId === id)) throw new Error('Foreign receipt');
                                     return { ...page, coverage: page.coverage ?? 'complete' };
                                 },
