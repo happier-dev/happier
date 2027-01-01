@@ -847,6 +847,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/artifacts/artifactPublicNetworkPolicyV1',
     '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1',
     '@happier-dev/protocol/artifacts/artifactReturnedV1',
+    '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1',
     '@happier-dev/protocol/artifacts/artifactRevisionV1',
     '@happier-dev/protocol/artifacts/artifactSavedByV1',
     '@happier-dev/protocol/artifacts/artifactSealedForV1',

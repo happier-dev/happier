@@ -848,6 +848,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/artifacts/artifactPublicNetworkPolicyV1': () => require('@happier-dev/protocol/artifacts/artifactPublicNetworkPolicyV1'),
     '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1': () => require('@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1'),
     '@happier-dev/protocol/artifacts/artifactReturnedV1': () => require('@happier-dev/protocol/artifacts/artifactReturnedV1'),
+    '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1': () => require('@happier-dev/protocol/artifacts/artifactRevisionDetailsV1'),
     '@happier-dev/protocol/artifacts/artifactRevisionV1': () => require('@happier-dev/protocol/artifacts/artifactRevisionV1'),
     '@happier-dev/protocol/artifacts/artifactSavedByV1': () => require('@happier-dev/protocol/artifacts/artifactSavedByV1'),
     '@happier-dev/protocol/artifacts/artifactSealedForV1': () => require('@happier-dev/protocol/artifacts/artifactSealedForV1'),
