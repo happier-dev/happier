@@ -3378,6 +3378,179 @@ describe('plugin-surface action branch selection', () => {
         }
     });
 
+    it.each([
+        { width: 390, access: 'owner', mode: 'take' },
+        { width: 1440, access: 'owner', mode: 'take' },
+        { width: 390, access: 'edit', mode: 'take' },
+        { width: 1440, access: 'view', mode: 'take' },
+        { width: 390, access: 'owner', mode: 'refused' },
+        { width: 1440, access: 'owner', mode: 'conflict' },
+        { width: 390, access: 'owner', mode: 'ask' },
+    ] as const)('hands off into a closed Side Chat ($width, $access, $mode)', async ({ width, access, mode }) => {
+        const { createSideChatPresentation } = await import('@/components/sessions/sideChat/sideChatPresentation');
+        const { registerSideChatActionOwner } = await import('@/components/sessions/sideChat/sideChatActionOwner');
+        const { isMobileLayoutWidth } = await import('@/components/sessions/layout/isMobileLayoutWidth');
+        const { createExistingSessionComposerDocumentOwner } = await import('@/components/sessions/composer/existingSessionComposerDocumentOwner');
+        const { projectComposerDocumentSnapshot } = await import('@/components/sessions/composer/composerSnapshotProjection');
+        const { registerSessionComposerPresentationTarget } = await import('@/components/sessions/presentation/sessionComposerPresentationTargets');
+        const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+        const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+        const { createSessionFixture, createSessionAccessFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const { runTriageConfiguredHandoffV1 } = await import('../../../../../../packages/plugins/triage/src/sessions/configuredActionRun');
+        const { createTriageConfiguredActionHost } = await import('../../../../../../packages/plugins/triage/src/actions/configuredActionHost');
+        const { TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1 } = await import('../../../../../../packages/plugins/triage/src/actions/configuredActionRunProtocol');
+        const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/triage/src/manifest');
+        const { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } = await import('../../../../../../packages/plugins/triage/src/internalTasks/identity');
+        const { TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1, parseTriageComposerEntryAttachmentValue } = await import('../../../../../../packages/plugins/triage/src/composer/attachmentValue');
+        const { createTestkitCorpusCollections } = await import('../../../../../../packages/plugins/triage/src/corpus/testkit/corpusCollections.test-support');
+        const { testkitLocator } = await import('../../../../../../packages/plugins/triage/src/corpus/testkit/observations.test-support');
+        const { TRIAGE_DEFAULT_FIX_ACTION_ID_V1 } = await import('@happier-dev/triage-protocol/v1');
+        const { makeTodoGiveBackTakeKeyV1 } = await import('@happier-dev/plugin-sdk/protocol');
+        const { TRIAGE_DEFAULT_ACTIONS_V1 } = await import('../../../../../../packages/plugins/triage/src/settings/actions');
+        const { collections } = createTestkitCorpusCollections();
+
+        const accountLifetime = clientAccountLifetime(resolveServerProfileScopeIdForIdentifier(rpcHomes.get('server-client-action')!.id));
+        const { scope } = accountLifetime;
+        const session = { serverId: scope.serverId, sessionId: `closed-chat-${width}-${access}-${mode}` };
+        const ref = { kind: 'session' as const, sessionId: session.sessionId };
+        const sessionAccess = createSessionAccessFixture(access);
+        const previous = getStorage().getState();
+        const previousApplied = getAppliedActiveServerSnapshot();
+        const previousRuntimeAvailable = isAppliedActiveServerRuntimeAvailable();
+        getStorage().setState({ sessionLocalStateScope: scope, profileScope: scope,
+            sessions: { ...previous.sessions, [ref.sessionId]: createSessionFixture({ id: ref.sessionId, access: sessionAccess }) } });
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        const owner = createExistingSessionComposerDocumentOwner({ scope, ref });
+        const setDraft = (text: string) => owner.replaceDocument({ text, structuredInputMentions: [], composerAttachments: [] });
+        setDraft('Existing note');
+        const presentation = createSideChatPresentation(scope.serverId, !isMobileLayoutWidth(width));
+        const entryRef = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task-1') };
+        const selected = { entryRef, sourceInstanceId: '11111111-1111-4111-8111-111111111111' };
+        const task = { key: 'task-1', entryRef, sourceInstance: { source: entryRef.source, sourceInstanceId: selected.sourceInstanceId },
+            display: { locator: testkitLocator(), scopeLabel: 'Example' }, presentation: { label: 'Upgrade onboarding' }, workflowSubject: 'issue' as const };
+        const action = TRIAGE_DEFAULT_ACTIONS_V1.find(action => action.actionId === TRIAGE_DEFAULT_FIX_ACTION_ID_V1)!;
+        const attachmentManifest = ingestPluginManifestV2(PLUGIN_MANIFEST);
+        if (!attachmentManifest.ok) throw new Error('Expected the Triage manifest');
+        const identity = TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1;
+        const definition = attachmentManifest.manifest.contributes.composerAttachments.find(item => item.id === identity.localId)!;
+        const id = buildQualifiedPluginContributionKey(identity);
+        const effects: string[] = [];
+        const draftWrites: unknown[] = [];
+        const activation = createClientActionActivation({ accountPlacement: true, accountLifetime,
+            pluginId: PLUGIN_MANIFEST.id, localId: TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1,
+            accountHandler: async (_input, context) => {
+                // In this journey the external storage and Session status ports return fixtures.
+                // The configured handoff, Side Chat, attachment admission and draft owner are live.
+                const boundaryContext = { ...context, services: { ...context.services,
+                    storage: { account: { collection: () => collections.userMarks } },
+                    actions: { execute: async (actionId: string, value: Record<string, unknown>) => {
+                        expect(actionId).toBe('tasks.internal.transition');
+                        const releasing = value.state === 'unstarted';
+                        effects.push(releasing ? 'give back' : 'take');
+                        if (mode === 'refused') return { status: 'refused', reason: 'task_version_conflict' };
+                        if (mode === 'conflict' && !releasing) setDraft('A newer note');
+                        return { status: 'applied', scope,
+                            ...(releasing ? {} : { claimOwnedByCall: true,
+                                beforeTake: { takeKey: makeTodoGiveBackTakeKeyV1('give-to-session'), state: 'unstarted' } }),
+                            todo: {
+                                id: entryRef.entryId, ownerAccountId: scope.accountId, taskId: entryRef.entryId,
+                                title: task.presentation.label, done: false, state: releasing ? 'unstarted' : 'started',
+                                createdAt: 1, updatedAt: 2, version: releasing ? 6 : 5,
+                                ...(releasing ? {} : { attemptBinding: { sessionId: session.sessionId } }),
+                            } };
+                    } },
+                } } as unknown as typeof context;
+                const host = createTriageConfiguredActionHost({ ...boundaryContext, ui: { ...context.ui,
+                    applyComposer: async (...args) => {
+                        const reply = await context.ui.applyComposer(...args);
+                        draftWrites.push(reply);
+                        return reply;
+                    },
+                } });
+                return runTriageConfiguredHandoffV1({
+                    ...host,
+                    readSession: async () => ({ ...session, acceptedWorkspace: {
+                        checkout: { serverId: scope.serverId, workspaceId: 'workspace-a', machineId: 'machine-a', rootPath: '/workspaces/example' },
+                    } }),
+                    executeAction: async () => ({ v: 1, availability: 'parsed', revision: '1', actions: [{
+                        ...action, ...(mode === 'ask' ? { takesTask: false, workspaceMode: 'reference_only' } : {}),
+                    }] }),
+                }, { v: 1, task: mode === 'ask' ? 'investigate' : 'fix', configuredActionId: action.actionId,
+                    context: { kind: 'entry', entry: selected }, evidence: [{ kind: 'entry', entry: selected }],
+                    sessionChoice: { kind: 'existing', session: session.sessionId }, agentChoice: { kind: 'configured' }, delivery: 'compose',
+                }, { entries: [task], signal: context.signal, session,
+                    ...(mode === 'ask' ? {} : { taskTake: { take: { expectedVersion: 4 }, delivery: {
+                        kind: 'send', idempotencyKey: 'give-to-session', returnResult: true, text: 'Work from this Task.',
+                        attachments: [{ ...selected, title: task.presentation.label, display: task.display }],
+                    } } }),
+                });
+            },
+        });
+        let releaseComposer: (() => void) | undefined;
+        const releaseSideChat = registerSideChatActionOwner({ lifetime: accountLifetime, presentation,
+            isWindowPresented: () => true, close: presentation.close,
+            open: async (address, record, isCurrent) => {
+                const result = await presentation.openExisting(address, record, {
+                    isCurrent, resolve: async () => null, claim: async () => null,
+                });
+                if (result.status === 'applied') {
+                    effects.push('open');
+                    // Simulate mounting the native/browser editor as a consequence of presentation.
+                    releaseComposer = registerSessionComposerPresentationTarget(address, {
+                        readScope: () => scope, readRevision: () => owner.read().revision, replace: () => owner.read().revision,
+                        readSnapshot: () => projectComposerDocumentSnapshot({ owner,
+                            attachmentCatalog: { entriesById: null }, presentation: {
+                                layout: 'wrap', focused: true, editable: sessionAccess.capabilities.submitAgentInput,
+                                submittable: true, submitting: false, running: false,
+                            } }),
+                        commitDocument: ({ expectedRevision, mutation }) => owner.apply(expectedRevision, mutation),
+                        commitDocumentEmitsChange: true,
+                        createAttachmentInstanceId: () => '11111111-1111-4111-8111-111111111112',
+                        readAttachmentComposition: () => ({ composerAttachmentsById: { [id]: {
+                            id, pluginId: identity.pluginId, identity, definition, occurrenceId: activation.action.occurrenceId,
+                            valueValidator: value => parseTriageComposerEntryAttachmentValue(value).status === 'valid',
+                        } } }),
+                    });
+                }
+                return result;
+            },
+        });
+        try {
+            expect(presentation.read()).toEqual([]);
+            await activation.composition.reconcile([activation.activation]);
+            const outcome = await dispatchPluginSurfaceAction({
+                action: { pluginId: PLUGIN_MANIFEST.id, localId: activation.action.id },
+                resolveContributedAction: resolveExactClientAction(activation.action), clientAction: {},
+            });
+            const { document } = owner.read();
+            if (access === 'view' || mode === 'conflict' || mode === 'refused') {
+                expect(outcome, JSON.stringify({ outcome, effects, draftWrites })).toMatchObject({ ok: true, result: { handoff: {
+                    kind: 'unavailable', ...(mode === 'refused' ? { detail: { cause: 'task_version_conflict' } }
+                        : { reason: 'composerUnavailable' }),
+                } } });
+                expect(draftWrites).toMatchObject(mode === 'conflict' ? [{ status: 'conflict' }] : []);
+                expect(effects).toEqual(access === 'view' ? ['open'] : mode === 'conflict' ? ['open', 'take', 'give back'] : ['open', 'take']);
+                expect(document).toMatchObject({ text: mode === 'conflict' ? 'A newer note' : 'Existing note', composerAttachments: [] });
+            } else {
+                expect(outcome, JSON.stringify({ outcome, effects, draftWrites })).toMatchObject({ ok: true, result: { handoff: {
+                    kind: 'composed', destination: { kind: 'existing', session },
+                } } });
+                expect(effects).toEqual(mode === 'ask' ? ['open'] : ['open', 'take']);
+                expect(document).toMatchObject({ text: mode === 'ask' ? expect.stringMatching(/^Existing note\n\n/)
+                    : 'Existing note\n\nWork from this Task.', composerAttachments: [
+                    { attachment: identity, value: { entryRef } },
+                ] });
+            }
+        } finally {
+            releaseComposer?.();
+            releaseSideChat();
+            await activation.composition.unload(); accountLifetime.retire();
+            getStorage().setState({ sessions: previous.sessions, sessionLocalStateScope: previous.sessionLocalStateScope,
+                profileScope: previous.profileScope });
+            publishAppliedActiveServerSnapshot(previousApplied, previousRuntimeAvailable);
+        }
+    });
+
     it.each(['dispatcher', 'catalog'] as const)('preserves a host trigger anchor when an unmounted client Action asks for a Session address (%s)', async entry => {
         const { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
         const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');

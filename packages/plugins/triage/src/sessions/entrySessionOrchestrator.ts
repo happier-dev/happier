@@ -279,6 +279,10 @@ export type TriageEntrySessionDepsV1 = Readonly<{
     ) => ReturnType<NonNullable<TriageEntrySessionDepsV1['takeOutsideTask']>>;
     releaseTaskClaim?: (sessionId: SessionId, receipt: TriageTaskClaimReceiptV1, entryRef?: TriageEntryRefV1) => Promise<
         { kind: 'released'; version: number } | { kind: 'failed'; code: string }>;
+    taskDraft?: Readonly<{
+        apply(): Promise<boolean>;
+        onReleaseFailure(failure: TriageNewSessionFailureV1): void;
+    }>;
     execute: TriageSessionActionInvokerV1;
     onDeliveryFailure?: (detail: TriageSessionDeliveryFailureDetailV1) => void;
     /**
@@ -569,6 +573,19 @@ async function deliverThenOpen(
     let takeExpectedVersion: number | undefined;
     let releaseFailure: TriageNewSessionFailureV1 | undefined;
     let deliveryFailure: TriageEntrySessionDeliveryFailureV1 | undefined;
+    const releasePrimaryClaim = async () => {
+        if (deps.releaseTaskClaim === undefined || taskClaim === undefined || claimOwnedByCall !== true) return;
+        const release = await giveBackTaskClaim(deps.releaseTaskClaim, input.sessionId, taskClaim);
+        if ('failure' in release) releaseFailure = release.failure;
+        else {
+            if (taskClaim.task === undefined) takeExpectedVersion = release.version;
+            taskClaim = undefined;
+        }
+    };
+    if (taskClaim !== undefined && deps.taskDraft !== undefined && !await deps.taskDraft.apply()) {
+        await releasePrimaryClaim();
+        if (releaseFailure !== undefined) deps.taskDraft.onReleaseFailure(releaseFailure);
+    }
     const result = await completeSessionInputLifecycleV1({
         context: { sessionId: input.sessionId, disposition: input.disposition, workspace: input.workspace,
             ...(linkTag === undefined ? {} : { linkTag }) },
@@ -605,14 +622,7 @@ async function deliverThenOpen(
             retryDelivery = hasTaskClaims
                 && (refused || delivery === 'failed' || delivery === 'cancelled' || delivery === 'outcomeUnknown');
             if (refused && deps.releaseTaskClaim !== undefined) {
-                if (taskClaim !== undefined && claimOwnedByCall === true) {
-                    const release = await giveBackTaskClaim(deps.releaseTaskClaim, input.sessionId, taskClaim);
-                    if ('failure' in release) releaseFailure = release.failure;
-                    else {
-                        if (taskClaim.task === undefined) takeExpectedVersion = release.version;
-                        taskClaim = undefined;
-                    }
-                }
+                await releasePrimaryClaim();
                 for (const { entryRef, receipt, claimOwnedByCall } of attachmentClaims) {
                     if (claimOwnedByCall !== true) continue;
                     const release = await giveBackTaskClaim(deps.releaseTaskClaim, input.sessionId, receipt, entryRef);

@@ -135,6 +135,7 @@ export type TriageEntrySessionActionDepsV1 = Readonly<{
     takeOutsideAttachment?: import('../sessions/entrySessionOrchestrator.js').TriageEntrySessionDepsV1['takeOutsideAttachment'];
     keepSessionOnOutsideTakeRefusal?: true;
     releaseTaskClaim?: import('../sessions/entrySessionOrchestrator.js').TriageEntrySessionDepsV1['releaseTaskClaim'];
+    taskDraft?: import('../sessions/entrySessionOrchestrator.js').TriageEntrySessionDepsV1['taskDraft'];
     /** The exact current selected source operation for a pull-request start. */
     prepareReviewWorkspace?: TriageReviewWorkspacePreparationDepsV1;
     existingPlacement?: Pick<Extract<TriageEntrySessionDestinationV1, { kind: 'existing' }>, 'workspace' | 'verifiedReviewWorkspace'>;
@@ -636,6 +637,7 @@ export async function startTriageEntrySession(
         ...(deps.takeOutsideTask === undefined ? {} : { takeOutsideTask: deps.takeOutsideTask }),
         ...(deps.keepSessionOnOutsideTakeRefusal === true ? { keepSessionOnOutsideTakeRefusal: true as const } : {}),
         ...(deps.releaseTaskClaim === undefined ? {} : { releaseTaskClaim: deps.releaseTaskClaim }),
+        ...(deps.taskDraft === undefined ? {} : { taskDraft: deps.taskDraft }),
         ...(deps.prepareReviewWorkspace === undefined
             ? {}
             : { prepareReviewWorkspace: deps.prepareReviewWorkspace }),
@@ -768,6 +770,7 @@ export async function startTriageEntrySessionInContext(
     context: Parameters<typeof createTriageSourceSessionRelations>[0] & Parameters<typeof requireTriageAccountStorage>[0],
     prepareReviewWorkspace?: TriageReviewWorkspacePreparationDepsV1,
     existingPlacement?: TriageEntrySessionActionDepsV1['existingPlacement'],
+    taskDraft?: TriageEntrySessionActionDepsV1['taskDraft'],
 ): Promise<TriageStartEntrySessionResultV1> {
     const take = effectiveTriageSessionTake(input);
     const takeWillDeliver = take !== undefined && 'kind' in take && input.delivery !== undefined
@@ -829,6 +832,7 @@ export async function startTriageEntrySessionInContext(
                 return result.status === 'uncertain' ? await takeTriageOutsideTaskForSession(takeInput, context) : result;
             },
         } : {}),
+        ...(taskDraft === undefined ? {} : { taskDraft }),
         releaseTaskClaim: (sessionId, receipt, entryRef = input.entryRef) =>
             releaseInternalTaskForSession(receipt.task ?? entryRef, sessionId, receipt, context),
         linkSession: async (link) => {
@@ -841,7 +845,7 @@ export async function startTriageEntrySessionInContext(
                     input.destination.kind === 'existing' ? { kind: 'existing', admission }
                         : admission === undefined ? undefined : { kind: 'new', admission });
                 // A refused follow-up can’t undo the Take for an earlier delivery.
-                if (result.status === 'linked' && deliveryKey !== undefined && input.takeKey !== undefined
+                if (result.status === 'linked' && (deliveryKey !== undefined || taskDraft !== undefined) && input.takeKey !== undefined
                     && result.taskClaim.beforeTake === undefined) {
                     const { claimOwnedByCall: _earlierTake, ...linked } = result;
                     return linked;

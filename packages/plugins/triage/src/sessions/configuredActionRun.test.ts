@@ -2283,7 +2283,7 @@ describe('configured action execution through the shared Session owner', () => {
             expect(invoker.callsFor('session.spawn_new')).toEqual([]);
         }
     });
-    it.each(['claimed', 'refused', 'composerUnavailable', 'ask'] as const)('handles a Task Session draft (%s)', async (mode) => {
+    it.each(['claimed', 'refused', 'composerUnavailable', 'conflict', 'ask'] as const)('handles a Task Session draft (%s)', async (mode) => {
         const session = { serverId: 'server-a', sessionId: 'session-a' };
         const entryRef = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task-1') };
         const selected = { entryRef, sourceInstanceId: entry.sourceInstance.sourceInstanceId };
@@ -2306,13 +2306,17 @@ describe('configured action execution through the shared Session owner', () => {
                     if (id !== 'tasks.internal.transition') {
                         return (invoker.execute as (action: string, input: JsonValue) => Promise<unknown>)(id, value);
                     }
-                    effects.push('take');
-                    takes.push(value);
+                    const release = value !== null && typeof value === 'object' && 'state' in value && value.state === 'unstarted';
+                    effects.push(release ? 'give back' : 'take');
+                    if (!release) takes.push(value);
                     if (mode === 'refused') return { status: 'refused', reason: 'task_version_conflict' };
-                    return { status: 'applied', scope: { serverId: session.serverId, accountId: 'owner' }, todo: {
-                        id: entryRef.entryId, ownerAccountId: 'owner', taskId: entryRef.entryId, title: task.presentation.label,
-                        done: false, state: 'started', createdAt: 1, updatedAt: 2, version: 5, attemptBinding: taskClaim.attempt,
-                    } };
+                    const beforeTake = { takeKey: makeTodoGiveBackTakeKeyV1(delivery.idempotencyKey), state: 'ready_for_review' };
+                    return { status: 'applied', scope: { serverId: session.serverId, accountId: 'owner' },
+                        ...(release ? {} : { claimOwnedByCall: true, beforeTake }), todo: {
+                            id: entryRef.entryId, ownerAccountId: 'owner', taskId: entryRef.entryId, title: task.presentation.label,
+                            done: false, state: release ? beforeTake.state : 'started', createdAt: 1, updatedAt: 2, version: release ? 6 : 5,
+                            ...(release ? {} : { attemptBinding: taskClaim.attempt }),
+                        } };
                 } },
             },
         } as unknown as PluginAccountActionContext; // Account storage and host Actions are RPC boundaries.
@@ -2331,7 +2335,7 @@ describe('configured action execution through the shared Session owner', () => {
             applyComposer: async (_ref: unknown, transaction: Parameters<TestAccountActionContext['ui']['applyComposer']>[1]) => {
                 effects.push('edit draft');
                 transactions.push(transaction);
-                return { status: 'applied' };
+                return { status: mode === 'conflict' ? 'conflict' : 'applied' };
             },
             executeAction: async (id: string) => {
                 if (triageBoundaryActionId(id) === 'actions/read-v1') return { ...catalog, actions: [{ ...action, takesTask: mode !== 'ask',
@@ -2339,8 +2343,9 @@ describe('configured action execution through the shared Session owner', () => {
                 throw new Error(`Unexpected Action ${id}`);
             },
             startTaskSession: (input: Parameters<typeof startTriageEntrySessionInContext>[0],
-                placement: Parameters<typeof startTriageEntrySessionInContext>[3]) =>
-                startTriageEntrySessionInContext(TriageStartEntrySessionInputV1Schema.parse(input), context, undefined, placement),
+                placement: Parameters<typeof startTriageEntrySessionInContext>[3],
+                taskDraft: Parameters<typeof startTriageEntrySessionInContext>[4]) =>
+                startTriageEntrySessionInContext(TriageStartEntrySessionInputV1Schema.parse(input), context, undefined, placement, taskDraft),
         } as unknown as Parameters<typeof runTriageConfiguredHandoffV1>[0]; // Mounted composer and Task/Session writes are host boundaries.
         const input = parseHandoffInput({ v: 1, handoff: {
             task: mode === 'ask' ? 'investigate' : 'fix', configuredActionId: action.actionId,
@@ -2351,23 +2356,28 @@ describe('configured action execution through the shared Session owner', () => {
             entries: [task], signal, session, taskTake: input.taskTake,
         });
         expect(invoker.callsFor('session.message.send')).toHaveLength(0);
-        expect(takes).toEqual(mode === 'ask' ? [] : [{
+        expect(takes).toEqual(mode === 'ask' || mode === 'composerUnavailable' ? [] : [{
             taskId: entryRef.entryId, expectedVersion: take.expectedVersion, state: 'started', start: {},
             claim: { kind: 'take', attemptBinding: taskClaim.attempt, replaceAttempt: take.replaceAttempt, takeKey: makeTodoGiveBackTakeKeyV1(delivery.idempotencyKey) },
         }]);
         if (mode === 'refused') {
-            expect(effects).toEqual(['take']);
+            expect(effects).toEqual(['read draft', 'take']);
             expect(result).toMatchObject({ handoff: { kind: 'unavailable', detail: { cause: 'task_version_conflict' } },
                 result: { takeRefusal: 'task_version_conflict' } });
             return;
         }
         if (mode === 'composerUnavailable') {
-            expect(effects).toEqual(['take', 'read draft']);
-            expect(result).toMatchObject({ handoff: { kind: 'unavailable', reason: 'composerUnavailable' },
-                result: { taskClaim, delivery: 'notRequested' } });
+            expect(effects).toEqual(['read draft']);
+            expect(result).toEqual({ v: 1, handoff: { kind: 'unavailable', reason: 'composerUnavailable' } });
             return;
         }
-        expect(effects).toEqual(mode === 'ask' ? ['read draft', 'edit draft'] : ['take', 'read draft', 'edit draft']);
+        if (mode === 'conflict') {
+            expect(effects).toEqual(['read draft', 'take', 'edit draft', 'give back']);
+            expect(result.handoff).toEqual({ kind: 'unavailable', reason: 'composerUnavailable' });
+            expect(result.result).not.toHaveProperty('taskClaim');
+            return;
+        }
+        expect(effects).toEqual(mode === 'ask' ? ['read draft', 'edit draft'] : ['read draft', 'take', 'edit draft']);
         expect(result).toMatchObject({ handoff: { kind: 'composed', destination: { kind: 'existing', session } } });
         if (mode === 'ask') expect(result.result).toBeUndefined();
         else expect(result.result).toMatchObject({ taskClaim, delivery: 'notRequested' });

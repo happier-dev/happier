@@ -9,7 +9,6 @@ import { planComposerAttachmentAppend } from '@/components/sessions/composer/com
 import { appendAdmittedToSessionDraft } from '@/components/sessions/composer/appendToSessionDraft';
 import {
     applyMountedComposerPresentationTransaction,
-    readMountedComposerPresentationSnapshot,
     requestRegisteredSessionComposerFocus,
 } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -17,7 +16,7 @@ import {
     getActiveServerAccountScope,
     selectActiveServerAccountScopeForServer,
 } from '@/sync/domains/scope/activeServerAccountScope';
-import { presentSideChatSessionComposer } from '@/components/sessions/sideChat/sideChatActionOwner';
+import { readOrPresentSessionHandoffComposer } from '@/components/sessions/sideChat/sideChatActionOwner';
 import { HappyError } from '@/utils/errors/errors';
 
 /** Composes into the answering client's ordinary mounted Session draft. */
@@ -32,16 +31,12 @@ export const composeSessionInputHandoff: NonNullable<ActionExecutorDeps['session
     if (!scope) return 'composerUnavailable';
     const mountedAddress = { serverId: scope.serverId, sessionId: session.sessionId };
     const ref = { kind: 'session' as const, sessionId: session.sessionId };
-    let snapshot = readMountedComposerPresentationSnapshot({ ref, scope });
-    let opened = false;
-    if (!snapshot && (context.surface === 'ui'
-        || (context.surface === 'plugin' && context.actionCaller?.kind === 'plugin' && context.actionCaller.originSurface === 'ui'))) {
-        opened = await presentSideChatSessionComposer({
-            scope, sessionId: session.sessionId, needsAttachmentComposition: input.forgeEvidence !== undefined || media !== undefined,
-            ...(context.signal ? { signal: context.signal } : {}),
-        });
-        if (opened) snapshot = readMountedComposerPresentationSnapshot({ ref, scope });
-    }
+    const { snapshot, opened } = await readOrPresentSessionHandoffComposer({
+        scope, sessionId: session.sessionId, needsAttachmentComposition: input.forgeEvidence !== undefined || media !== undefined,
+        mayPresent: context.surface === 'ui'
+            || (context.surface === 'plugin' && context.actionCaller?.kind === 'plugin' && context.actionCaller.originSurface === 'ui'),
+        ...(context.signal ? { signal: context.signal } : {}),
+    });
     if (!snapshot || context.signal?.aborted) return 'composerUnavailable';
     if (media) {
         const { readSessionInputHandoffMedia } = await import('./sessionInputHandoffMedia');

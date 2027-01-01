@@ -1,9 +1,9 @@
 import { isSessionInputClearlyRefusedV1 as protocolIsSessionInputClearlyRefusedV1 } from '@happier-dev/protocol/sessions/creation/sessionInputRefusalV1';
-import type { ActionExecutionOptions } from '../actions/index.js';
+import type { ActionExecutionOptions, PluginClientActionUi } from '../actions/index.js';
 import type { PluginActionInputById, PluginActionResultById } from '../actions/actionTypeMap.generated.js';
 import { ActionFailureCauseV1Schema, isPluginError, readUnexpectedActionErrorDiagnosticV1 } from '../errors.js';
 import type { SessionId } from '../services/sessions.js';
-import type { ComposerTransactionV1, PluginUiHostApi } from '../ui/index.js';
+import type { ComposerTransactionV1 } from '../ui/index.js';
 import { defineProtocolJsonValue } from '../protocol/protocolFacade.js';
 import { sendSessionInputHandoffV1 } from './inputHandoff.js';
 
@@ -30,21 +30,32 @@ export type SessionInputDeliveryOutcomeV1 = 'none'
 export type SessionInputCompositionPlanV1 = Readonly<{ kind: 'none' }>
     | Readonly<{ kind: 'compose'; text?: string; attachments: NonNullable<SendInput['attachments']> }>;
 
-/** Insert an already built domain input into the mounted Session composer.
- * The composer owns revision admission and the resulting editable draft. */
-export async function composeSessionInputV1(input: Readonly<{
-    host: Partial<Pick<PluginUiHostApi, 'readComposer' | 'applyComposer'>>;
+type SessionInputComposition = Readonly<{
+    host: Partial<Pick<PluginClientActionUi, 'readComposer' | 'applyComposer'>>;
     sessionId: SessionId;
     buildInput(): SessionInputCompositionPlanV1;
     signal?: AbortSignal;
-}>): Promise<'composed' | 'composerUnavailable' | 'none'> {
-    if (!input.host.readComposer || !input.host.applyComposer) return 'composerUnavailable';
+    presentSession?: true;
+}>;
+
+type PreparedSessionInputComposition =
+    | Readonly<{ kind: 'none' | 'composerUnavailable' }>
+    | Readonly<{ kind: 'ready'; apply(): Promise<'composed' | 'composerUnavailable'> }>;
+
+/** Prepare a revision-bound draft transaction without changing the composer. */
+export async function prepareSessionInputCompositionV1(input: SessionInputComposition): Promise<PreparedSessionInputComposition> {
+    if (!input.host.readComposer || !input.host.applyComposer) return { kind: 'composerUnavailable' };
     const ref = { kind: 'session' as const, sessionId: input.sessionId };
     const options = input.signal === undefined ? {} : { signal: input.signal };
-    const read = await input.host.readComposer(ref, options).catch(() => null);
-    if (read?.status !== 'ready' || !read.snapshot.state.editable) return 'composerUnavailable';
-    const plan = input.buildInput();
-    if (plan.kind === 'none') return 'none';
+    const planned = input.presentSession ? input.buildInput() : undefined;
+    if (planned?.kind === 'none') return { kind: 'none' };
+    const read = await input.host.readComposer(ref, {
+        ...options,
+        ...(planned === undefined ? {} : { presentSession: { needsAttachmentComposition: planned.attachments.length > 0 } }),
+    }).catch(() => null);
+    if (read?.status !== 'ready' || !read.snapshot.state.editable || input.signal?.aborted) return { kind: 'composerUnavailable' };
+    const plan = planned ?? input.buildInput();
+    if (plan.kind === 'none') return { kind: 'none' };
     const operations: ComposerTransactionV1['operations'][number][] = [
         ...(plan.text === undefined ? [] : [{ kind: 'text.insert' as const,
             position: { offset: read.snapshot.text.length },
@@ -52,8 +63,20 @@ export async function composeSessionInputV1(input: Readonly<{
         ...plan.attachments.map(item => ({ kind: 'attachment.add' as const, ...item,
             value: { ...item.value, value: attachmentJsonValue.parse(item.value.value) } })),
     ];
-    const applied = await input.host.applyComposer(ref, { expectedRevision: read.snapshot.revision, operations }, options).catch(() => null);
-    return applied?.status === 'applied' ? 'composed' : 'composerUnavailable';
+    return { kind: 'ready', apply: async () => {
+        try {
+            const applied = await input.host.applyComposer?.(ref, { expectedRevision: read.snapshot.revision, operations }, options);
+            return applied?.status === 'applied' ? 'composed' : 'composerUnavailable';
+        } catch {
+            return 'composerUnavailable';
+        }
+    } };
+}
+
+/** Insert an already built domain input into the Session composer. */
+export async function composeSessionInputV1(input: SessionInputComposition): Promise<'composed' | 'composerUnavailable' | 'none'> {
+    const prepared = await prepareSessionInputCompositionV1(input);
+    return prepared.kind === 'ready' ? prepared.apply() : prepared.kind;
 }
 
 /** Shared Session delivery phase. The caller retains the identity of the person's

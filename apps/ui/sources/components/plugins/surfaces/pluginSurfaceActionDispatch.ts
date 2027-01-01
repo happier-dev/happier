@@ -235,6 +235,7 @@ import {
     readMountedComposerAttachmentComposition,
     createComposerPresentationTransactionApplier,
 } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
+import { readOrPresentSessionHandoffComposer } from '@/components/sessions/sideChat/sideChatActionOwner';
 
 /** Exact producer-owned mounted binding, preserved only until RPC projection. */
 export type PluginSurfaceActionMountedBinding = DaemonPluginStructuredMessageActionMountedBinding;
@@ -1039,9 +1040,20 @@ function createClientActionUi(
             assertCurrent();
             if (options?.signal?.aborted) throw new PluginError({ code: 'plugin_action_aborted' });
             const parsed = ComposerRefV1Schema.parse(ref);
-            const snapshot = accountLifetime && hasSessionScope() ? readMountedComposerPresentationSnapshot({
-                ref: parsed, scope: accountLifetime.scope,
-            }) : null;
+            if (!accountLifetime || !hasSessionScope()) return { status: 'unavailable', reason: 'scopeClosed' };
+            if (parsed.kind === 'session' && options?.presentSession && readActionOriginSurface(input) === 'ui') {
+                const cancellation = mergeAbortSignals([signal, options.signal]);
+                try {
+                    const { snapshot } = await readOrPresentSessionHandoffComposer({
+                        scope: accountLifetime.scope, sessionId: parsed.sessionId, mayPresent: true,
+                        needsAttachmentComposition: options.presentSession.needsAttachmentComposition,
+                        signal: cancellation.signal,
+                    });
+                    assertCurrent();
+                    return snapshot ? { status: 'ready', snapshot } : { status: 'unavailable', reason: 'scopeClosed' };
+                } finally { cancellation.dispose(); }
+            }
+            const snapshot = readMountedComposerPresentationSnapshot({ ref: parsed, scope: accountLifetime.scope });
             return snapshot ? { status: 'ready', snapshot } : { status: 'unavailable', reason: 'scopeClosed' };
         },
         applyComposer: async (ref, transaction, options) => {

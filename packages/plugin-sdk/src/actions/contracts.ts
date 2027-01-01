@@ -65,7 +65,13 @@ export type PluginClientActionUi = Readonly<{
     openAutomationEvent: PluginUiHostApi['openAutomationEvent'];
     readSession: PluginUiHostApi['readSession'];
     revealSessionInput: PluginUiHostApi['revealSessionInput'];
-    readComposer: PluginUiHostApi['readComposer'];
+    readComposer(
+        ref: Parameters<PluginUiHostApi['readComposer']>[0],
+        options?: NonNullable<Parameters<PluginUiHostApi['readComposer']>[1]> & Readonly<{
+            /** Present the Session composer for a user-initiated client Action. */
+            presentSession?: Readonly<{ needsAttachmentComposition: boolean }>;
+        }>,
+    ): ReturnType<PluginUiHostApi['readComposer']>;
     applyComposer: PluginUiHostApi['applyComposer'];
 }>;
 

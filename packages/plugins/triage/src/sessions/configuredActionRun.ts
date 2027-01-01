@@ -9,8 +9,7 @@ import { triageEntryRowKey } from '../projection/listWindow.js';
 import { resolveTriageConfiguredActionForExecutionV1 } from './actionResolution.js';
 import { readTriageActionPlacementV1, resolveTriageActionReferencesV1, resolveTriageActionInstructionV1 } from './actionResolution.js';
 import { isInternalTaskReferenceV1, triageFailureSubjectEntryV1, triageHealthAlertEntryV1, TRIAGE_DEFAULT_FIX_ACTION_ID_V1, type TriageSessionHandoffInputV1, type TriageSessionHandoffResultV1 } from '@happier-dev/triage-protocol/v1';
-import { composeSessionInputHandoffV1, resolveSessionInputHandoffDeliveryV1, composeSessionInputV1, SessionMessageSendResultV1ProtocolSchema, type ActionSessionAddressV1, type SessionInputForgeEvidenceV1, type SessionStatusActionResultV1 } from '@happier-dev/plugin-sdk/sessions';
-import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+import { resolveSessionInputHandoffDeliveryV1, composeSessionInputV1, prepareSessionInputCompositionV1, SessionMessageSendResultV1ProtocolSchema, type ActionSessionAddressV1, type SessionInputForgeEvidenceV1, type SessionStatusActionResultV1 } from '@happier-dev/plugin-sdk/sessions';
 import { DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1, DATABASE_PLUGIN_ID_V1, DatabaseFindingBriefBuildResultV1ProtocolSchema, DatabaseStatsReasonV1Schema, type DatabaseInsightBriefBuildInputV1 } from '@happier-dev/plugin-sdk/database';
 import { databaseActionLocalIdV1, isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/plugin-sdk/errors';
@@ -28,7 +27,7 @@ import { triageActionDefaultSeedV1, triageSessionCreationReviewV1, requestTriage
 import { projectTriageNewSessionFailureV1 } from '../ui/header/newSessionSeedCommand.js';
 import { projectTriageNewSessionDestinationV1 } from '../ui/header/newSessionDestination.js';
 import { mintTriageOpaqueIdV1 } from '../opaqueId.js';
-import { startEntrySession, resumeEntrySessionStart, type TriageEntrySessionStartResultV1, type TriageEntrySessionPendingPhaseV1 } from './entrySessionOrchestrator.js';
+import { startEntrySession, resumeEntrySessionStart, type TriageEntrySessionStartResultV1, type TriageEntrySessionPendingPhaseV1, type TriageEntrySessionDepsV1 } from './entrySessionOrchestrator.js';
 import { materializationWorkspaceFacts, type TriageEntrySessionWorkspaceFactsV1, type TriagePrepareReviewWorkspaceOperationV1 } from './entrySessionWorkspace.js';
 import { readTriageRetainedEntrySessionFactsV1, type TriageEntrySessionFactsV1 } from './readEntrySessionFacts.js';
 import type { TriageSessionActionInvokerV1, TriageSessionActionIdV1 } from './entrySessionOpen.js';
@@ -43,11 +42,12 @@ import { evaluateTriageExistingSessionWorkspaceV1 } from './existingSessionEligi
 
 type HandoffHost = Omit<TriageConfiguredActionRunHostV1, 'context' | 'selectActionInput'>
     & Pick<PluginClientActionUi, 'context' | 'selectActionInput'>
-    & Partial<Pick<PluginUiHostApi, 'readComposer' | 'applyComposer'>> & Readonly<{
+    & Partial<Pick<PluginClientActionUi, 'readComposer' | 'applyComposer'>> & Readonly<{
         executeAction(action: PluginContributionRef, input: JsonValue, options?: ActionExecutionOptions): Promise<unknown>;
         readSessionStatus?(address: ActionSessionAddressV1, options?: PluginCancellationOptions): Promise<SessionStatusActionResultV1 | null>;
         startTaskSession?(input: TriageStartEntrySessionInputV1,
-            placement?: Readonly<{ workspace?: TriageEntrySessionWorkspaceFactsV1; verifiedReviewWorkspace?: true }>): Promise<TriageStartEntrySessionResultV1>;
+            placement?: Readonly<{ workspace?: TriageEntrySessionWorkspaceFactsV1; verifiedReviewWorkspace?: true }>,
+            taskDraft?: TriageEntrySessionDepsV1['taskDraft']): Promise<TriageStartEntrySessionResultV1>;
         startEntrySessionWithAdmittedPrepare?(input: TriageStartEntrySessionInputV1,
             operation: TriagePrepareReviewWorkspaceOperationV1): Promise<TriageStartEntrySessionResultV1>;
     }>;
@@ -124,21 +124,20 @@ export async function runTriageConfiguredHandoffV1(
             ...(cause === undefined ? {} : { detail: { reason: 'new_session_draft_unsettled' as const, cause } }),
         }, options.resumeStart, failure);
     };
-    const composeExisting = async (session: ActionSessionAddressV1, text: string | null, buildPlan: () => TriageActionDeliveryPlanV1) => {
-        let noInput = false;
-        const composed = await composeSessionInputHandoffV1(session, { text: text ?? '' }, async () => {
-            const result = await composeSessionInputV1({ host, sessionId: session.sessionId, signal: options.signal,
-                buildInput: () => {
-                    const plan = buildPlan();
-                    return plan.kind === 'compose' ? { ...plan, attachments: [...plan.attachments] } : { kind: 'none' };
-                },
-            });
-            noInput = result === 'none';
-            return { ok: true, result: result === 'composed' ? 'composed' : 'composerUnavailable' };
-        }, options.signal);
-        return composed.kind === 'composed' ? finish(composed)
-            : unavailable(noInput ? 'evidenceInvalid' : 'composerUnavailable');
-    };
+    const compositionInput = (session: ActionSessionAddressV1, buildPlan: () => TriageActionDeliveryPlanV1):
+        Parameters<typeof composeSessionInputV1>[0] => ({
+        host, sessionId: session.sessionId, signal: options.signal, presentSession: true,
+        buildInput: () => {
+            const plan = buildPlan();
+            return plan.kind === 'compose' ? { ...plan, attachments: [...plan.attachments] } : { kind: 'none' };
+        },
+    });
+    const finishComposition = (session: ActionSessionAddressV1,
+        outcome: Awaited<ReturnType<typeof composeSessionInputV1>>,
+        releaseFailure?: TriageHandoffRunConfiguredActionResultV1['failure']) =>
+        outcome === 'composed' ? finish({ kind: 'composed', destination: { kind: 'existing', session } })
+            : finish({ kind: 'unavailable', reason: outcome === 'none' ? 'evidenceInvalid' : 'composerUnavailable' },
+                options.resumeStart, releaseFailure);
     const cancellation = { signal: options.signal };
     if (options.signal.aborted) return finish({ kind: 'cancelled' }, options.resumeStart);
     const selected = input.context.kind === 'entry' ? input.context.entry : undefined;
@@ -154,18 +153,34 @@ export async function runTriageConfiguredHandoffV1(
         || taskTake.delivery.attachments.length !== 1 || taskAttachment === undefined
         || !sameTriageEntryReference(taskAttachment.entryRef, selected.entryRef)
         || taskAttachment.sourceInstanceId !== selected.sourceInstanceId)) return unavailable('scopeMismatch');
-    if (composeTask && (!host.readComposer || !host.applyComposer)) return unavailable('composerUnavailable');
     const completeTaskTake = async (custody: TriageHandoffStartRecoveryV1, session: ActionSessionAddressV1,
         placement?: Parameters<NonNullable<HandoffHost['startTaskSession']>>[1]): Promise<TriageHandoffRunConfiguredActionResultV1> => {
         const { state } = custody;
         const { take, entryRef, display, delivery } = state.input;
         if (startTaskSession === undefined || take === undefined || entryRef === undefined || display === undefined
             || selected === undefined || delivery === undefined) return unavailable('scopeMismatch');
+        const composeTake = input.delivery === 'compose' && 'expectedVersion' in take;
+        let draftOutcome: 'composed' | 'composerUnavailable' | undefined;
+        let releaseFailure: TriageHandoffRunConfiguredActionResultV1['failure'];
+        let taskDraft: TriageEntrySessionDepsV1['taskDraft'];
+        if (composeTake) {
+            const prepared = await prepareSessionInputCompositionV1(compositionInput(session,
+                () => planEntrySessionActionDelivery(delivery, 'compose')));
+            if (options.signal.aborted) return finish({ kind: 'cancelled' }, options.resumeStart);
+            if (prepared.kind !== 'ready') return finishComposition(session, prepared.kind);
+            taskDraft = {
+                apply: async () => {
+                    draftOutcome = await prepared.apply();
+                    return draftOutcome === 'composed';
+                },
+                onReleaseFailure: (failure) => { releaseFailure = failure; },
+            };
+        }
         const result = await startTaskSession({ v: 1, workspaceMode: state.input.workspaceMode, entryRef, display,
             sourceInstanceId: selected.sourceInstanceId, destination: { kind: 'existing', ...session },
-            take, ...(composeTask ? { takeKey: delivery.idempotencyKey } : { delivery }),
+            take, ...(composeTake ? { takeKey: delivery.idempotencyKey } : { delivery }),
             finalOpen: 'suppressed', ...(state.pending === undefined ? {} : { resume: state.pending }),
-        }, placement);
+        }, placement, taskDraft);
         const refusal = takeRefusal(result);
         if (refusal !== undefined) return refusal;
         if (result.type === 'rejected' || result.type === 'workspacePreparationFailed') {
@@ -174,10 +189,9 @@ export async function runTriageConfiguredHandoffV1(
                 result.type === 'workspacePreparationFailed' ? result.failure : undefined), result };
         }
         if (result.type !== 'linked' && result.type !== 'openPending' && result.type !== 'linkPending') return unavailable('sessionUnavailable');
-        if (composeTask && result.type !== 'linkPending') {
-            if (result.taskClaim === undefined) return unavailable('sessionUnavailable');
-            const composed = await composeExisting(session, delivery.text ?? null, () => planEntrySessionActionDelivery(delivery, 'compose'));
-            return { ...composed, result };
+        if (composeTake && result.type !== 'linkPending') {
+            if (draftOutcome === undefined) return unavailable('sessionUnavailable');
+            return { ...finishComposition(session, draftOutcome, releaseFailure), result };
         }
         const phase = result.type === 'linkPending' ? 'link' : 'send';
         const recovery: TriageHandoffStartRecoveryV1 = { ...custody, state: { ...state, uncertainPhase: phase,
@@ -572,8 +586,9 @@ export async function runTriageConfiguredHandoffV1(
             || currentAgent.identity.localId !== agent.agentTarget.identity.localId
             || currentAgent.definitionId !== agent.agentTarget.definitionId)) return unavailable('agentMismatch');
         if (delivery === 'compose' && taskTake === undefined && retainedDirectFix === undefined) {
-            return composeExisting(existing, promptText, () =>
-                planTriageActionDeliveryV1({ delivery: 'compose', promptText, entries, attachments: attachment }));
+            const composed = await composeSessionInputV1(compositionInput(existing, () =>
+                planTriageActionDeliveryV1({ delivery: 'compose', promptText, entries, attachments: attachment })));
+            return finishComposition(existing, composed);
         }
     }
 
