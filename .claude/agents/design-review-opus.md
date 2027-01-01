@@ -3,7 +3,7 @@ name: design-review-opus
 description: >
   Opus at high effort for taste-critical design work: new design-lab rounds, program-boundary
   design reviews, and final whole-page acceptance. Not for routine implementation or fixes;
-  use ui-build-opus or ui-build-sonnet for those.
+  use ui-build-opus for those.
 model: opus
 effort: high
 autoCompactWindow: 250000

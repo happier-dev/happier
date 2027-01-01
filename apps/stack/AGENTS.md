@@ -28,6 +28,8 @@ Do not run stack-scoped commands directly inside monorepo checkouts when a stack
 
 ## Worktrees
 
+For 0.2 and outside contributors. Nobody makes a worktree of this shared 0.3 checkout: root `AGENTS.md`, "Multi-agent and Git safety".
+
 - Do not develop directly in `<workspace>/main`; treat it as stable launcher state.
 - Make changes in `<workspace>/dev`, `<workspace>/pr/**`, `<workspace>/local/**`, or `<workspace>/tmp/**`.
 - Use `hstack wt ...` for worktree operations.
@@ -198,6 +200,7 @@ claiming from the app instead.
 Prefer stack env files and `hstack stack env ...` over hand-editing `env.local`.
 
 Keep the default `main` stack stable and do not commandeer a human-owned development stack or another agent's mutable QA stack.
+- Only the named lifecycle owner starts, restarts or stops a shared QA Stack. Batch reloads at quiet points with that owner. A QA lane may reload its own fixture daemon when authorized. Confirm the newly loaded build before you go on with checks against it.
 
 ## Repo-local development database reconciliation
 
@@ -214,6 +217,7 @@ Keep the default `main` stack stable and do not commandeer a human-owned develop
   4. Update only the affected ledger rows, inside the same transaction, after the schema matches.
 - Before handoff, run the canonical deploy twice, verify every current migration checksum against the ledger, rerun the semantic comparison (it must be clean), and run provider integrity/foreign-key checks. A later migration edit invalidates that evidence and makes the later editor responsible for reconciliation again.
 - Fail closed for ambiguous identity, `main`, shared, staging, production, external, another checkout's/named QA stack, or otherwise user-owned databases; their normal approval and backup requirements remain in force.
+- Non-additive migrations are normal in 0.3 development. A migration that is in the source but missing in the shared development database makes consumer Stacks refuse to start (`ESHAREDDBMIGRATIONSMISSING`). Schema columns captured before they are landed can break the running server with missing-column errors. Apply additive migrations with the canonical deploy command; apply non-additive ones at the next restart of the development Stack through the existing migrate path.
 
 ## Safety invariants
 
@@ -254,4 +258,4 @@ Install the exact root pnpm pin with `node scripts/ci/setup-pnpm.mjs` from the r
 
 ## Commit messages
 
-Use Conventional Commits as defined in the root `AGENTS.md` under **Adversarial review and handoff**.
+Use Conventional Commits as defined in the root `AGENTS.md` under **Multi-agent and Git safety**.

@@ -3917,7 +3917,7 @@ Patterns we use:
 
 ## Code placement (moved from root AGENTS.md)
 
-Root `AGENTS.md` "Agent and Provider architecture" points here.
+The root `AGENTS.md` points here.
 
 - Agent contributions live in `packages/plugins/<agentId>/src/agent/**` and project through `apps/cli/src/agent/catalog/**`. Agent UI contributions live in `packages/plugins/<agentId>/src/ui/**` and project through `apps/ui/sources/agents/catalog/**` and `registry/**`.
 - Do not recreate the retired `apps/cli/src/backends/**` or `apps/ui/sources/agents/providers/**` host trees.

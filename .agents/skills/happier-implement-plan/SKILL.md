@@ -57,7 +57,7 @@ Where supported, set `fork_turns` explicitly and default to `fork_turns="none"`;
 - dirty-state warning and instruction to preserve compatible work;
 - concrete completion and negative criteria;
 - required RED/GREEN plus the risk-applicable broader and live validation tiers; when composed QA is owned by a later integrated boundary, name that boundary and keep the lane `IMPLEMENTED_NOT_VERIFIED` until its required evidence lands;
-- authorized scope, expected write corridor without exclusive reservations, output/evidence, and stop/fallback conditions; pair each prohibition with its safe procedure and state the blast radius, following `.claude/CLAUDE.md` "Delegation shape".
+- authorized scope, expected write corridor without exclusive reservations, output/evidence, and stop/fallback conditions; pair each prohibition with its safe procedure and state the blast radius, following `.agents/skills/decompose-gates` "When pieces become lane briefs".
 
 A lane owns its analysis, implementation, focused tests, relevant validation, compact self-review, and concise result. Tell it that it is not alone in the checkout. Do not paste bulky logs, diffs, or generic doctrine into briefs.
 
@@ -76,6 +76,8 @@ Keep the approved contract stable. The orchestrator alone updates overall execut
 Record a durable transition only when it changes gate readiness, dependency availability, blocker state, approved authority/contract, substantial review-boundary state, or final verdict. Ordinary dispatches, RED/GREEN iterations, fixes, validations, and self-checks remain in command output and concise handoffs. Do not turn the plan into a transcript or create parallel ledgers.
 
 After compaction or resume, reread the plan pivot and mutable execution state only when they are no longer active or may have changed. Interrupted is not blocked: after a restart, usage limit or context loss, reconnect to the existing operations and handles (runs, gate units, worker jobs) and reuse completed evidence before starting replacements. An active session is not proof of productive work. Never persist credentials or private access material in plans or reports.
+
+A long-running multi-program effort keeps one current-status pointer in its existing canonical tracking document (current integration boundary, blockers, superseded predecessors). This is a section in an existing file, not a new registry or a mandatory artifact for routine single-agent work.
 
 ## 7. Monitor, integrate, and review at usable boundaries
 

@@ -17,6 +17,8 @@ For the changed behavior or contract, decide whether it affects:
 - neither surface, with a concrete reason.
 
 A refactor that leaves every documented contract unchanged may need no docs edit. A behavior, command, setting, support status, workflow, failure/recovery path, protocol, persistence shape, compatibility rule, deployment requirement, or canonical owner change normally does.
+- `apps/website/**` owns the public showcase of every user-facing feature. A change that adds, removes, renames, or materially changes a user-facing capability updates its website feature page and use cases in the same coherent change, or the handoff names the page and why no update was needed. Website claims follow product truth like docs; never claim a feature the source does not have.
+- A UI change that alters a captured screen names the stale website/docs captures in its handoff; the capture route recaptures them in batches (per release or on request). Generated website data (`pnpm --filter @happier-dev/website run generated:finite`) must pass when Actions, shortcuts, or workflow starters change.
 
 ## 2. Identify audience, page type, and canonical owner
 
@@ -43,7 +45,7 @@ For vendor-owned behavior, use current official vendor documentation and keep at
 
 Use `.agents/skills/happier-compatibility` when documentation claims depend on released/predecessor formats, mixed versions, upgrades, rollback, migrations, or persisted historical data.
 
-Root `AGENTS.md` "Documentation ownership" rules (moved here verbatim):
+Documentation rules (moved here from the root `AGENTS.md`):
 
 - Search for and update the existing canonical page before creating another. Do not leave similar-but-different explanations of the same concept.
 - Documentation is a claim, not proof of implementation. Verify Happier behavior against the implementing code and the target release/channel before documenting it.

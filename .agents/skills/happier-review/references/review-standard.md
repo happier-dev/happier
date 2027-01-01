@@ -125,6 +125,11 @@ Raise a structural finding when evidence shows duplicated decisions, divergent b
 
 Do not use line count, five-line duplication, rule-of-three, one-use abstraction, folder name, or file-size thresholds as findings. Similar syntax across distinct bounded contexts can remain separate; name the distinction.
 
+Advisory search for hand-written Action id lists; it finds array candidates, may match other dotted strings, and is not exhaustive:
+```bash
+bash -lc 'git diff --name-only -z --diff-filter=AMR -- "apps/**/*.ts" "packages/**/*.ts" ":(exclude)**/*[Aa]ctionIds*.ts" ":(exclude)**/*.test.ts" ":(exclude)**/*.spec.ts" ":(exclude)**/*.d.ts" | xargs -0 -r rg -n -U --pcre2 "\[\s*[\x27\x22][a-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+[\x27\x22]\s*,\s*[\x27\x22][a-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+[\x27\x22]"'
+```
+
 ## Architecture and maintainability
 
 Apply root **Scope-preserving solution economy** to the changed architecture. Preserve the authorized feature and required outcomes; challenge unsupported machinery, caller knowledge, and competing decision-makers. Prefer reuse, refinement, consolidation, or refactoring at the canonical owner over a split-brain or parallel path.

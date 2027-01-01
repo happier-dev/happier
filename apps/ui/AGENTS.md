@@ -30,6 +30,8 @@ Typecheck partitions are derived by `scripts/deriveTypecheckProjects.mjs`; chang
 - Preserve `@/...` aliases and update every import/export during moves; do not leave compatibility wrappers by default.
 - Buckets are lowercase; feature folders may follow the established camelCase convention. Avoid `_folders` outside Expo Router and `__tests__` conventions.
 - Session UI belongs under `components/sessions/**`, not a competing singular folder.
+- Do not hand-roll home-directory handling. Absolute expansion: `sources/utils/path/pathUtils.ts#resolveAbsolutePath`. Display: `sources/utils/sessions/formatPathRelativeToHome.ts`. Path equality rules: `../cli/AGENTS.md` "Paths".
+- Shared packages that the web App bundles must not import Node modules; a `node:crypto` import in `packages/cli-common` once broke the web bundle.
 
 ## Sync boundaries
 

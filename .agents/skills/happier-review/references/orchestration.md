@@ -8,6 +8,10 @@ Reuse the existing canonical program/boundary record; create a dedicated review 
 
 Never read or merge sibling review workspaces unless the user explicitly placed them in scope. They may belong to concurrent agents.
 
+The first line of a lane report is its current verdict, replaced in place: `IN PROGRESS`, `DONE` (landed, deciding checks green), `IMPLEMENTED_NOT_VERIFIED` with the check still owed, or `BLOCKED` with the missing prerequisite.
+
+Every open QA row has an owner. A blocked row names its missing prerequisite and, for another lane's work, the active owner who knows about it; 'needs a fixture' or the name of an ended lane is unowned work: build the fixture, look for the credential, or start the lane again. Before you report that nothing remains, list every partial, blocked or not exercised row with its owner. When a later live try confirms a lane that ended `IMPLEMENTED_NOT_VERIFIED`, update the first line of its report in the same step.
+
 ## Defect routing
 
 The corridor owner routes its defects. A cross-program orchestrator checks for an active owner and reuses an existing fix lane before dispatching another.
@@ -42,7 +46,7 @@ Tell every worker it is not alone in the codebase and must preserve unrelated co
 
 Do not paste full plans, diffs, logs, or all review modules into every brief. Pass exact relevant excerpts or paths plus a digest. Save raw command output to evidence and return compact summaries/failure excerpts; inspect raw evidence when ambiguity or exact verification requires it.
 
-Prefer inventories, grouped results, counts, and decisive excerpts over transcript dumps. Use `rtk` when available and semantically appropriate under the root policy; retain or rerun raw evidence for failures, security/data/schema work, ambiguity, and exact final verification. Do not add extra model/tool turns merely to save trivial output.
+Prefer inventories, grouped results, counts, and decisive excerpts over transcript dumps. Do not add extra model/tool turns merely to save trivial output.
 
 Do not hardcode model versions in review artifacts. Use the strongest appropriate reasoning for orchestration, architecture/root-cause synthesis, and independent high-risk verdicts; use efficient models/effort for inventories, bounded searches, deterministic checks, log collection, and mechanical QA. A lower-cost lane still receives the same evidence and acceptance contract.
 

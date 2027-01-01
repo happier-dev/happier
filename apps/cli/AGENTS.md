@@ -16,7 +16,12 @@ The CLI owns local runtime, daemon control, provider execution, authentication, 
 
 ## Session scope
 
-Code running for one Session reads `sessionProcessEnvironment()` and the Session directory owner, not the shared host's `process.env`, `process.cwd()` or `os.homedir()`. Path identity uses the canonical mapping owner (`resolveSessionWorkspaceRootForMachine`) and root Path canonicalization rules. Test shared-host behavior with two concurrent Sessions whose environment and directory differ (6c0c5830329, 1047a16c4b8, 463ab03c269).
+Code running for one Session reads `sessionProcessEnvironment()` and the Session directory owner, not the shared host's `process.env`, `process.cwd()` or `os.homedir()`. Path identity uses the canonical mapping owner (`resolveSessionWorkspaceRootForMachine`) and "Paths" rules. Test shared-host behavior with two concurrent Sessions whose environment and directory differ (6c0c5830329, 1047a16c4b8, 463ab03c269).
+
+## Paths
+
+- Do not hand-roll home-directory handling. Env and path expansion: `src/utils/path/expandHomeDirPath.ts`. Handoff normalization: `src/session/handoff/paths/sessionHandoffPathNormalization.ts`.
+- For path equality, identity, dedupe, or persistence keys, accept both `~/...` and `~\\...`, trim both separator styles at the home boundary, normalize mixed separators, and guard sibling-prefix collisions such as `C:\\Users\\alice` versus `C:\\Users\\alice2`.
 
 ## Commands and validation
 

@@ -16661,7 +16661,7 @@ A `companion` or `both` Item names a destination that opens beside the page. For
 
 ## Standing rules for agents (moved from root AGENTS.md)
 
-Root `AGENTS.md` "Runtime core, plugin platform, and SDK seam" points here.
+The root `AGENTS.md` points here.
 
 - The centralized host runtime owns executable session and turn lifecycle, prompt admission/queueing/custody, canonical lifecycle projection, effective activity/thinking, work-state arbitration, pending-queue pumping, message streaming, transcript writes, and the process-terminal fact. Plugins provide provider-native codecs, correlation, authoritative evidence, and typed contributions; they do not become parallel owners of host state.
 - Plugins register behavior through the single `activate(api)` ABI and only for manifest-declared ids in the matching contribution family. Plugin leaves reach the host through the public SDK/services seam and must not import host internals. These rules keep catalogs and projections consistent; they are not a security boundary.

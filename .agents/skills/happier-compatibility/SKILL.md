@@ -7,7 +7,7 @@ description: Audit, design, implement, and verify Happier compatibility across U
 
 Preserve real released and prospective predecessor behavior at system seams without preserving undeployed internal architecture or creating speculative compatibility debt.
 
-Read `docs/compatibility.md` before acting. Also read the owning package instructions and the domain document for the affected protocol, feature, encryption, provider, installer, or persistence surface.
+Before acting, find and read the sections of `docs/compatibility.md` that fit; it is too large to read whole. Also read the owning package instructions and the domain document for the affected protocol, feature, encryption, provider, installer, or persistence surface.
 
 ## 0. Constitution rules (moved from root AGENTS.md)
 

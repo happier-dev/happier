@@ -32,6 +32,8 @@ For compatibility-sensitive work, use `.agents/skills/happier-compatibility` and
 - Include exact paths/symbols, observed evidence, in-scope and out-of-scope surfaces, success criteria, required validation, expected output, and stop/fallback conditions. For compatibility lanes, include baseline tags/commits/artifacts and component roles.
 - Follow [happier-review](../happier-review/SKILL.md#7-review-verify-and-triage).
 
+Confirm a defect with one cheap read before you brief its repair: which instance, PID or file, current bytes, who works on it. If that isn't possible, brief a diagnosis first, with the repair only after reproduction. Never ask a lane to prove which failures it did not cause; ask for failures it saw and could not attribute. Give every prohibition its safe procedure and say how far the damage would reach.
+
 ## Output
 
 A short plan listing: the pieces as claims, each with its deciding check; the named risk spots with their specific verifications; the ordering and why; the inter-piece assumptions.

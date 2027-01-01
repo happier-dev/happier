@@ -29,13 +29,14 @@ node scripts/git/commitFromPrivateIndex.mjs --message-file message.txt -- <your 
 - The message follows Conventional Commits and has a `Lane:` line. It names no AI as author.
 - `--catch-up` brings a checkout to the newest version. `--dry-run` checks what would land and pushes nothing.
 - It refuses what looks like a key or token, changes to a landed migration, a new file, or a name exported only in an open edit, that a landed file imports by relative path or `@/` but that isn't landed, taking away an exported name that another file still imports that way, a `.rej` or `.orig` file, a Server test that starts to import App code without `.composed.` in its name, and a new dependency without its lockfile entry (`pnpm install --lockfile-only`). It doesn't check that the code loads or that its tests pass: that is yours, before you land.
+- Before you land, hand over or end a turn, check once, not after every edit, that what you changed loads: `node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs -e "await import('./<changed file>')"`, about 0.5 s each. Files under `apps/ui` use `@/` names that this loader can't resolve: run their Vitest file instead. Run the package's build when you changed published exports, manifests or generated projections. A missing export, an import of a file that isn't written yet, a stale generated copy or a stray symlink stops everybody.
 
 ## 3. See what broke after landing
 
 Types, the builds of packages, generated files and the tests that a change touches are checked on what has landed: mostly within minutes, the types of the apps and of `packages/tests` one reading after the other. The top of `LANDED-types.txt` says when each package was last checked.
 The result, with the commit that broke something, is in `.project/tmp/P03-ASSESS-1223/LANDED.md` of the `0.3` folder.
 It also names what was not read yet. Land without waiting for an app's types: your own check of an app needs a large place and often waits an hour. For a change in `packages/`, check that package first (4).
-Whoever broke it repairs it first. A fault you meet in your own live try you follow to its end yourself: cause, test, repair at its owner, landing, the same step again. Don't land generated files yourself: they follow within minutes. Only the icon registries, the website's pictures and CLIProxyAPI's model list are yours to make and land with your change.
+Whoever broke it repairs it first. A fault you meet in your own live try you follow (a read-only review reports it) to its end yourself: cause, test, repair at its owner, landing, the same step again. Don't land generated files yourself: they follow within minutes. Releases, and pushes to any branch other than `v0.3`, include the current generated files. On `v0.3`, include a generated module only when your change imports it and it doesn't exist yet. Only the icon registries, the website's pictures and CLIProxyAPI's model list are yours to make and land with your change.
 
 ## 4. Run something heavy on another computer
 
@@ -55,7 +56,15 @@ apps/stack/bin/hstack-exec --worker -- pnpm --dir apps/server run test:db-contra
   `export GIT_INDEX_FILE=<new file in your own folder>; git read-tree <commit>; git apply --cached --3way <patch>; git diff --cached <commit>; rm "$GIT_INDEX_FILE"` prints the moved patch.
   Run it in a shell of its own, so that the variable doesn't reach other Git commands. Read another commit with `git show <commit>:<path>` and `git grep <word> <commit>`.
 - `--repo=<folder>` runs a command in another worktree of this repository. One without `node_modules` uses the packages of the main checkout.
-- To check the types of one package before you land: `apps/stack/bin/hstack-exec -- pnpm --dir packages/<name> run typecheck`, without `--worker`: it runs at once on this computer, in about a minute. `packages/tests` needs `--worker`. The types of files you changed in `apps/cli`, `apps/ui` or `apps/server`, tests too, in about half a minute: `apps/stack/bin/hstack-exec --worker --base=<commit> --patch=<file> -- node apps/cli/scripts/typesOfFiles.mjs <files>`. It looks at the named files only, so name those that use a changed type too. Don't check these three whole: that happens after each landing and is what counts, read `LANDED-types.txt` in `.project/tmp/P03-ASSESS-1223`. Always use the repository's scripts or `pnpm run tsc`, never a bare `tsc`.
+- To check the types of one package before you land: `apps/stack/bin/hstack-exec -- pnpm --dir packages/<name> run typecheck`, without `--worker`: it runs at once on this computer, in about a minute. `packages/tests` needs `--worker`. The types of files you changed in `apps/cli`, `apps/ui` or `apps/server`, tests too, in about half a minute: `apps/stack/bin/hstack-exec --worker --base=<commit> --patch=<file> -- node apps/cli/scripts/typesOfFiles.mjs <files>`. It looks at the named files only, so name those that use a changed type too. Don't check these three whole: that happens after each landing and is what counts, read `LANDED-types.txt` in `.project/tmp/P03-ASSESS-1223`. Always use the repository's scripts or `pnpm run tsc`, never a bare `tsc`. `scripts/workspaces/resolveTypeScriptCliInvocation.mjs` alone chooses the compiler; a compiler failure never falls back to another one. Type checks use the pinned `tsrs` where it is supported; builds stay on Microsoft TypeScript 7.1.0-beta, whose verdict is final. A bare `tsc` can pick the TypeScript 5 package that is kept only for its programming interface.
+
+## Dependencies
+
+`pnpm-lock.yaml`, `pnpm-workspace.yaml`, `patches/**`, every `package.json` and `node_modules` are shared: a change there makes everybody's packages refresh. Never run a plain `pnpm install` in the shared checkout.
+- Another version from outside, or a change in `patches/**`: prepare and try it in an app seat on a worker (`apps/stack/scripts/qa/app-seat.sh`), without a symlinked `node_modules`. Remove the seat afterwards. Land it yourself: the patch or version and its lockfile lines in one commit.
+- Only wiring between our own packages (a workspace package's `package.json`, exports, or another workspace package's dependency on it): apply it yourself, run `pnpm install --lockfile-only`, then install only through the dependency-refresh owner with a real installer.
+- A new workspace package lands together with its `pnpm-workspace.yaml` entry and its lockfile importer.
+- Ordinary dependency work needs no hold, no window and no forced restart of the development Stack.
 
 ## 5. Look at it
 
