@@ -1,7 +1,7 @@
 import { ActionFailureDetails } from '../ActionFailureDetails.js';
 import { readTriageListSortFieldsV1, selectTriageListSourcesV1 } from '../../projection/listSort.js';
 import * as React from 'react';
-import { TriageRowBylinePublication } from '../list/rowBylinePublication.js';
+import { createTriageRowBylinePublication, TriageRowBylinePublication } from '../list/rowBylinePublication.js';
 import { createTriageListPublicationV1, type TriageListItemPlannerV1 } from '../list/publication.js';
 import { useTriageTaskWriteRow, useTriageTaskWriteState } from '../detail/taskWrite.js';
 import { triageTaskStatusGroups } from '../list/taskGroupMembership.js';
@@ -2962,13 +2962,9 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     readItem: listPublication.getItem,
     projectPin: (row: TriageListRowV1) => projectTriageWindowRow(row, pinsByEntry, { text }),
   }), [window.readOwner, listPublication, pinsByEntry, text]);
-  const jobBylines = React.useMemo<React.ContextType<typeof TriageRowBylinePublication>>(() => ({
-    readRow(key) {
-      const current = entryPublication.store?.getRow(key);
-      return current == null ? undefined : entryPublication.projectPin(current);
-    },
-    subscribeRow: (key, listener) => entryPublication.store?.subscribeRow(key, listener) ?? NOOP_UNSUBSCRIBE,
-  }), [entryPublication]);
+  const jobBylines = React.useMemo(() => createTriageRowBylinePublication(
+    entryPublication.store, effectiveConfiguredSources, entryPublication.projectPin,
+  ), [effectiveConfiguredSources, entryPublication]);
   const trackerDescriptor = openEntry === null ? null : readSourceDescriptor(openEntry.source);
   const noTrackerConnection = absentRoute !== null
     && (absentRoute.failure === undefined || isTriageTrackerAccessRefusedV1(absentRoute.failure));

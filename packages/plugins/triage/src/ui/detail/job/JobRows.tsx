@@ -4,7 +4,7 @@ import { HappierFilterChip, PieceMark } from '@happier-dev/plugin-ui/components'
 import type { TriageJobModel, TriageJobPiece, TriageJobTask } from './jobModel.js';
 import type { TriageJobDoer, TriageJobWords } from './jobWords.js';
 import { TriageSourceMark } from '../../list/sourceMark.js';
-import { usePublishedTriageDesignation } from '../../list/rowBylinePublication.js';
+import { useTriageJobIssue, type TriageJobIssue } from './jobIssues.js';
 
 export const TRIAGE_JOB_ROW_MARK_PX = 16;
 /** The mark stands on the page's own edge, in the middle of its row's two lines. */
@@ -30,20 +30,21 @@ export function TriageJobPieceStep(props: Readonly<{ piece: TriageJobPiece; word
 const LINE = Object.freeze({ flexShrink: 1, minWidth: 0 });
 const OUTSIDE_MARK = Object.freeze({ flexShrink: 0 });
 
-export type TriageJobPieceRow = TriageJobPiece & Readonly<{ designation?: string }>;
+export type TriageJobPieceRow = TriageJobPiece & Readonly<{ issue?: TriageJobIssue }>;
 
 export function useTriageJobPieceRow(piece: TriageJobPieceRow): TriageJobPieceRow {
-  const designation = usePublishedTriageDesignation(piece.outsideRef);
-  return React.useMemo(() => designation === null ? piece : { ...piece, designation }, [designation, piece]);
+  const issue = useTriageJobIssue(piece);
+  return React.useMemo(() => issue === undefined ? piece : { ...piece, issue }, [issue, piece]);
 }
 
-export function TriageJobOutsideMark({ task, designation, followed }: Readonly<{
-  task: TriageJobTask; designation?: string; followed: boolean;
+export function TriageJobOutsideMark({ issue, followed }: Readonly<{
+  issue?: TriageJobIssue; followed: boolean;
 }>): React.ReactElement | null {
-  if (task.outsideRef === undefined || designation === undefined) return null;
-  return <Row gap="xsmall" align="center" style={OUTSIDE_MARK}>
-    <TriageSourceMark source={task.outsideRef.source} pixelSize={13} />
-    <Text variant="meta" tone="secondary" value={followed ? `${designation} ·` : designation} />
+  if (issue === undefined) return null;
+  const { source, designation } = issue;
+  return <Row gap="xsmall" align="center" style={OUTSIDE_MARK} testID="triage-job-issue">
+    <TriageSourceMark source={source} pixelSize={13} />
+    <Text variant="meta" tone="secondary" value={designation === undefined ? '\u00a0' : followed ? `${designation} ·` : designation} />
   </Row>;
 }
 
@@ -57,10 +58,10 @@ export function useTriageJobPieceAnatomy({ model, words, renderWho, doerOf, onOp
     const facts = (piece: TriageJobPieceRow, lines: number) => {
       const who = renderWho(piece);
       const said = line(piece);
-      return who === null && said === '' && piece.designation === undefined ? null : (
+      return who === null && said === '' && piece.issue === undefined ? null : (
         <Row gap="small" align="center" style={LINE}>
           {who}
-          <TriageJobOutsideMark task={piece} designation={piece.designation} followed={said !== ''} />
+          <TriageJobOutsideMark issue={piece.issue} followed={said !== ''} />
           {said === '' ? null : <Stack style={LINE}><Text variant="meta" tone="secondary" value={said} numberOfLines={lines} /></Stack>}
         </Row>
       );
@@ -75,7 +76,7 @@ export function useTriageJobPieceAnatomy({ model, words, renderWho, doerOf, onOp
       card: { dense: true, emptyNarrow: true, facts: piece => facts(piece, 2), footer: { heightAtNormalText: 28,
         render: piece => piece.group === 'ready_for_review' || piece.group === 'needs_you' ? <TriageJobPieceStep piece={piece} words={words} onOpen={onOpen} /> : null } },
       needsYou: piece => piece.group === 'needs_you' ? { unopened: true } : null,
-      accessibilityLabel: piece => [piece.title, piece.designation, words.group[piece.group], line(piece)].filter(Boolean).join(', '),
+      accessibilityLabel: piece => [piece.title, piece.issue?.designation, words.group[piece.group], line(piece)].filter(Boolean).join(', '),
     };
   }, [doerOf, onOpen, phases, renderWho, text, words]);
 }

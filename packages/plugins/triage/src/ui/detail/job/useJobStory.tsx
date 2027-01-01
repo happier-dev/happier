@@ -11,6 +11,7 @@ import type { TriageOwnTaskDeleteArrival } from '../../taskDraftHandoff.js';
 import { useArrivedTaskDeletion } from './useHeldTaskDeletion.js';
 import { useTriageJobEditing, type TriageJobEditing } from './JobEditing.js';
 import { useTriageJobEdits } from './useTriageJobEdits.js';
+import { TriageJobIssueScope } from './jobIssues.js';
 import { TriageJobSubTasks, TriageJobViewSwitch, type TriageJobFilterV1, type TriageJobViewV1 } from './JobSubTasks.js';
 import { TriageJobQuietRow } from './JobRows.js';
 import { TriageFinishedPhasePicture, TriageJobTop } from './JobTop.js';
@@ -89,7 +90,9 @@ export function TriageJobStory(props: StoryProps): React.ReactElement {
   const { ownDelete, entryRef } = props;
   useArrivedTaskDeletion(showStory ? undefined : ownDelete, entryRef, read, undefined);
   return shown === null || key === null ? <>{props.children(null)}</>
-    : <JobStory {...props} shown={shown} model={model} around={parent} path={path} activity={read.activity} entryKey={key} />;
+    : <TriageJobIssueScope model={model}>
+      <JobStory {...props} shown={shown} model={model} around={parent} path={path} activity={read.activity} entryKey={key} />
+    </TriageJobIssueScope>;
 }
 
 function JobStory(props: StoryProps & Readonly<{

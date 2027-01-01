@@ -6,19 +6,19 @@ import { isFinishedTaskFlowState, PieceMark, PiecePictureMini } from '@happier-d
 import { taskWriteMessage } from '../../taskWriteMessage.js';
 import { previewTriageJobConnection, readTriageJobFlow, readTriageJobProgressPieces, type TriageJobModel, type TriageJobPhase, type TriageJobPiece, type TriageJobTask } from './jobModel.js';
 import type { TriageJobEditing } from './JobEditing.js';
-import { usePublishedTriageDesignation } from '../../list/rowBylinePublication.js';
+import { useTriageJobIssue, type TriageJobIssue } from './jobIssues.js';
 import { TRIAGE_JOB_ROW_MARK_PX, TriageJobOutsideMark, TriageJobQuietRow } from './JobRows.js';
 import { triageJobPhaseMarks, type TriageJobWords } from './jobWords.js';
 
-type FlowItem = Readonly<{ designation?: string }> & (Readonly<{ kind: 'phase'; phase: TriageJobPhase; task: TriageJobTask }> | Readonly<{ kind: 'piece'; task: TriageJobPiece }>);
+type FlowItem = Readonly<{ issue?: TriageJobIssue }> & (Readonly<{ kind: 'phase'; phase: TriageJobPhase; task: TriageJobTask }> | Readonly<{ kind: 'piece'; task: TriageJobPiece }>);
 const NO_GROUPS: ReadonlySet<string> = new Set();
 
 const keyOf = (item: FlowItem) => item.task.key;
 const titleOf = (item: FlowItem) => item.task.title;
 
 function useFlowItem(item: FlowItem): FlowItem {
-  const designation = usePublishedTriageDesignation(item.kind === 'piece' ? item.task.outsideRef : undefined);
-  return React.useMemo(() => designation === null ? item : { ...item, designation }, [designation, item]);
+  const issue = useTriageJobIssue(item.kind === 'piece' ? item.task : undefined);
+  return React.useMemo(() => issue === undefined ? item : { ...item, issue }, [issue, item]);
 }
 
 /** What waits for what, phase by phase: a closed phase is one box with its small picture, an open one shows its Tasks. */
@@ -79,15 +79,15 @@ export function TriageJobFlow(props: Readonly<{
     glyph: (item, layout) => {
       if (item.kind === 'phase') return null;
       const mark = <PieceMark state={item.task.group} size={TRIAGE_JOB_ROW_MARK_PX} />;
-      return layout?.narrow === true || item.designation === undefined ? mark : <Row gap="small" align="center">
+      return layout?.narrow === true || item.issue === undefined ? mark : <Row gap="small" align="center">
         {mark}
-        <TriageJobOutsideMark task={item.task} designation={item.designation} followed />
+        <TriageJobOutsideMark issue={item.issue} followed />
       </Row>;
     },
     columnTitles: { title: text('plugins.triage.tasks.job.task', 'Task') },
     title: titleOf,
     titleMeta: item => item.kind !== 'phase' ? renderWho(item.task) : readTriageJobProgressPieces(item.phase).length === 0 ? null : <PhaseMini phase={item.phase} />,
-    accessibilityLabel: item => [item.task.title, item.designation, item.kind === 'phase' ? words.phaseCount(item.phase) : words.group[item.task.group], noteOf(item, words)]
+    accessibilityLabel: item => [item.task.title, item.issue?.designation, item.kind === 'phase' ? words.phaseCount(item.phase) : words.group[item.task.group], noteOf(item, words)]
       .filter(Boolean).join(', '),
   }), [renderWho, text, words]);
   const connect = editing?.connect;
@@ -113,8 +113,8 @@ export function TriageJobFlow(props: Readonly<{
     renderSubtitle: item => {
       const note = item.kind === 'phase' ? words.phaseCount(item.phase) : noteOf(item, words);
       const line = note === '' ? null : <Text variant={item.kind === 'phase' ? 'body' : 'meta'} tone="secondary" value={note} numberOfLines={1} />;
-      return item.designation === undefined ? line : <Row gap="small" align="center">
-        <TriageJobOutsideMark task={item.task} designation={item.designation} followed={line !== null} />
+      return item.issue === undefined ? line : <Row gap="small" align="center">
+        <TriageJobOutsideMark issue={item.issue} followed={line !== null} />
         {line}
       </Row>;
     },

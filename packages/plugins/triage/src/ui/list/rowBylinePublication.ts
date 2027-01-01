@@ -1,13 +1,33 @@
 import { createContext, useCallback, useContext, useSyncExternalStore } from 'react';
 import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import { triageEntryRowKey } from '../../projection/listWindow.js';
+import type { TriageListWindowSnapshotV1, TriageListWindowStoreV1 } from '../../projection/listWindowStore.js';
+import type { TriageListRowV1 } from '../../projection/listWindow.js';
 import type { TriageListDisplayRowV1 } from '../marks/pinnedRows.js';
 
-export const TriageRowBylinePublication = createContext<Readonly<{
+export type TriageRowBylinePublicationV1 = Readonly<{
+  configuredSources: TriageListWindowSnapshotV1['configuredSources'];
   readRow(key: string): Pick<TriageListDisplayRowV1,
     'entryRef' | 'designation' | 'identifierLabel' | 'scopeLabel' | 'scopeDisplayName'> | undefined;
   subscribeRow(key: string, listener: () => void): () => void;
-}> | null>(null);
+}>;
+
+export const TriageRowBylinePublication = createContext<TriageRowBylinePublicationV1 | null>(null);
+
+export function createTriageRowBylinePublication(
+  store: TriageListWindowStoreV1 | null,
+  configuredSources: TriageRowBylinePublicationV1['configuredSources'],
+  projectRow: (row: TriageListRowV1) => ReturnType<TriageRowBylinePublicationV1['readRow']>,
+): TriageRowBylinePublicationV1 {
+  return {
+    configuredSources,
+    readRow(key) {
+      const row = store?.getRow(key);
+      return row == null ? undefined : projectRow(row);
+    },
+    subscribeRow: (key, listener) => store?.subscribeRow(key, listener) ?? unsubscribe,
+  };
+}
 
 /**
  * Where an entry lives, in words: its scope when the designation is said beside the title, else the source's own
@@ -35,7 +55,7 @@ export function usePublishedTriageDesignation(ref: TriageEntryRefV1 | undefined)
     ? unsubscribe : publication?.subscribeRow(key, listener) ?? unsubscribe, [key, publication]);
   const read = useCallback(() => {
     const row = key === undefined ? undefined : publication?.readRow(key);
-    return row === undefined ? null : readTriageRowBylinePartsV1(row).designation;
+    return row?.designation ?? null;
   }, [key, publication]);
   return useSyncExternalStore(subscribe, read, read);
 }

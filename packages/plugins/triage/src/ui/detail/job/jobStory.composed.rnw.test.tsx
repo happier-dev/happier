@@ -16,6 +16,10 @@ import { WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1 } from '@happier-dev/plugin-sdk
 import { TodoReorderInputV1Schema } from '@happier-dev/protocol/actions';
 import { InternalTaskEditInputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { createTodoStateReaderV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { reobserveTriageEntry } from '../../../actions/reobserveEntry.js';
+import { TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1, TriageReobserveEntryInputV1Schema } from '../../../actions/reobserveEntryProtocol.js';
+import { toTriageWireObservation } from '../../../projection/listWindowWire.js';
+import { projectTriageWindowRow } from '../../marks/pinnedRows.js';
 import { listTriageEntries, type TriageAdmittedSourceV1 } from '../../../actions/listEntries.js';
 import { TRIAGE_LIST_ENTRIES_ACTION_LOCAL_ID_V1, TriageListEntriesInputV1Schema } from '../../../actions/listEntriesProtocol.js';
 import { CORPUS_SOURCE_INSTANCE_LIFECYCLE } from '../../../corpus/collections/ids.js';
@@ -30,7 +34,7 @@ import { editInternalTask, getInternalTask, INTERNAL_TASK_DRAFT_V1, internalTask
 import { TRIAGE_TASK_DETAIL_DESTINATION_V1 } from '../../../composer/openEntryDetails.js';
 import { parseTriageRouteSubPathV1 } from '../../navigation/location.js';
 import { TriageTaskStory, TriageTaskTopScope } from '../taskStory.js';
-import { TriageRowBylinePublication } from '../../list/rowBylinePublication.js';
+import { createTriageRowBylinePublication, TriageRowBylinePublication } from '../../list/rowBylinePublication.js';
 import { triageEntryRowKey } from '../../../projection/listWindow.js';
 import { TriageJobNoticeSeat } from './JobNotice.js';
 import { useTriageJob, type TriageJobRead } from './useTriageJob.js';
@@ -84,24 +88,34 @@ const outsideSource = createTriageSourceV1Fixture();
 const outsideIssue = { source: outsideSource.configuredInstance.instance.source, ...outsideSource.getResult.localRef };
 const outsideTitle = outsideSource.getResult.kind === 'present' ? outsideSource.getResult.snapshot.title : '';
 /** `loose` are the person's Tasks about it: the Home then asks which one moves. */
-type OutsideIssues = Readonly<{ loose: readonly Task[] }>;
-async function listOutsideIssues(input: unknown) {
+type OutsideIssues = Readonly<{
+  loose: readonly Task[];
+  scan?: () => typeof outsideSource.scanResult;
+  openAfterList?: boolean;
+  exactRead?: (entryRef: typeof outsideIssue) => Promise<string>;
+}>;
+const admittedOutsideSource = [{
+  contributor: { pluginId: outsideIssue.source.pluginId, contributionId: outsideIssue.source.localId, immutableGenerationId: 'source-current' },
+  protocol: { id: TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1, version: TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1 },
+  descriptor: outsideSource.descriptor, operations: { listInstances: {}, scan: {}, get: {} }, surfaces: {},
+}] as unknown as readonly TriageAdmittedSourceV1[];
+async function listOutsideIssues(input: unknown, scan?: OutsideIssues['scan']) {
   const { collections, control } = createTestkitCorpusCollections();
   const source = outsideIssue.source;
   control.sourceInstances.seed(toCorpusStoredValue({ instanceTag: `a${'0'.repeat(42)}`, sourceQualifiedId: `${source.pluginId}/${source.localId}`,
     lifecycle: CORPUS_SOURCE_INSTANCE_LIFECYCLE.active, configuredAtMs: 1, configured: outsideSource.configuredInstance }));
   // The host admission snapshot is the system boundary; the list itself is real.
-  const admitted = [{ contributor: { pluginId: source.pluginId, contributionId: source.localId, immutableGenerationId: 'source-current' },
-    protocol: { id: TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1, version: TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1 }, descriptor: outsideSource.descriptor,
-    operations: { listInstances: {}, scan: {}, get: {} }, surfaces: {} }] as unknown as readonly TriageAdmittedSourceV1[];
   return listTriageEntries(TriageListEntriesInputV1Schema.parse(input), { sourceInstances: collections.sourceInstances,
-    readSourceSnapshot: async () => ({ contributions: admitted }), executeScan: async () => outsideSource.scanResult, nowMs: () => Date.now() });
+    readSourceSnapshot: async () => ({ contributions: admittedOutsideSource }), executeScan: async () => scan?.() ?? outsideSource.scanResult, nowMs: () => Date.now() });
 }
 let refreshIssues: () => Promise<void> = async () => {};
-function OutsideIssuesRead(): null {
-  const { refresh } = useTriageListWindow();
+function OutsideIssuesRead({ children, openAfterList }: React.PropsWithChildren<{ openAfterList?: boolean }>): React.ReactElement {
+  const { refresh, readOwner, snapshot } = useTriageListWindow();
   React.useEffect(() => { refreshIssues = () => refresh('manual'); }, [refresh]);
-  return null;
+  const publication = React.useMemo(() => createTriageRowBylinePublication(
+    readOwner, snapshot.configuredSources, row => projectTriageWindowRow(row, new Map()),
+  ), [readOwner, snapshot.configuredSources]);
+  return <TriageRowBylinePublication.Provider value={publication}>{openAfterList && snapshot.window === undefined ? null : children}</TriageRowBylinePublication.Provider>;
 }
 
 async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner', address?: ReturnType<typeof internalTaskRef>, firstList?: 'fails' | 'never answers', narrow = false,
@@ -191,19 +205,22 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
   const onApplied = async () => {
     listener({ kind: 'internalTasks' } as Parameters<typeof listener>[0]);
   };
-  const surface = defineUiSurface(function Story() {
+  function Story() {
     const entryRef = address ?? ref;
     const inventory = useTriageTaskInventory(entryRef.entryId);
     const job = useTriageJob({ entryRef, inventory });
     const prepareOwnAccept: OwnAccept = React.useRef(undefined);
-    return <TriageRowBylinePublication.Provider value={rows}><TriageJobNoticeSeat foot={null}>{outside === undefined ? null : <OutsideIssuesRead />}<TaskPageYes job={job} prepare={prepareOwnAccept} onApplied={onApplied} /><Text testID="job-path" value={job.path.map(({ title }) => title).join(' / ')} /><TaskStoryPage narrow={narrow} entryRef={entryRef} sourceInstanceId={sourceInstanceId} jobRead={job} onJobMenu={onJobMenu} settleJobDeletion={settleDeletion} prepareOwnAccept={prepareOwnAccept}
+    return <TriageJobNoticeSeat foot={null}><TaskPageYes job={job} prepare={prepareOwnAccept} onApplied={onApplied} /><Text testID="job-path" value={job.path.map(({ title }) => title).join(' / ')} /><TaskStoryPage narrow={narrow} entryRef={entryRef} sourceInstanceId={sourceInstanceId} jobRead={job} onJobMenu={onJobMenu} settleJobDeletion={settleDeletion} prepareOwnAccept={prepareOwnAccept}
       task={{ lead: null, controls: null, form: null,
         edit: open.access === 'view' ? null : { label: 'Edit notes', disabled: false, open() {} },
         relations: { blockedBy: { title: 'Blocked by', empty: (relations?.blockedBy ?? []).length === 0, list: (_placement: unknown, needs?: TriageTaskRelationInJobV1) => <><Text value="Task blockers" />{needs?.create === undefined ? null
           : <RelationList accessibilityLabel="Needs" entries={[]} add={{ label: needs.addLabel, choices: [], create: needs.create, onAdd() {} }} />}</> }, subTasks: (relations?.children?.entries.length ?? 0) === 0 ? null
           : { title: 'Sub-tasks', list: () => <Text value="Task relations" /> } } }}
-      notes={<Text value="Source notes" />} renderAgentStep={() => null} onApplied={onApplied} /></TriageJobNoticeSeat></TriageRowBylinePublication.Provider>;
-  });
+      notes={<Text value="Source notes" />} renderAgentStep={() => null} onApplied={onApplied} /></TriageJobNoticeSeat>;
+  }
+  const surface = defineUiSurface(() => outside === undefined
+    ? <TriageRowBylinePublication.Provider value={rows}><Story /></TriageRowBylinePublication.Provider>
+    : <OutsideIssuesRead openAfterList={outside.openAfterList}><Story /></OutsideIssuesRead>);
   const dataClient = { async watchAccountData(selection, next) {
     expect(selection).toEqual({ kind: 'internalTasks' });
     listeners.add(next);
@@ -235,7 +252,7 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
       { dataClient: dataClient as PluginUiDataClient }),
     surfaceContext: createSurfaceContextFixture({ accountScope: scope }),
     adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true, ephemeralSharedScope: createTriageEphemeralSharedScopeFixture() }),
-    handlers: { presentActionFailure: ({ failure }) => presentActionFailure(failure), notify: async ({ message }) => { notifications.push(message); }, openSurface: ({ view, subPath }: { view: unknown; subPath?: string }) => { opens.push(view); openedRefs.push(parseTriageRouteSubPathV1(subPath).selection); }, async executeAction({ action, input }) {
+    handlers: { presentActionFailure: ({ failure }) => presentActionFailure(failure), notify: async ({ message }) => { notifications.push(message); }, openSurface: ({ view, subPath }: { view: unknown; subPath?: string }) => { opens.push(view); openedRefs.push(parseTriageRouteSubPathV1(subPath).selection); }, async executeAction({ action, input, signal }) {
       if (action === WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1) {
         keptWorkflows.push(input);
         return {};
@@ -244,7 +261,24 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
         workflowTabs.push(input);
         return {};
       }
-      if (action === TRIAGE_LIST_ENTRIES_ACTION_LOCAL_ID_V1) return await listOutsideIssues(input);
+      if (action === TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1 && outside?.exactRead !== undefined) {
+        const request = TriageReobserveEntryInputV1Schema.parse(input);
+        const result = await reobserveTriageEntry(request, {
+          readSourceSnapshot: async () => ({ contributions: admittedOutsideSource }),
+          readConfiguredInstance: async () => outsideSource.configuredInstance,
+          executeGet: async (_operation, { localRef }) => {
+            const answer = outsideSource.getResult;
+            if (answer.kind !== 'present') throw new Error('Expected the source fixture to have issue notes');
+            const designation = await outside.exactRead!(request.entryRef);
+            return { ...answer, localRef, snapshot: { ...answer.snapshot, designation } };
+          },
+          nowMs: () => Date.now(), signal,
+        });
+        if (result.kind !== 'observed') return result;
+        const { entryRef, ...observation } = result.observation;
+        return { kind: 'observed', entryRef, observation: toTriageWireObservation(observation) };
+      }
+      if (action === TRIAGE_LIST_ENTRIES_ACTION_LOCAL_ID_V1) return await listOutsideIssues(input, outside?.scan);
       if (action === 'tasks.internal.list') {
         lists += 1;
         if (firstList === 'fails' && lists === 1) return { status: 'failed', reason: 'server_unreachable' };
@@ -681,6 +715,7 @@ it('preserves the published issue number in List, Board and Flow for the Task th
   const listeners = new Set<() => void>();
   let readable = true;
   const ui = await openStory(job, [job, tracked, plain, hidden], 'owner', undefined, undefined, false, {
+    configuredSources: [],
     readRow: ref => ref === key && readable ? published : undefined,
     subscribeRow: (ref, listener) => {
       if (ref !== key) return () => {};
@@ -714,6 +749,99 @@ it('preserves the published issue number in List, Board and Flow for the Task th
       listeners.forEach(listener => listener());
     });
     expect(section('collection-flow').textContent).not.toContain('SHOP-31');
+  } finally { await ui.dispose(); }
+});
+
+it('preserves the published issue number in List, Board and Flow when the list never loaded the issue', async () => {
+  const about = { ...outsideIssue, entryId: 'opaque-outside-window' };
+  const tracked = task('tracked-away', 'Repair checkout', { parentId: job.id, about });
+  const same = task('same-address', 'Recheck checkout', { parentId: job.id, about: { ...about } });
+  const disconnected = task('disconnected', 'Check the logs', { parentId: job.id,
+    about: { ...about, source: { pluginId: 'happier.linear', localId: 'linear-issues' } } });
+  const reads: (typeof outsideIssue)[] = [];
+  const answer = Promise.withResolvers<string>();
+  const ui = await openStory(job, [job, tracked, same, disconnected], 'owner', undefined, undefined, false, null, {
+    loose: [],
+    exactRead: async ref => { reads.push(ref); return answer.promise; },
+  });
+  const list = () => section('triage-job-sub-tasks');
+  const expectNumbers = (container: HTMLElement) => {
+    expect(container.textContent).toContain('#67');
+    for (const piece of [tracked, same, disconnected]) {
+      const row = container.querySelector(`[aria-label^="${piece.title},"]`);
+      expect(row, piece.title).not.toBeNull();
+      expect(row!.getAttribute('aria-label')?.includes('#67'), piece.title).toBe(piece !== disconnected);
+    }
+    expect(container.textContent).not.toContain(about.entryId);
+  };
+  try {
+    await act(async () => { await refreshIssues(); });
+    const expectMarksWhilePending = (container: HTMLElement) => {
+      const slots = container.querySelectorAll('[data-testid="triage-job-issue"]');
+      expect(slots).toHaveLength(3);
+      // Each slot has a mounted source mark and reserves its number line.
+      for (const slot of slots) expect(slot.children).toHaveLength(2);
+      expect(container.textContent).not.toContain('#67');
+    };
+    expectMarksWhilePending(list());
+    await pressLabel('Board');
+    expectMarksWhilePending(list());
+    await pressLabel('Flow');
+    await measure('collection-flow');
+    const flow = section('collection-flow');
+    expectMarksWhilePending(flow);
+    const issueSlots = [...flow.querySelectorAll('[data-testid="triage-job-issue"]')];
+    expect(reads).toEqual([about]);
+    await act(async () => { answer.resolve('#67'); });
+    expectNumbers(flow);
+    expect([...flow.querySelectorAll('[data-testid="triage-job-issue"]')]).toEqual(issueSlots);
+    await pressLabel('Board');
+    expectNumbers(list());
+    await pressLabel('List');
+    expectNumbers(list());
+    expect(reads).toEqual([about]);
+  } finally { await ui.dispose(); }
+});
+
+it('does not read the surrounding job issues on a Task page', async () => {
+  const leaf = task('ordinary-piece', 'Write the checklist', { parentId: job.id });
+  const about = { ...outsideIssue, entryId: 'outside-sibling' };
+  const sibling = task('outside-piece', 'Repair checkout', { parentId: job.id, about });
+  const reads: (typeof outsideIssue)[] = [];
+  const ui = await openStory(leaf, [job, leaf, sibling], 'owner', undefined, undefined, false, null, {
+    loose: [],
+    exactRead: async ref => { reads.push(ref); return '#67'; },
+  });
+  try {
+    await act(async () => { await refreshIssues(); });
+    expect(document.querySelector('[data-testid="triage-job-sub-tasks"]')).toBeNull();
+    expect(reads).toEqual([]);
+  } finally { await ui.dispose(); }
+});
+
+it('uses one exact read when the mounted job loses a published issue', async () => {
+  const tracked = task('tracked-before-eviction', 'Repair checkout', { parentId: job.id, about: outsideIssue });
+  const scans = outsideSource.scanResult;
+  if (scans.kind !== 'complete') throw new Error('Expected the source fixture to finish its scan');
+  let inWindow = true;
+  const reads: (typeof outsideIssue)[] = [];
+  const ui = await openStory(job, [job, tracked], 'owner', undefined, undefined, false, null, {
+    loose: [],
+    openAfterList: true,
+    scan: () => ({ ...scans, observations: scans.observations.flatMap(observation =>
+      inWindow && observation.kind === 'present'
+        ? [{ ...observation, snapshot: { ...observation.snapshot, designation: '#67' } }] : []) }),
+    exactRead: async ref => { reads.push(ref); return '#68'; },
+  });
+  const tasks = () => section('triage-job-sub-tasks').textContent;
+  try {
+    await act(async () => { await refreshIssues(); });
+    expect(tasks()).toContain('#67');
+    expect(reads).toEqual([]);
+    inWindow = false;
+    await act(async () => { await refreshIssues(); });
+    expect(tasks()).toContain('#68');
+    expect(reads).toEqual([outsideIssue]);
   } finally { await ui.dispose(); }
 });
 
