@@ -221,7 +221,9 @@ export function useDiscussionParticipantManagement(input: Readonly<{
             // durable approval or a possibly committed owner effect.
             if (mounted.current && current.current.accountLifetime === accountLifetime
                 && current.current.discussionId === discussionId && !isModelInvitation(retained.current?.intent)) return;
-            attempt.abort.abort();
+            // Removal can still owe the owned Session's Archive after an issued Stop.
+            // Account retirement owns cancellation of that cleanup.
+            if (retained.current?.intent.kind !== 'remove') attempt.abort.abort();
             if (busy.current === attempt) busy.current = null;
         };
     }, [accountLifetime, discussionId, input.enabled]);
