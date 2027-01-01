@@ -32,6 +32,9 @@ import {
 } from '@/session/services/awaitSpawnedSessionId';
 import { projectDaemonSpawnUnavailable, projectRequesterSessionCustodyLaunchError, projectSpawnValidationFailure, SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import { SpawnDaemonSessionRequestSchema, PRIVATE_SPAWN_SESSION_RPC_METHODS } from './spawnSessionOptionsContract';
+import { normalizeDaemonBackendTargetV2Input } from '@/daemon/backendTargetRouting';
+import { readAdmittedAgentCatalogSnapshotForRequest, readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
+import { projectUnavailableAgentResumeLaunchError } from '@/plugins/projection/registry/builtIn/enablement';
 import type { SessionLifecycleActionHandler } from '@/session/actions/lifecycle/sessionLifecycleTypes';
 import { startSessionWithOwnRequester } from '@/session/actions/lifecycle/requesterSessionLifecycle';
 import { readProvenSessionRequesterRequestV1, SessionRequesterBootstrapRpcRequestV1Schema, openSessionRequesterBootstrapRpcRequestV1,
@@ -819,7 +822,29 @@ export function registerPrivateSpawnSessionRpcHandlers(params: Readonly<{
         providerSafe: boolean,
         context?: RpcHandlerContext,
     ): Promise<unknown> => {
-        const parsed = SpawnDaemonSessionRequestSchema.safeParse(input);
+        let parsed = SpawnDaemonSessionRequestSchema.safeParse(input);
+        if (!parsed.success && parsed.error.issues.length === 1 && parsed.error.issues[0]?.path[0] === 'backendTarget'
+            && input && typeof input === 'object' && Reflect.get(input, 'type') === 'resume-session'
+            && Reflect.get(input, 'agentTarget') === undefined) {
+            const target = normalizeDaemonBackendTargetV2Input(Reflect.get(input, 'backendTarget'));
+            if (target?.sourceKind === 'built_in') {
+                const unavailableAgents = readCurrentContributionRegistry().unavailableAgentPluginsByBackendId;
+                if (unavailableAgents && Object.hasOwn(unavailableAgents, target.backendId)) {
+                    const unavailable = unavailableAgents[target.backendId];
+                    // A legacy resume can reach the daemon before Home plugin admission has recovered.
+                    const current = await readAdmittedAgentCatalogSnapshotForRequest({
+                        pluginId: unavailable.pluginId, signal: context?.signal,
+                    });
+                    const refusals = current?.unavailableAgentPluginsByBackendId;
+                    if (refusals && Object.hasOwn(refusals, target.backendId)) {
+                        const errorDetail = projectUnavailableAgentResumeLaunchError(refusals[target.backendId]);
+                        return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
+                            errorMessage: errorDetail.message, errorDetail };
+                    }
+                    if (current) parsed = SpawnDaemonSessionRequestSchema.safeParse(input);
+                }
+            }
+        }
         if (!parsed.success) {
             return {
                 type: 'error',

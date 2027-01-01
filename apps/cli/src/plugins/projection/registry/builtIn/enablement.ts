@@ -121,3 +121,14 @@ export function projectAccountPluginCensusLaunchError(error: unknown, pluginId?:
         },
     };
 }
+
+/** Projects the admitted Agent refusal for a Session resume. */
+export function projectUnavailableAgentResumeLaunchError(
+    plugin: Pick<UnavailableAgentPlugin, 'pluginId' | 'code' | 'unavailableCause' | 'unavailableRequestId'>,
+): SessionSpawnLaunchErrorV1 {
+    return projectAccountPluginCensusLaunchError(createPluginEnablementUnavailableError(plugin), plugin.pluginId) ?? {
+        kind: 'launch_error',
+        code: plugin.code,
+        message: describeUnavailableAgentPlugin(plugin, 'This Agent plugin is disabled. Re-enable it in Plugins to resume this Session.'),
+    };
+}
