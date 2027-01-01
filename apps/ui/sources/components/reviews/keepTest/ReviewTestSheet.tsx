@@ -11,8 +11,6 @@ import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/wo
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
-import { useNavigateToProjectOpen } from '@/components/projects/activation/projectOpenPresentation';
-import { seedAndOpenProjectDraft } from '@/components/projects/activation/projectOpenDraftSeed';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { showTextComparison } from '@/components/ui/code/diff/TextComparisonModal';
@@ -24,6 +22,7 @@ import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGly
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { useReviewWorkflowCapture } from '@/components/workflows/authoring/useReviewWorkflowCapture';
+import { useWorkflowCheckoutProject, WorkflowCheckoutNeedsProject } from '@/components/workflows/library/WorkflowCheckoutProject';
 import { WorkflowRepositoryTarget } from '@/components/workflows/library/WorkflowRepositorySection';
 import { resolveWorkflowProblemPresentation, type WorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { WorkflowStartRefusal } from '@/components/workflows/run/WorkflowStartRefusal';
@@ -36,20 +35,18 @@ import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterA
 import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { CustomModalChromeCardConfig } from '@/modal/types';
-import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { workflowRepositoryFileName } from '@/sync/domains/workflows/workflowRepositoryFileName';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { allocateWorkflowDefinitionId, createWorkflowDefinition } from '@/sync/domains/workflows/workflowDefinitionActions';
-import { isWorkflowProjectTarget, resolveWorkflowProjectWorkspaceRefId, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
+import { isWorkflowProjectTarget, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import { readRepositoryWorkflowYaml, updateRepositoryWorkflow } from '@/sync/domains/workflows/workflowRepositoryActions';
 import { createRepositoryWorkflowEditorRoute } from '@/sync/domains/workflows/workflowRepositoryEditorSeed';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { useMachineDisplayNamesById } from '@/sync/store/hooks';
-import { useProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
 import { t } from '@/text';
 import { leafFolderName } from '@/utils/path/pathUtils';
 import { useDeviceType } from '@/utils/platform/responsive';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { readAppAddress } from '../start/ReviewTryItApp';
 import { formatReviewTryItAddress } from '../start/reviewTryItDraft';
@@ -254,12 +251,7 @@ function groupByTester<T extends Readonly<{ result: TryItResult }>>(items: reado
 function useTestProject(checkout: ReviewTestSheetProps['checkout'], scope: ServerAccountScopeLifetime['scope']) {
   const [target, setTarget] = React.useState<WorkflowAuthoringTarget | null>(checkout);
   const folder = target && isWorkflowProjectTarget(target) && target.directory ? target : null;
-  const workspaceRefId = useProjectAccountRows(rows => {
-    if (!folder || folder.workspaceRefId || !rows || !areServerAccountScopesEqual(rows.scope, scope)) return folder?.workspaceRefId;
-    return resolveWorkflowProjectWorkspaceRefId({ ...folder, serverId: scope.serverId, workspaceRefs: rows.workspaceRefs }) ?? null;
-  }, folder !== null);
-  const project = React.useMemo(() => folder && workspaceRefId ? { ...folder, workspaceRefId } : null, [folder, workspaceRefId]);
-  return { target, setTarget, folder, project, needsProject: folder !== null && workspaceRefId === null };
+  return { target, setTarget, folder, ...useWorkflowCheckoutProject(folder, scope) };
 }
 
 /**
@@ -276,7 +268,6 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
   const pluginTheme = usePluginUiTheme(theme);
   const gutter = useFlowSheetGutterPx();
   const router = useRouter();
-  const navigateToProjectOpen = useNavigateToProjectOpen();
   const { drafts, problem: readProblem, retry, single, update } = useTestDrafts(props, client.capture);
   const { folder, needsProject, project, setTarget, target } = useTestProject(props.checkout, lifetime.scope);
   const { useTrials } = client;
@@ -516,8 +507,7 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
         <View><TextLinkButton testID="review-test:change-checkout" size="row" label={t('reviewTests.changeDecision')} disabled={locked}
           accessibilityLabel={`${t('reviewTests.changeDecision')}: ${t('workflows.destination.repository.checkout')}`} onPress={() => setChoosingCheckout(true)} /></View>
       </View> : <WorkflowRepositoryTarget testID="review-test:project" target={target} lifetime={lifetime} onLeave={onClose} onChange={chooseTarget} />}
-      {needsProject ? <SurfaceStateCard testID="review-test:needs-project" size="line" kind="empty" title={t('projects.scripts.editor.target.personalUnavailable')}
-        action={{ label: t('projects.actions.addProject'), onPress: addProject }} /> : null}
+      {folder && needsProject ? <WorkflowCheckoutNeedsProject testID="review-test:needs-project" checkout={folder} lifetime={lifetime} onLeave={onClose} /> : null}
       {single && selected[0] ? fileField(selected[0]) : null}
     </View>;
     const places: readonly HappierRadioChoiceOption<Place>[] = [
@@ -549,12 +539,6 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
     </>;
   }
 
-  function addProject() {
-    if (!folder || !lifetime.isCurrent()) return;
-    onClose();
-    fireAndForget(seedAndOpenProjectDraft({ lifetime, navigate: navigateToProjectOpen, selection: { serverId: lifetime.scope.serverId, machineId: folder.machineId,
-      source: { kind: 'folder', path: folder.directory }, materialization: { kind: 'attach' } } }), { tag: 'reviews.keepTest.addProject' });
-  }
   return <CorePluginUiPresentationScope>
     <View testID="review-test:body" style={[styles.body, { paddingHorizontal: gutter }]}>
       {content}

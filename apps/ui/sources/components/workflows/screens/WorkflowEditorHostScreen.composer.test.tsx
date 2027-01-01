@@ -1050,7 +1050,7 @@ describe('editor workflow composer', () => {
 
 
     /** One Project's checkout whose Workflow files the machine lists, reads and writes. */
-    async function serveSuiteRepository(files: Map<string, WorkflowDocumentV1>) {
+    async function serveSuiteRepository(files: Map<string, WorkflowDocumentV1>, unavailable: Readonly<{ reason: string; errorCode?: string }> | null = null, registered = true) {
         const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const { applyProjectAccountRowsFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
         const { serializeWorkflowDocumentYamlV1, parseWorkflowDocumentYamlIngressV1 } = await import('@happier-dev/protocol/workflows/workflowDocumentV1');
@@ -1062,8 +1062,9 @@ describe('editor workflow composer', () => {
         const checkout = { id: 'shop-checkout', machineId: 'repository-machine', rootPath: '/repository' };
         const row = { ...checkout, projectKey: 'shop', serverId: appliedHome.serverId,
             label: null, createdAtMs: 1, lastOpenedAtMs: null };
-        applyProjectAccountRowsFixture(getStorage(), { workspaceRefs: [row,
-            { ...row, id: 'other-checkout', rootPath: '/other-repository' }] });
+        const otherRow = { ...row, id: 'other-checkout', rootPath: '/other-repository' };
+        const listProjects = (workspaceRefs: (typeof row)[]) => applyProjectAccountRowsFixture(getStorage(), { workspaceRefs });
+        listProjects(registered ? [row, otherRow] : [otherRow]);
         const digests = new Map([...files.keys()].map(workflow => [workflow, 'a'.repeat(64)]));
         const receipt = (workflow: string) => ({ workflow, path: workflow.slice('repo:'.length), digest: digests.get(workflow)!, consent: 'review_required' });
         const writes: { workflow: string; expectedHash: string | null }[] = [];
@@ -1074,8 +1075,13 @@ describe('editor workflow composer', () => {
                 execute: (_input, { target }) => { atProject(target); return { definitions: [], repoWorkflows: [...files].map(([workflow, document]) => ({
                     ...receipt(workflow), status: 'available', title: document.title, purpose: document.definition.purpose })) }; } }),
             await answerExternalActionAccountForHome(home, appliedHome.serverId, { ...machine, actionId: 'workflow.definition.get',
-                failure: result => result === null ? { errorCode: 'source_unavailable', error: 'source_unavailable' } : null,
+                failure: result => result === null ? { errorCode: 'source_unavailable', error: 'source_unavailable' }
+                    : result && typeof result === 'object' && 'reason' in result ? { errorCode: 'target_unavailable', error: 'target_unavailable',
+                        details: { code: 'target_unavailable', ...result } } : null,
                 execute: async (input, { target }) => {
+                    if (unavailable) return unavailable;
+                    // The daemon reads files only through a Project.
+                    if (target.kind === 'machine' && !target.project?.workspaceRefId) return { reason: 'workspace_unavailable', errorCode: 'workspace_unavailable' };
                     if (target.kind === 'machine' && target.project?.directory === '/other-repository') {
                         const document = repositoryTest('Sibling sign in');
                         return { ...receipt(repositorySignIn), document, yaml: await serializeWorkflowDocumentYamlV1(document) };
@@ -1124,7 +1130,7 @@ describe('editor workflow composer', () => {
             return renderScreen(<EditorAtAddress />, { createNodeMock: () => ({
                 measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) => receive(600, 100, 160, 40) }) });
         };
-        return { writes, project, checkout, lifetime, address: () => place, openAddress,
+        return { writes, project, checkout, addProject: () => act(async () => listProjects([row, otherRow])), lifetime, address: () => place, openAddress,
             open: (params: Record<string, string>) => openAddress({ pathname: '/workflows/new', params: { ...project, ...params } }) };
     }
     const repositorySignIn = 'repo:.happier/workflows/sign-in.yaml';
@@ -1192,6 +1198,45 @@ describe('editor workflow composer', () => {
         const screen = await openAddress(address);
         try {
             await waitForHomeGovernance(() => expect(screen.root.findAllByType(WorkflowEditorBody)[0]?.props.draftStore.get().name).toBe('Sign in'));
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('offers to add a folder that is not a Project yet, then opens its file', async () => {
+        const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
+        const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+        const { openAddress, checkout, addProject, lifetime, address } = await serveSuiteRepository(new Map([[repositorySignIn, repositoryTest('Sign in')]]), null, false);
+        const folder = { pathname: '/workflows/new', params: { serverId: lifetime.scope.serverId, machineId: checkout.machineId, rootPath: checkout.rootPath, workflow: repositorySignIn } };
+        const screen = await openAddress(folder);
+        const needsProject = 'workflow-repository-editor:needs-project';
+        try {
+            await waitForHomeGovernance(() => expect(screen.root.findAllByType(SurfaceStateCard).filter(card => card.props.kind !== 'loading')
+                .map(({ props }) => ({ title: props.title, action: props.action?.label }))).toEqual([
+                { title: 'projects.scripts.editor.target.personalUnavailable', action: 'projects.actions.addProject' }]));
+            expect(screen.root.findByProps({ testID: needsProject, kind: 'empty' }).props.reason).toContain(checkout.rootPath);
+            await screen.pressByTestIdAsync(`${needsProject}:action`);
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId('projects.open.dialog')).not.toBeNull());
+            expect(address()).toEqual(folder);
+            await addProject();
+            await waitForHomeGovernance(() => expect(screen.root.findAllByType(WorkflowEditorBody)[0]?.props.draftStore.get().name).toBe('Sign in'));
+            expect(screen.findHostByTestId(needsProject)).toBeNull();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it.each([
+        ['a missing selection', { reason: 'selection_unavailable' }, 'workflows.problem.preExecution.selectionUnavailable'],
+        ['a folder its computer cannot open', { reason: 'workspace_unavailable', errorCode: 'workspace_unavailable' }, 'workflows.problem.workspaceUnavailable'],
+    ] as const)('keeps the own sentence of %s in a Project', async (_case, unavailable, sentence) => {
+        const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+        const { open } = await serveSuiteRepository(new Map([[repositorySignIn, repositoryTest('Sign in')]]), unavailable);
+        const screen = await open({ workflow: repositorySignIn });
+        try {
+            await waitForHomeGovernance(() => expect(screen.root.findAllByType(SurfaceStateCard).filter(card => card.props.kind === 'error')
+                .map(card => card.props.reason)).toEqual([sentence]));
+            expect(screen.findHostByTestId('workflow-repository-editor:needs-project')).toBeNull();
         } finally {
             await screen.unmount();
         }

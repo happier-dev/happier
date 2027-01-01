@@ -258,6 +258,19 @@ describe('workflowFamily addressed repository definitions', () => {
     const emptyList = await family.workflowActionPort({ actionId: 'workflow.definition.list', input: { repositoryOnly: true }, context: contextFor(empty) });
     expect(emptyList).toEqual({ definitions: [], repoWorkflows: [] });
 
+    // A folder without its Project, and a Project that is gone, are refused for the folder before any file is read.
+    for (const [project, errorCode] of [[{ machineId, directory: rootPath }, 'workspace_unavailable'],
+      [{ machineId, directory: rootPath, workspaceRefId: 'gone' }, 'workspace_conflict']] as const) {
+      for (const request of [{ actionId: 'workflow.definition.get', input: { workflow: workflowRef } },
+        { actionId: 'workflow.definition.list', input: { repositoryOnly: true } }] as const) {
+        const refused = await family.workflowActionPort({ ...request,
+          context: { ...context, externalActionTarget: { ...context.externalActionTarget, project } } });
+        expect(refused).toMatchObject({ ok: false, errorCode: 'target_unavailable',
+          details: { code: 'target_unavailable', reason: 'workspace_unavailable', errorCode } });
+        if (errorCode === 'workspace_unavailable') expect(refused).toMatchObject({ error: expect.stringMatching(/folder/i) });
+      }
+    }
+
     await writeFile(join(rootPath, workflowPath), 'not: [valid: yaml');
     const invalidResult = await family.workflowActionPort({
       actionId: 'workflow.definition.get',
@@ -459,7 +472,7 @@ describe('workflowFamily addressed repository definitions', () => {
       path: child, yaml: validYaml, consent: 'review_required',
     });
     const refused = await guest.read({ actionId: 'workflow.definition.get', input: { workflow: `repo:${child}` } }, 'owners-folder');
-    expect(refused).toMatchObject({ ok: false, failureCause: { errorCode: 'target_unavailable' } });
+    expect(refused).toMatchObject({ ok: false, errorCode: 'target_unavailable', details: { reason: 'workspace_unavailable' } });
     expect(refused).not.toHaveProperty('yaml');
   });
 

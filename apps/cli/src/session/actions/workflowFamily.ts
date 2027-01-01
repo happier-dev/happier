@@ -690,11 +690,14 @@ export function createCliWorkflowFamily(
           }) ?? null,
         });
       };
+      /** Nothing was read yet: the refusal names the folder, never a selection inside the Workflow. */
+      const workspaceRefusal = (errorCode: string) => Object.assign(new Error('target_unavailable'), { code: 'target_unavailable',
+        details: { code: 'target_unavailable', reason: 'workspace_unavailable', errorCode } });
       const openRepository = async (target: Parameters<typeof admitProject>[0]['projectTarget'],
         { workspaceRef, workspaceSource }: Extract<Awaited<ReturnType<typeof admitProject>>, { ok: true }>,
         caller: ActionExecutorContext, ingress?: WorkflowIngressContextV1) => {
         if (!workspaceRef || getPathRemainderWithinBase(target.directory, workspaceRef.rootPath) === null) {
-          throw Object.assign(new Error('workspace_unavailable'), { code: 'target_unavailable' });
+          throw workspaceRefusal('workspace_unavailable');
         }
         const authorization = caller.externalActionExecutionAuthorization;
         const accountId = authorization?.binding.accountId ?? caller.runtimeAccountId ?? caller.expectedAccountId;
@@ -722,10 +725,10 @@ export function createCliWorkflowFamily(
         const target = caller.externalActionTarget;
         const accountId = caller.externalActionExecutionAuthorization?.binding.accountId ?? caller.runtimeAccountId ?? caller.expectedAccountId;
         if (target?.kind !== 'machine' || !target.project?.workspaceRefId || !accountId) {
-          throw Object.assign(new Error('workspace_unavailable'), { code: 'target_unavailable' });
+          throw workspaceRefusal('workspace_unavailable');
         }
         const admitted = await admitProject({ projectTarget: target.project, accountId, signal: caller.signal });
-        if (!admitted.ok) throw Object.assign(new Error(admitted.code), { code: 'target_unavailable', details: { reason: admitted.code } });
+        if (!admitted.ok) throw workspaceRefusal(admitted.code);
         return openRepository(target.project, admitted, caller, ingress);
       };
       // One executor serves one authorized request. All restored descriptors in
