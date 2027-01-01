@@ -6948,6 +6948,34 @@ it.each([
     } finally { await graph.kit.dispose(); }
 });
 
+it.each([true, false])('counts a claimed worker on a paused Task only while it is working (settled: %s)', async settled => {
+    const graph = await graphFixture();
+    try {
+        startGraphTaskWithPi(graph, 'old');
+        graph.rows.get('todo.old')!.value = {
+            ...graph.readStored('old'),
+            hold: { at: 2, by: { kind: 'person', accountId: graph.viewer.accountId } },
+        };
+        const readSession = graphPiSession();
+        const page = await openGraphPage(graph, 'old', {
+            readSession: async request => {
+                const state = await readSession(request);
+                return settled || state == null ? state : {
+                    ...state, settled: false,
+                    workStatus: { state: 'thinking', bucket: 'working', tone: 'neutral', attentionType: null, word: 'Working' },
+                };
+            },
+        });
+        await expect(page.findByRole('tab', { name: 'Session' })).resolves.toBeDefined();
+        await expect(page.getByText('New work paused')).resolves.toBeDefined();
+        await vi.waitFor(() => {
+            const banner = document.querySelector('[data-testid="triage-task-pause"]');
+            expect(banner).not.toBeNull();
+            expect(banner?.textContent?.includes('1 is still working')).toBe(!settled);
+        });
+    } finally { await graph.kit.dispose(); }
+});
+
 it.each([
     ['free', true], ['held by a worker that failed', false], ['finished', false],
 ] as const)('offers a plain start only on a Task that can be taken (%s)', async (kind, offered) => {

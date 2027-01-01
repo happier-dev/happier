@@ -3542,6 +3542,27 @@ export function useCreateNewSession(params: Readonly<{
                 }
 
                 if (!poolSuppliesLaunchRoute) current.requireConnectedAccountDefaultsReady?.();
+                // Retry sends what this attempt sent, unless the person chose something else with it.
+                const submittedStart = opts?.useOwnAccountForPurpose || opts?.managedMachineSetupRecovery || startFreshUnderNewAccount
+                    ? undefined : retryableLaunchAttempt?.submittedStart;
+                let initialStructuredInput = opts?.initialInputStructuredInput;
+                if (!submittedStart && !beforeFirstMessage && !hostSpawnExecutorRef.current
+                    && initialStructuredInput?.composerAttachments?.length) {
+                    const { prepareRequesterComposerAttachments } = await import('@/sync/ops/prepareRequesterComposerAttachments');
+                    const attachments = await prepareRequesterComposerAttachments({
+                        attachments: initialStructuredInput.composerAttachments,
+                        scope: executionAccountScope,
+                        machineId: selectedMachineId,
+                        signal: sourceDraftCancellation.signal,
+                    });
+                    if (!isLaunchScopeStillActive()) {
+                        settleStalePreparation();
+                        return;
+                    }
+                    if (attachments !== initialStructuredInput.composerAttachments) {
+                        initialStructuredInput = { ...initialStructuredInput, composerAttachments: [...attachments] };
+                    }
+                }
                 const authoredSpawnInput = buildSessionSpawnNewInputV2FromAuthoringDraft({
                         draft: authoringDraft,
                         ...(inheritsStartDefaults ? { authoredFields: {
@@ -3563,7 +3584,7 @@ export function useCreateNewSession(params: Readonly<{
                         permissionMode: spawnPermissionMode,
                         configurationUpdatedAtMs: spawnPermissionModeUpdatedAt,
                         initialMessage: initialMessageText || null,
-                        initialStructuredInput: opts?.initialInputStructuredInput,
+                        initialStructuredInput,
                         initialReviewComments: opts?.initialInputReviewComments,
                         sourceContext: current.sourceContext ?? null,
                         agentInstallConsent,
@@ -3578,9 +3599,6 @@ export function useCreateNewSession(params: Readonly<{
                 const boundSpawnInput = managedCreation ? { ...authoredSpawnInput, ...bindManagedAgentStartV1(authoredSpawnInput, {
                     executionTarget: authoredSpawnInput.executionTarget, managedCreation, projectFiles: managedProjectFiles,
                 }) } : authoredSpawnInput;
-                // Retry sends what this attempt sent, unless the person chose something else with it.
-                const submittedStart = opts?.useOwnAccountForPurpose || opts?.managedMachineSetupRecovery || startFreshUnderNewAccount
-                    ? undefined : retryableLaunchAttempt?.submittedStart;
                 const { initialInput, ...emptyStart } = boundSpawnInput;
                 let spawnInput = submittedStart ?? {
                     ...emptyStart,

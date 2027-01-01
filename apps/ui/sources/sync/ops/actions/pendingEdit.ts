@@ -9,6 +9,7 @@ import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, type SessionPendingMessageCom
 import { readSessionAttachmentDescriptorsV1, sameIssuedSessionAttachmentSelectionV1 } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { prepareHomeCloudSendPress } from '@/sync/api/externalActionAccountTransport';
+import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
 import { readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { storage } from '@/sync/domains/state/storage';
 import { findCanonicalPendingProjection } from '@/sync/engine/pending/pendingQueueV2';
@@ -87,7 +88,7 @@ export function createUiPendingEditAction(account: LazyActionAccountContext, edi
       if (requiresPendingMessageComposerAdmission({ [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: input.structuredInput })) {
         const preparation = await preparePendingMessageComposerAdmission(input.sessionId, {
           localId, text: input.text, structuredInput: input.structuredInput, sourceComposerRef,
-        }, { ...options, signal });
+        }, { ...options, targetMachineId: resolveSessionMachineId(readSessionOwnerMetadataView(session)), signal });
         if (!preparation.ok) return failure(preparation.errorCode);
         prepared = preparation;
       }
@@ -116,7 +117,7 @@ export function createUiPendingEditAction(account: LazyActionAccountContext, edi
       // The Pending writer's typed refusal is already the public Action
       // contract. Do not let the generic executor classify it as an unknown
       // exception after this adapter has established no PATCH occurred.
-      const refusal = parseActionExecuteFailure(error);
+      const refusal = parseActionExecuteFailure(error instanceof HappyError ? error.cause : error);
       if (refusal) return refusal;
       const code = error instanceof HappyError ? error.code : readRpcErrorCode(error);
       if (code) return failure(code);

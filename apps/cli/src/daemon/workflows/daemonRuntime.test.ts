@@ -20,6 +20,12 @@ import { PluginAccountStorageMutationRequestV1Schema, PluginAccountStorageMutati
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE } from '@happier-dev/protocol/plugins/actions/invocation';
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1, TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1 } from '@happier-dev/triage-protocol/v1';
+import { readHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
+import { defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
+import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { loadInstalledPlugins } from '@/plugins/discovery/load/installed';
+import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { DeploymentEnvironmentGetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
@@ -3490,12 +3496,51 @@ describe('workflow actual Session reuse metadata', () => {
     expect(refused).toMatchObject([{ reason: 'machine_mismatch', expected: { ids: ['machine-2'] }, observed: { ids: ['machine-1'] } }]);
   });
 
-  it.each(['remote', "a colleague's computer", "a colleague's computer with full access", "a colleague's computer with full access that refuses", 'wrong-machine', 'missing-machine'] as const)
+  it.each(['remote', "a colleague's computer", "a colleague's computer with full access", "a colleague's computer with full access that refuses", 'remote-lent', 'remote-lent-source-refused', 'wrong-machine', 'missing-machine'] as const)
   ('executes a selected Session through production daemon composition using its own verified Machine (%s)', async scenario => {
     const accountId = 'account-1';
     const reachable = scenario !== 'wrong-machine' && scenario !== 'missing-machine';
     const refused = scenario === "a colleague's computer with full access that refuses";
     const machineId = 'coordinator-machine';
+    const sourceRefused = scenario === 'remote-lent-source-refused';
+    const needsRequesterContext = scenario === 'remote-lent' || sourceRefused;
+    const accountCredentials = (sub: string) => ({
+      token: `fixture.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.signature`, encryption: null,
+    });
+    const scopedCredentials = needsRequesterContext ? accountCredentials(accountId) : credentials;
+    const sourceContext = 'Context from the requester attachment source';
+    if (needsRequesterContext) {
+      // Install an executable attachment fixture. Its callback is the
+      // external source boundary; the coordinator, owner and sender are real.
+      const attachment = definePlugin({
+        id: TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1.pluginId, version: '1.0.0', entrypoints: { daemon: './daemon.mjs' },
+        composer: { attachments: { [TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1.localId]: {
+          title: 'Entry', icon: 'error', cardinality: 'many', value: defineProtocolObject({}, { policy: 'closed' }),
+          runtime: {
+            async resolveForDispatch({ attachments }) {
+              return { attachments: attachments.map(({ instanceId }) => ({
+                instanceId, status: 'ready' as const, context: sourceContext,
+              })) };
+            },
+          },
+        } } },
+      });
+      const runtimeFixture = await createAuthoredAdmittedPluginRuntimeFixture({
+        controller: pluginReloadController,
+        plugins: [{ manifest: attachment.manifest, files: { 'daemon.mjs': 'export function activate() {}' },
+          instantiateCommittedModule: () => ({ activate: attachment.activate }) }],
+        async resolveContributes(happyHomeDir) {
+          return createResolvedContributionRegistry(projectLoadedPluginContributes({
+            loadResult: await loadInstalledPlugins({ happyHomeDir }), provenance: 'first_party',
+          }));
+        },
+        runtimeOptions: { scopedActionRuntime: {
+          credentials: sourceRefused ? accountCredentials('other-account') : scopedCredentials,
+          actionsSettingsProvider: createActionSettingsProvider(),
+        } },
+      });
+      onTestFinished(() => runtimeFixture.dispose());
+    }
     const participantMachineId = 'participant-machine';
     const directory = '/participant-only/checkout';
     const runId = '7be4d65c-d3b7-4868-a416-b18d9ee29c1c';
@@ -3527,8 +3572,16 @@ describe('workflow actual Session reuse metadata', () => {
       throw new Error(`Unexpected remote Session process request: ${request.method}`);
     });
     const conversation = { kind: 'existing_session' as const, sessionId, machineId: participantMachineId };
+    const attachments = needsRequesterContext ? [{
+      v: 1 as const, instanceId: 'attached-task', attachment: TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1, key: 'task',
+      value: {
+        v: 1, entryRef: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task') },
+        sourceInstance: { source: INTERNAL_TASK_SOURCE_V1, sourceInstanceId: '00000000-0000-4000-8000-000000000001' },
+      },
+      presentation: { label: 'Task before dispatch', typeLabel: 'Task' },
+    }] : [];
     const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'step', id: 'opinion',
-      execution: { conversation }, document: { text: 'Give your opinion', references: [], attachments: [] }, input: [], result: { kind: 'text' } }] };
+      execution: { conversation }, document: { text: 'Give your opinion', references: [], attachments }, input: [], result: { kind: 'text' } }] };
     const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
       binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: {
         startedBy: 'user', definition, authoredDefinition: definition, workDepth: 0, metadata: null, frozenChildren: {}, inputs: {}, machineId,
@@ -3550,6 +3603,14 @@ describe('workflow actual Session reuse metadata', () => {
       if (path === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1) {
         return { status: 200, data: createAccountEncryptionCurrentnessFixture({ version: 1, settingsVersion: 1 }) };
       }
+      if (needsRequesterContext && path === `/v1/machines/${participantMachineId}`) return { status: 200, data: {
+        machine: MachinePublishedRowV1Schema.parse({
+          id: participantMachineId, kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
+          managedMachineRef: null, metadata: null, metadataVersion: 1, daemonState: null, daemonStateVersion: 0,
+          storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+          access: { custodian: { accountId: 'colleague', displayName: 'Colleague' }, role: 'use', resourceMode: 'plain', accessState: 'ready' },
+        }),
+      } };
       if (path === `/v1/machines/${participantMachineId}`) return { status: 200, data: { machine: { id: participantMachineId, kind: 'persistent', storageMode: 'plain', active: true, revokedAt: null, replacedByMachineId: null,
         ...(scenario === 'remote' ? {} : { access: { custodian: { accountId: 'colleague', displayName: 'Colleague' }, role: 'use', resourceMode: 'plain', accessState: 'ready',
           ...(scenario === "a colleague's computer" && config?.headers?.[MACHINE_ACCESS_CLASS_HTTP_HEADER_V1] && config.headers.Accept === MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 ? { sessionStart: 'scoped' } : {}) } }) } } };
@@ -3575,7 +3636,7 @@ describe('workflow actual Session reuse metadata', () => {
       if (path.endsWith('/pending')) return { status: 200, data: { pending: [], version: 0 } };
       throw new Error(`Unexpected HTTP read: ${path}`);
     });
-    const runtime = createProductionDaemonWorkflowRuntime({ credentials, accountId });
+    const runtime = createProductionDaemonWorkflowRuntime({ credentials: scopedCredentials, accountId, machineOwnRuntime: true });
     const unavailable = async (): Promise<never> => { throw new Error('No fresh Session or coordinator native effect is authorized'); };
     const coordinate = runtime.createCoordinatorForMachine({ machineId,
       machineActionDirectTargetTransport: { machineId, invoke: unavailable },
@@ -3591,7 +3652,12 @@ describe('workflow actual Session reuse metadata', () => {
         binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: row.index.id,
           sequence: row.index.sequence, parentRecordId: row.index.parentRecordId, memberOrdinal: row.index.memberOrdinal, attempt: row.index.attempt },
         envelope: parseWorkflowStoredContentEnvelopeV1(row.contentEnvelope) }));
-      if (refused) {
+      if (sourceRefused) {
+        expect(admissions).toEqual([]);
+        expect(progress).toContainEqual(expect.objectContaining({ kind: 'available', content: expect.objectContaining({
+          reason: { code: 'attachment_unavailable', failureCause: expect.objectContaining({ errorCode: 'plugin_action_caller_unavailable' }) },
+        }) }));
+      } else if (refused) {
         // The step ends before anything is sent: no message waits there and starts the Session later.
         expect(outcome.state).not.toBe('succeeded');
         expect(progress).toContainEqual(expect.objectContaining({ content: expect.objectContaining({ blockKind: 'step', reason: { code: 'SPAWN_FAILED' } }) }));
@@ -3603,6 +3669,15 @@ describe('workflow actual Session reuse metadata', () => {
         else expect(exactMachineRpc).toHaveBeenCalled();
         expect(replacementAwareRpc).not.toHaveBeenCalled();
         expect(admissions).toMatchObject([{ sessionId, targetMachineId: participantMachineId, reply: { mode: 'wait' } }]);
+        if (needsRequesterContext) {
+          const content = admissions[0]?.content;
+          if (content?.t !== 'plain' || !content.v || typeof content.v !== 'object' || !('meta' in content.v)) {
+            throw new Error('Expected the Workflow to offer a plain Session input with metadata');
+          }
+          expect(readHappierStructuredInputV1FromMeta(content.v.meta)?.composerAttachments).toMatchObject([{
+            attachment: TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1, presentation: { dispatchContext: sourceContext },
+          }]);
+        }
         expect(progress).toContainEqual(expect.objectContaining({ kind: 'available', content: expect.objectContaining({
           blockKind: 'step', result: 'Remote opinion', execution: expect.objectContaining({ kind: 'session', sessionId }),
           workspace: { descriptor: { machineId: participantMachineId, directory, checkoutRootPath: directory } },

@@ -8,7 +8,7 @@ import { toCorpusStoredValue } from '../corpus/collections/rowCodec.js';
 import { deriveConfiguredSourceInstanceTag } from '../corpus/identity/tags.js';
 import { createTestkitCorpusCollections } from '../corpus/testkit/corpusCollections.test-support.js';
 import { createTriageReobserveEntryActionHandler, reobserveTriageEntry } from './reobserveEntry.js';
-import { TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1, TriageReobserveEntryInputV1Schema, TriageReobserveEntryResultV1Schema } from './reobserveEntryProtocol.js';
+import { readTriageExactEntryObservation, TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1, TriageReobserveEntryInputV1Schema, TriageReobserveEntryResultV1Schema } from './reobserveEntryProtocol.js';
 import { reobserveTriagePostMutationRow, type TriageExactEntryReadV1 } from '../ui/detail/postMutationReobservation.js';
 import { TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1, TriageRunConfiguredActionInputV1Schema } from './configuredActionRunProtocol.js';
 import { TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1 } from './entryDetailProtocol.js';
@@ -99,6 +99,12 @@ describe('reobserveTriageEntry', () => {
         sourceFailure: expect.objectContaining({ class: 'unknown', code }),
       }));
       expect(onReadFailure.mock.calls[0]?.[0].failure).not.toHaveProperty('details.requestId');
+      await expect(readTriageExactEntryObservation({
+        executeAction: async (_action, input) => createTriageReobserveEntryActionHandler()(
+          TriageReobserveEntryInputV1Schema.parse(input), context),
+      }, fixture.detailInput.observation.entryRef, {
+        sourceInstanceId: fixture.configuredInstance.instance.sourceInstanceId,
+      }, { required: true })).rejects.toMatchObject({ code, data: { effectAttempted: false } });
     },
   );
 
@@ -298,6 +304,16 @@ describe('reobserveTriageEntry', () => {
         .resolves.toMatchObject({ status: 'unavailable', reason: 'newSessionUnsupported' });
     } else {
       expect(observed).not.toHaveProperty('comparisonSource');
+    }
+    if (reader === 'host') {
+      const exactRead = await readTriageExactEntryObservation({
+        executeAction: async (_action, input) => createTriageReobserveEntryActionHandler()(
+          TriageReobserveEntryInputV1Schema.parse(input), context),
+      }, fixture.detailInput.observation.entryRef, {
+        sourceInstanceId: fixture.configuredInstance.instance.sourceInstanceId,
+        lastKnownLocator,
+      }, { required: true, includeTaskFields: true });
+      expect(exactRead).toMatchObject({ taskFields: { title: 'Confirmed title', body: 'Exact notes' } });
     }
   });
 

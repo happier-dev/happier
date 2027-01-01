@@ -2061,8 +2061,10 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   const assignedAgent = taskReview?.assignedAgent === undefined ? listedAgent?.displayName
     : linkedSessionStates.get(taskReview.assignedAgent.sessionId ?? '')?.state?.agent?.displayName ?? text('plugins.triage.surface.column.agent', 'Agent');
   const assignedAgentBrand = (linkedSessionStates.get(assignedSessionId ?? '')?.state?.agent ?? listedAgent)?.brand?.pluginId;
-  const agentAtWork = activeClaim !== undefined
-    || statusSessionIds.some((sessionId) => {
+  const agentAtWork = activeClaim !== undefined && startedTaskGroup !== null
+    ? startedTaskGroup === 'working' || startedTaskGroup === 'needs_you'
+    : activeClaim !== undefined
+      || statusSessionIds.some((sessionId) => {
       const state = linkedSessionStates.get(sessionId)?.state;
       const status = state == null ? null : describeTriageAgentStatusV1(state);
       return status !== null && ['working', 'permission', 'action', 'input'].includes(status.kind);

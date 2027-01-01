@@ -27,8 +27,19 @@ import { encodeV2SessionListCursorV1 } from '@happier-dev/protocol/sessions/list
 import { SessionListQueryV1Schema } from '@happier-dev/protocol/sessions/listing/query';
 import { SessionListQueryResponseV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import { V2SessionListRowSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, readHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
+import { SessionPendingMessageComposerAdmissionPrepareRequestV1Schema } from '@happier-dev/protocol/sessions/userMessageRpc';
+
+import { createPlainSharedMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1, TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1 } from '@happier-dev/triage-protocol/v1';
 
 const homes = createHomeGovernanceHarness();
+const sessionRpc = vi.hoisted(() => vi.fn());
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc')>(),
+    sessionRpcWithServerAccountScope: sessionRpc,
+}));
 // HTTP, credentials, disconnected sockets and native dialogs are host boundaries.
 // Executor construction, Action admission and Task storage adapters remain real.
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module);
@@ -37,6 +48,9 @@ installDisconnectedServerSocketBoundary();
 const { useMountedActionExecution } = await import('@/components/approvals/useMountedActionExecution');
 const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
 const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
+const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+const { enqueuePendingMessageV2 } = await import('@/sync/engine/pending/pendingQueueV2');
+const { findPendingOutboxMessage } = await import('@/sync/domains/state/pendingOutboxPersistence');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 
 beforeEach(async () => { await homes.reset(); await loadSyncSingletonForTests(); });
@@ -489,4 +503,83 @@ it.each([
     expect(usageReads.map(query => query?.filters?.sessionIds)).toEqual(deleted
         ? [undefined, ['first-helper', 'original-lead', 'second-helper'], undefined, ['first-helper', 'original-lead', 'second-helper']]
         : [undefined, undefined]);
+});
+
+it('queues an exact Account Task before the App has loaded its lent Machine and rejoins the first send', async () => {
+    const serverUrl = 'https://guest-task-composer.test';
+    const serverId = await homes.addHome({ name: 'Guest Task Home', serverUrl, accountId: 'guest', currentAccount: true });
+    const credentials = await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId });
+    if (!credentials) throw new Error('Expected test Account credentials');
+    await restoreConnectionToActiveServer(credentials);
+    const accountLifetime = captureActiveServerAccountScopeLifetime();
+    if (!accountLifetime) throw new Error('Expected test Account scope');
+    const targetMachineId = 'lent-machine';
+    homes.answer(serverId, 'POST /v1/machines/read-batch', { body: {
+        results: [{
+            machineId: targetMachineId, status: 'found',
+            machine: createPlainSharedMachineRowFixture({ id: targetMachineId, custodianAccountId: 'lender' }),
+        }],
+    } });
+    const task = TaskResourceV1Schema.parse({
+        ownerAccountId: 'guest', taskId: 'attached', access: 'owner',
+        encryptionMode: 'plain', encryptedDataKey: null, version: 1,
+        content: { t: 'plain', v: {
+            id: 'attached', title: 'The exact Task title', notes: 'The exact Task notes',
+            done: false, createdAt: 1, updatedAt: 1,
+        } },
+    });
+    homes.answer(serverId, 'GET /v1/tasks/guest/attached', { body: task });
+    homes.answer(serverId, 'POST /v1/kv/bulk', { body: { values: [] } });
+    sessionRpc.mockImplementation(({ payload }: { payload: unknown }) => {
+        const { text, structuredInput } = SessionPendingMessageComposerAdmissionPrepareRequestV1Schema.parse(payload);
+        return { ok: true, text, structuredInput, stagedMediaHandles: [] };
+    });
+
+    const sessionId = 'lent-session';
+    const session = createSessionFixture({ id: sessionId, serverId });
+    if (!session.metadata) throw new Error('Expected Session owner metadata');
+    const input = {
+        sessionId,
+        session: { ...session, metadata: { ...session.metadata, machineId: targetMachineId } },
+        accountLifetime,
+        outboxScope: accountLifetime.scope,
+        serverWireMode: 'pending_input_v5' as const,
+        text: 'Here is the attached Task',
+        encryption: null,
+        retainForRetry: true as const,
+        resumeWhenAvailable: false,
+        request: async () => { throw new Error('Retain for retry does not submit to Home'); },
+        metaOverrides: { [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: { v: 1, composerAttachments: [{
+            v: 1,
+            instanceId: 'task-attachment',
+            attachment: TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1,
+            key: 'attached-task',
+            value: {
+                v: 1,
+                entryRef: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('attached') },
+                sourceInstance: { source: INTERNAL_TASK_SOURCE_V1, sourceInstanceId: '00000000-0000-4000-8000-000000000001' },
+            },
+            presentation: { label: 'Stale chip label', typeLabel: 'Task' },
+        }] } },
+    };
+    const readQueuedContext = async (localId: string): Promise<string | undefined> => {
+        const outbox = await findPendingOutboxMessage(sessionId, localId, accountLifetime.scope);
+        if (!outbox) throw new Error('Expected the App to retain the Pending outbox request');
+        const { content } = readRecord(JSON.parse(outbox.request.body));
+        const { meta } = readRecord(readRecord(content).v);
+        return readHappierStructuredInputV1FromMeta(meta)?.composerAttachments?.[0]?.presentation?.dispatchContext;
+    };
+    const localId = 'guest-message';
+    await expect(enqueuePendingMessageV2({ ...input, localId })).resolves.toMatchObject({ localId, accepted: false });
+    expect(await readQueuedContext(localId)).toMatch(/The exact Task title[\s\S]*The exact Task notes/);
+
+    if (task.content.t !== 'plain') throw new Error('Expected a plain Task fixture');
+    homes.answer(serverId, 'GET /v1/tasks/guest/attached', { body: {
+        ...task, content: { t: 'plain', v: { ...task.content.v, title: 'The updated Task title' } },
+    } });
+    await expect(enqueuePendingMessageV2({ ...input, localId })).resolves.toMatchObject({ localId, accepted: false });
+    expect(await readQueuedContext(localId)).toMatch(/The exact Task title[\s\S]*The exact Task notes/);
+    const newLocalId = 'guest-message-new';
+    await expect(enqueuePendingMessageV2({ ...input, localId: newLocalId })).resolves.toMatchObject({ localId: newLocalId, accepted: false });
+    expect(await readQueuedContext(newLocalId)).toMatch(/The updated Task title[\s\S]*The exact Task notes/);
 });

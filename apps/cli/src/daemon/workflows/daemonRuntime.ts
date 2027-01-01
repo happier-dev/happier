@@ -122,6 +122,11 @@ import { getActionSpec, resolveActionExecutionPlacementForInput } from '@happier
 import { isDeploymentEnvironmentPlacementActionV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { resolveRequesterDeploymentMachine } from '@/deployments/resolveRequesterDeploymentMachine';
 import { resolveExternalActionMachineTarget } from '@/daemon/externalActions/reconcileExternalActionTarget';
+import { readTriageEntryComposerAttachmentRefV1 } from '@happier-dev/triage-protocol/v1';
+import {
+  isLentTriageAttachmentDestinationV1,
+  prepareTriageAttachmentDispatchContextsOnRequesterV1,
+} from '@/session/composer/prepareTriageAttachmentDispatchContextsOnRequesterV1';
 
 type MachineAdmissionTransport = NonNullable<Parameters<typeof sendSessionMessage>[0]['machineAdmissionTransport']>;
 
@@ -495,6 +500,33 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
       const requesterWorkAttributionV1 = readWorkflowRequesterStamp(input);
       const savedSecretOperationContext = input.savedSecretOperationContext;
       const pressed = input.enrolledRunAdmission?.pressed;
+      const runsAsInstalledAccount = params.machineOwnRuntime && !pressed && !input.homeMadeOwnComputer;
+      const prepareAttachments: Parameters<typeof enqueueWorkflowSessionInput>[0]['prepareAttachments'] = !runsAsInstalledAccount
+        ? undefined
+        : async ({ attachments, sessionId, localId, targetMachineId, signal }) => {
+          // A reused Session can live on another computer than the Workflow.
+          if (!targetMachineId || targetMachineId === input.machineId || !attachments.some(attachment =>
+            attachment.presentation.dispatchContext === undefined && readTriageEntryComposerAttachmentRefV1(attachment, params.accountId))) {
+            return attachments;
+          }
+          return await runWithServerHttpBaseUrl(readBaseUrl(), async () => {
+            const requesterSide = await isLentTriageAttachmentDestinationV1({
+              credentials: params.credentials, machineId: targetMachineId, requesterAccountId: params.accountId,
+              ...(signal ? { signal } : {}),
+            });
+            if (!requesterSide) return attachments;
+            const lease = tryAcquireAuthoritativePluginRuntimeRegistryLease();
+            try {
+              return await prepareTriageAttachmentDispatchContextsOnRequesterV1({
+                drafts: attachments, registry: lease?.registry.composerAttachments ?? null,
+                requesterSide, requesterAccountId: params.accountId, sessionId, localId,
+                ...(signal ? { signal } : {}),
+              });
+            } finally {
+              await lease?.release().catch(() => logger.warnLocalFile('[WORKFLOW] Could not release the attachment runtime lease'));
+            }
+          });
+        };
       const resolveRunEncryption = async (signal?: AbortSignal) => {
         if (!pressed) return await resolveAvailableEncryption(params.credentials, signal);
         const witness = pressed.accountCurrentness;
@@ -789,8 +821,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
         ...(input.copyScheduledProjectFiles ? { copyScheduledProjectFiles: input.copyScheduledProjectFiles } : {}),
         ...(input.cloneEnrolledRepository ? { cloneEnrolledRepository: input.cloneEnrolledRepository } : {}),
         ...(input.invokeProjectFilesSource ? { openTriggeredRepository: input.invokeProjectFilesSource } : {}),
-        ...(params.machineOwnRuntime && !pressed && !input.homeMadeOwnComputer
-          ? { readGithubPullRequestForAdmission, readGithubPullRequestChangedFilesForAdmission } : {}),
+        ...(runsAsInstalledAccount ? { readGithubPullRequestForAdmission, readGithubPullRequestChangedFilesForAdmission } : {}),
         mayStrangersWriteEvent: async ({ pluginId, localId }) => {
           const lease = await acquireAuthoritativePluginRuntimeRegistryLease();
           try {
@@ -1007,10 +1038,10 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
           resolveExistingSessionConversation: resolveConversation,
           ...(input.enrolledRunAdmission ? { enrolledRunAdmission: input.enrolledRunAdmission } : {}),
           ...(input.readInputContinuation ? { readInputContinuation: input.readInputContinuation } : {}),
-          ...(input.cancelWorkflowSessionInput ? { sessionInput: {
-            enqueue: enqueueWorkflowSessionInput,
+          ...(input.cancelWorkflowSessionInput || prepareAttachments ? { sessionInput: {
+            enqueue: prepareAttachments ? message => enqueueWorkflowSessionInput({ ...message, prepareAttachments }) : enqueueWorkflowSessionInput,
             observe: observeWorkflowSessionInputResult,
-            cancel: input.cancelWorkflowSessionInput,
+            ...(input.cancelWorkflowSessionInput ? { cancel: input.cancelWorkflowSessionInput } : {}),
           } } : {}),
           originSessionInput: {
             withdraw: async ({ sessionId, localInputId }) => await withdrawWorkflowOriginSessionInput({

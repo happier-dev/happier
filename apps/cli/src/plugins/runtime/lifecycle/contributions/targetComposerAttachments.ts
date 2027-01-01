@@ -29,6 +29,7 @@ export type TargetComposerAttachmentInvocationContextFactory = (
         attachment: PluginContributionIdentityV1;
         occurrenceId: string;
         scope: PluginExecutionScopeV1;
+        expectedAccountId?: string;
         requesterAccount?: SavedSecretOperationContextV1;
         signal: AbortSignal;
         isCurrent(): boolean;
@@ -51,6 +52,7 @@ type AttachmentInvocation<TResult> = Readonly<{
     attachment: PluginContributionIdentityV1;
     phase: TargetComposerAttachmentPhase;
     scope: PluginExecutionScopeV1;
+    expectedAccountId?: string;
     requesterAccount?: SavedSecretOperationContextV1;
     withRequesterAccount?: WithAttachmentRequesterAccount;
     signal: AbortSignal;
@@ -265,6 +267,8 @@ export function createTargetComposerAttachmentRegistry(params: Readonly<{
     resolveForDispatch(input: Readonly<{
         attachment: PluginContributionIdentityV1;
         request: ComposerAttachmentResolveRequestV1 | ComposerAttachmentResolveRequestV2;
+        /** Account held by the sender's existing runtime, never supplied on the wire. */
+        expectedAccountId?: string;
         /** Retained by authenticated Session admission, never supplied on the wire. */
         requesterAccount?: SavedSecretOperationContextV1;
         /** Opens requester custody only when the declared callback is available. */
@@ -411,6 +415,7 @@ export function createTargetComposerAttachmentRegistry(params: Readonly<{
                 attachment: paramsForCall.attachment,
                 occurrenceId: entry.occurrenceId,
                 scope: paramsForCall.scope,
+                ...(paramsForCall.expectedAccountId ? { expectedAccountId: paramsForCall.expectedAccountId } : {}),
                 ...(requesterAccount ? { requesterAccount } : {}),
                 signal,
                 isCurrent: () => !signal.aborted && isEntryCurrent(entry, lifecycle),
@@ -610,6 +615,7 @@ export function createTargetComposerAttachmentRegistry(params: Readonly<{
                 attachment: input.attachment,
                 phase: 'resolveForDispatch',
                 scope,
+                ...(input.expectedAccountId ? { expectedAccountId: input.expectedAccountId } : {}),
                 requesterAccount: input.requesterAccount,
                 withRequesterAccount: input.withRequesterAccount,
                 signal: input.signal,

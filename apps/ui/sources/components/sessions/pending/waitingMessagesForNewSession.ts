@@ -2,7 +2,7 @@ import { MENTION_BOUNDS } from '@happier-dev/protocol/runtime/input/mentionRefV1
 import { isUnattributedHostInput, readMessageDisplayText } from '@happier-dev/session-core/messages';
 
 import { joinSubmittedComposerDocument, type ComposerDraftDocument } from '@/components/sessions/composer/composerDocumentOwner';
-import { composerStructuredMentionsFromReferences, normalizeComposerDraftReferenceTokens } from '@/components/sessions/composer/composerScopeAdapters';
+import { attachmentForNewComposerDraft, composerStructuredMentionsFromReferences, normalizeComposerDraftReferenceTokens } from '@/components/sessions/composer/composerScopeAdapters';
 import { isSessionNativeConversationUnreachable } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { hasContentOutsideComposer, hydratePendingMessageComposerAttachmentDrafts } from '@/components/sessions/shell/pendingMessageComposerEditSnapshot';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -62,7 +62,7 @@ function appendMessage(document: ComposerDraftDocument, message: PendingMessage)
         mentions: composerStructuredMentionsFromReferences({ references: hydration.mentions ?? [], existing: [] }) });
     const joined = joinSubmittedComposerDocument(
         { text: document.text, mentions: document.structuredInputMentions, attachments: document.composerAttachments },
-        { text: own.text, attachments: hydration.attachments, mentions: own.mentions });
+        { text: own.text, attachments: hydration.attachments.map(attachmentForNewComposerDraft), mentions: own.mentions });
     // One message holds this many references and attachments; the rest stays rather than being dropped.
     return joined.mentions.length > MENTION_BOUNDS.maxPerMessage || joined.attachments.length > MENTION_BOUNDS.maxPerMessage ? null
         : { document: { text: joined.text, structuredInputMentions: joined.mentions, composerAttachments: joined.attachments },

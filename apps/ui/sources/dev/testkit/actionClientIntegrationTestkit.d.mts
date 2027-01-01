@@ -129,6 +129,7 @@ export function mountUiTriageComposerAttachmentJourney(input: TriageComposerAtta
 
 export function mountUiTriageDispatchComposer(input: Readonly<{
     machineId: string;
+    sessionId?: string;
     text: string;
     selection: NonNullable<import('@happier-dev/protocol/plugins/ui/composer').ComposerSnapshotV1['selection']>;
     publishSnapshot(ref: import('@happier-dev/protocol/plugins/ui/composerRef').ComposerRefV1,
@@ -138,6 +139,9 @@ export function mountUiTriageDispatchComposer(input: Readonly<{
     readSnapshot(): import('@happier-dev/protocol/plugins/ui/composer').ComposerSnapshotV1;
     readStructuredInput(): unknown;
     hostHandlers: Required<Pick<import('@happier-dev/plugin-sdk/testing').PluginUiTestkitHostHandlers, 'readComposer' | 'applyComposer' | 'watchComposer'>>;
+    submitDraft(): Promise<import('@happier-dev/protocol/actions/actionExecutionResult').ActionExecuteFailure | Readonly<{ ok: true; result: unknown }>>;
+    enqueueDraft(localId: string, retainForRetry?: true): Promise<import('@happier-dev/protocol/actions/actionExecutionResult').ActionExecuteFailure
+        | Readonly<{ ok: true; ack?: unknown }>>;
     close(): void;
 }>>;
 

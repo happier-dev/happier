@@ -1,4 +1,33 @@
 import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { encodePluginUiArtifactArchiveBodyV1 } from '@happier-dev/protocol/plugins/ui';
+import { readHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
+import { readSessionInputAuthority, SessionInputAdmissionReceiptV1Schema, SessionMessageSendActionResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { createConfirmedSessionSendClaimV1 } from '@happier-dev/protocol/actions/invocationAuthority';
+import { deliverSessionInputV1 } from '@happier-dev/plugin-sdk/sessions';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
+import { TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1 } from '@happier-dev/triage-sources/runtime';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1, TRIAGE_SOURCES_ADMINISTER_ACTION_LOCAL_ID_V1,
+  TriageSourceAdministrationActionResultV1Schema, TriageSourceInstanceDraftV1Schema } from '@happier-dev/triage-protocol/v1';
+import { UserMessageSchema } from '@/api/types';
+import { prepareSessionInputForProviderDispatch } from '@/agent/runtime/turns/prepareSessionInputForProviderDispatch';
+import { resolveAccountExecutionRuntime } from '@/plugins/runtime/accountExecutionRuntime';
+import { buildAuthoredAccountActionRelease } from '@/plugins/runtime/accountPluginActions.testkit';
+import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import * as nativeHttp from '@/utils/loadUndici';
+import { createPluginAvailabilityOperations } from '../../../../server/sources/app/plugins/availability/operations';
+import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../../../../../packages/plugins/triage/src/internalTasks/configuration';
+import { buildTriageEntryAttachmentDraftV1 } from '../../../../../packages/plugins/triage/src/composer/mutationPlan';
+import { GITHUB_PLUGIN } from '../../../../../packages/plugins/scm-github/src/manifest';
+import { GITHUB_CONNECTED_ACCOUNT_PURPOSE, GITHUB_CONNECTED_ACCOUNT_SERVICE, githubRepositoryApiPath } from '../../../../../packages/plugins/scm-github/src/observations/githubProviderContracts';
+import { GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1 } from '../../../../../packages/plugins/scm-github/src/triage/contribution';
+import { encodeGithubTriageConfiguration, GITHUB_TRIAGE_ACCOUNT_SCOPE_V1 } from '../../../../../packages/plugins/scm-github/src/triage/configuration';
+import { buildGithubEntryLocalRef } from '../../../../../packages/plugins/scm-github/src/triage/identity';
+import { buildGithubEntryLocator } from '../../../../../packages/plugins/scm-github/src/triage/locator';
+import { toTriageLocator } from '../../../../../packages/plugins/scm-github/src/triage/mapping/protocol';
+import { GITHUB_FIXTURE_OWNER, GITHUB_FIXTURE_OTHER_REPOSITORY, GITHUB_FIXTURE_OTHER_REPOSITORY_ID,
+  GITHUB_ISSUE_RESPONSE, GITHUB_OTHER_REPOSITORY_RESPONSE, GITHUB_AUTHENTICATED_USER_RESPONSE } from '../../../../../packages/plugins/scm-github/src/triage/__fixtures__/githubResponses';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { createReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { ReviewCommentActionOutputSchemasV1 } from '@happier-dev/protocol/reviews/comments/actions';
@@ -27,11 +56,17 @@ import {
   canRetryTriageOutsideTakeV1,
 } from '../../../../../packages/plugins/triage/src/actions/entrySessionProtocol';
 import { formatHappierMcpToolFailure } from '@/mcp/server/registerHappierMcpBuiltInTools';
+import { fetchEncryptedTranscriptPageLatest } from '@/api/session/fetchEncryptedTranscriptWindow';
 import { materializeNextPendingQueueV2Message, resolveAcceptedPendingQueueV2Delivery } from '@/api/session/pendingQueueV2Transport';
 import { enqueueSessionPendingByMachineOnSocket } from '@/api/machine/enqueueSessionPendingByMachine';
 import { installDaemonMachineAdmissionTransport } from '@/daemon/machineAdmissionTransport';
 import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
+import { createSocketTransportAdapter } from '@happier-dev/sync-client';
+import { ApiSessionClient } from '@/api/session/sessionClient';
+import { findTranscriptEncryptedMessageByLocalIdV2 } from '@/api/session/transcriptMessageLookup';
+import { createInitialHostRuntimeActivityMutation } from '@/agent/runtime/session/activity/createHostRuntimeActivityProjection';
+import { createRuntimeTranscriptProjector } from '@/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
 import nacl from 'tweetnacl';
 import { beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 
@@ -52,6 +87,10 @@ import { DiscussionSecondOpinionStartResultV1Schema } from '@happier-dev/protoco
 import { SessionTurnMutationV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ACCOUNT_CHANGE_REFUSAL_V1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { resolvePluginActionCaller } from '@/plugins/runtime/invocation/services/actionCaller';
+import { InternalTaskMutationOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { INTERNAL_TASK_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
+import { createTodoItemV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { InternalTaskCreateOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { bindTaskResourcePathV1 } from '@happier-dev/protocol/todos/taskResourceClientV1';
@@ -126,7 +165,7 @@ import { AccountSettingsV2UpdateResponseSchema } from '@happier-dev/protocol/acc
 import { updateSettings, writeStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
-import { decryptSessionPayload, encryptSessionPayload } from '@/session/transport/encryption/sessionStoredContentCodec';
+import { decryptSessionPayload, encryptSessionPayload, openSessionStoredContent } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { machineSecretGrantTestKeys } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture, createAuthoredAdmittedPluginRuntimeFixture, requireDaemonEntrypoint } from '@/plugins/testkit/admittedRuntime';
@@ -165,7 +204,7 @@ import { captureProcessBirthWitness } from '@/daemon/processIdentity';
 import * as processCustody from '@/subprocess/supervision/processCustody';
 import { registerCapabilitiesHandlers } from '@/rpc/handlers/capabilities';
 import { mutateQualifiedConnectedAccountCredentialV4 } from '@/api/client/qualifiedConnectedAccountApi';
-import { sealConnectedAccountCredentialForWrite } from '@/daemon/connectedServices/accountScopedCryptoMaterial';
+import { sealConnectedAccountContentForWrite, sealConnectedAccountCredentialForWrite } from '@/daemon/connectedServices/accountScopedCryptoMaterial';
 import { enableLocalSessionRpcCalls, registerLocalSessionRpcTarget } from '@/session/transport/rpc/localSessionRpcChannel';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { readOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
@@ -992,6 +1031,178 @@ async function startDiscussion({ home, serverId, features }: Home, sessionId?: s
   return (await db.discussion.findFirstOrThrow({ where: { ownerAccountId: home.accountId }, select: { id: true } })).id;
 }
 
+function openGuestAttachmentHome() {
+  vi.stubEnv('HAPPIER_FEATURE_PLUGINS_UI_ARTIFACT_HOSTING__ENABLED', '1');
+  vi.stubEnv('HAPPIER_FEATURE_PLUGINS_UI_ARTIFACT_HOSTING__MAX_ARTIFACT_BYTES', String(16 * 1024 * 1024));
+  vi.stubEnv('HAPPIER_FEATURE_PLUGINS_UI_ARTIFACT_HOSTING__MAX_ACCOUNT_BYTES', String(64 * 1024 * 1024));
+  return openHome(undefined, false, false, true, undefined, true);
+}
+
+const triageHomeReleases = () => Promise.all([
+  { manifest: TRIAGE_PLUGIN.manifest, directory: 'triage', artifactId: 'triage-account-runtime', archiveDigestCharacter: 'a' },
+  { manifest: GITHUB_PLUGIN.manifest, directory: 'scm-github', artifactId: 'github-account-runtime', archiveDigestCharacter: 'b' },
+].map(({ directory, ...artifact }) => {
+  const projectRoot = resolve(import.meta.dirname, '../../../../../packages/plugins', directory);
+  return buildAuthoredAccountActionRelease({ ...artifact, accountArtifactId: randomUUID(), activateExport: 'activate',
+    manifestExport: null, source: { projectRoot, entryPath: join(projectRoot, 'src/accountRuntime.ts') } });
+}));
+let triageReleases: ReturnType<typeof triageHomeReleases> | undefined;
+
+async function openGuestAttachmentSender(fixture: Home, guest: Awaited<ReturnType<typeof addGuest>>, credentials: StoredCredentials) {
+  const { home, serverId, features } = fixture;
+  const accountId = guest.accountId;
+  return runWithServerHttpBaseUrl(home.baseUrl, async () => {
+    const availability = createPluginAvailabilityOperations({ resolveServerIdentityId: async () => home.serverId });
+    const store = createCredentialedAccountArtifactStore(credentials);
+    for (const { release, hostedArtifacts } of await (triageReleases ??= triageHomeReleases())) {
+      const pluginId = release.ref.pluginId;
+      await availability.publishRelease({ accountId, input: { facts: release, sourceClass: 'registryPackage' } });
+      await availability.setIntent({ accountId, input: { pluginId, desiredVersion: release.ref.version,
+        enabled: true, offlineUiHosting: 'enabled', writableCollections: release.collectionContracts, expectedRevision: null } });
+      for (const hosted of hostedArtifacts) {
+        // Account execution reads the first web slot for each React Native artifact.
+        const slot = release.uiSlots.find(slot => slot.artifactId === hosted.graphArtifactId
+          && slot.platform === 'web' && slot.tier === 'reactNative');
+        if (!slot) throw new Error(`Missing Account execution slot for ${hosted.graphArtifactId}`);
+        const artifact = await store.prepareStoredEnvelope({ header: hosted.archive.header,
+          body: encodePluginUiArtifactArchiveBodyV1(hosted.archive.body) });
+        await availability.publishUiArtifact({ accountId, input: { release: release.ref, slot, accountArtifactId: randomUUID(), artifact } });
+      }
+    }
+
+    const credentialRef = { service: GITHUB_CONNECTED_ACCOUNT_SERVICE, accountId: 'guest-github' };
+    const modeId = normalizePluginManifestV2(GITHUB_PLUGIN.manifest).contributes.connectedAccountDescriptors
+      .find(descriptor => descriptor.id === credentialRef.service.localId)?.authentication.defaultModeId;
+    if (!modeId) throw new Error('Missing GitHub authentication mode');
+    const githubToken = 'fixture-guest-github-token';
+    await mutateQualifiedConnectedAccountCredentialV4({ token: credentials.token, mutation: { ref: credentialRef,
+      authenticationModeId: modeId, expectedCredentialRevision: null, metadata: { kind: 'token', scopes: [] },
+      content: await sealConnectedAccountContentForWrite({ credentials, randomBytes, serverBaseUrl: home.baseUrl,
+        accountMode: guest.encryptionMode, kind: 'credential', payload: { v: 1, values: { token: githubToken } } }) } });
+
+    const http = await nativeHttp.loadUndici();
+    const githubRequests: string[] = [];
+    const github = vi.spyOn(nativeHttp, 'loadUndici').mockResolvedValue({
+      ...http,
+      async fetch(input, init) {
+        const url = new URL(typeof input === 'object' && 'url' in input ? input.url : String(input));
+        if (url.hostname !== 'api.github.com') return http.fetch(input, init);
+        const requestHeaders = typeof input === 'object' && 'headers' in input ? input.headers : init?.headers;
+        expect(new http.Headers(requestHeaders).get('authorization')).toBe(`Bearer ${githubToken}`);
+        githubRequests.push(url.pathname);
+        const repositoryPath = githubRepositoryApiPath(GITHUB_FIXTURE_OTHER_REPOSITORY_ID);
+        const issuePath = GITHUB_ISSUE_RESPONSE.url;
+        if (url.pathname === '/user') return http.Response.json(GITHUB_AUTHENTICATED_USER_RESPONSE);
+        if (url.pathname === repositoryPath || url.href === GITHUB_OTHER_REPOSITORY_RESPONSE.url) {
+          return http.Response.json(GITHUB_OTHER_REPOSITORY_RESPONSE);
+        }
+        if (url.href === issuePath || url.pathname === `${repositoryPath}/issues/${GITHUB_ISSUE_RESPONSE.number}`) {
+          return http.Response.json(GITHUB_ISSUE_RESPONSE);
+        }
+        if (url.pathname.endsWith('/comments')) return http.Response.json([]);
+        throw new Error(`Unexpected GitHub request to ${url.pathname}`);
+      },
+    });
+    fixture.cleanups.push(() => github.mockRestore());
+
+    const snapshot = await bootstrapAccountSettingsContext({ credentials, mode: 'blocking', refresh: 'force',
+      allowCacheFallback: false, publication: 'invocation', caller: 'requester_action_admission',
+      expectedAccountEncryptionMode: guest.encryptionMode });
+    const isCurrent = async () => true;
+    const savedSecretOperationContext = createInvocationSavedSecretOperationContextV1({ credentials, snapshot,
+      serverHttpBaseUrl: home.baseUrl, isCurrent });
+    const { registry } = await resolveAccountExecutionRuntime({
+      accountExecution: { credentials, serverUrl: home.baseUrl, serverId, serverIdentityId: home.serverId,
+        machineId: guest.machineId, savedSecretOperationContext, isCurrent },
+      pluginIds: [TRIAGE_PLUGIN.manifest.id, GITHUB_PLUGIN.manifest.id],
+      resolveServerFeaturesSnapshot: () => features,
+    });
+    fixture.cleanups.push(() => registry.dispose());
+
+    const cli = createCliActionExecutorFromCredentials({ credentials, serverId, serverApiUrl: home.baseUrl,
+      serverIdentityId: home.serverId, resolveServerFeaturesSnapshot: () => features });
+    const actor = { surface: 'cli' as const, authority: 'present_user' as const, serverId,
+      serverIdentityId: home.serverId, runtimeAccountId: accountId };
+    const source = { pluginId: GITHUB_PLUGIN.manifest.id, localId: GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1 };
+    const configured = await cli.execute(ACTION_INVOKE_ACTION_ID_V1, {
+      action: { pluginId: TRIAGE_PLUGIN.manifest.id, localId: TRIAGE_SOURCES_ADMINISTER_ACTION_LOCAL_ID_V1 },
+      input: { v: 1, kind: 'create', source, draft: TriageSourceInstanceDraftV1Schema.parse({
+        v: 1, binding: { purpose: GITHUB_CONNECTED_ACCOUNT_PURPOSE, account: credentialRef },
+        localInstanceKey: 'github.com', keyStability: 'stable',
+        configuration: { v: 1, token: encodeGithubTriageConfiguration(GITHUB_TRIAGE_ACCOUNT_SCOPE_V1) },
+        locator: { v: 1, displayLabel: 'Guest GitHub' },
+      }) },
+    }, actor);
+    if (!configured.ok) throw new Error(`Configure guest GitHub: ${JSON.stringify(configured)}`);
+    const created = TriageSourceAdministrationActionResultV1Schema.parse(configured.result);
+    if (created.kind !== 'active' && created.kind !== 'reused') throw new Error(JSON.stringify(created));
+
+    return {
+      async send(sessionId: string, taskId: string) {
+        const issue = buildGithubEntryLocalRef({ kindId: 'issue', repositoryId: GITHUB_FIXTURE_OTHER_REPOSITORY_ID,
+          nativeItemId: GITHUB_ISSUE_RESPONSE.number });
+        const locator = buildGithubEntryLocator({ owner: GITHUB_FIXTURE_OWNER, name: GITHUB_FIXTURE_OTHER_REPOSITORY,
+          entryNumber: String(GITHUB_ISSUE_RESPONSE.number), webUrl: GITHUB_ISSUE_RESPONSE.html_url });
+        if (!issue || !locator) throw new Error('Missing GitHub issue address');
+        const task = buildTriageEntryAttachmentDraftV1({ entryRef: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(taskId) },
+          sourceInstance: INTERNAL_TASK_SOURCE_RECORD_V1.value.configured.instance, presentation: { label: 'Guest Task' } });
+        const githubIssue = buildTriageEntryAttachmentDraftV1({ entryRef: { source, ...issue },
+          sourceInstance: { source, sourceInstanceId: created.sourceInstanceId },
+          lastKnownLocator: toTriageLocator(locator), presentation: { label: 'Guest GitHub issue' } });
+        if (!task || !githubIssue) throw new Error('Missing authored attachment');
+        const pluginId = TRIAGE_PLUGIN.manifest.id;
+        // The requester has a separate Machine runtime. Its local sign-in is
+        // the guest, while the Session host retains the lender sign-in.
+        await writeStoredCredentialsForServerId(serverId, credentials);
+        const accountAuthority = { credentials, serverUrl: home.baseUrl, serverId,
+          serverIdentityId: home.serverId, machineId: guest.machineId, savedSecretOperationContext, isCurrent };
+        const deliveryFailures: unknown[] = [];
+        const sent = await runWithServerHttpBaseUrl(home.baseUrl, async () => {
+          try {
+            const requester = await createAdmittedPluginRuntimeFixture({ runtimeOptions: {
+              pluginIds: [pluginId, GITHUB_PLUGIN.manifest.id],
+              resolveCurrentMachineId: () => guest.machineId,
+              resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: home.serverId, machineId: guest.machineId }),
+              resolveServerFeaturesSnapshot: () => features,
+              externalActionHomeBinding: { serverId, serverIdentityId: home.serverId },
+              deploymentAccountExecution: accountAuthority,
+              accountStorageDependencies: { readCredentials: async () => credentials, resolveBaseUrl: () => home.baseUrl,
+                resolveAccountScopeKey: () => snapshot.scopeKey ?? null, isCurrentAccount: isCurrent },
+            } });
+            try {
+              const sender = createCliActionExecutorFromCredentials({ credentials, serverId, serverApiUrl: home.baseUrl,
+                serverIdentityId: home.serverId, resolveServerFeaturesSnapshot: () => features,
+                resolveComposerAttachmentSendPreparation: () => requester.registry.composerAttachments ?? null });
+              const runtime = requester.registry.pluginFinalPolicyCurrentRuntimesById?.get(pluginId);
+              if (!runtime) throw new Error('Missing active Triage Machine runtime');
+              const actionCaller = resolvePluginActionCaller({ plugin: { id: pluginId },
+                contribution: { id: TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1 }, surface: 'ui',
+                occurrenceId: runtime.occurrenceId, sourceCustody: runtime.sourceCustody });
+              if (!actionCaller) throw new Error('Missing current Triage caller');
+              const claimSend = createConfirmedSessionSendClaimV1({ serverId, sessionId }, (a, b) => a === b);
+              return await deliverSessionInputV1({ sessionId, serverId, idempotencyKey: randomUUID(),
+                onFailure: detail => deliveryFailures.push(detail),
+                buildInput: () => ({ kind: 'input', text: 'Please verify these two entries.', attachments: [task, githubIssue] }),
+                execute: async (actionId, input, options) => {
+                  const presentUserSessionSend = claimSend(actionId, input, options?.sessionAddress?.serverId);
+                  expect(presentUserSessionSend).toBe(sessionId);
+                  const result = await sender.execute(actionId, input, { surface: 'plugin', authority: 'account_automation',
+                    serverId, serverIdentityId: home.serverId, runtimeAccountId: accountId, actionCaller,
+                    presentUserSessionSend, signal: options?.signal });
+                  if (!result.ok) throw new PluginError({ code: result.errorCode, message: result.error, effectAttempted: false });
+                  return SessionMessageSendActionResultV1Schema.parse(result.result);
+                },
+              });
+            } finally { await requester.dispose(); }
+          } finally { await writeStoredCredentialsForServerId(serverId, fixture.ownerCredentials); }
+        });
+        expect(sent, JSON.stringify(deliveryFailures)).toBe('accepted');
+        expect(githubRequests.some(path => path.endsWith(`/issues/${GITHUB_ISSUE_RESPONSE.number}`))).toBe(true);
+      },
+    };
+  });
+}
+
 type Begins = 'the Agent goes on by itself' | 'somebody types in its terminal';
 /** The Agent running in one Session: its native host, its turns in Home and its road to the daemon are the real ones. */
 async function runAgent(fixture: Home, { sessionId, execute, socket, turn }: Awaited<ReturnType<typeof openSessionActions>>, accountId: string,
@@ -1008,6 +1219,7 @@ async function runAgent(fixture: Home, { sessionId, execute, socket, turn }: Awa
   fixture.cleanups.push(() => daemon.close());
   const listeners = new Set<(event: AgentSessionRuntimeEvent) => void>();
   let sequence = 0;
+  const providerPrompts: string[] = [];
   const emit = (event: Record<string, unknown>) => {
     for (const listener of listeners) listener({ sessionId, emittedAtMs: 1, sequence: ++sequence, ...event } as AgentSessionRuntimeEvent);
   };
@@ -1015,6 +1227,7 @@ async function runAgent(fixture: Home, { sessionId, execute, socket, turn }: Awa
   const provider: AgentSessionRuntime = {
     runtimeCapabilities: { providerContinuations: { supported: true } },
     async send(request) {
+      providerPrompts.push(request.input.text);
       emit({ kind: 'input-accepted', inputIds: request.inputIds, delivery: request.delivery });
       emit({ kind: 'turn-start', turnId: request.delivery.turnId, startedBy: 'host' });
       emit({ kind: 'tool-call', turnId: 'asked', toolCallId: 'call', toolName: 'Bash', input: {} });
@@ -1058,6 +1271,71 @@ async function runAgent(fixture: Home, { sessionId, execute, socket, turn }: Awa
       causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' },
       actionRequestAttributionV1: { requestRef: 'asked', requester: { serverId: home.serverId, accountId: accountId }, persona: { serverId: home.serverId, sessionId }, origin: null } });
   };
+  const openPublisher = async (token: string, key?: Uint8Array) => {
+    const client = await runWithServerHttpBaseUrl(home.baseUrl, () => new ApiSessionClient(token, {
+      id: sessionId, seq: 0, metadataVersion: 0, agentState: null, agentStateVersion: 0,
+      metadata: createTestMetadata({ machineId: home.machineId, path: home.baseDir, homeDir: home.baseDir, permissionMode: 'default' }),
+      ...(key ? { encryptionMode: 'e2ee' as const, encryptionKey: key, encryptionVariant: 'dataKey' as const }
+        : { encryptionMode: 'plain' as const }),
+    }, {
+      transport: { serverId: fixture.serverId, serverUrl: home.baseUrl,
+        createSessionSocketTransport: () => ({ socket, transport: createSocketTransportAdapter(socket) }) },
+      localMachineId: home.machineId, runtimePrincipalAccountId: accountId,
+      metadataAuthority: { kind: 'shared_editor' }, durableMutationDeliveryInitiallyActive: false,
+      initialRegisteredSessionStateFieldMutations: [createInitialHostRuntimeActivityMutation({ sessionId, agentRuntimeApplicability: 'supported' })],
+    }));
+    fixture.cleanups.push(() => client.close());
+    return client;
+  };
+  const askFromHome = async (input: Readonly<{ token: string; key?: Uint8Array; taskTitle: string }>) =>
+    runWithServerHttpBaseUrl(home.baseUrl, async () => {
+      const pending = await materializeNextPendingQueueV2Message({ socket, sessionId, token: input.token,
+        deliveryStateOptIn: true, deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' });
+      const row = pending.message;
+      if (!pending.didMaterialize || !row?.content || !row.localId) throw new Error(`Expected admitted input: ${JSON.stringify(pending)}`);
+      expect(row.content.t).toBe(input.key ? 'encrypted' : 'plain');
+      const localId = row.localId;
+      expect(SessionInputAdmissionReceiptV1Schema.parse(row.inputAdmissionReceipt)).toMatchObject({
+        admittedTarget: { accountId, sessionId, machineId: home.machineId, installationId: home.installationId },
+      });
+      const client = await openPublisher(input.token, input.key);
+      await expect(client.reconcileSessionInputForProviderDispatch({ localId, signal: lifetime.signal,
+        claimedOriginal: { localId, readOriginal: currentSocket => currentSocket === socket ? row : undefined },
+      })).resolves.toBe('admitted');
+      const stored = await findTranscriptEncryptedMessageByLocalIdV2({ token: input.token, serverUrl: home.baseUrl,
+        sessionId, localId, includeRetainedInput: true });
+      if (stored.type !== 'found') throw new Error(`Missing settled Session input: ${JSON.stringify(stored)}`);
+      const settled = stored.message;
+      const message = UserMessageSchema.parse(openSessionStoredContent(input.key
+        ? { mode: 'e2ee', ctx: { encryptionKey: input.key, encryptionVariant: 'dataKey' }, content: settled.content }
+        : { mode: 'plain', ctx: null, content: settled.content }));
+      const persona = { serverId: home.serverId, sessionId };
+      const attribution = deriveSessionInputActionRequestAttributionV1({ requestRef: localId, persona, messageRole: settled.messageRole,
+        inputAdmissionReceipt: settled.inputAdmissionReceipt, inputAuthority: readSessionInputAuthority(message.meta, 'stored'),
+        origin: { kind: 'session', session: persona, messageId: settled.id } });
+      if (!attribution) throw new Error('Pending input has no request attribution');
+      expect(attribution.requester?.accountId).toBe(accountId);
+      const structuredInput = readHappierStructuredInputV1FromMeta(message.meta);
+      expect(structuredInput?.composerAttachments).toHaveLength(2);
+      const dispatch = await prepareSessionInputForProviderDispatch({
+        prompt: { text: message.content.text, localId: row.localId, ...(structuredInput ? { structuredInput } : {}) },
+        transformedUserText: message.content.text, providerNativeCommand: false, signal: lifetime.signal, localId: row.localId,
+      });
+      // The lent host must render the retained requester-side context without opening the guest’s Accounts.
+      await publishTurn('asked', { sessionWorkDepth: 0 });
+      await native.sendTurnPrompt(dispatch.renderPrompt(), { localId: row.localId, turnId: 'asked',
+        ...(settled.seq === null ? {} : { userMessageSeq: settled.seq, userMessageSeqs: [settled.seq] }),
+        agentStartCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' },
+        actionRequestAttributionV1: attribution });
+      const providerPrompt = providerPrompts.join('\n');
+      expect(providerPrompt).toContain(input.taskTitle);
+      expect(providerPrompt).toContain(GITHUB_ISSUE_RESPONSE.title);
+      expect(providerPrompt).not.toContain('The lender’s separate Task');
+      expect(await resolveAcceptedPendingQueueV2Delivery({ socket, sessionId, localId: row.localId,
+        acceptedTurn: { kind: 'newTurn', turnId: 'asked' } })).toMatchObject({ didResolve: true });
+      return client;
+    });
   const begin = async (begins: Begins) => {
     await publishTurn('by-itself', { sessionWorkDepth: 0, hostContextOnly: true });
     if (begins === 'the Agent goes on by itself') emit({ kind: 'turn-start', turnId: 'by-itself', startedBy: 'provider', causedByTurnId: 'asked', continuationId: 'work' });
@@ -1072,8 +1350,149 @@ async function runAgent(fixture: Home, { sessionId, execute, socket, turn }: Awa
     if (!response.ok || response.result.kind !== 'action.execution') throw new Error(JSON.stringify(response));
     return response.result.outcome;
   };
-  return { ask, begin, act, publishTurn };
+  const reply = (messageId: string, text: string) => emit({
+    kind: 'transcript-message-committed', messageId, role: 'assistant', text, turnId: 'by-itself', emittedAtMs: Date.now(),
+  });
+  return { ask, askFromHome, begin, act, publishTurn, reply, observe: (observer: (event: AgentSessionRuntimeEvent) => void) => native.subscribeRuntimeEvents(observer) };
 }
+
+it("returns a plain guest's Task without the App and refuses a superseded return on the lent computer", async () => {
+  const fixture = await openGuestAttachmentHome();
+  const { home, serverId, features } = fixture;
+  const guest = await addGuest(fixture, 'plain', 'view', 'restricted');
+  expect(await inTx(tx => listMachineAccessGrantsInTx(tx, {
+    actorAccountId: guest.accountId, machineId: home.machineId, includeAccessClass: true,
+  }))).toMatchObject({ access: { role: 'use', effectiveAccessClass: 'restricted', accessState: 'ready' } });
+  const transition = INTERNAL_TASK_TRANSITION_ACTION_ID_V1;
+  await allowForAgent(guest.accountId, {}, { [transition]: ['agent'] });
+
+  const cli = createCliActionExecutorFromCredentials({ credentials: guest.credentials, serverId,
+    serverApiUrl: home.baseUrl, serverIdentityId: home.serverId, resolveServerFeaturesSnapshot: () => features });
+  const asGuest = (actionId: ActionId, input: unknown) => runWithServerHttpBaseUrl(home.baseUrl, () => cli.execute(actionId, input, {
+    surface: 'cli', authority: 'present_user', serverId, runtimeAccountId: guest.accountId, actionCaller: { kind: 'host' },
+  }));
+  const appliedTask = (outcome: Awaited<ReturnType<typeof asGuest>>) => {
+    if (!outcome.ok) throw new Error(JSON.stringify(outcome));
+    const result = InternalTaskMutationOutputSchema.parse(outcome.result);
+    if (result.status !== 'applied') throw new Error(JSON.stringify(result));
+    expect(result.scope.accountId).toBe(guest.accountId);
+    return result.todo;
+  };
+  const task = appliedTask(await asGuest('tasks.internal.create', { fields: { title: 'Verify the guest release' } }));
+  const taskId = task.id;
+  const headers = (token: string) => ({ Authorization: `Bearer ${token}`, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() });
+  const lenderTask = createTodoItemV1({ id: taskId, title: 'The lender’s separate Task' }, 1);
+  const saved = await axios.post(`${home.baseUrl}/v1/kv`, { mutations: [{ key: `todo.${taskId}`, version: -1,
+    value: Buffer.from(JSON.stringify({ t: 'plain', v: lenderTask })).toString('base64') }] }, { headers: headers(home.daemonToken) });
+  expect(saved.data).toMatchObject({ success: true });
+  const readTask = async (accountId: string, token: string) => TaskResourceV1Schema.parse((await axios.get(
+    `${home.baseUrl}/v1/tasks/${accountId}/${taskId}`, { headers: headers(token) },
+  )).data);
+  const lenderBefore = await readTask(home.accountId, home.daemonToken);
+  const readGuestTask = () => readTask(guest.accountId, guest.credentials.token);
+
+  const session = await openSessionActions(fixture, guest);
+  const agent = await runAgent(fixture, session, guest.accountId);
+  const sender = await openGuestAttachmentSender(fixture, guest, guest.credentials);
+  await sender.send(session.sessionId, task.id);
+  await agent.askFromHome({ token: session.bootstrap?.credentials.token ?? guest.credentials.token, taskTitle: task.title });
+  await agent.begin('the Agent goes on by itself');
+  const taken = appliedTask(await agent.act(transition, {
+    taskId, expectedVersion: task.version, state: 'started', claim: { kind: 'take' },
+  }));
+  expect(taken).toMatchObject({ id: taskId, version: task.version + 1, attemptBinding: { sessionId: session.sessionId } });
+
+  const report = 'Verified the guest release';
+  const returnInput = { taskId, expectedVersion: taken.version, state: 'ready_for_review', claim: { kind: 'result', report } };
+  const returned = await agent.act(transition, returnInput);
+  expect(appliedTask(returned)).toMatchObject({ id: taskId, version: taken.version + 1, state: 'ready_for_review', report });
+  const persistedReturn = await readGuestTask();
+  expect(persistedReturn).toMatchObject({ version: taken.version + 1, content: { t: 'plain', v: { report } } });
+
+  expect(await agent.act(transition, returnInput)).toEqual(returned);
+  expect(await readGuestTask()).toEqual(persistedReturn);
+
+  const replacement = await openSessionActions(fixture, guest);
+  const handedOver = appliedTask(await asGuest(transition, { taskId, expectedVersion: persistedReturn.version, state: 'started',
+    claim: { kind: 'take', replaceAttempt: taken.attemptBinding, attemptBinding: { sessionId: replacement.sessionId } } }));
+  expect(handedOver).toMatchObject({ state: 'started', report, attemptBinding: { sessionId: replacement.sessionId } });
+  const persistedHandover = await readGuestTask();
+  expect(await agent.act(transition, { ...returnInput, claim: { kind: 'result', report: 'Late update from the first worker' } }))
+    .toMatchObject({ ok: false, errorCode: 'task_claim_lost' });
+  expect(await readGuestTask()).toEqual(persistedHandover);
+  expect(await readTask(home.accountId, home.daemonToken)).toEqual(lenderBefore);
+}, 180_000);
+
+it("lets an encrypted guest use Mark as done after the worker’s return is refused", async () => {
+  const fixture = await openGuestAttachmentHome();
+  const { home, serverId, features } = fixture;
+  const guest = await addGuest(fixture, 'e2ee', 'view', 'full');
+  if (!guest.secret) throw new Error('Missing test guest key');
+  const credentials: StoredCredentials = { ...guest.credentials, encryption: { type: 'legacy', secret: guest.secret } };
+  const cli = createCliActionExecutorFromCredentials({ credentials, readCredentials: async () => credentials, serverId,
+    serverApiUrl: home.baseUrl, serverIdentityId: home.serverId, resolveServerFeaturesSnapshot: () => features });
+  const asGuest = (actionId: ActionId, input: unknown) => runWithServerHttpBaseUrl(home.baseUrl, () => cli.execute(actionId, input, {
+    surface: 'cli', authority: 'present_user', serverId, runtimeAccountId: guest.accountId, actionCaller: { kind: 'host' },
+  }));
+  const appliedTask = (outcome: Awaited<ReturnType<typeof asGuest>>) => {
+    if (!outcome.ok) throw new Error(JSON.stringify(outcome));
+    const result = InternalTaskMutationOutputSchema.parse(outcome.result);
+    if (result.status !== 'applied') throw new Error(JSON.stringify(result));
+    expect(result.scope.accountId).toBe(guest.accountId);
+    return result.todo;
+  };
+  const key = randomBytes(32);
+  const session = await openSessionActions(fixture, guest, { key });
+  const task = appliedTask(await asGuest('tasks.internal.create', { fields: { title: 'Verify the encrypted guest release' } }));
+  const started = appliedTask(await asGuest(INTERNAL_TASK_TRANSITION_ACTION_ID_V1, { taskId: task.id, expectedVersion: task.version,
+    state: 'started', claim: { kind: 'take', attemptBinding: { sessionId: session.sessionId } } }));
+  expect(started).toMatchObject({ state: 'started', attemptBinding: { sessionId: session.sessionId } });
+
+  const agent = await runAgent(fixture, session, guest.accountId);
+  const sender = await openGuestAttachmentSender(fixture, guest, credentials);
+  await sender.send(session.sessionId, task.id);
+  const writer = await agent.askFromHome({ token: session.bootstrap?.credentials.token ?? guest.credentials.token, key, taskTitle: task.title });
+  await agent.begin('the Agent goes on by itself');
+  const refused = await agent.act(INTERNAL_TASK_TRANSITION_ACTION_ID_V1, { taskId: task.id, expectedVersion: started.version,
+    state: 'ready_for_review', claim: { kind: 'result', report: 'Verified the encrypted guest release' } });
+  expect(refused).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+
+  const readTask = async () => TaskResourceV1Schema.parse((await axios.get(`${home.baseUrl}/v1/tasks/${guest.accountId}/${task.id}`, {
+    headers: { Authorization: `Bearer ${credentials.token}`, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() },
+  })).data);
+  expect(await readTask()).toMatchObject({ version: started.version, content: { t: 'encrypted' } });
+
+  const ctx = { encryptionKey: key, encryptionVariant: 'dataKey' as const };
+  await expect(writer.claimCurrentSessionPublisherAuthorityForStartup()).resolves.toMatchObject({ status: 'claimed' });
+  await writer.activateDurableMutationDelivery();
+  const reply = 'I verified the encrypted guest release.';
+  const localId = randomUUID();
+  const project = createRuntimeTranscriptProjector();
+  const publication = new Promise<Awaited<ReturnType<typeof project>>>((resolve, reject) => {
+    fixture.cleanups.push(agent.observe(event => {
+      if (event.kind === 'transcript-message-committed' && event.messageId === localId) {
+        void project({ session: writer, provider: 'claude', event }).then(resolve, reject);
+      }
+    }));
+  });
+  agent.reply(localId, reply);
+  expect(await publication).toMatchObject({ projected: true });
+  const rows = await runWithServerHttpBaseUrl(home.baseUrl, () => fetchEncryptedTranscriptPageLatest({
+    token: credentials.token, sessionId: session.sessionId, limit: 1,
+  }));
+  const answer = rows.find(row => row.localId === localId)?.content;
+  expect(answer?.t).toBe('encrypted');
+  if (answer?.t !== 'encrypted') throw new Error('Missing encrypted guest reply');
+  expect(openSessionStoredContent({ mode: 'e2ee', ctx, content: answer })).toMatchObject({
+    role: 'agent', content: { data: { type: 'message', message: reply } },
+  });
+
+  const completed = appliedTask(await asGuest(INTERNAL_TASK_TRANSITION_ACTION_ID_V1, {
+    taskId: task.id, expectedVersion: started.version, state: 'completed',
+  }));
+  expect(completed).toMatchObject({ id: task.id, state: 'completed', done: true, version: started.version + 1 });
+  expect(await readTask()).toMatchObject({ version: completed.version, content: { t: 'encrypted' } });
+}, 180_000);
 
 it.each<Begins>(['the Agent goes on by itself', 'somebody types in its terminal'])("acts as the guest, not as the computer's owner, when in the guest's Session %s", async begins => {
   const journey = await openGuestJourney('plain', { 'discussion.post': {}, 'session.message.send': {} });
@@ -3336,7 +3755,7 @@ async function openOutsideIssueTriage(observeWorkflowStorage?: Parameters<typeof
   return { fixture, guest, triage, entryRef, sourceInstanceId, observation, exactReads };
 }
 
-it("takes an outside issue through Triage for a guest Agent on the owner's computer", async () => {
+it("takes an outside issue for a guest Agent and gives it back when attachment preparation is refused", async () => {
   const { fixture, guest, triage, entryRef, sourceInstanceId, observation, exactReads } = await openOutsideIssueTriage();
   const { home } = fixture;
   const { installed, run, sessionId } = await openSessionActions(fixture, guest);
@@ -3370,14 +3789,13 @@ it("takes an outside issue through Triage for a guest Agent on the owner's compu
   expect(task).toMatchObject(taskAddress);
   if (task.content.t !== 'plain') throw new Error('Expected a plain Task for the guest');
   const todo = TodoItemV1StoredSchema.parse(task.content.v);
-  // The Home refuses this message, so the Take of the same call is given back and the answer holds no claim.
+  // The lent computer has no requester attachment runtime. A refused send gives the Task back.
   expect(todo.state).toBe('unstarted');
   expect(todo.attemptBinding).toBeUndefined();
   expect(await db.sessionPendingMessage.count({ where: { sessionId } })).toBe(0);
   expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: {
     type: 'openPending', sessionId, retryDelivery: true, delivery: 'rejected',
-    deliveryResult: { status: 'rejected', code: 'session_input_unauthorized',
-      failureCause: { phase: 'home.authorization.effect_family', errorCode: 'action_forbidden' } },
+    deliveryFailure: { diagnostic: { codes: ['plugin_action_caller_unavailable'] } },
   } });
   expect(result).not.toHaveProperty('result.taskClaim');
   // Giving back succeeded: a failure would stand beside the refusal.
@@ -3506,7 +3924,7 @@ it.each(['available', 'missing'] as const)("takes only the requester's outside i
       action: { kind: 'literal', value: triage },
       input: { kind: 'literal', value: start },
     },
-  }] };
+  }], finalOutput: { kind: 'result', producer: { blockId: 'take-issue', scope: { kind: 'current' } }, path: [] } };
   const definitionId = randomUUID();
   const revision = { headerVersion: 1, bodyVersion: 1 };
   const saved = await runWithServerHttpBaseUrl(home.baseUrl, () => author.execute('workflow.definition.create',
@@ -3621,7 +4039,12 @@ it.each(['available', 'missing'] as const)("takes only the requester's outside i
     const result = await coordinate({ ...claim, storageSignal: lifetime.signal });
     expect(JSON.stringify(await taskRows(home.accountId))).toBe(ownerBefore);
     expect(exactReads, JSON.stringify(result)).toEqual([expect.objectContaining({ accountId: guest.accountId })]);
-    expect(result, JSON.stringify(result)).toMatchObject({ state: 'succeeded' });
+    expect(result, JSON.stringify(result)).toMatchObject({ state: 'succeeded', finalOutput: {
+      type: 'openPending', sessionId, retryDelivery: true, delivery: 'rejected',
+      deliveryFailure: { diagnostic: { codes: ['plugin_action_caller_unavailable'] } },
+    } });
+    expect(await db.sessionMessage.count({ where: { sessionId } })).toBe(0);
+    expect(await db.sessionPendingMessage.count({ where: { sessionId } })).toBe(0);
     const guestTasks = (await taskRows(guest.accountId)).filter(row => row.key !== 'todo.index');
     expect(guestTasks).toHaveLength(1);
     const taskAddress = { ownerAccountId: guest.accountId, taskId: guestTasks[0]!.key.slice('todo.'.length) };
@@ -3631,8 +4054,9 @@ it.each(['available', 'missing'] as const)("takes only the requester's outside i
     const task = TaskResourceV1Schema.parse(response.data);
     expect(task).toMatchObject(taskAddress);
     if (task.content.t !== 'plain') throw new Error('Expected the requester Task to be plain');
-    expect(TodoItemV1StoredSchema.parse(task.content.v)).toMatchObject({ state: 'started', about: entryRef,
-      attemptBinding: { sessionId } });
+    const todo = TodoItemV1StoredSchema.parse(task.content.v);
+    expect(todo).toMatchObject({ state: 'unstarted', about: entryRef });
+    expect(todo.attemptBinding).toBeUndefined();
   });
 }, 180_000);
 

@@ -804,6 +804,8 @@ export function requiresAuthenticatedMachineAdmissionForSessionInput(
 /** Whether a direct Send can use Account Pending, with Home admitting the Session placement. */
 export function supportsAccountPendingForSessionInput(input: Readonly<{
   cliSession?: Readonly<{ role: 'owner' | 'recipient' | 'unavailable'; pairedTerminal?: boolean }>;
+  /** The App's Pending Composer admission will resolve these references before enqueue. */
+  preparesComposerAttachments?: true;
   request?: SessionInputRequest | null;
   reply?: 'none' | 'wait' | 'return';
   wait?: boolean;
@@ -834,7 +836,7 @@ export function supportsAccountPendingForSessionInput(input: Readonly<{
     && input.idempotencyKey === undefined
     && input.toolAnswerDelivery === undefined
     && (input.structuredInput === undefined || (isRecord(input.structuredInput)
-      && input.structuredInput.composerAttachments === undefined
+      && (input.structuredInput.composerAttachments === undefined || input.preparesComposerAttachments === true)
       && input.structuredInput.sessionAttachments === undefined
       && input.structuredInput.reviewComments === undefined))
     && (!input.request || (

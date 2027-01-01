@@ -13,7 +13,7 @@ import type { createTargetComposerAttachmentRegistry } from '@/plugins/runtime/l
 export type ComposerAttachmentSendPreparationRegistryV1 = Pick<
   ReturnType<typeof createTargetComposerAttachmentRegistry>,
   'admit' | 'isDeclared' | 'requires' | 'supports' | 'prepareForSend' | 'afterMessageAccepted'
->;
+> & Partial<Pick<ReturnType<typeof createTargetComposerAttachmentRegistry>, 'resolveForDispatch'>>;
 
 /**
  * The one owner of "authored composer attachment drafts -> prepared drafts".

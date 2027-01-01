@@ -100,7 +100,7 @@ describe('stored Todo session linking', () => {
     const assignee = { kind: 'session' as const, sessionId: worker.sessionId };
     const task = createTodoItemV1({ id: 'one', title: 'One' }, 1);
     const taken = bindTodoClaimV1(task, worker, 2);
-    const returned = transitionTodoClaimV1(taken, 'ready_for_review', { kind: 'result', report: 'Done' }, worker, undefined, 3);
+    const returned = transitionTodoClaimV1(taken, 'ready_for_review', { kind: 'result', report: 'Done' }, worker, undefined, 3, 'home');
     if (!returned.ok) throw new Error(returned.reason);
     const lead = { ...task, group: true as const, assignee, attemptBinding: worker, settledClaim: { attempt: worker } };
     const assignees = [

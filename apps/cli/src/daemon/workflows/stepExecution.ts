@@ -3,6 +3,7 @@ import type { SessionInputAttention } from '@/session/services/sessionInputAtten
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { openSessionInputWaitDeadline } from '@/session/services/sessionInputWaitDeadline';
 import { logger } from '@/ui/logger';
+import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import type { StoredCredentials } from '@/persistence';
 import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { isActionOutcomeUnknownErrorCodeV1, projectActionFailureCauseV1, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -490,6 +491,13 @@ export async function enqueueWorkflowSessionInput(params: Readonly<{
   review?: SessionReviewInput;
   mentions?: readonly MentionRefV1[];
   attachments?: readonly PortableComposerAttachmentV1[];
+  prepareAttachments?: (input: Readonly<{
+    attachments: readonly PortableComposerAttachmentV1[];
+    sessionId: string;
+    localId: string;
+    targetMachineId?: string;
+    signal?: AbortSignal;
+  }>) => Promise<readonly PortableComposerAttachmentV1[]>;
   /** Coordinator-resolved authoring selection; Session owns validation/application. */
   permissionMode?: string | null;
   /** Immutable mediated source retained by the accepted Workflow Run. */
@@ -541,7 +549,23 @@ export async function enqueueWorkflowSessionInput(params: Readonly<{
     ? params.displayText
     : undefined;
   const mentions = params.mentions ?? [];
-  const attachments = params.attachments ?? [];
+  let attachments = params.attachments ?? [];
+  if (attachments.length > 0 && params.prepareAttachments) {
+    try {
+      attachments = await params.prepareAttachments({
+        attachments, sessionId: params.sessionId, localId,
+        ...(params.targetMachineId ? { targetMachineId: params.targetMachineId } : {}),
+        ...(params.signal ? { signal: params.signal } : {}),
+      });
+    } catch (error) {
+      if (params.signal?.aborted || classifyServerEndpointError(error, { allowMessageHeuristics: false }).retryable) throw error;
+      return {
+        status: 'rejected',
+        code: isPluginError(error) ? 'attachment_unavailable' : 'session_input_target_unavailable',
+        failureCause: projectActionFailureCauseV1(error, 'session.message.send', { allowUnknownErrorCode: true }),
+      };
+    }
+  }
   const messageMeta = {
     ...(params.workStartPreferencesV1 ? { workStartPreferencesV1: params.workStartPreferencesV1 } : {}),
     ...(displayText ? { displayText } : {}),

@@ -12,7 +12,7 @@ import { hasRawComposerAttachmentSelectionV1, hasRawSessionAttachmentSelectionV1
 import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import {
     sessionRpcWithServerAccountScope,
     sessionRpcWithServerScope,
@@ -100,19 +100,32 @@ async function pendingMessageComposerAdmissionRpc<R, A>(params: Readonly<{
     sessionId: string;
     method: string;
     payload: A;
+    preparePayload?: (payload: A, signal?: AbortSignal) => Promise<A>;
+    requesterScope?: ServerAccountScope;
     options?: PendingMessageComposerAdmissionOptions;
 }>): Promise<R> {
     params.options?.signal?.throwIfAborted();
     const lifetime = params.options?.accountLifetime;
     if (!lifetime) {
-        const call = (signal: AbortSignal | undefined) => sessionRpcWithServerScope<R, A>({
-            sessionId: params.sessionId,
-            serverId: params.options?.serverId,
-            method: params.method,
-            payload: params.payload,
-            signal,
-        });
-        const serverId = params.options?.serverId;
+        const call = async (signal: AbortSignal | undefined) => {
+            const payload = params.preparePayload ? await params.preparePayload(params.payload, signal) : params.payload;
+            signal?.throwIfAborted();
+            // Once the App has read Account content, the outbound RPC must use that same Account.
+            if (params.requesterScope && payload !== params.payload) {
+                return await sessionRpcWithServerAccountScope<R, A>({
+                    sessionId: params.sessionId, scope: params.requesterScope,
+                    method: params.method, payload, signal,
+                });
+            }
+            return await sessionRpcWithServerScope<R, A>({
+                sessionId: params.sessionId,
+                serverId: params.options?.serverId,
+                method: params.method,
+                payload,
+                signal,
+            });
+        };
+        const serverId = params.requesterScope?.serverId ?? params.options?.serverId;
         if (!serverId) return await call(params.options?.signal);
         // Post-acceptance settlement belongs to the original Home, even after
         // the sending view leaves. Its credential owner still retires the wait.
@@ -132,11 +145,15 @@ async function pendingMessageComposerAdmissionRpc<R, A>(params: Readonly<{
     params.options?.signal?.addEventListener('abort', forwardAbort, { once: true });
     const retirement = lifetime.onRetire(forwardAbort);
     try {
+        const payload = params.preparePayload
+            ? await params.preparePayload(params.payload, controller.signal) : params.payload;
+        if (!lifetime.isCurrent()) throw exactScopeRetiredError();
+        controller.signal.throwIfAborted();
         const result = await sessionRpcWithServerAccountScope<R, A>({
             sessionId: params.sessionId,
             scope: lifetime.scope,
             method: params.method,
-            payload: params.payload,
+            payload,
             signal: controller.signal,
             onIssued: () => {
                 if (!lifetime.isCurrent()) throw exactScopeRetiredError();
@@ -153,13 +170,31 @@ async function pendingMessageComposerAdmissionRpc<R, A>(params: Readonly<{
 export async function preparePendingMessageComposerAdmission(
     sessionId: string,
     request: SessionPendingMessageComposerAdmissionPrepareRequestV1,
-    options?: PendingMessageComposerAdmissionOptions,
+    options?: PendingMessageComposerAdmissionOptions & Readonly<{
+        targetMachineId?: string | null;
+        accountScope?: ServerAccountScope;
+    }>,
 ): Promise<SessionPendingMessageComposerAdmissionPrepareResponseV1> {
     const payload = SessionPendingMessageComposerAdmissionPrepareRequestV1Schema.parse(request);
+    const scope = options?.accountLifetime?.scope ?? options?.accountScope;
+    const machineId = options?.targetMachineId;
     const response = await pendingMessageComposerAdmissionRpc<unknown, typeof payload>({
         sessionId,
         method: SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_PREPARE_V1,
         payload,
+        ...(scope && machineId && payload.structuredInput.composerAttachments?.length ? {
+            requesterScope: scope,
+            preparePayload: async (request, signal) => {
+                const { prepareRequesterComposerAttachments } = await import('./prepareRequesterComposerAttachments');
+                const attachments = request.structuredInput.composerAttachments ?? [];
+                const composerAttachments = await prepareRequesterComposerAttachments({ attachments, scope, machineId, signal });
+                if (composerAttachments === attachments) return request;
+                return SessionPendingMessageComposerAdmissionPrepareRequestV1Schema.parse({
+                    ...request,
+                    structuredInput: { ...request.structuredInput, composerAttachments },
+                });
+            },
+        } : {}),
         options,
     });
     return SessionPendingMessageComposerAdmissionPrepareResponseV1Schema.parse(response);

@@ -6294,8 +6294,10 @@ export async function resolveExecutablePluginRuntimeRegistry(
             // This Machine registry's storage belongs to its admitted Account.
             // A shared-Machine guest must never borrow that storage while its
             // nested source Action is dispatched with different Account custody.
-            if (input.requesterAccount && (!sessionCredentials
-                || input.requesterAccount.readSnapshot()?.scopeKey !== resolveAccountSettingsScopeKey(sessionCredentials))) {
+            if ((input.expectedAccountId !== undefined
+                && (!sessionCredentials || readAccountIdFromToken(sessionCredentials.token) !== input.expectedAccountId))
+                || (input.requesterAccount && (!sessionCredentials
+                    || input.requesterAccount.readSnapshot()?.scopeKey !== resolveAccountSettingsScopeKey(sessionCredentials)))) {
                 throw new PluginError({ code: 'plugin_action_caller_unavailable',
                     message: 'Composer attachment Account custody is unavailable on this Machine' });
             }

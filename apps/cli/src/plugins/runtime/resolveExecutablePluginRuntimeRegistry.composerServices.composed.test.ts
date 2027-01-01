@@ -436,10 +436,13 @@ describe('declared Composer callback services through admitted runtime compositi
         { kind: 'selectedForgeEvidence', sourceExecution: 'daemon', requester: 'owner', encryptionMode: 'plain' },
         { kind: 'entry', sourceExecution: 'accountNative', requester: 'owner', encryptionMode: 'plain' },
         { kind: 'entry', sourceExecution: 'accountNative', requester: 'owner', encryptionMode: 'e2ee' },
+        { kind: 'entry', sourceExecution: 'accountNative', requester: 'owner', encryptionMode: 'plain', carryForGuest: true },
+        { kind: 'entry', sourceExecution: 'accountNative', requester: 'owner', encryptionMode: 'e2ee', carryForGuest: true },
         { kind: 'telemetry', sourceExecution: 'account', requester: 'owner', encryptionMode: 'plain' },
         { kind: 'telemetry', sourceExecution: 'account', requester: 'owner', encryptionMode: 'e2ee' },
-    ] as const)('dispatches the real Triage delivery producer through activation, Account storage and the admitted source ($kind/$sourceExecution/$requester/$encryptionMode/$credentialFailure)', async testCase => {
+    ] as const)('dispatches the real Triage delivery producer through activation, Account storage and the admitted source ($kind/$sourceExecution/$requester/$encryptionMode/$credentialFailure/$carryForGuest)', async testCase => {
         const { kind, sourceExecution, requester, encryptionMode } = testCase;
+        const carryForGuest = 'carryForGuest' in testCase;
         const credentialFailure = 'credentialFailure' in testCase ? testCase.credentialFailure : undefined;
         const warnings = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
         const selectedOccurrence = kind === 'sentry' || kind === 'posthog' ? occurrenceFixture(kind, credentialFailure) : null;
@@ -588,7 +591,7 @@ export function activate(registrar) { registrar.actions.register('${getActionId}
         let exceptionRow: PluginCollectionRowV1 | null = null;
         const issueReads: string[] = [];
         let issueStoreUnavailable = false;
-        if (telemetry) {
+        if (telemetry || carryForGuest) {
             let pendingInput: { localId: string; content: unknown } | undefined;
             const pendingPath = '/v2/sessions/cmwircsyq0152mcnzs977nj4b/pending';
             app.post<{ Body: PendingQueueWriteBody }>(pendingPath, async ({ body }) => {
@@ -597,6 +600,8 @@ export function activate(registrar) { registrar.actions.register('${getActionId}
                 return { didWrite: true, message: { localId: body.localId } };
             });
             app.get(pendingPath, async () => ({ pending: pendingInput ? [pendingInput] : [] }));
+        }
+        if (telemetry) {
             app.post(PLUGIN_COLLECTION_GET_HTTP_PATH_V1, async (request, reply) => {
                 const input = PluginCollectionGetRequestV1Schema.parse(request.body);
                 expect(input.collectionId).toBe(TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1.id);
@@ -776,10 +781,12 @@ export function activate(registrar) { registrar.actions.register('${getActionId}
                 authored = openNewSession.mock.calls[0]![0].attachments ?? [];
                 expect(authored).toHaveLength(1);
             }
-            const admission = await admitPluginSessionInputAttachmentsV1({
-                attachments: subject.registry.composerAttachments!, caller: { kind: 'plugin', pluginId: TRIAGE_PLUGIN.manifest.id },
-                sessionId: 'cmwircsyq0152mcnzs977nj4b', messageLocalId: 'triage-input', text: delivery.text, authored,
-            });
+            const admission = await runWithServerHttpBaseUrl('https://composer-account.example.test', () =>
+                admitPluginSessionInputAttachmentsV1({
+                    attachments: subject.registry.composerAttachments!, caller: { kind: 'plugin', pluginId: TRIAGE_PLUGIN.manifest.id },
+                    sessionId: 'cmwircsyq0152mcnzs977nj4b', messageLocalId: 'triage-input', text: delivery.text, authored,
+                    ...(carryForGuest ? { requesterSide: true as const, requesterAccountId: accountHome.accountId } : {}),
+                }));
             expect(admission.status).toBe('admitted');
             if (admission.status !== 'admitted') throw new Error('Triage input was not admitted');
             if (kind === 'selectedForgeEvidence') {
@@ -792,7 +799,7 @@ export function activate(registrar) { registrar.actions.register('${getActionId}
             } else expect(readSessionInputForgeEvidenceV1(admission.meta)).toBeNull();
             let text = delivery.text;
             let structuredInput;
-            if (telemetry) {
+            if (telemetry || carryForGuest) {
                 const sessionCrypto: SessionStoredContentCryptoContext = encryptionMode === 'e2ee'
                     ? { mode: 'e2ee', ctx: { encryptionKey: sessionKey, encryptionVariant: 'dataKey' } }
                     : { mode: 'plain', ctx: null };
@@ -821,9 +828,10 @@ export function activate(registrar) { registrar.actions.register('${getActionId}
                 }] } : { v: 1, composerAttachments: admission.attachments });
             }
             if (!structuredInput) throw new Error('Expected structured input for dispatch');
-            expect(JSON.stringify(structuredInput)).not.toContain(source.getResult.snapshot.title);
+            if (!carryForGuest) expect(JSON.stringify(structuredInput)).not.toContain(source.getResult.snapshot.title);
             let telemetryResolution: unknown;
             let telemetryError: unknown;
+            let receivingComputerTriedToResolve = false;
             const prepare = () => dispatchAccountReads.run(account.reads, () => prepareSessionInputForProviderDispatch({
                 prompt: { text, localId: 'triage-input', structuredInput }, transformedUserText: text,
                 providerNativeCommand: false, signal: new AbortController().signal, localId: 'triage-input',
@@ -838,6 +846,11 @@ export function activate(registrar) { registrar.actions.register('${getActionId}
                         }
                     },
                     resolveComposerAttachmentForDispatch: async input => {
+                        if (carryForGuest) {
+                            receivingComputerTriedToResolve = true;
+                            throw new PluginError({ code: 'plugin_action_caller_unavailable',
+                                message: 'This computer cannot act in the guest’s Account.' });
+                        }
                         try {
                             const result = await runWithServerHttpBaseUrl('https://composer-account.example.test',
                                 () => subject.registry.composerAttachments!.resolveForDispatch({ ...input, requesterAccount }));
@@ -897,6 +910,14 @@ export function activate(registrar) { registrar.actions.register('${getActionId}
             }
             expect(prepared.requiredPrompt).toContain(kind === 'entry' ? source.getResult.snapshot.title : selectedOccurrence ? 'TypeError' : 'Retain this failing assertion');
             expect(reads).toEqual(kind === 'entry' && sourceExecution !== 'account' ? [source.getInput] : []);
+            if (carryForGuest) {
+                // A later dispatch uses the same durable envelope without another source read.
+                const replay = await prepare();
+                expect(replay.requiredPrompt).toBe(prepared.requiredPrompt);
+                expect(receivingComputerTriedToResolve).toBe(false);
+                expect(account.reads).toEqual([]);
+                expect(reads).toEqual([source.getInput]);
+            }
         } finally {
             warnings.mockRestore();
             rpc?.mockRestore();

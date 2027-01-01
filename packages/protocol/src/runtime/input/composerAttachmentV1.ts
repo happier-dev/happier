@@ -138,10 +138,11 @@ export const ComposerAttachmentPresentationV1Schema = lazyZodSchema(() => (<T ex
     `Composer attachment type labels must be at most ${MAX_COMPOSER_ATTACHMENT_LABEL_CODE_POINTS_V1} code points.`,
   ),
   expressionItemType: z.optional(RegistryExpressionItemTypeV1Schema),
-// Persisted fallback display fields are forward-compatible presentation only:
-// retain the known immutable fallback while dropping an unknown future display
-// field. Identity, routing, values, content, and every enclosing record remain
-// closed schemas.
+  // Immutable, non-authoritative text projected by the requester at send time.
+  // V1 readers predating the projection drop it and keep the attachment reference.
+  dispatchContext: z.optional(z.string().check(z.minLength(1))),
+// Persisted presentation is extensible. Identity, routing, values, content,
+// and every enclosing record remain closed schemas.
 })));
 export type ComposerAttachmentPresentationV1 = DeepReadonly<
   z.infer<typeof ComposerAttachmentPresentationV1Schema>
@@ -248,6 +249,26 @@ export const ComposerAttachmentDraftV1Schema = withComposerAttachmentRecordSizeL
   }))),
 );
 export type ComposerAttachmentDraftV1 = DeepReadonly<z.infer<typeof ComposerAttachmentDraftV1Schema>>;
+
+/** Carry the requester's exact read in the message when the destination cannot make it. */
+export async function prepareComposerAttachmentDispatchContextsForSendV1(input: Readonly<{
+  attachments: readonly ComposerAttachmentDraftV1[];
+  requesterSide: boolean;
+  read: (attachment: ComposerAttachmentDraftV1) => Promise<string | undefined>;
+}>): Promise<readonly ComposerAttachmentDraftV1[]> {
+  if (!input.requesterSide) return input.attachments;
+  const attachments: ComposerAttachmentDraftV1[] = [];
+  for (const attachment of input.attachments) {
+    const context = attachment.presentation.dispatchContext ?? await input.read(attachment);
+    attachments.push(context === undefined || attachment.presentation.dispatchContext === context
+      ? attachment
+      : ComposerAttachmentDraftV1Schema.parse({
+        ...attachment,
+        presentation: { ...attachment.presentation, dispatchContext: context },
+      }));
+  }
+  return attachments;
+}
 
 /** Admission replaces a staged claim with the one durable SessionMedia reference. */
 export const ComposerAttachmentInputV1Schema = withComposerAttachmentRecordSizeLimit(

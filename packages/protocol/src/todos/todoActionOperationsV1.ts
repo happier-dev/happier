@@ -1,7 +1,8 @@
-import { changeTodoAskV1, hasTodoEarlierWorkV1, createTodoItemV1, handoverTodoSavedLeadV1, readTodoLeadSessionIdV1, updateTodoItemV1, transitionTodoItemV1, resolveTodoStateV1, sameTodoAttempt,
+import { changeTodoAskV1, hasTodoEarlierWorkV1, matchTodoFormerWorkerSessionsV1, createTodoItemV1, handoverTodoSavedLeadV1, readTodoLeadSessionIdV1, updateTodoItemV1, transitionTodoItemV1, resolveTodoStateV1, sameTodoAttempt,
   isTodoBlockerFinishedV1, transitionTodoClaimV1, readTodoBeforeTakeV1, readTodoClaimedSessionIdV1, isTodoGiveBackTakeKeyV1, selectTodoOutsideTakeV1, readTodoOutsideTakeWorkBlockV1, isSupersededTodoClaimV1, readTodoResponsibleAccountIdV1, isTodoResponsibleOrAskedV1, readTodoClaimResultReplayV1, matchesTodoActiveTakeV1, matchesTodoTakeIdentityV1, matchesTodoTakeReplayV1, TodoItemV1StoredSchema, TodoIndexV1StoredSchema, type TodoAcceptanceActorV1, type TodoClaimAttemptBindingV1, type TodoClaimMutationV1,
   buildTodoSessionLinkKeyV1, buildTodoSessionLinkValueV1, TodoSessionLinkErrorV1, type TodoItemV1, type TodoIndexV1 } from './todoSessionLinkV1.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
+import { SessionEffectiveAccessV1Schema } from '../sessions/access/sessionEffectiveAccessV1.js';
 import { retainStoredFields } from '../json/retainStoredFields.js';
 import { resolveAnchoredListMoveV1 } from '../actions/anchoredListOrderV1.js';
 import { TodoReorderInputV1Schema, type ListReorderOutputV1 } from '../actions/listReorderAction.js';
@@ -63,7 +64,7 @@ const project = (item: TodoItemV1, version: number, requesterAccountId: string |
   const { settledClaim, takeReceipt: _takeReceipt, planOrigin: _planOrigin, formerWorkers, workSpendingAllowedAmount: _allowedAmount,
     workSaveEndedAttempt: _workSaveEndedAttempt, changesRequested, creationIntent, trackerCopyAttempt,
     ask: itemAsk,
-    runLink, owner, assignee, completedBy, ...todo } = item;
+    runLink, owner, assignee, completedBy, linkedSessions, ...todo } = item;
   const ask = itemAsk?.by === requesterAccountId ? itemAsk : itemAsk === undefined ? undefined : (() => {
     const { accessBefore: _accessBefore, ...visibleAsk } = itemAsk;
     return visibleAsk;
@@ -94,6 +95,11 @@ const project = (item: TodoItemV1, version: number, requesterAccountId: string |
   const responsible = readTodoResponsibleAccountIdV1({ owner, assignee });
   const hiddenLead = requesterAccountId !== ownerAccountId && assignee?.kind === 'session'
     && (item.planOrigin?.sessionId === assignee.sessionId || formerWorkers?.includes(digestTodoWorkerSessionIdV1(assignee.sessionId)));
+  // A replaced claim's bare, untitled link is a historical lookup hint, not a Session grant.
+  const visibleLinks = linkedSessions === undefined ? undefined : Object.fromEntries(
+    Object.entries(linkedSessions).filter(([, link]) => link.session !== undefined
+      || (ownerAccountId === requesterAccountId && link.title !== '')));
+
   return { ...todo, state, version,
     ...(ask === undefined ? {} : { ask }),
     ...(ownerAccountId === requesterAccountId && Object.keys(lifecycle).length > 0 ? { lifecycle } : {}),
@@ -102,6 +108,7 @@ const project = (item: TodoItemV1, version: number, requesterAccountId: string |
     ...(canSeeCompletedBy ? { completedBy } : {}),
     ...(responsible === undefined ? {} : { owner: responsible }),
     ...(assignee === undefined || assignee.kind === 'person' || hiddenLead ? {} : { assignee }),
+    ...(visibleLinks === undefined ? {} : { linkedSessions: visibleLinks }),
     ...(savedLeadSessionId === undefined ? {} : { savedLeadSessionId }),
     ...(returnedRun === undefined ? {} : { runLink: returnedRun }),
     ...(!hasTodoEarlierWorkV1({ group: todo.group, formerWorkers, settledClaim, lastReturned }) ? {} : { hadEarlierWorker: true as const }),
@@ -263,6 +270,30 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
       ...(resource.ownerDisplayName === undefined ? {} : { ownerDisplayName: resource.ownerDisplayName }),
       ...(resource.sharedByName === undefined ? {} : { sharedByName: resource.sharedByName }),
     });
+    const projectExactResource = async (task: OpenedTaskResourceV1) => {
+      const view = projectResource(task);
+      const transport = args.resources;
+      if (!transport || !hasTodoEarlierWorkV1(task.todo)) return view;
+      const hints = Object.entries(task.todo.linkedSessions ?? {}).filter(([, link]) => link.session === undefined && link.title === '');
+      if (hints.length === 0) return view;
+      const ownIds = (await Promise.all(hints.map(async ([id]) => {
+        const response = await transport.request({ method: 'GET', path: `/v2/sessions/${encodeURIComponent(id)}?accessProjectionVersion=1` })
+          .catch(() => null);
+        const body = response?.body;
+        if (response?.status !== 200 || !body || typeof body !== 'object' || !('session' in body)) return [];
+        const session = body.session;
+        if (!session || typeof session !== 'object' || !('id' in session) || session.id !== id || !('effectiveAccess' in session)) return [];
+        const access = SessionEffectiveAccessV1Schema.safeParse(session.effectiveAccess);
+        return access.success && access.data.level === 'owner' ? [id] : [];
+      }))).flat();
+      args.requireCurrent();
+      const matches = matchTodoFormerWorkerSessionsV1(task.todo, ownIds);
+      if (matches.length === 0) return view;
+      return { ...view, linkedSessions: { ...view.linkedSessions, ...Object.fromEntries(matches.map(sessionId => {
+        const session = { ...args.scope, sessionId };
+        return [buildTodoSessionLinkKeyV1(session), { ...task.todo.linkedSessions![sessionId], session }];
+      })) } };
+    };
     const readGraphSelection = (useResources: boolean) => async (addresses: readonly TaskResourceAddressV1[]): Promise<TaskGraphInventory> => {
       try {
         if (useResources && resources) {
@@ -1175,7 +1206,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
             if (!listed) inventory.push(target);
             preview = await computePreview(target, inventory, unavailable, other);
           }
-          return { status: 'applied', scope: args.scope, ...await projectExactRead(projectResource(current, read.sharePreview), true),
+          return { status: 'applied', scope: args.scope, ...await projectExactRead(read.sharePreview ? projectResource(current, true) : await projectExactResource(current), true),
             ...projectTodoReturnTimeV1(current.todo.settledClaim),
             ...(preview === undefined ? {} : { preview }) };
         }

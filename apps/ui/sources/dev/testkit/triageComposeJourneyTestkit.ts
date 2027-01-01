@@ -24,11 +24,14 @@ import { createBoundPluginSurfaceController } from '@/components/plugins/surface
 import { createCanonicalPluginReactNativeHostApiAdapter } from '@/components/plugins/reactNative/hostApi';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
+import { createExistingSessionComposerDocumentOwner } from '@/components/sessions/composer/existingSessionComposerDocumentOwner';
+import { submitSessionDraft } from '@/components/sessions/composer/submitSessionDraft';
+import { sendSessionMessageWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionSendMessage';
 import { createNewSessionComposerDocumentOwner } from '@/components/sessions/composer/newSessionComposerDocumentOwner';
 import { projectComposerDocumentSnapshot } from '@/components/sessions/composer/composerSnapshotProjection';
 import { buildComposerSnapshotStructuredInputMetaOverrides } from '@/components/sessions/composer/composerScopeAdapters';
 import { createComposerPresentationHostHandlers, createComposerPresentationTransactionApplier,
-    registerComposerPresentationTarget, notifyComposerPresentationTargetChanged } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
+    registerComposerPresentationTarget, registerSessionComposerPresentationTarget, notifyComposerPresentationTargetChanged } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { createComposersService } from '../../../../../packages/plugin-ui/src/composer/service';
 import { PLUGIN_MANIFEST } from '../../../../../packages/plugins/triage/src/manifest';
 import { renderSurface } from '../../../../../packages/plugins/triage/src/composer/entryPicker';
@@ -98,6 +101,7 @@ function ExecutableTargetPresentation(props: Readonly<{
 /** Register the real document for a cross-app dispatch test and expose its public host methods. */
 export async function mountUiTriageDispatchComposer(input: Readonly<{
     machineId: string;
+    sessionId?: string;
     text: string;
     selection: NonNullable<ComposerSnapshotV1['selection']>;
     publishSnapshot(ref: ComposerRefV1, snapshot: ComposerSnapshotV1): void;
@@ -106,7 +110,10 @@ export async function mountUiTriageDispatchComposer(input: Readonly<{
     if (!scope) throw new Error('Composer Account scope missing');
     await prepareSessionDraftPersistenceStorage();
     const { attachments, declaration } = await readTriageComposerAttachmentCatalog(input.machineId, scope.serverId);
-    const composer = createNewSessionComposerDocumentOwner({ scope, ref: { kind: 'newSession', instanceId: randomUUID() } });
+    const sessionTarget = input.sessionId ? { ...scope, sessionId: input.sessionId } : null;
+    const composer = sessionTarget
+        ? createExistingSessionComposerDocumentOwner({ scope, ref: { kind: 'session', sessionId: sessionTarget.sessionId } })
+        : createNewSessionComposerDocumentOwner({ scope, ref: { kind: 'newSession', instanceId: randomUUID() } });
     composer.replaceDocument({ text: input.text, structuredInputMentions: [], composerAttachments: [] });
     let selection = input.selection;
     const readSnapshot = () => projectComposerDocumentSnapshot({ owner: composer, attachmentCatalog: { entriesById: attachments },
@@ -120,7 +127,7 @@ export async function mountUiTriageDispatchComposer(input: Readonly<{
         handlers.dispose();
         throw new Error('Dispatch journey requires Composer reads, transactions and subscriptions');
     }
-    const unregister = registerComposerPresentationTarget(composer.ref, {
+    const target: Parameters<typeof registerComposerPresentationTarget>[1] = {
         readScope: () => scope, readRevision: () => composer.read().revision, replace: () => composer.read().revision, readSnapshot,
         commitDocument: ({ expectedRevision, mutation }) => {
             const result = composer.apply(expectedRevision, mutation);
@@ -128,7 +135,10 @@ export async function mountUiTriageDispatchComposer(input: Readonly<{
             return result;
         },
         commitDocumentEmitsChange: true, createAttachmentInstanceId: randomUUID,
-    });
+    };
+    const unregister = sessionTarget
+        ? registerSessionComposerPresentationTarget(sessionTarget, target)
+        : registerComposerPresentationTarget(composer.ref, target);
     const unobserve = composer.observe(() => notifyComposerPresentationTargetChanged(composer.ref));
     const envelope = (method: PluginUiHostApiRequestEnvelopeV1['method'], payload: PluginUiHostApiRequestEnvelopeV1['payload']): PluginUiHostApiRequestEnvelopeV1 => ({
         version: 1, requestId: randomUUID(), method, payload,
@@ -153,6 +163,19 @@ export async function mountUiTriageDispatchComposer(input: Readonly<{
         readSnapshot,
         readStructuredInput: () => buildComposerSnapshotStructuredInputMetaOverrides(readSnapshot()).happierStructuredInputV1,
         hostHandlers,
+        async submitDraft() {
+            if (!sessionTarget) throw new Error('Expected a Session Composer');
+            return await submitSessionDraft({ sessionTarget });
+        },
+        async enqueueDraft(localId: string, retainForRetry?: true) {
+            if (!sessionTarget) throw new Error('Expected a Session Composer');
+            const snapshot = readSnapshot();
+            return await sendSessionMessageWithServerScope({
+                ...sessionTarget, message: snapshot.text, messageLocalId: localId, targetMachineId: input.machineId,
+                metaOverrides: buildComposerSnapshotStructuredInputMetaOverrides(snapshot),
+                requestedAction: { v: 1, kind: 'enqueue' }, retainForRetry,
+            });
+        },
         close() { handlers.dispose(); unobserve(); unregister(); },
     };
 }

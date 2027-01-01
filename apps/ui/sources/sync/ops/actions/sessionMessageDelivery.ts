@@ -4,11 +4,12 @@ import { MANAGED_LIFECYCLE_PENDING } from '@happier-dev/protocol/machines/manage
 import { normalizeSpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { SessionAttachmentHandleV1 } from '@happier-dev/protocol/transfers/sessions/sessionAttachmentHandleV1';
-import { ActionExecuteFailureSchema, isActionOutcomeUnknownErrorCodeV1, projectActionFailureCauseV1, projectUnexpectedActionFailureV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure, projectActionFailureCauseV1, projectUnexpectedActionFailureV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { supportsMachineOperationProtocolCapabilityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { supportsSessionMessageInputJsonSchema } from '@happier-dev/protocol/actions/actionInputJsonSchemaValidation';
 import { withSessionMessageModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
 import { hasUnsupportedParticipantTeamMessageContentV1, readParticipantRecipientRoutingIdentityV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { buildTrustedHostSessionInputAdmissionV1, buildUnavailableSessionInputTargetFailureV1, rejectUnavailableSessionInputV1, supportsAccountPendingForSessionInput } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { isApprovalResultRouteAwayV1 } from '@happier-dev/protocol/approvals/approvalRequestTransition';
@@ -38,6 +39,7 @@ import { renewLentConnectedAccountsInContext, renewReportedLentConnectedAccountI
 import { resolveSessionMessageMachineId, type readMachineControlTargetForSessionAuthority } from '@/sync/ops/sessionMachineTarget';
 import { SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 import { projectServerScopedSessionSendMessageResult, sendSessionMessageWithServerScope, STALE_SESSION_ATTACHMENTS } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionSendMessage';
+import { HappyError } from '@/utils/errors/errors';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { captureLazyActionAccountContext, withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
@@ -320,9 +322,9 @@ export function createSessionMessageDelivery(params: Readonly<{
         || args.actionCaller?.kind === 'plugin' || args.sessionInputSource !== undefined
         || args.context.authority === 'account_automation' || composerSubmission?.legacyAttachments !== undefined;
       const checksStoppedMachineVisibility = authoredByPerson && target.stopped && !isRecipient && machineId !== null;
-      const hiddenByHome = checksStoppedMachineVisibility
-        && (requiresTargetInputSchema || startsWithoutSignIn)
-        && (await readActionMachineAtHome(account, machineId, signal)).notFound;
+      const stoppedMachineAtHome = checksStoppedMachineVisibility && (requiresTargetInputSchema || startsWithoutSignIn)
+        ? await readActionMachineAtHome(account, machineId, signal) : undefined;
+      const hiddenByHome = stoppedMachineAtHome?.notFound === true;
       const pendingForHiddenMachine = hiddenByHome && args.requestedAction?.kind === 'enqueue';
       // The Machine starts a stopped Session for any message it is handed, so one that is only queued isn't handed to it.
       const onlyQueued = homeResume === 'queue_only' && target.stopped;
@@ -351,7 +353,14 @@ export function createSessionMessageDelivery(params: Readonly<{
         request: { ...hostInputAdmission.request, replyIntent: { mode: 'return' as const, humanOrigin } },
       } : args.inputAdmission ?? (args.callerSurface === 'agent' && actionContext.surface === 'ui'
         ? buildTrustedHostSessionInputAdmissionV1(args.callerSurface) : undefined));
-      const canWaitAtHome = account.credentialAuthorityKind === 'account'
+      const composerAttachments = 'message' in authoredInput ? authoredInput.structuredInput?.composerAttachments : undefined;
+      // Mounted and offscreen Composer Send carry their draft through the same submission port.
+      const pendingTriageReferences = actionContext.surface === 'ui' && actionContext.authority === 'present_user'
+        && composerSubmission?.sourceComposerRef.kind === 'session' && composerSubmission.sourceComposerRef.sessionId === sessionId
+        && !composerSubmission.legacyAttachments && composerAttachments?.length
+        ? composerAttachments.every((await import('../prepareRequesterComposerAttachments')).isTriageEntryAttachment)
+        : false;
+      const canWaitAtHomeOnScopedMachine = account.credentialAuthorityKind === 'account'
         && (!args.actionCaller || args.actionCaller.kind === 'host')
         && (isApprovalResult ? approvalResultMayWait
           : args.context.authority !== 'account_automation' && !args.context.actionRequestAttributionV1)
@@ -365,7 +374,9 @@ export function createSessionMessageDelivery(params: Readonly<{
           ...(isRecipient && args.reply !== 'return' ? { reply: undefined, wait: undefined } : {}),
           ...((takesFiles || hasUploadedComposerFiles) && args.authoredInput.structuredInput
             ? { structuredInput: { ...args.authoredInput.structuredInput, sessionAttachments: undefined } } : {}),
+          ...(pendingTriageReferences ? { preparesComposerAttachments: true } : {}),
           request: homeAdmission?.request });
+      const canWaitAtHome = canWaitAtHomeOnScopedMachine && !pendingTriageReferences;
       const renewal = !isApprovalResult && !args.sessionInputSource && !participantRecipient && 'message' in authoredInput
         && args.requestedAction?.kind !== 'reset_start'
         ? renewReportedLentConnectedAccountInContext(account, target,
@@ -375,14 +386,24 @@ export function createSessionMessageDelivery(params: Readonly<{
       if (renewalRefusal) return renewalRefusal;
       const isMountedReviewApply = actionContext.retainReviewSessionMessageForRetry === true
         && actionContext.surface === 'ui' && actionContext.authority === 'present_user' && (args.actionCaller ?? actionContext.actionCaller)?.kind === 'host';
+      let requesterStructuredInput: AuthoredStructuredInput;
       const waitAtHome = async (resumeWhenAvailable?: boolean, withFiles?: Pick<typeof args, 'message' | 'messageMeta'>,
         retainForRetry?: true) => {
         if (resumeWhenAvailable && target.stopped && !isRecipient && !isApprovalResult) {
           const refusal = await renewLentConnectedAccountsInContext(account, target, signal);
           if (refusal) return refusal;
         }
+        const meta = withFiles?.messageMeta ?? args.messageMeta;
+        const messageMeta = requesterStructuredInput ? {
+          ...meta,
+          [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: {
+            ...requesterStructuredInput,
+            ...readRecord(meta?.[HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]),
+            composerAttachments: requesterStructuredInput.composerAttachments,
+          },
+        } : meta;
         const waiting = await withActionAccountRequestSignal(account, signal, pendingSignal =>
-          deliverSessionMessageToAccountPending({ ...args, ...withFiles, serverId: account.serverId, signal: pendingSignal,
+          deliverSessionMessageToAccountPending({ ...args, ...withFiles, messageMeta, serverId: account.serverId, signal: pendingSignal,
             inputAdmission: homeAdmission },
           resumeWhenAvailable ?? defaultResumeWhenAvailable, { retainForRetry,
             reviewApplyRetrySelection: isMountedReviewApply ? actionContext.reviewApplyRetrySelection : undefined }));
@@ -474,6 +495,10 @@ export function createSessionMessageDelivery(params: Readonly<{
         const resume = homeResume !== 'queue_only';
         return takesFiles && machineId ? await waitWithFiles(machineId, resume) : await waitAtHome(resume);
       }
+      // The Home carries the message to a scoped Session without lending the person's sign-in.
+      if (pendingWithoutSignIn && pendingTriageReferences && canWaitAtHomeOnScopedMachine) {
+        return await waitAtHome(asksForStart ? true : undefined);
+      }
       if (!isApprovalResult && canWaitAtHome
         && (isRecipient || pendingForManagedStart || pendingWhileOffline || pendingForHiddenMachine || pendingWithoutSignIn
           || pendingForStoppedSession || onlyQueued)) {
@@ -506,7 +531,7 @@ export function createSessionMessageDelivery(params: Readonly<{
       // The exact Action route can learn this before the App's Machine list. The Home can still take the message.
       const waitAfterSignInRefusal = (refusal: Pick<ActionExecuteFailure, 'effectAttempted' | 'failureCause'>,
         files?: Awaited<ReturnType<typeof uploadFiles>>) => {
-        if (!canWaitAtHome || args.requestedAction?.kind === 'reset_start' || refusal.effectAttempted !== false
+        if (!canWaitAtHomeOnScopedMachine || args.requestedAction?.kind === 'reset_start' || refusal.effectAttempted !== false
           || !isSessionWithoutRequesterSignInCauseV1(refusal.failureCause)) return null;
         if (isApprovalResult) return queueApprovalResult();
         const resume = asksForStart ? true : undefined;
@@ -572,7 +597,8 @@ export function createSessionMessageDelivery(params: Readonly<{
           const refusal = normalizeActionExecutorThrownError(error, 'session.message.input_schema');
           const queued = isApprovalResult ? await queueIfAway(refusal.errorCode) : null;
           if (queued) return queued;
-          const waiting = waitAfterSignInRefusal(refusal);
+          // Only the schema read ran, so the Send itself has had no effect.
+          const waiting = waitAfterSignInRefusal({ ...refusal, effectAttempted: false });
           if (waiting) return await waiting;
           if (waitsAfterRefusal(refusal)) return await waitWithFiles(machineId, asksForStart ? true : undefined);
           if (personAuthoredInApp && !isApprovalResult) {
@@ -592,6 +618,27 @@ export function createSessionMessageDelivery(params: Readonly<{
         throwIfAborted(signal);
         if (!supportsSessionMessageInputJsonSchema(advertisedInputSchema, input)) {
           return { ok: false, errorCode: 'session_input_target_update_required', error: 'session_input_target_update_required' };
+        }
+      }
+      if (composerSubmission && 'message' in input && input.structuredInput?.composerAttachments?.length) {
+        const attachments = input.structuredInput.composerAttachments;
+        try {
+          const { prepareRequesterComposerAttachments } = await import('../prepareRequesterComposerAttachments');
+          const prepared = await withActionAccountRequestSignal(account, signal, readSignal =>
+            prepareRequesterComposerAttachments({ attachments, scope: account.accountLifetime.scope, machineId,
+              signal: readSignal, account, machineAtHome: stoppedMachineAtHome }));
+          if (!composerSubmission.isCurrent() || !account.accountLifetime.isCurrent() || signal?.aborted) {
+            return { ok: false, errorCode: 'session_account_scope_retired', error: 'session_account_scope_retired' };
+          }
+          if (prepared.some((attachment, index) => attachment !== attachments[index])) {
+            const { RawIngressStructuredInputV1Schema } = await import('@happier-dev/protocol/runtime/input/structuredInputV1');
+            requesterStructuredInput = RawIngressStructuredInputV1Schema.parse({ ...input.structuredInput, composerAttachments: prepared });
+            input = { ...input, structuredInput: requesterStructuredInput };
+          }
+        } catch (error) {
+          const failure = parseActionExecuteFailure(error instanceof HappyError ? error.cause : error);
+          if (failure) return failure;
+          throw error;
         }
       }
       // Only a running Session takes files; the message alone would start it, but the files go first.

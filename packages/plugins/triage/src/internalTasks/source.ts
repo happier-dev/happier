@@ -14,15 +14,14 @@ import type { InternalTaskBaseUnavailableV1, InternalTaskStartAdmissionV1, Inter
 import { classifyTriageReadRefusalV1, TRIAGE_EXACT_READ_CONTENT_WITHHELD_MESSAGE_V1 } from '../sourceResourceFailure.js';
 import { isPluginActionApprovalRequestCreated, type ActionApprovalRequestCreatedResult, type PluginActionInputById, type PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import {
-  projectTriageDisplayTextV1, projectTriageTaskReturnMergeV1,
+  INTERNAL_TASK_STATES_V1, internalTaskStateV1, projectInternalTaskObservationContentV1, projectInternalTaskSessionDisplayV1, projectTriageDisplayTextV1, projectTriageTaskReturnMergeV1,
   type TriageGetPresentV1,
-  type TriageConfiguredSourceInstanceV1, type TriageEntryRefV1, type TriageEntryStateV1,
+  type TriageConfiguredSourceInstanceV1, type TriageEntryRefV1,
   type TriageDetailSurfaceInputV1, type TriageGetInputV1, type TriageGetResultV1, type TriageScanInputV1, type TriageScanResultV1,
   type TriageSourceEntryLocalRefV1, type TriageTaskFieldsV1,
   type TriageTaskCreateInputV1, type TriageTaskEditInputV1, type TriageTaskTransitionInputV1,
   type TriageTaskWriteResultV1, type TriageSourceLinkSessionInputV1, type TriageSourceLinkSessionResultV1,
   type TriageSourceReadSessionLinksInputV1, type TriageSourceReadSessionLinksResultV1, type TriageSourceSessionLinksSliceV1,
-  TRIAGE_TASK_STATE_WORDS_V1,
 } from '@happier-dev/triage-protocol/v1';
 
 import { INTERNAL_TASK_SOURCE_V1, INTERNAL_TASK_SOURCE_LABEL_V1, INTERNAL_TASK_OWNERSHIP_SCOPE_V1, internalTaskLocalRefV1, internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1, type TaskResourceAddressV1 } from './identity.js';
@@ -32,6 +31,8 @@ import { readInternalTaskAskV1, type InternalTaskDetailDataV1 } from './detailDa
 import { INTERNAL_TASK_DATA_UNAVAILABLE_V1 } from './failure.js';
 import { indexTriagePersonalTaskOrderV1 } from './listProjection.js';
 export { INTERNAL_TASK_DRAFT_V1, isInternalTaskConfiguredInstanceV1 } from './configuration.js';
+export { INTERNAL_TASK_STATES_V1, internalTaskStateV1 };
+export { projectInternalTaskSessionDisplayV1 } from '@happier-dev/triage-protocol/v1';
 
 export type TaskList = Extract<PluginActionResultById['tasks.internal.list'], { status: 'ok' }>;
 /** This source addresses one Task, so a saved plan's answer never comes back to it. */
@@ -67,19 +68,6 @@ export const INTERNAL_TASK_SORT_FIELDS_V1 = Object.freeze(['updated', 'created',
 export const INTERNAL_TASKS_FOLDED_SUFFIX_REASON_V1 = 'internalTasksFoldedSuffix' as const;
 /** Fields this adapter maps to internal task writes; the contribution advertises this same subset. */
 export const INTERNAL_TASK_EDIT_FIELDS_V1 = Object.freeze(['title', 'body', 'howTested', 'assigneeIds', 'labelIds', 'dueDate', 'parent', 'blockedBy', 'discussion'] as const);
-type InternalTaskStatePresentation = TriageEntryStateV1 & Readonly<{ nativeLabel: string }>;
-const TASK_STATE_PRESENTATION = {
-  backlog: { presentation: 'active', stage: 'backlog', nativeLabel: TRIAGE_TASK_STATE_WORDS_V1.backlog },
-  unstarted: { presentation: 'active', stage: 'unstarted', nativeLabel: TRIAGE_TASK_STATE_WORDS_V1.unstarted },
-  started: { presentation: 'active', stage: 'started', nativeLabel: TRIAGE_TASK_STATE_WORDS_V1.started },
-  ready_for_review: { presentation: 'active', stage: 'started', nativeLabel: TRIAGE_TASK_STATE_WORDS_V1.ready_for_review },
-  completed: { presentation: 'resolved', completionReason: 'completed', nativeLabel: TRIAGE_TASK_STATE_WORDS_V1.completed },
-  canceled: { presentation: 'closed', completionReason: 'canceled', nativeLabel: TRIAGE_TASK_STATE_WORDS_V1.canceled },
-} as const satisfies Record<Task['state'], InternalTaskStatePresentation>;
-export const INTERNAL_TASK_STATES_V1 = Object.keys(TASK_STATE_PRESENTATION) as (keyof typeof TASK_STATE_PRESENTATION)[];
-export function internalTaskStateV1(state: Task['state']): InternalTaskStatePresentation {
-  return TASK_STATE_PRESENTATION[state];
-}
 
 function ownerOf(task: Task, list: Pick<TaskList, 'scope'>): string { return task.ownerAccountId ?? list.scope.accountId; }
 function taskKey(id: string, ownerAccountId: string): string { return JSON.stringify([ownerAccountId, id]); }
@@ -410,21 +398,6 @@ export function projectInternalTaskJobsV1(list: TaskList): ReadonlyMap<Task, Int
   return jobs;
 }
 
-export function projectInternalTaskSessionDisplayV1(taskId: string, title: string) {
-  const displayTitle = title || taskId;
-  return {
-    locator: { v: 1 as const, displayPath: displayTitle, routingToken: taskId },
-    snapshot: { title: displayTitle, scopeLabel: INTERNAL_TASK_SOURCE_LABEL_V1 },
-  };
-}
-
-export function projectInternalTaskHeadingV1(task: Pick<Task, 'id' | 'title' | 'state'>) {
-  const title = projectTriageDisplayTextV1(task.title);
-  const display = projectInternalTaskSessionDisplayV1(task.id, title.value);
-  return { ...display, snapshot: { ...display.snapshot, state: internalTaskStateV1(task.state), facts: [] },
-    truncated: title.truncated };
-}
-
 /** How the reader is involved in a Task: this decides whether it stands under Mine. */
 function involvementOf(task: Task, list: Pick<TaskList, 'scope'>): ('assignee' | 'author' | 'shared')[] {
   return [...(task.owner === list.scope.accountId ? ['assignee' as const] : []),
@@ -433,7 +406,9 @@ function involvementOf(task: Task, list: Pick<TaskList, 'scope'>): ('assignee' |
 }
 
 function observation(task: Task, list: Pick<TaskList, 'scope'>, children?: TaskChildren,
+  content = projectInternalTaskObservationContentV1(task),
 ): Extract<TriageGetResultV1, { kind: 'present' }> {
+  const { title, scopeLabel, state, facts, projectionTruncated } = content.snapshot;
   const dueDate = taskDueDate(task);
   const ownerAccountId = ownerOf(task, list);
   const assignee = task.owner;
@@ -442,13 +417,12 @@ function observation(task: Task, list: Pick<TaskList, 'scope'>, children?: TaskC
   const assigneeLabel = assignee === undefined && task.assignee === undefined ? null
     : assigneeName === undefined ? undefined : projectTriageDisplayTextV1(assigneeName).value || undefined;
   const ref = (id: string) => taskRef(id, ownerAccountId, list.scope.accountId);
-  const heading = projectInternalTaskHeadingV1(task);
   return {
     kind: 'present', localRef: internalTaskLocalRefV1(task.id, ownerAccountId === list.scope.accountId ? undefined : ownerAccountId),
-    locator: heading.locator,
-    snapshot: { v: 1, ...heading.snapshot, scopeDisplayName: INTERNAL_TASK_SOURCE_LABEL_V1,
+    locator: content.locator,
+    snapshot: { v: 1, title, scopeLabel, scopeDisplayName: INTERNAL_TASK_SOURCE_LABEL_V1,
       scopeUnitId: ownerAccountId === list.scope.accountId ? INTERNAL_TASK_OWNERSHIP_SCOPE_V1.mine : INTERNAL_TASK_OWNERSHIP_SCOPE_V1.shared,
-      createdAtMs: task.createdAt,
+      state, createdAtMs: task.createdAt, facts,
       ...(task.labels === undefined ? {} : { labels: task.labels }),
       ...(task.labelColors === undefined ? {} : { labelColors: task.labelColors }),
       ...(task.access === 'view' ? { taskCapabilities: { editFields: [], transitions: [] } } : {}),
@@ -464,7 +438,7 @@ function observation(task: Task, list: Pick<TaskList, 'scope'>, children?: TaskC
           total: children.tasks.length, entries: children.tasks.map(child => ref(child.id)),
           ...(children.complete ? { completed: children.tasks.filter(child => child.done).length, complete: true as const } : {}),
         } } : {}) },
-      ...(heading.truncated ? { projectionTruncated: true } : {}),
+      ...(projectionTruncated ? { projectionTruncated } : {}),
     },
     viewer: { involvement: involvementOf(task, list), sourceAttention: { level: 'none' } }, sourceUpdatedAtMs: task.updatedAt,
   };
@@ -629,9 +603,9 @@ function taskGetResult(task: Task, list: Pick<TaskList, 'scope'>, localRef: Tria
   const { savedJobLeadSessionId, hasEarlierWork } = readInternalTaskStatusFacts(task);
   const pause = task.readiness?.ready === false && task.readiness.reason === 'on_hold' ? task.readiness : undefined;
   const pauseHolder = pause?.taskId === task.id ? task : holderTask;
-  return { ...observation(task, list, children), localRef, taskFields: {
-    title: task.title, body: task.notes ?? '', howTested: task.howTested ?? '',
-    assigneeIds: assignee === undefined ? [] : [assignee],
+  const content = projectInternalTaskObservationContentV1(task);
+  return { ...observation(task, list, children, content), localRef, taskFields: {
+    title: task.title, body: content.body, howTested: task.howTested ?? '', assigneeIds: assignee === undefined ? [] : [assignee],
     labelIds: [...(task.labels ?? [])], dueDate: taskDueDate(task),
     parent: task.parentId === undefined ? null : taskRef(task.parentId, owner, list.scope.accountId),
     blockedBy: (task.blockedBy ?? []).map(blocker => blockerRef(blocker, owner, list.scope.accountId)),

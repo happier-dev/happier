@@ -478,6 +478,8 @@ describe('executeTranscriptRollbackAction', () => {
   it('prefills the session draft with its references after rollback-to-point succeeds', async () => {
     executeSpy.mockResolvedValueOnce({ ok: true, result: { ok: true } });
     const token = '[Auth fix](happier-ref:session:auth)';
+    const attachment = { v: 1, instanceId: 'issue-42', attachment: { pluginId: 'acme.issues', localId: 'issue' },
+      key: '42', value: { issueId: 42 }, presentation: { label: 'Issue #42', typeLabel: 'Issue' } };
     const message: UserTextMessage = {
       kind: 'user-text',
       id: 'source',
@@ -488,6 +490,7 @@ describe('executeTranscriptRollbackAction', () => {
       meta: MessageMetaSchema.parse({
         happierStructuredInputV1: {
           v: 1,
+          composerAttachments: [{ ...attachment, presentation: { ...attachment.presentation, dispatchContext: 'Earlier issue text' } }],
           mentions: [
             {
               kind: 'happier.session',
@@ -524,6 +527,7 @@ describe('executeTranscriptRollbackAction', () => {
         sessionId: 'session-1',
         patch: expect.objectContaining({
           text: message.text,
+          attachments: [attachment],
           mentions: [
             expect.objectContaining({
               ref: 'session:auth',

@@ -11,6 +11,8 @@ import { isScmDiffSummaryRunAction } from '@happier-dev/protocol/actions/actionS
 import { isScmRefineInputPurposeV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { randomUUID } from 'node:crypto';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
+import { TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1, TriageComposerEntryIdentityValueV1Schema } from '@happier-dev/triage-protocol/v1';
 import { isRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { readAgentStartCallerWorkDepthV1, AgentStartSessionCallerV1Schema } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
 import { isHostApprovalResultInputV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -381,9 +383,40 @@ export function createCliMessageActionDeps(
         });
       };
 
+      const requesterAccountId = context?.externalActionExecutionAuthorization?.binding.accountId
+        ?? context?.runtimeAccountId ?? readAccountIdFromToken(credentials.token) ?? '';
+      const hasTriageEntryAttachment = pluginCaller !== null && attachments?.some((attachment) => (
+        attachment.attachmentLocalId === TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1.localId
+        && TriageComposerEntryIdentityValueV1Schema.safeParse(attachment.value.value).success
+      )) === true;
+      const isLentAttachmentDestination = async (transport: ResolvedSessionTransport): Promise<boolean> => {
+        if (!hasTriageEntryAttachment || !requesterAccountId) return false;
+        const { resolveSessionInputTargetMachineId } = await import('@/session/services/sessionInputAdmissionIdentity');
+        const decryptedMetadata = await withProjectHome(() => readSessionOwnerMetadataViewFromOpenedContent({
+          credentials, rawSession: transport.rawSession, accountEncryptionMode: transport.accountEncryptionCurrentness.mode,
+          ctx: transport.ctx ?? undefined,
+        }));
+        signal?.throwIfAborted();
+        const machineId = resolveSessionInputTargetMachineId({ rawSession: transport.rawSession, decryptedMetadata });
+        if (!machineId) return false;
+        const binding = context?.externalActionExecutionAuthorization?.binding;
+        const { isLentTriageAttachmentDestinationV1 } = await import('@/session/composer/prepareTriageAttachmentDispatchContextsOnRequesterV1');
+        return withProjectHome(() => isLentTriageAttachmentDestinationV1({
+          credentials, machineId, requesterAccountId,
+          ...(binding ? { requesterBinding: binding } : {}),
+          ...(signal ? { signal } : {}),
+        }));
+      };
+      let lentAttachmentDestination: boolean | undefined;
+      if (hasTriageEntryAttachment && canRouteOriginalAccountInput && !params.machineAdmissionTransport) {
+        const transport = await resolveTransportForSession(sessionId, signal, undefined, context?.expectedSessionAddress);
+        if (transport.ok) lentAttachmentDestination = await isLentAttachmentDestination(transport);
+      }
+
       const needsMcpInputRelay = callerSurface === 'mcp' && actionCaller?.kind === 'host'
         && messageMeta !== undefined;
-      if ((pluginLocalId || needsMcpInputRelay) && authoredInput && !params.machineAdmissionTransport && canRouteOriginalAccountInput) {
+      if ((pluginLocalId || needsMcpInputRelay) && authoredInput && !params.machineAdmissionTransport
+        && canRouteOriginalAccountInput && lentAttachmentDestination !== true) {
         // The selected daemon admits the original Action input and prepares its
         // metadata. The MCP schema accepts authored context, not prepared metadata.
         const execution = await dispatchOriginalInput(authoredInput);
@@ -497,6 +530,7 @@ export function createCliMessageActionDeps(
             code: 'session_input_rejoin_unavailable',
           };
         }
+        const requesterSide = !persisted && (lentAttachmentDestination ?? await isLentAttachmentDestination(transport));
         if (persisted) {
           try {
             const { validateComposerAttachmentRejoinCorrespondenceV1 } = await import("@/session/services/admitSessionStructuredInputV1");
@@ -514,6 +548,26 @@ export function createCliMessageActionDeps(
           rejoinedMessageMeta = persisted.meta;
           admittedComposerAttachments = persisted.composerAttachments;
         } else if (prepareAttachmentsOnSession) {
+          let sendStructuredInput = structuredInput;
+          if (requesterSide) {
+            const { prepareTriageAttachmentDispatchContextsOnRequesterV1 } = await import('@/session/composer/prepareTriageAttachmentDispatchContextsOnRequesterV1');
+            try {
+              const projected = await prepareTriageAttachmentDispatchContextsOnRequesterV1({
+                drafts: attachmentDrafts,
+                registry: composerAttachmentRegistry?.resolveForDispatch
+                  ? { resolveForDispatch: composerAttachmentRegistry.resolveForDispatch } : null,
+                requesterSide,
+                requesterAccountId,
+                sessionId: transport.sessionId,
+                localId: pluginLocalId,
+                ...(signal ? { signal } : {}),
+              });
+              sendStructuredInput = { ...structuredInput, composerAttachments: projected };
+            } catch (error) {
+              if (!isPluginError(error)) throw error;
+              return { ok: false as const, effectAttempted: false as const, errorCode: error.code, error: error.message };
+            }
+          }
           // The Session prepares its own attachments before the message that would wake it.
           const resumed = await resumeInactiveSessionTransport({ transport, localId: pluginLocalId,
             effectActionId: 'session.message.send', waitForReady: true,
@@ -522,7 +576,7 @@ export function createCliMessageActionDeps(
           if (!resumed.ok) return rejectUnavailableSessionInputV1('session.message.attachment_resume', resumed);
           const rawResponse = await callSessionRpcForTransport(transport,
             SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_PREPARE_V1,
-            { localId: pluginLocalId, text: authoredMessageText, structuredInput }, signal, null, { authorityCeiling: 'account_automation' });
+            { localId: pluginLocalId, text: authoredMessageText, structuredInput: sendStructuredInput }, signal, null, { authorityCeiling: 'account_automation' });
           const response = SessionPendingMessageComposerAdmissionPrepareResponseV1Schema.safeParse(rawResponse);
           if (!response.success || !response.data.ok) {
             const code = response.success && !response.data.ok ? response.data.errorCode : readRpcErrorCode(rawResponse);
@@ -571,8 +625,11 @@ export function createCliMessageActionDeps(
             messageLocalId: pluginLocalId,
             text: authoredMessageText,
             authored: attachments,
+            requesterSide,
+            requesterAccountId,
             ...(signal ? { signal } : {}),
           });
+          if (attachmentAdmission.status === 'refused') return attachmentAdmission.failure;
           if (attachmentAdmission.status === 'rejected') {
             return attachmentAdmission;
           }

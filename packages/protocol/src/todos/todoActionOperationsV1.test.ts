@@ -2602,8 +2602,10 @@ describe('Internal Task Action revisions', () => {
     expect(reopened.todo).not.toHaveProperty('handoff');
     expect(reopened.todo).not.toHaveProperty('branch');
 
-    // The returned Task still leads to both former workers, even though its result is now the last worker's.
-    expect.soft(reopened.todo.linkedSessions).toEqual({
+    // The stored Task retains both former workers while this response exposes only the history flag.
+    expect(reopened.todo.hadEarlierWorker).toBe(true);
+    expect(reopened.todo.linkedSessions).toEqual({});
+    expect(work.current().todo.linkedSessions).toEqual({
       [work.attempt.sessionId]: { title: '', linkedAt: expect.any(Number) },
       [next.sessionId]: { title: '', linkedAt: expect.any(Number) },
     });
@@ -2611,10 +2613,10 @@ describe('Internal Task Action revisions', () => {
     await expect(executeInternalTaskAction({ ...work, actionId: 'tasks.internal.read', input: { taskId: 'task' },
       requireCurrent() {}, createId: () => 'unused',
     })).resolves.toMatchObject({ status: 'applied', todo: {
-      linkedSessions: { [next.sessionId]: { title: '', linkedAt: expect.any(Number) } },
-      report: 'Last report',
+      hadEarlierWorker: true, report: 'Last report',
+      linkedSessions: expect.not.objectContaining({ [next.sessionId]: expect.anything() }),
     } });
-    expect(work.current().todo.linkedSessions).not.toHaveProperty(work.attempt.sessionId);
+    expect(Object.keys(work.current().todo.linkedSessions ?? {})).toEqual([next.sessionId]);
   });
 
   it('takes no status from the worker that handed over a Task after nobody works on it', async () => {
@@ -2630,8 +2632,9 @@ describe('Internal Task Action revisions', () => {
       return result.todo;
     };
     const released = await read();
-    // The link stays for the history and as the way to the chat.
-    expect(Object.keys(released.linkedSessions ?? {})).toEqual([work.attempt.sessionId]);
+    expect(released.hadEarlierWorker).toBe(true);
+    expect(released.linkedSessions).toEqual({});
+    expect(Object.keys(work.current().todo.linkedSessions ?? {})).toEqual([work.attempt.sessionId]);
     expect(selectTodoStatusSessionsV1(readTodoClaimedSessionIdV1(released), () => Object.keys(released.linkedSessions ?? {}),
       hasTodoEarlierWorkV1(released))).toEqual([]);
   });

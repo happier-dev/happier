@@ -2958,7 +2958,7 @@ async function enqueuePendingMessageV2Owned(params: {
         const response = await preparePendingMessageComposerAdmission(sessionId, {
             localId, text,
             structuredInput: RawIngressStructuredInputV1Schema.parse(metaOverrides?.[HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]),
-        }, { ...composerAdmissionOptions, signal: params.signal });
+        }, { ...composerAdmissionOptions, targetMachineId, accountScope: outboxScope, signal: params.signal });
         if (!response.ok) throw Object.assign(new Error(response.error), { code: response.errorCode });
         prepared = response;
         if (params.isCurrent && !await params.isCurrent()) {

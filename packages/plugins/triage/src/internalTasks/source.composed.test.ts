@@ -24,6 +24,8 @@ import { TriageSavedViewsCatalogValueV1Schema } from '../actions/savedViewsProto
 import { TriageCreateTaskActionResultV1Schema } from '../actions/tasksProtocol.js';
 import { ReviewCommentV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
 import { internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
+import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import { TaskResourceMutateRequestV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
 
 const scope = { serverId: 'home', accountId: 'account' };
 // Rechecked against ../0.2 HEAD 2bf968563bf2015455c0cd54bcc74e91f67891b9:
@@ -539,6 +541,76 @@ describe('registered internal Happier task source', () => {
       expect(links).toEqual({ kind: 'complete', links: [{ localRef: { ...localRef, collisionScope: 'account:other' },
         sessionId: 'my-session', linkedAtMs: 2, displayPath: 'Shared task' }] });
     }, list);
+  });
+  it('keeps the guest’s own Session on the shared Task page after handover', async () => {
+    const ownerAccountId = 'other';
+    const address = { taskId: predecessor.id, ownerAccountId };
+    const sharedRef = internalTaskLocalRefV1(predecessor.id, ownerAccountId);
+    const guestAttempt = { sessionId: 'guest-work' };
+    const ownerAttempt = { sessionId: 'owner-work' };
+    let row = { ...address, version: 1, access: 'edit', encryptionMode: 'plain', encryptedDataKey: null,
+      content: { t: 'plain', v: predecessor } };
+    const run = (accountId: string, actionId: string, input: unknown) =>
+      executeInternalTaskAction({
+        scope: { ...scope, accountId }, actionId: actionId as Parameters<typeof executeInternalTaskAction>[0]['actionId'],
+        input, requireCurrent() {}, createId: () => 'unused',
+        port: {
+          read: async () => ({ value: null, version: 0 }),
+          list: async () => [],
+          mutate: async () => { throw new Error('Shared Task writes use the resource'); },
+        },
+        resources: {
+          accountId, requireCurrent() {},
+          async request({ method, path, body }) {
+            if (path.startsWith('/v2/sessions/')) {
+              if (path !== '/v2/sessions/guest-work?accessProjectionVersion=1') return { status: 404, body: {} };
+              const level = accountId === scope.accountId ? 'owner' : 'view';
+              return { status: 200, body: { session: { id: guestAttempt.sessionId, effectiveAccess: {
+                v: 1, level, sources: level === 'owner' ? [{ kind: 'owner' }] : [{ kind: 'direct', shareId: 'share' }],
+                capabilities: projectSessionAccessCapabilitiesV1({ owner: level === 'owner', grants: [{ accessLevel: 'view', canApprovePermissions: false }] }),
+              } } } };
+            }
+            if (method === 'PUT') {
+              const write = TaskResourceMutateRequestV1Schema.parse(body);
+              if (write.expectedVersion !== row.version) return { status: 409, body: { error: 'task_version_conflict' } };
+              if (write.content.t !== 'plain') throw new Error('Expected plaintext Task');
+              row = { ...row, version: row.version + 1,
+                content: { t: 'plain', v: write.content.v as typeof predecessor } };
+            }
+            return { status: 200, body: path.includes('?selection=') ? { tasks: [row], selectionApplied: true } : row };
+          },
+          crypto: { randomBytes: () => new Uint8Array(32), openKey: async () => null, open: async () => null,
+            openAccount: async () => ({ value: null }), seal: async () => '', sealAccount: async () => '' },
+        },
+      });
+    const transition = (accountId: string, expectedVersion: number, claim: unknown) =>
+      run(accountId, 'tasks.internal.transition', { ...address, expectedVersion, state: 'started', claim });
+    expect(await transition(scope.accountId, 1, { kind: 'take', attemptBinding: guestAttempt }))
+      .toMatchObject({ status: 'applied', todo: { attemptBinding: guestAttempt, version: 2 } });
+    expect(await transition(ownerAccountId, 2, { kind: 'take', attemptBinding: ownerAttempt, replaceAttempt: guestAttempt }))
+      .toMatchObject({ status: 'applied', todo: { attemptBinding: ownerAttempt, version: 3 } });
+
+    const reopen = async (viewer: string, ref = sharedRef) => {
+      let result: ReturnType<typeof TriageGetResultV1Schema.parse> | undefined;
+      await withSource(async kit => {
+        result = TriageGetResultV1Schema.parse(await kit.invokeAction('internal/tasks/get-v1', { v: 1, instance, localRef: ref }));
+      }, undefined, (id, input) => run(viewer, id, input));
+      if (result?.kind !== 'present') throw new Error('Expected the handed-over Task to reopen');
+      return readInternalTaskDetailDataV1(result.detailData);
+    };
+    const reopened = await reopen(scope.accountId);
+    expect(reopened).toMatchObject({ assignedAgent: { sessionId: ownerAttempt.sessionId }, sessionLinks: {
+      kind: 'complete', links: expect.arrayContaining([expect.objectContaining({ sessionId: guestAttempt.sessionId })]),
+    } });
+    expect(reopened?.sessionLinks).not.toMatchObject({
+      links: expect.arrayContaining([expect.objectContaining({ sessionId: 'session-old' })]),
+    });
+    for (const [viewer, ref] of [[ownerAccountId, localRef], ['another-editor', sharedRef]] as const) {
+      expect((await reopen(viewer, ref))?.sessionLinks).not.toMatchObject({
+        links: expect.arrayContaining([expect.objectContaining({ sessionId: guestAttempt.sessionId })]),
+      });
+    }
+
   });
   it('preserves same-Home qualified shared Session links for the recipient on detail and inverse reads', async () => {
     const sharedRef = { ...localRef, collisionScope: 'account:other' };

@@ -246,6 +246,12 @@ export function normalizeComposerDraftReferenceTokens(input: Readonly<{
     return changed ? { text: text + input.text.slice(boundary), mentions } : input;
 }
 
+/** A fresh draft acquires its own dispatch context when sent. Edits and retries keep their submitted attachments. */
+export function attachmentForNewComposerDraft(attachment: ComposerAttachmentDraftV1): ComposerAttachmentDraftV1 {
+    const { dispatchContext, ...presentation } = attachment.presentation;
+    return dispatchContext === undefined ? attachment : { ...attachment, presentation };
+}
+
 /** Message envelopes are positionless; editable custody starts at this seed boundary. */
 export function hydrateComposerDraftReferencesFromMessage(input: Readonly<{
     text: string; meta?: unknown; references?: readonly MentionRefV1[];
@@ -254,7 +260,7 @@ export function hydrateComposerDraftReferencesFromMessage(input: Readonly<{
     const envelope = readHappierStructuredInputV1FromMeta(input.meta);
     const candidates = input.references ?? envelope?.mentions ?? [];
     const attachments = input.attachments ?? (envelope?.composerAttachments ?? [])
-        .flatMap(({ content, ...attachment }) => content ? [] : [attachment]);
+        .flatMap(({ content, ...attachment }) => content ? [] : [attachmentForNewComposerDraft(attachment)]);
     const references = placePositionlessComposerReferences({ text: input.text,
         references: admitMentionRefsV1ForText(input.text, candidates), allOccurrences: true });
     const attachmentByRef = new Map(attachments.map(attachment => [

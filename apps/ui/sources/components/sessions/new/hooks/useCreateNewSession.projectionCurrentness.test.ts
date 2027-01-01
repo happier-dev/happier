@@ -551,6 +551,91 @@ async function createManagedDraft(archiveEffect: 'keep' | 'stop' | 'delete' = 'k
 }
 
 describe('shared guest Send through the screen action caller', () => {
+    it.each(['available', 'refused'] as const)('prepares the selected Task before guest Start when it is %s', async state => {
+        sharedGuestMachine = true;
+        const { INTERNAL_TASK_SOURCE_INSTANCE_ID_V1, TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1 } = await import('@happier-dev/triage-protocol/v1');
+        const { internalTaskLocalRefV1, INTERNAL_TASK_SOURCE_V1 } = await import('@happier-dev/protocol/tasks/entryRefV1');
+        const { buildNewSessionAuthoringDraftFromResolvedInputs } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
+        const { readNewSessionDraftFromRepository, writeNewSessionDraftToRepository } =
+            await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+        const { SessionSpawnNewMachineActionInputV2Schema, admitSessionSpawnNewActionInputV2 } =
+            await import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2');
+        const { deleteSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const text = 'Read the selected Task';
+        const scope = { serverId: runtime.serverId, accountId: 'account-a' };
+        const draftId = 'guest-start-task';
+        onTestFinished(() => deleteSessionDraft({ scope, address: { kind: 'newSession', draftId } }).then(() => {}));
+        const notes = 'Guest-only Task notes';
+        const taskId = 'guest-task';
+        const source = INTERNAL_TASK_SOURCE_V1;
+        const entryRef = { source, ...internalTaskLocalRefV1(taskId, scope.accountId) };
+        const attachment = {
+            v: 1 as const, instanceId: 'selected-task', key: taskId, attachment: TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1,
+            value: { v: 1 as const, entryRef, sourceInstance: { source, sourceInstanceId: INTERNAL_TASK_SOURCE_INSTANCE_ID_V1 } },
+            presentation: { label: 'Selected Task', typeLabel: 'Task' },
+        };
+        writeNewSessionDraftToRepository({ scope, draftId, materializationIntent: 'seeded', draft: {
+            input: text, selectedMachineId: 'm1', selectedPath: '/tmp', agentType: agentId, agentTarget,
+            selectedProfileId: null, selectedSecretId: null, permissionMode: 'default', acpSessionModeId: null,
+            updatedAt: 1, composerAttachments: [attachment],
+        } });
+        const reads: string[] = [];
+        homePictureHttp = async url => {
+            if (url.pathname !== '/v1/tasks/account-a/guest-task') return null;
+            reads.push(url.pathname);
+            return state === 'refused'
+                ? Response.json({ error: 'task_not_found' }, { status: 404 })
+                : Response.json({ ownerAccountId: 'account-a', taskId, access: 'edit', encryptionMode: 'plain', version: 1,
+                    encryptedDataKey: null, content: { t: 'plain', v: {
+                        id: taskId, title: 'Selected Task', notes, done: false, state: 'started', createdAt: 1, updatedAt: 1,
+                    } } });
+        };
+        managedActionHttp = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://session-pane.test',
+            serverIdentityId: runtime.serverIdentityId, accountId: scope.accountId, machineId: 'm1',
+            custodian: { accountId: 'guest-owner', displayName: 'Guest owner' }, accessClass: 'restricted',
+            sessionStart: 'scoped', actionId: 'session.spawn_new', tokenEpoch: 0, requesterInvocation: 'optional',
+            execute: async input => {
+                spawnRequests.push(admitSessionSpawnNewActionInputV2(SessionSpawnNewMachineActionInputV2Schema.parse(input)));
+                return projectSessionSpawnNewActionResultV1(await spawnResult.promise);
+            },
+        });
+        const hook = await mount(await readCurrentProjection(), {
+            draftId, draftScope: scope, promptStore: createNewSessionPromptStore(text),
+            selectedMachine: createMachineFixture({ id: 'm1', isShared: true, access: {
+                custodian: { accountId: 'guest-owner', displayName: 'Guest owner' },
+                role: 'use', resourceMode: 'plain', accessState: 'ready',
+            } }),
+            authoringDraft: buildNewSessionAuthoringDraftFromResolvedInputs({
+                directory: '/tmp', prompt: text, agentTarget, connectedServices: null,
+                executionTarget: { kind: 'machine', target: { serverId: runtime.serverId, machineId: 'm1' } },
+            }),
+        }, params => params, true);
+        try {
+            spawnResult.resolve({ type: 'error', code: 'target_unavailable', retryable: false });
+            const settled = vi.fn();
+            const saved = readNewSessionDraftFromRepository({ scope, draftId })!;
+            await act(async () => { await startCreation(hook, {
+                initialInputStructuredInput: { v: 1, composerAttachments: [...saved.composerAttachments!] },
+                onAfterCreatedSettled: settled,
+            }); });
+            if (state === 'refused') {
+                expect(spawnRequests).toEqual([]);
+                expect(settled).toHaveBeenCalledWith(expect.objectContaining({ status: 'rejected', errorCode: 'task_not_found' }));
+                expect(readNewSessionDraftFromRepository({ scope, draftId })).toMatchObject({
+                    input: text, composerAttachments: [attachment],
+                });
+            } else {
+                expect(spawnRequests).toHaveLength(1);
+                expect(spawnRequests[0]?.initialInput).toMatchObject({ text, structuredInput: { composerAttachments: [{
+                    instanceId: attachment.instanceId, presentation: { dispatchContext: expect.stringContaining(notes) },
+                }] } });
+            }
+            expect(reads).toEqual(['/v1/tasks/account-a/guest-task']);
+        } finally {
+            await hook.unmount();
+        }
+    });
+
     it('dispatches a brokered Team model without reading suppressed native Account defaults or passing settings', async () => {
         purposeRowForbidden = true;
         sharedGuestMachine = true;

@@ -20,6 +20,16 @@ import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/sett
 import { SharedSavedSecretMutationOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { ANTHROPIC_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
+import { InternalTaskMutationOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
+import { GITHUB_ISSUE_RESPONSE, GITHUB_FIXTURE_OWNER, GITHUB_FIXTURE_OTHER_REPOSITORY, GITHUB_FIXTURE_OTHER_REPOSITORY_ID } from '../../../plugins/scm-github/src/triage/__fixtures__/githubResponses';
+import { GITHUB_PLUGIN_ID } from '../../../plugins/scm-github/src/observations/githubProviderContracts';
+import { GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1 } from '../../../plugins/scm-github/src/triage/contribution';
+import { decodeGithubIssueBody, projectGithubEntry } from '../../../plugins/scm-github/src/triage/mapping/entry';
+import { toTriageLocator, toTriageLocalRef } from '../../../plugins/scm-github/src/triage/mapping/protocol';
+import { buildTriageEntryAttachmentPresentation, planTriageEntryAttachmentMutation } from '../../../plugins/triage/src/composer/mutationPlan';
+import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../../../plugins/triage/src/internalTasks/configuration';
+import { mountUiTriageDispatchComposer } from '@happier-tests/ui-action-client';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { BotTemplateDraftResultV1Schema, BotTemplateInstantiateResultV1Schema, BotTemplateReleaseResultV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateActionSchemasV1';
 import { refuseAgentActionWithoutRequesterSignInV1, SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
@@ -253,6 +263,114 @@ function guestCalls(execute: Execute, { machine, connectedServices }: Awaited<Re
   };
   return { act, start, submit };
 }
+
+it("sends and retries a guest's Task from the App when they have only a shared computer", async ({ signal }) => {
+  // The headless App otherwise combines native attachment storage with the web MMKV key rules.
+  const nativeModule = 'react-native';
+  const { Platform } = await import(nativeModule);
+  const platform = Object.getOwnPropertyDescriptor(Platform, 'OS');
+  Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
+  onTestFinished(() => {
+    if (platform) Object.defineProperty(Platform, 'OS', platform);
+  });
+  const shared = await shareComputer('echo-user-text', undefined, { mode: 'e2ee' });
+  const { guest, machine, agent } = shared;
+  const originalTitle = `Original guest Task ${randomUUID()}`;
+  const changedTitle = `Guest Task after edit ${randomUUID()}`;
+  const notes = `Guest Task notes ${randomUUID()}`;
+  const heard = (message: string) => waitForFakeClaudeUserText(agent.logPath, text => text.includes(message));
+  await guest.withPersonActionClient(async (execute, _compose, openSession) => {
+    const { act, start } = guestCalls(execute, shared);
+    const sessionId = await start();
+    const page = await openSession(sessionId);
+    const created = InternalTaskMutationOutputSchema.parse(await act('tasks.internal.create', { fields: { title: originalTitle, notes } }));
+    if (created.status !== 'applied' || created.todo.version === undefined) throw new Error('Guest Task creation did not apply');
+    const task = created.todo;
+    const taskInstance = INTERNAL_TASK_SOURCE_RECORD_V1.value.configured.instance;
+    const taskRef = { source: taskInstance.source, ...internalTaskLocalRefV1(task.id, accountIdOf(guest)) };
+    const taskSelection = {
+      entryRef: taskRef,
+      sourceInstance: taskInstance,
+      presentation: buildTriageEntryAttachmentPresentation({ entryRef: taskRef, title: originalTitle, scopeLabel: 'Tasks' }),
+    };
+    type Composer = Awaited<ReturnType<typeof mountUiTriageDispatchComposer>>;
+    const attach = async (composer: Composer, selection: Omit<Extract<Parameters<typeof planTriageEntryAttachmentMutation>[0],
+      { intent: 'attach' }>, 'intent' | 'snapshot'>) => {
+      const plan = planTriageEntryAttachmentMutation({ intent: 'attach', snapshot: composer.readSnapshot(), ...selection });
+      if (plan.status !== 'transaction') throw new Error(`Triage attachment did not plan: ${JSON.stringify(plan)}`);
+      expect(await composer.hostHandlers.applyComposer({ ref: composer.ref, transaction: plan.transaction, signal }))
+        .toMatchObject({ status: 'applied' });
+    };
+    const inDraft = async (text: string, use: (composer: Composer) => Promise<void>) => {
+      const composer = await mountUiTriageDispatchComposer({ sessionId, machineId: machine.target.machineId, text,
+        selection: { start: text.length, end: text.length }, publishSnapshot: () => {} });
+      try { await use(composer); } finally { composer.close(); }
+    };
+    try {
+      const directText = `Read this Task ${randomUUID()}`;
+      await inDraft(directText, async composer => {
+        await attach(composer, taskSelection);
+        const sent = await composer.submitDraft();
+        if (!sent.ok) throw new Error(`Guest Task composer send refused: ${JSON.stringify(sent)}`);
+        expect(composer.readSnapshot().attachments).toEqual([]);
+      });
+      const direct = await heard(directText);
+      expect(direct).toContain(originalTitle);
+      expect(direct).toContain(notes);
+
+      // Reopen a saved Issue selection with no configured source Action in this App.
+      // The provider fixture supplies the saved identity and the real Composer creates the attachment.
+      const githubRoute = { owner: GITHUB_FIXTURE_OWNER, name: GITHUB_FIXTURE_OTHER_REPOSITORY };
+      const rawIssue = decodeGithubIssueBody(GITHUB_ISSUE_RESPONSE, githubRoute);
+      const issue = rawIssue && projectGithubEntry(rawIssue, GITHUB_FIXTURE_OTHER_REPOSITORY_ID);
+      if (!issue) throw new Error('The GitHub HTTP fixture did not produce an Issue');
+      const source = { pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1 };
+      const issueRef = { source, ...toTriageLocalRef(issue.localRef) };
+      const issueText = `Look at this Issue ${randomUUID()}`;
+      await inDraft(issueText, async composer => {
+        await attach(composer, { entryRef: issueRef, sourceInstance: { source, sourceInstanceId: randomUUID() },
+          presentation: buildTriageEntryAttachmentPresentation({ ...issue.snapshot, entryRef: issueRef }),
+          lastKnownLocator: toTriageLocator(issue.locator) });
+        const draft = composer.readSnapshot();
+        const refused = await composer.submitDraft();
+        expect(refused, JSON.stringify(refused)).toMatchObject({
+          ok: false, errorCode: 'plugin_surface_action_projection_unavailable',
+        });
+        expect(composer.readSnapshot()).toEqual(draft);
+      });
+      expect(JSON.stringify(await act('session.transcript.get', { sessionId }))).not.toContain(issueText);
+
+      const queuedText = `Read the queued Task ${randomUUID()}`;
+      await inDraft(queuedText, async composer => {
+        await attach(composer, taskSelection);
+        const localId = randomUUID();
+        const queued = await composer.enqueueDraft(localId, true);
+        expect(queued, JSON.stringify(queued)).toMatchObject({ ok: true, ack: { localId, accepted: false } });
+        const changed = InternalTaskMutationOutputSchema.parse(await act('tasks.internal.edit', {
+          taskId: task.id, expectedVersion: task.version, fields: { title: changedTitle },
+        }));
+        expect(changed).toMatchObject({ status: 'applied', todo: { title: changedTitle } });
+        const retried = await composer.enqueueDraft(localId);
+        expect(retried, JSON.stringify(retried)).toMatchObject({ ok: true, ack: { localId, accepted: true } });
+        const repeated = await heard(queuedText);
+        expect(repeated).toContain(`title: ${originalTitle}`);
+        expect(repeated).toContain(notes);
+        expect(repeated).not.toContain(`title: ${changedTitle}`);
+      });
+      const freshText = `Read the same Task again ${randomUUID()}`;
+      await inDraft(freshText, async composer => {
+        await attach(composer, taskSelection);
+        const sent = await composer.submitDraft();
+        if (!sent.ok) throw new Error(`Guest Task composer send refused: ${JSON.stringify(sent)}`);
+      });
+      const fresh = await heard(freshText);
+      expect(fresh).toContain(`title: ${changedTitle}`);
+      expect(fresh).not.toContain(`title: ${originalTitle}`);
+      expect((await readFakeClaudeLogEvents(agent.logPath)).filter(event =>
+        event.type === 'sdk_stdin' && JSON.stringify(event).includes(queuedText))).toHaveLength(1);
+    } finally { page.close(); }
+  }, { surface: 'appShell' });
+}, 900_000);
 
 it.each(['e2ee', 'plain', 'access changes'] as const)('queues a completed Follow once for a guest after a shared daemon restart (%s)', async scenario => {
   const mode = scenario === 'plain' ? 'plain' : 'e2ee';

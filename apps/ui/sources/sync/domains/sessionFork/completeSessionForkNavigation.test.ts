@@ -127,7 +127,8 @@ describe('completeSessionForkNavigation', () => {
         const message: UserTextMessage = { id: 'reference-source', kind: 'user-text', localId: null, createdAt: 1, seq: 7,
             text: `Continue ${token} / ${token} / ${attachmentToken} / [Literal](happier-ref:session:auth)`, meta: MessageMetaSchema.parse({ happierStructuredInputV1: { v: 1, mentions: [
                 { kind: 'happier.session', ref: 'session:auth', label: 'Auth fix', token },
-            ], composerAttachments: [attachment] } }) };
+            ], composerAttachments: [{ ...attachment,
+                presentation: { ...attachment.presentation, dispatchContext: 'Earlier issue text' } }] } }) };
         const messagesById = { [message.id]: message };
         storage.setState(state => ({ sessionMessages: { ...state.sessionMessages, parent: {
             messagesById, messagesMap: messagesById, messageIdsOldestFirst: [message.id], messagesVersion: 1,
