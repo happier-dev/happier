@@ -83,7 +83,11 @@ export function createConnectedEmailChannelFixture({ credentials, serverHttpBase
   const row = encodePluginCollectionLogicalValueV1({ contract, value: connection, encryptionMode: 'plain', material: null,
     isValidLogicalValue: compilePluginJsonSchema(contract.schema), writePolicy: null, randomBytes });
   if (row.status !== 'encoded') throw new Error(`Unable to seed the connected mailbox: ${row.reason}`);
-  const pluginIds = [CHANNELS_PLUGIN.manifest.id, emailPlugin.manifest.id, transportId];
+  const bundledManifests = new Map<string, unknown>([
+    [CHANNELS_PLUGIN.manifest.id, CHANNELS_PLUGIN.manifest],
+    [emailPlugin.manifest.id, emailPlugin.manifest],
+  ]);
+  const pluginIds = [...bundledManifests.keys(), transportId];
   return {
     settings, scopeKey, mailbox, sent,
     channelId: `${emailPlugin.manifest.id}/alerts`,
@@ -97,7 +101,11 @@ export function createConnectedEmailChannelFixture({ credentials, serverHttpBase
       plugins: [{ manifest: transport.manifest, files: { 'daemon.mjs': 'export function activate() {}' },
         instantiateCommittedModule: () => ({ activate: transport.activate }) }],
       async resolveContributes(happyHomeDir) {
-        const locators = BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.filter(locator => pluginIds.includes(locator.pluginId));
+        // The fixture runs the source plugins, so admit the declarations from those same modules.
+        const locators = BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.flatMap(({ manifestRelativePath: _asset, ...locator }) => {
+          const manifest = bundledManifests.get(locator.pluginId);
+          return manifest ? [{ ...locator, manifest }] : [];
+        });
         const { loadedPlugins, admittedGraph } = loadBundledPluginLocatorResult(locators);
         const bundled = projectLoadedPluginContributes({
           loadResult: { loadedPlugins, diagnosticsByPluginId: {} }, provenance: 'first_party', admittedGraph,
