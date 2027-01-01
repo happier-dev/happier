@@ -5000,8 +5000,8 @@ describe('default Action executor mode and catalog contracts', () => {
       // The computer comes back while both stay open: the kept answer's row says so by itself, and nothing goes out again.
       const stopLooking = [review, reopened].map(open => open.subscribe(() => {}));
       try {
-        const { keep, ...rest } = agentState.requests as Record<string, typeof request>;
-        const settled = { requests: rest, completedRequests: { keep: { ...keep!, status: 'approved' as const, completedAt: 5_000,
+        const settled = { requests: { ...Object.fromEntries(ids.filter(id => id !== 'keep').map(id => [id, request])), approval },
+          completedRequests: { keep: { ...request, status: 'approved' as const, completedAt: 5_000,
           structuredAnswersV1: { color: ['teal'] } } } };
         const settledRow = { ...row, agentStateVersion: 2, agentState: JSON.stringify(settled) };
         homes.answer(serverId, `/v2/sessions/${askingSession}`, { body: { session: settledRow } });
