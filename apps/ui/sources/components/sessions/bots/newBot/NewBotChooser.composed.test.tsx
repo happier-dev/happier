@@ -9,6 +9,7 @@ import {
   deriveMarketplaceSourceId,
 } from '@happier-dev/protocol/marketplace';
 import { projectBotTemplateArtifactHeaderV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
+import type { ExecutionRunError } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { HAPPIER_COMMUNITY_SOURCE_ID } from '@happier-dev/protocol/registries';
 import type { BotTemplateTryTarget } from '@/components/sessions/bots/templates/useBotTemplateTry';
 import { createActionExecutorBoundaryFixture, createUiActionExecutorBoundary } from '@/dev/testkit/fixtures/actionExecutorBoundary';
@@ -441,20 +442,31 @@ it('creates the short-form Bot from the trimmed sentence when no template matche
   expect(reopened?.instructionsDraft?.markdown).toContain('session.needs_you.raise');
 });
 
-it('answers a question as the described Bot once it is asked, and keeps the words as the first message', async () => {
+it("shows the described Bot's usage limit, retries its question, and keeps the words as the first message", async () => {
   const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
   const onClose = vi.fn();
   const screen = await renderChooserWithDrafts(1000, undefined, undefined, { onClose });
   const { scope } = captureActiveServerAccountScopeLifetime()!;
   const started = { runId: 'run', callId: 'call', sidechainId: 'call' };
-  const start = vi.fn<NonNullable<Parameters<typeof createUiActionExecutorBoundary>[0]['executionRunStart']>>(async () => started);
+  const limitedRun = { runId: 'limited-run', callId: 'limited-call', sidechainId: 'limited-call' };
+  const limit = {
+    code: 'usage_limit',
+    runtimeIssueV1: {
+      v: 1, scope: 'primary_session', status: 'failed', source: 'usage_limit', code: 'usage_limit', occurredAt: 2,
+      usageLimit: { v: 1, resetAtMs: null, retryAfterMs: null, quotaScope: 'account', recoverability: 'wait' },
+    },
+  } satisfies ExecutionRunError;
+  const start = vi.fn<NonNullable<Parameters<typeof createUiActionExecutorBoundary>[0]['executionRunStart']>>(async () => started)
+    .mockResolvedValueOnce(limitedRun);
+  const run = { intent: 'task', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+    permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', startedAtMs: 1, finishedAtMs: 2 } as const;
   computer.target = { ...scope, machineId: 'computer', rootPath: '/shop', agentTargetKey: 'agent:happier.agent.claude/claude', agentName: 'Claude' };
   computer.execute = createUiActionExecutorBoundary(createActionExecutorBoundaryFixture({
     executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'computer' }),
     executionRunStart: start,
-    executionRunWait: async () => ({ ok: true, status: 'succeeded', result: { run: { ...started, intent: 'task', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
-      permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', status: 'succeeded', startedAtMs: 1, finishedAtMs: 2 },
-      latestToolResult: 'The one by the harbour.' } }),
+    executionRunWait: async (_sessionId, { runId }) => runId === limitedRun.runId
+      ? { ok: true, status: 'failed', result: { run: { ...run, ...limitedRun, status: 'failed', error: limit } } }
+      : { ok: true, status: 'succeeded', result: { run: { ...run, ...started, status: 'succeeded' }, latestToolResult: 'The one by the harbour.' } },
   }), scope.accountId).execute;
   onTestFinished(() => { computer.target = null; computer.execute = null; });
   const words = 'Find a cinema in the city.';
@@ -466,8 +478,14 @@ it('answers a question as the described Bot once it is asked, and keeps the word
   expect(screen.getTextContent(screen.findByTestId('new-bot.own-words.page')!)).toContain('botTemplates.tryRunsOnce');
   await act(async () => { screen.changeTextByTestId('bot-template-try', 'Which one is open late?'); });
   await screen.pressByTestIdAsync('bot-template-try-ask');
-  await waitForHomeGovernance(() => expect(screen.getTextContent(screen.findByTestId('bot-template-try-exchange')!)).toContain('The one by the harbour.'));
-  expect(start).toHaveBeenCalledExactlyOnceWith(null, expect.objectContaining({ instructions: expect.stringContaining(words),
+  await waitForHomeGovernance(() => expect(screen.findByTestId('bot-template-try-again')).not.toBeNull());
+  const exchangeText = () => screen.getTextContent(screen.findByTestId('bot-template-try-exchange')!);
+  expect(exchangeText()).toContain('session.usageLimitRecovery.banner.title');
+  expect(start).toHaveBeenCalledOnce();
+  await screen.pressByTestIdAsync('bot-template-try-again');
+  await waitForHomeGovernance(() => expect(exchangeText()).toContain('The one by the harbour.'));
+  expect(start).toHaveBeenCalledTimes(2);
+  expect(start).toHaveBeenNthCalledWith(2, null, expect.objectContaining({ instructions: expect.stringContaining(words),
     intentInput: { taskId: 'bot_template_try', input: { question: 'Which one is open late?' } }, permissionMode: 'read_only' }), expect.anything());
   expect(onClose).not.toHaveBeenCalled();
   await screen.pressByTestIdAsync('new-bot.own-words.make');

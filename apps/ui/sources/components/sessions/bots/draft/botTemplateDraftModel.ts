@@ -1,4 +1,5 @@
 import type { ActionInputHints } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
+import type { ExecutionRunError } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { MachineRecipeReferenceV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import type { SessionPendingPreparedFirstResendRequiredV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 
@@ -100,7 +101,7 @@ export type BotTemplateTryModel = Readonly<{
     | Readonly<{ kind: 'idle' }>
     | Readonly<{ kind: 'asking'; question: string }>
     | Readonly<{ kind: 'answered'; question: string; answer: string }>
-    | Readonly<{ kind: 'failed'; question: string; /** The Run's own error code. */ reason: string }>
+    | Readonly<{ kind: 'failed'; question: string; error: ExecutionRunError }>
     /** Asked before the App or the computer went away; nobody answers it any more. */
     | Readonly<{ kind: 'interrupted'; question: string; reason: 'app_closed' | 'computer_stopped' }>;
   ask: (question: string) => void;

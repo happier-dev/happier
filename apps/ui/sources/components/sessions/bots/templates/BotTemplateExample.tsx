@@ -117,7 +117,7 @@ export function BotTemplateExample({ content, tryIt, note, ownWords }: Readonly<
                                     : <View style={styles.failed}>
                                         <Text variant="body" style={styles.quiet}>{tried.kind === 'interrupted'
                                             ? t(tried.reason === 'app_closed' ? 'botTemplates.tryAppClosed' : 'botTemplates.tryComputerStopped')
-                                            : presentExecutionRunFailureSummary({ code: tried.reason }, tryIt.agentName).summary}</Text>
+                                            : presentExecutionRunFailureSummary(tried.error, tryIt.agentName).summary}</Text>
                                         <TextLinkButton testID="bot-template-try-again" size="body" label={t('botTemplates.tryAskAgain')} onPress={() => { setShown('tried'); tryIt.ask(tried.question); }} />
                                     </View>}
                         </Reply>

@@ -115,7 +115,7 @@ export function useBotTemplateTry({ templateKey, draft, instructions, target, ge
             try {
                 await retainQuestion();
             } catch {
-                if (!signal.aborted) show({ kind: 'failed', question, reason: 'session_draft_unavailable' });
+                if (!signal.aborted) show({ kind: 'failed', question, error: { code: 'session_draft_unavailable' } });
                 return;
             }
             if (signal.aborted) return;
@@ -135,21 +135,24 @@ export function useBotTemplateTry({ templateKey, draft, instructions, target, ge
                 signal,
             });
             if (!result.ok) {
-                const reason = result.runError?.code ?? result.errorCode ?? result.error;
-                if (reason === 'execution_run_host_lost' && result.runId !== undefined) {
+                const error = result.runError ?? { code: result.errorCode ?? result.error, failureCause: result.failureCause };
+                if (error.code === 'execution_run_host_lost' && result.runId !== undefined) {
                     settle({ kind: 'interrupted', question, reason: 'computer_stopped' });
                 } else {
-                    settle({ kind: 'failed', question, reason }, result.outcome !== 'unknown');
+                    settle({ kind: 'failed', question, error }, result.outcome !== 'unknown');
                 }
                 return;
             }
             const answer = result.terminal.latestToolResult;
             settle(typeof answer === 'string'
                 ? { kind: 'answered', question, answer }
-                : { kind: 'failed', question, reason: 'invalid_output' });
+                : { kind: 'failed', question, error: { code: 'invalid_output' } });
         })().catch((error: unknown) => {
-            settle({ kind: 'failed', question, reason: parseActionExecuteFailure(error)?.errorCode
-                ?? readActionErrorCodeV1(error) ?? 'execution_run_failed' });
+            const refusal = parseActionExecuteFailure(error);
+            settle({ kind: 'failed', question, error: {
+                code: refusal?.errorCode ?? readActionErrorCodeV1(error) ?? 'execution_run_failed',
+                failureCause: refusal?.failureCause,
+            } });
         }).finally(() => {
             if (pending.current === controller) pending.current = null;
             dispose();

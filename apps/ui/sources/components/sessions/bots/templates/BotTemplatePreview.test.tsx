@@ -199,7 +199,7 @@ describe('BotTemplatePreview', () => {
         const screen = await renderScreen(at({ kind: 'idle' }));
         await act(async () => { screen.changeTextByTestId('bot-template-try', 'Is it broken?'); });
         await screen.pressByTestIdAsync('bot-template-try-ask');
-        await screen.update(at({ kind: 'failed', question: 'Is it broken?', reason: 'invalid_output' }));
+        await screen.update(at({ kind: 'failed', question: 'Is it broken?', error: { code: 'invalid_output' } }));
         expect(screen.getTextContent()).toContain(t('session.startFailure.cause.invalid_output'));
         await screen.pressByTestIdAsync('bot-template-try-again');
         expect(ask.mock.calls).toEqual([['Is it broken?'], ['Is it broken?']]);

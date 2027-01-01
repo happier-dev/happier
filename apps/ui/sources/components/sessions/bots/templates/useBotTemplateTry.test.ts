@@ -142,7 +142,7 @@ it('returns the exact typed refusal without trying another Computer', async () =
     const window = await renderHook(() => useBotTemplateTry(first));
     await act(async () => { window.getCurrent()?.ask(question); });
 
-    await vi.waitFor(() => expect(window.getCurrent()?.state).toEqual({ kind: 'failed', question, reason: refusal.errorCode }));
+    await vi.waitFor(() => expect(window.getCurrent()?.state).toMatchObject({ kind: 'failed', question, error: { code: refusal.errorCode } }));
     expect(start).toHaveBeenCalledTimes(1);
 });
 
@@ -179,7 +179,7 @@ it.each([false, true])('recovers the question without replaying it (wait lost: %
     if (waitLost) {
         await vi.waitFor(() => expect(loseWait).toBeTypeOf('function'));
         await act(async () => { loseWait?.(); });
-        expect(window.getCurrent()?.state).toEqual({ kind: 'failed', question, reason: 'execution_run_failed' });
+        expect(window.getCurrent()?.state).toMatchObject({ kind: 'failed', question, error: { code: 'execution_run_failed' } });
     }
     await window.unmount();
     resetSessionDraftRepositoryForTests();
