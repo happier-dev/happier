@@ -728,6 +728,8 @@ opens such a Session with the key it already keeps to run it (`openOwnSessionHer
 never with an Account key. A Session on another Machine stays out of reach, also for
 a plain Account, and the refusal says to send the message from the App. A stopped
 target starts, unless its person stopped it ([Pending delivery](pending-delivery.md)).
+When that Agent lists Sessions, the same key opens the title and Agent name of the
+Session it runs in. The person's other encrypted Sessions stay without a title.
 
 That Machine can't open the requester's Account rows either. For a Sync link it runs
 for an encrypted person, their own device opens and writes those rows

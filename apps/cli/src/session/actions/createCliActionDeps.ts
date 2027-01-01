@@ -739,6 +739,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
         happyHomeDir: params.happyHomeDir,
         includeResumeStatus: params.includeSessionListResumeStatus,
         resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot,
+        openRequesterSessionHere: params.openRequesterSessionHere,
         ...(params.isCredentialCurrent ? { isCredentialCurrent: params.isCredentialCurrent } : {}),
         readWorkspaceRefs: async input => {
           const denied = await projectAccountAdmission(input.project?.serverId, input.context);

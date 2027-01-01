@@ -908,6 +908,27 @@ it("lists an encrypted guest's own Sessions to their Agent although the owner's 
   expect(JSON.stringify(listed)).not.toContain(unsharedId);
 }, 180_000);
 
+it("names an encrypted guest's own Session to its Agent, and none of their other encrypted Sessions", async () => {
+  const key = randomBytes(32);
+  const { fixture, guest, sessionId, run } = await openGuestJourney('e2ee', undefined, undefined, { key });
+  await startSessionHere(fixture, guest, true, undefined, { sessionId, key });
+  // This computer keeps the key of the guest's other Session just as well.
+  const other = await startSessionHere(fixture, guest, true, 12_373);
+  for (const [id, sessionKey, text] of [[sessionId, key, 'Repair the harbour lamp'], [other.sessionId, other.key, 'Plan the winter garden']] as const) {
+    const metadata = createTestMetadata({ machineId: fixture.home.machineId, summary: { text, updatedAt: 1 } });
+    await db.session.update({ where: { id }, data: { metadata: encryptSessionPayload({
+      ctx: { encryptionKey: sessionKey, encryptionVariant: 'dataKey' }, payload: projectSessionSharedMetadataV1({ metadata }) }) } });
+  }
+
+  const listed = await run('session.list', { limit: 10 });
+  const { sessions } = (listed as { result: { sessions: ReadonlyArray<Record<string, unknown>> } }).result;
+  expect(sessions.find(session => session.id === sessionId), JSON.stringify(listed)).toMatchObject({ title: 'Repair the harbour lamp', agentId: 'codex' });
+  const locked = sessions.find(session => session.id === other.sessionId);
+  expect(locked).toMatchObject({ agentId: null });
+  expect(locked?.title ?? null).toBeNull();
+  expect(JSON.stringify(listed)).not.toContain('winter garden');
+}, 180_000);
+
 it.each(['plain', 'e2ee'] as const)("tells a %s guest's Agent which Agents it can start in its Session", async encryptionMode => {
   const { fixture, run } = await openGuestJourney(encryptionMode, undefined, 'admin');
   const listed = await run('agents.backends.list', { includeDisabled: false });
@@ -954,7 +975,7 @@ it("reads the guest's own Account from the owner's computer, and what the owner'
   expect(fixture.signatures).toEqual([]);
 
   const managed = await run('machines.provisioners.list', { homeId: home.serverId });
-  expect(managed, JSON.stringify(managed)).toMatchObject({ ok: false, errorCode: 'credential_scope_denied', details: { reason: 'machine_manage_required' } });
+  expect(managed, JSON.stringify(managed)).toMatchObject({ ok: false, errorCode: 'machine_manage_required', details: { reason: 'machine_manage_required' } });
   expect(fixture.signatures).toHaveLength(1);
 }, 180_000);
 
