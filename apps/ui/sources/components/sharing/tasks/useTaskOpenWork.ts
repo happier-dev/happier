@@ -3,7 +3,7 @@ import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/
 import { prepareSessionSpawnStartV1 } from '@happier-dev/protocol/sessions/creation/projectSessionSpawnStartV1';
 import type { MachineSpawnReadinessV1 } from '@happier-dev/protocol/machines/machineSpawnReadinessV1';
 
-import { useDiscussionCrewStartPreviews } from '@/components/discussions/useDiscussionCrewStartPreviews';
+import { useSessionStartPreviews } from '@/components/sessions/new/useSessionStartPreviews';
 import { resolveSessionStartPreview, type SessionStartPreview } from '@/components/sessions/new/resolveSessionStartPreview';
 import { useManagedSessionDefaults } from '@/hooks/teams/useManagedSessionDefaults';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -40,17 +40,17 @@ function useStartPreview(scope: JoinInput['taskRef']['scope'], ready: Preview | 
         serverId: scope.serverId, teamId: null, agentTargetKey: targetKey,
         access: preview?.startInput.initialAccess, enabled: preview !== undefined,
     }).read;
-    const rows = React.useMemo((): Parameters<typeof useDiscussionCrewStartPreviews>[1] => {
+    const rows = React.useMemo((): Parameters<typeof useSessionStartPreviews>[1] => {
         if (!ready || defaults.status !== 'ready') return [];
         const { preview, agentName } = ready;
         const prepared = prepareSessionSpawnStartV1(preview.startInput, {
             managed: defaults.context, routingFor: () => undefined, deferredRouting: true,
         });
-        return prepared.ok ? [{ crewRowId: 'task', target: preview.target, agentName, computer: preview.computer,
+        return prepared.ok ? [{ id: 'task', target: preview.target, agentName, computer: preview.computer,
             documents: {}, prepared }] : [];
     }, [defaults, ready]);
-    const starts = useDiscussionCrewStartPreviews(scope, rows);
-    return ready ? starts.get('task') ?? resolveSessionStartPreview({
+    const starts = useSessionStartPreviews(scope, rows);
+    return ready ? starts.get('task')?.preview ?? resolveSessionStartPreview({
         target: ready.preview.target, computer: ready.preview.computer, agentName: ready.agentName,
     }) : null;
 }

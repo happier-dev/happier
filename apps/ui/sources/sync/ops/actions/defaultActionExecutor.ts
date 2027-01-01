@@ -140,6 +140,7 @@ import { buildMachineAgentInventoryKey, buildMachineAgentsDetectRequest, project
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { agentRoutingIdAddressesContributionIdentityV1 } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { approvalArtifactBodyMatchesHeaderV1, buildApprovalRequestArtifactHeaderV1, listApprovalArtifactsV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { isRequesterAppSecondOpinionV1 } from '@happier-dev/protocol/approvals/resolveApprovalExecutor';
 import { StoredApprovalRequestSchema, isHistoricalPublishApprovalRequestV2, isRequesterAppSessionAccessV1, isRequesterAppSessionStartV1, readApprovalRequesterDecisionV1, readLiveCliApprovalOriginScope, resolveApprovalExecutor, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { resolveScopedSessionCryptoContext } from '@/sync/runtime/orchestration/serverScopedRpc/resolveScopedSessionDataKey';
 import { buildApprovalOriginFailure } from '@happier-dev/protocol/approvals/approvalStaleReason';
@@ -2346,7 +2347,11 @@ function deferActionPort<T>(create: () => T): () => T {
       ...(signal ? { signal } : {}), ...(voiceApprovalGuidance ? { voiceApprovalGuidance } : {}) });
   };
   const readCapturedFamilyPorts = accountContext ? deferActionPort(() =>
-    createCapturedScopeFamilyPorts(accountContext, opts?.discussionAttachmentSources, onPublicLinkIssued, opts)) : undefined;
+    createCapturedScopeFamilyPorts(accountContext, opts?.discussionAttachmentSources, onPublicLinkIssued, opts, async (sessionId, context) => {
+      const stopped = await readAccountSessionControlTarget(accountContext, sessionId, context.signal);
+      if (!stopped?.target || stopped.session.active !== false || isSessionHeldByPersonStop(stopped.session)) return false;
+      return (await startStoppedSession(accountContext, stopped, { ...context, authority: 'account_automation' })) === null;
+    })) : undefined;
   const readMachineAccessAction = () => opts?.machineAccessAction ?? readCapturedFamilyPorts?.()?.machineAccessAction;
   const readOwnedWorkflowAction = accountContext ? deferActionPort(() => createUiWorkflowAction({ account: accountContext,
     readAdmittedSettings: readAccountSettingsSnapshot,
@@ -3649,6 +3654,7 @@ function deferActionPort<T>(create: () => T): () => T {
       // app-owned Account proposal, verify once against the fresh Home installation
       // identity before the Artifact claim; the claim and effect consume that admission.
       const authorization = origin.externalActionExecutionAuthorization;
+      if (request.v === 2 && isRequesterAppSecondOpinionV1(request) && !authorization) return stale('credential_changed');
       if (!authorization || executor.kind !== 'app') return true;
       if (request.v !== 2 || !origin.machineId || !origin.target || !origin.externalActionInputSignature
         || origin.actionId !== request.actionId
@@ -8306,6 +8312,7 @@ function createCapturedScopeFamilyPorts(account: LazyActionAccountContext,
   discussionAttachmentSources?: readonly import('@/sync/domains/attachments/prepareAttachmentPayloads').PreparedAttachmentSource[],
   onPublicLinkIssued?: (link: ArtifactPublicLinkIssuedV1) => void | Promise<void>,
   homeReads?: Pick<NonNullable<DefaultActionExecutorOptions>, 'homeDomainReadCurrentness' | 'onHomeDomainReadResponse' | 'discussionMutationKeyContext'>,
+  resumeApprovedPublisher?: import('@/sync/api/discussions/discussionActions').ResumeApprovedDiscussionPublisher,
 ): Readonly<{
   sessionAccessAction: NonNullable<ActionExecutorDeps['sessionAccessAction']>;
   machineAccessAction: NonNullable<ActionExecutorDeps['machineAccessAction']>;
@@ -8595,7 +8602,8 @@ function createCapturedScopeFamilyPorts(account: LazyActionAccountContext,
       account.assertCurrent();
       const availability = await readCollaborationAvailability();
       const { executeDiscussionActionInAccountContext } = await import('@/sync/api/discussions/discussionActions');
-      const result = await executeDiscussionActionInAccountContext(account, availability, args, discussionAttachmentSources, homeReads?.discussionMutationKeyContext);
+      const result = await executeDiscussionActionInAccountContext(account, availability, args, discussionAttachmentSources,
+        homeReads?.discussionMutationKeyContext, resumeApprovedPublisher);
       account.assertResultCurrent(getActionSpec(args.actionId).sideEffectClass);
       return result;
     },

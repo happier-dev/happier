@@ -187,7 +187,7 @@ function AnswerFoot({ pressed, failure, canTake, onPress, onSharing }: Readonly<
 
 /** The start only offers the person's own computers, so only the payer differs. A payer not known before the start isn't named. */
 function readWhereAndWhoPays(account: SessionStartPreview['account']): string {
-    if (account === null || account.kind === 'decidedAtStart') return t('sessionWork.cameBack.person.whereOnly');
+    if (account === null || account.kind === 'decidedAtStart' || account.kind === 'unavailable') return t('sessionWork.cameBack.person.whereOnly');
     if (account.kind !== 'teamKey') return t('sessionWork.cameBack.person.where');
     return account.teamName ? t('sessionWork.cameBack.person.whereTeamPays', { team: account.teamName }) : t('sessionWork.cameBack.person.whereOnly');
 }

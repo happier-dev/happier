@@ -48,6 +48,18 @@ describe('approval decision execution outcome', () => {
         expect(presentRecordedApprovalFailure(failure).reason).toBe(t('approvals.approveWhereAsked'));
         expect(presentApprovalFailure(failure).reason).toBe(t('approvals.approveWhereAsked'));
     });
+    it('says the Session is stopped when Home confirms the approved effect never ran', async () => {
+        const { requireActionSuccess } = await import('@/sync/ops/actions/actionResult');
+        alert.mockClear();
+        try {
+            requireActionSuccess({ ok: false, errorCode: 'session_not_running',
+                error: 'session_not_running', effectAttempted: false });
+        } catch (error) {
+            alertApprovalFailure(error);
+        }
+        expect(alert).toHaveBeenCalledTimes(1);
+        expect(alert.mock.calls[0]?.[1]).toBe(t('errors.sessionNotRunning'));
+    });
     it('says that the saved item an Ask needs isn’t the person’s to use', () => {
         // The App looked for the saved item before it sent the answer, so nothing ran.
         const refused = presentApprovalFailure(new HappyError('collection_unavailable', false, { code: 'collection_unavailable' }));

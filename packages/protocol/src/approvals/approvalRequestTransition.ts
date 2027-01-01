@@ -19,7 +19,7 @@ import { RPC_ERROR_CODES } from '../rpc/errors.js';
 import { isMachineRequestReachabilityFailureV1 } from '../machines/machineReachabilityV1.js';
 import { SESSION_INPUT_MACHINE_DISCONNECTED_PHASE_V1, type SessionInputAdmissionResultV1 } from '../sessions/messages/sessionInputAdmission.js';
 import { actionAutomationTriggerKeyV1, isApprovalRequestExecutionApproved } from './approvalAutomaticChecks.js';
-import { isRequesterAppSessionAccessV1, resolveApprovalExecutor } from './resolveApprovalExecutor.js';
+import { isRequesterAppSecondOpinionV1, isRequesterAppSessionAccessV1, resolveApprovalExecutor } from './resolveApprovalExecutor.js';
 import { projectApprovalArtifactReceiptFactsV1 } from './approvalArtifactHeaderV1.js';
 import { readPluginPublicationApprovalSubject } from './creation.js';
 import { developmentPluginInstallApprovalIdentityV1, digestApprovalTranscriptToolInputV1, digestMachineTerminalMemberV1,
@@ -603,6 +603,10 @@ export function decideApprovalRequestTransition(
     // Cancellation owns only unclaimed custody. The writer may have re-read
     // an execution claim after the canceling caller read `approved`.
     && !(next.execution.errorCode === 'approval_canceled' && next.execution.effectAttempted === false);
+  const isSecondOpinionPublicationRetry = existing.v === 2 && next.v === 2
+    && existing.status === 'executing' && options?.expectedStatus === 'executing' && next.status === 'approved'
+    && isRequesterAppSecondOpinionV1(existing) && isApprovalRequestExecutionApproved(next)
+    && next.execution === undefined && isNextUpdateValid();
   // Read-back may settle the original admitted worker link, but can never
   // grant another effect claim or rewrite its subject, decision or start time.
   const isWorkspaceLinkReadBack = existing.v === 2 && next.v === 2
@@ -622,6 +626,7 @@ export function decideApprovalRequestTransition(
       && !isApprovedPreExecutionFailure
       && !isLegacyApprovedStaleFailure
       && !isExecutingTerminal
+      && !isSecondOpinionPublicationRetry
       && !isWorkspaceLinkReadBack
       && !isStorageRetryReceipt
       && !isDeliveryReceipt

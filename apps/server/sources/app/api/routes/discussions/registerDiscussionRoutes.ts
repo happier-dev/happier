@@ -34,6 +34,7 @@ import { discussionFailure, discussionFailureBody, type DiscussionFailure, type 
 import type { FastifyError, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod/mini";
 import { type Fastify } from "../../types";
+import { readOwnSecondOpinionAskingMachineV1 } from '@happier-dev/protocol/approvals/resolveApprovalExecutor';
 import { isMachineCliSignIn } from "@/app/auth/accountSignIns";
 import { readSessionAccessAuthenticationFromRequest, readSignedSessionAuthenticationFromRequest, type SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { DiscussionAccessGrantsListResponseV1Schema, DiscussionAccessGrantSetRequestV1Schema, DiscussionAccessGrantRemoveRequestV1Schema, DiscussionAccessGrantMutationResponseV1Schema, DiscussionLeaveResponseV1Schema, DiscussionAccessRecipientCensusResponseV1Schema, DiscussionRecipientKeyEnvelopeCommitInputV1Schema, DiscussionRecipientKeyEnvelopeCommitResponseV1Schema } from "@happier-dev/protocol/discussions/access";
@@ -233,8 +234,12 @@ export function registerDiscussionRoutes(app: Fastify) {
             response: { 200: DiscussionSecondOpinionPreviewResponseV1Schema, ...DiscussionErrorResponses } },
     }, async (request, reply) => {
         const authentication = readSessionAccessAuthenticationFromRequest(request);
+        const signed = request.externalActionExecutionAuthorized === true;
+        const askingMachineId = signed ? readOwnSecondOpinionAskingMachineV1(request.externalActionExecutionAuthorizationBinding,
+            request.userId, request.body.publisherSessionId) : undefined;
         const result = await previewDiscussionSecondOpinion({ actorAccountId: request.userId, request: request.body, authentication,
-            askedInApp: authentication.verifiedPresentAccountCredential === true && !isMachineCliSignIn(request) });
+            askedInApp: !signed && authentication.verifiedPresentAccountCredential === true && !isMachineCliSignIn(request),
+            ...(askingMachineId ? { askingMachineId } : {}) });
         return reply.send(result.ok ? result : { ok: false as const, ...discussionFailureBody(result) });
     });
 

@@ -30,6 +30,7 @@ import { deriveApprovedDiscussionMutationLocalId } from './discussionPublication
 import { prepareDocDiscussionMutationV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { DiscussionInitialParticipantsV1Schema, DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
 import type { DiscussionDraftReviewV1 } from '@happier-dev/protocol/discussions/api';
+import { isRequesterAppSecondOpinionV1 } from '@happier-dev/protocol/approvals/resolveApprovalExecutor';
 import { DiscussionSecondOpinionStartInputV1Schema, matchesDiscussionSecondOpinionReviewerLaunchV1, projectConfirmedSecondOpinionParticipantsV1 } from '@happier-dev/protocol/discussions/secondOpinionActions';
 import { prepareAnchoredDiscussionCreateV1, prepareSecondOpinionQuestionV1, readDiscussionSecondOpinionSourceV1, readSecondOpinionWorkflowTargetV1 } from '@happier-dev/protocol/actions/executor/discussionSecondOpinion';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
@@ -198,8 +199,8 @@ export async function readApprovedDiscussionPublication(params: Readonly<{
     // The Artifact is Account-writable data. The replay owner requires actual
     // present-person ingress for human-mandated Actions; the effect port must
     // retain that same requirement rather than trusting its stored decision.
-    if (requiresPresentUserExecutionAuthorityForActionInputV1(getActionSpec(approval.actionId), approval.actionArgs)
-      && params.callerAuthority !== 'present_user') return null;
+    if (params.callerAuthority !== 'present_user' && (isRequesterAppSecondOpinionV1(approval)
+      || requiresPresentUserExecutionAuthorityForActionInputV1(getActionSpec(approval.actionId), approval.actionArgs))) return null;
     const origin = approval.executionOriginV1;
     if (origin.discussionReplyReturn && 'kind' in origin.discussionReplyReturn) return null;
     const terminalReturn = (origin.caller.kind === 'host' || origin.caller.kind === 'workflowRun'

@@ -793,6 +793,8 @@ describe('Second opinion source admission (SQLite)', () => {
     it.each([
         { mode: 'e2ee', place: 'colleague', caller: 'ui', refused: true }, { mode: 'e2ee', place: 'colleague', caller: 'agent', refused: true },
         { mode: 'e2ee', place: 'colleague', caller: 'ui', refused: false, askedInApp: true },
+        { mode: 'e2ee', place: 'colleague', caller: 'agent', refused: false, appStarts: true },
+        { mode: 'e2ee', place: 'colleague', caller: 'agent', refused: true, appStarts: false },
         { mode: 'e2ee', place: 'own', caller: 'ui', refused: false }, { mode: 'e2ee', place: 'own', caller: 'agent', refused: false },
         { mode: 'plain', place: 'colleague', caller: 'ui', refused: false }, { mode: 'plain', place: 'colleague', caller: 'agent', refused: false },
         { mode: 'plain', place: 'colleague', caller: 'ui', refused: false, lost: 'access_denied' }, { mode: 'plain', place: 'colleague', caller: 'agent', refused: false, lost: 'access_denied' },
@@ -814,12 +816,27 @@ describe('Second opinion source admission (SQLite)', () => {
             principal: { kind: 'account', accountId: owner.id }, level: 'view' }))).toMatchObject({ kind: 'saved' });
         const executionTarget = { serverId: 'home', machineId: machine.id };
         const directory = { kind: 'path' as const, path: '/work' };
+        const askingMachineId = 'appStarts' in row ? (await db.machine.create({ data: {
+            id: crypto.randomUUID(), accountId: owner.id, installationId: crypto.randomUUID(), active: true,
+            metadata: 'encrypted', daemonState: 'encrypted',
+            dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy',
+                dataKey: new Uint8Array(randomBytes(32)), recipientPublicKey: tweetnacl.box.keyPair().publicKey, randomBytes: tweetnacl.randomBytes })),
+        } })).id : undefined;
+        if (askingMachineId && 'appStarts' in row && row.appStarts) {
+            const askingMachine = await db.machine.findUniqueOrThrow({ where: { id: askingMachineId } });
+            await db.accessKey.create({ data: { accountId: owner.id, machineId: askingMachineId, sessionId: source.id, data: 'opaque' } });
+            await db.session.update({ where: { id: source.id }, data: { runtimeMachineTarget: {
+                homeId: await getOrCreateServerIdentityId(), accountId: owner.id, sessionId: source.id,
+                machineId: askingMachineId, installationId: askingMachine.installationId!,
+            } } });
+        }
         const mutations: string[] = [];
         // The HTTP and transcript ports only. The preview, its admission and the executor are real.
         const executor = createActionExecutor({
             discussionAction: async ({ actionId, input }) => {
                 if (actionId === 'discussion.second_opinion.start') return previewDiscussionSecondOpinion({ actorAccountId: owner.id, authentication,
                     ...('askedInApp' in row ? { askedInApp: true } : {}),
+                    ...(askingMachineId ? { askingMachineId } : {}),
                     request: projectDiscussionSecondOpinionPreviewInputV1(DiscussionSecondOpinionStartInputV1Schema.parse(input)) });
                 mutations.push(actionId);
                 return { ok: false, errorCode: 'unavailable', error: 'unavailable' };
@@ -833,7 +850,7 @@ describe('Second opinion source admission (SQLite)', () => {
             'discussion.create', 'discussion.invite', 'discussion.post', 'session.transcript.get'].map(id => [id, ['ui']])) });
         const context = caller === 'ui' ? { surface: 'ui' as const, authority: 'present_user' as const, serverId: 'home', actionsSettings }
             : { surface: 'agent' as const, authority: 'account_automation' as const, serverId: 'home', actionsSettings: normalizeActionsSettingsV1({ v: 1 }), runtimeAccountId: owner.id, defaultSessionId: source.id,
-                defaultSessionMachineId: 'machine', actionRequestId: 'ask-opinion',
+                defaultSessionMachineId: askingMachineId ?? 'machine', actionRequestId: 'ask-opinion',
                 actionCaller: { kind: 'session' as const, sessionId: source.id, starterDepth: 0, turnDepth: 0 } };
         const request = { intent: 'preview', title: 'Second opinion', question: 'What would you change?',
             source: { kind: 'session', message: { kind: 'session', session: { serverId: 'home', sessionId: source.id }, messageId: answer.id } },
@@ -849,6 +866,8 @@ describe('Second opinion source admission (SQLite)', () => {
         if (!previewed.ok) throw new Error(previewed.errorCode);
         const shown = DiscussionSecondOpinionStartResultV1Schema.parse(previewed.result);
         if (shown.status !== 'preview') throw new Error('Expected the preview');
+        expect(shown.preview).toMatchObject('appStarts' in row && row.appStarts ? { requesterAppStartsReviewers: true } : {});
+        if (!('appStarts' in row && row.appStarts)) expect(shown.preview).not.toHaveProperty('requesterAppStartsReviewers');
         const one = { ...request, reviewers: request.reviewers.slice(0, 1), intent: 'ask', confirmedPreview: { ...shown.preview, reviewers: shown.preview.reviewers.slice(0, 1) } };
         if ('lost' in row) {
             if (row.lost === 'access_denied') await db.machineGrant.deleteMany({ where: { machineId: machine.id } });

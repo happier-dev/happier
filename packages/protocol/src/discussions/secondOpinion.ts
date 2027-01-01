@@ -56,6 +56,8 @@ export const DiscussionSecondOpinionPreviewV1Schema = lazyZodSchema(() => z.stri
   missingDiscussionSourceAccountIds: z.array(DiscussionIdSchema),
   discussionDisclosure: DiscussionSecondOpinionDisclosureV1Schema,
   canGrantSource: z.boolean(),
+  /** The person's App starts these reviewers after the Agent's Ask is approved. */
+  requesterAppStartsReviewers: z.optional(z.literal(true)),
   publisher: z.optional(z.strictObject({
     sessionId: DiscussionSessionParticipantRefV1Schema.shape.sessionId,
     answerPolicy: z.literal('when_addressed'),

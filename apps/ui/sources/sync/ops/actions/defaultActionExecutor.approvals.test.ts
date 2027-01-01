@@ -1542,7 +1542,7 @@ describe('createDefaultActionExecutor approvals', () => {
     it.each([
         { decision: 'reject', failure: { ok: false, errorCode: 'session_not_running',
             error: 'If the Session has stopped, resume it and answer the Ask again.', effectAttempted: false },
-            reason: /if the Session has stopped, resume it/i },
+            reason: /this Session isn.t running/i },
         { decision: 'approve', failure: { ok: false, errorCode: 'approval_stale',
             error: 'Ask the Agent to make the request again.', effectAttempted: false,
             details: { reason: 'proposal_key_evidence_unavailable' } },

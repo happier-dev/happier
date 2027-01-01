@@ -124,6 +124,7 @@ it.each<Readonly<[string, SessionStartPreview['account'], string]>>([
     ['the person', { kind: 'ownSignIn', agentName: 'Claude', computerName: 'Laptop', agentTargetKey: 'claude', computerId: 'laptop' }, t('sessionWork.cameBack.person.where')],
     ['their Team', { kind: 'teamKey', teamId: 'team', keyId: 'key', teamName: 'Shop', keyName: 'Main' }, t('sessionWork.cameBack.person.whereTeamPays', { team: 'Shop' })],
     ['nobody yet, when that is decided at the start', { kind: 'decidedAtStart', by: 'accountSelection' }, t('sessionWork.cameBack.person.whereOnly')],
+    ['nobody when the Team key cannot be read', { kind: 'unavailable' }, t('sessionWork.cameBack.person.whereOnly')],
 ])('names as payer %s', async (_, account, line) => {
     const screen = await renderScreen(<Page person={{ kind: 'asked', accountId: 'nora' }} followers={[NORA]}
         open={{ state: { ...READY, start: { ...READY.start, account } } }} />);

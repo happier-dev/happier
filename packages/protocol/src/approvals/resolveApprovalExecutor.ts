@@ -14,6 +14,10 @@ import { MANAGED_RETENTION_UPDATE_ACTION_ID_V1 } from '../machines/managed/actio
 import { isMachinePresetFiniteOperationActionIdV1 } from '../machines/managed/machinePresetActionIdsV1.js';
 import { isDeploymentEnvironmentUpdateNativeAdmissionV1, projectDeploymentNativeAdmissionV1 } from '../deployments/deploymentCandidatePublicationV1.js';
 import { isPresentUserHostInvocation } from '../actions/invocationAuthority.js';
+import type { ExternalActionExecutionAuthorizationBindingV1 } from '../actions/externalActionApi.js';
+import { isFromAnotherPersonV1 } from '../actions/actionRequestAttributionV1.js';
+import { DiscussionSecondOpinionStartInputV1Schema } from '../discussions/secondOpinionActions.js';
+import { DISCUSSION_SECOND_OPINION_START_ACTION_ID_V1 } from '../discussions/idsV1.js';
 import type { ActionExecutionPlacement } from '../actions/metadata.js';
 import { ACTION_INVOKE_ACTION_ID_V1, isOriginalAccountAskActionIdV1, isSessionSpawnNewActionIdV1, SESSION_PERMISSION_RESPOND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { SessionSpawnNewMachineActionInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
@@ -105,6 +109,38 @@ export function isRequesterAppSessionAccessV1(request: Pick<StoredApprovalReques
     && origin.target?.kind === 'session' && origin.target.sessionId !== origin.caller.sessionId
     && (isApprovalRequestV2TerminalStatus(request.status) || readRecord(request.actionArgs).sessionId === origin.target.sessionId)
     && !origin.externalActionExecutionAuthorization && !origin.principalId && !origin.credentialId;
+}
+
+/** The requester and the installation that submitted the Ask belong to the same Account. */
+export function readOwnSecondOpinionAskingMachineV1(binding: ExternalActionExecutionAuthorizationBindingV1 | undefined,
+  accountId: string | undefined, sessionId: string | undefined): string | undefined {
+  const origin = binding?.sessionActionOrigin;
+  const source = binding?.sessionActionSource;
+  if (!binding || !('authentication' in binding) || binding.actionId !== DISCUSSION_SECOND_OPINION_START_ACTION_ID_V1
+    || !accountId || binding.accountId !== accountId || binding.custodianAccountId !== accountId
+    || !sessionId || origin?.caller.sessionId !== sessionId || !source
+    || isFromAnotherPersonV1(origin.actionRequestAttributionV1, accountId)) return undefined;
+  return source.machineId;
+}
+
+/** The deciding App starts the approved reviewers. The original Session remains the publisher. */
+export function isRequesterAppSecondOpinionV1(request: Pick<StoredApprovalRequestV2,
+  'actionId' | 'actionArgs' | 'preview' | 'approval' | 'executionOriginV1' | 'deciderRequirement' | 'status'>): boolean {
+  const origin = request.executionOriginV1;
+  if (request.actionId !== DISCUSSION_SECOND_OPINION_START_ACTION_ID_V1 || origin.actionId !== request.actionId
+    || request.deciderRequirement !== 'person' || request.approval?.flow !== 'deferred'
+    || readRecord(request.preview).requesterAppStartsReviewers !== true
+    || origin.caller.kind !== 'session' || (origin.surface !== 'agent' && origin.surface !== 'mcp')
+    || !origin.accountId || !origin.machineId || !origin.serverIdentityId
+    || origin.principalId || origin.credentialId
+    || origin.externalActionExecutionAuthorization
+       && readOwnSecondOpinionAskingMachineV1(origin.externalActionExecutionAuthorization.binding, origin.accountId, origin.caller.sessionId) !== origin.machineId
+    || isFromAnotherPersonV1(origin.actionRequestAttributionV1, origin.accountId)) return false;
+  if (isApprovalRequestV2TerminalStatus(request.status)) return true;
+  const input = DiscussionSecondOpinionStartInputV1Schema.safeParse(request.actionArgs);
+  return input.success && input.data.intent === 'ask' && input.data.confirmedPreview?.requesterAppStartsReviewers === true
+    && input.data.confirmedPreview.publisher?.sessionId === origin.caller.sessionId
+    && (input.data.publisherSessionId === undefined || input.data.publisherSessionId === origin.caller.sessionId);
 }
 
 /** This stored preview is authored by the executor reading the requester's exact saved check. */
@@ -208,6 +244,7 @@ export function resolveApprovalExecutor(request: ApprovalRequest | TargetActionA
     return { kind: 'app', placement: resolveActionExecutionPlacementForInput(spec, input.data, origin.caller, origin.surface) };
   }
   if (isRequesterAppSessionAccessV1(request)) return { kind: 'app', placement: 'session' };
+  if (isRequesterAppSecondOpinionV1(request)) return { kind: 'app', placement: 'account' };
   if (isRequesterAppHostedCheckNowV1(request)) return { kind: 'app', placement: 'account' };
   if (isRequesterAppWorkflowStartV1(request) || isRequesterAppSessionStartV1(request)) {
     return { kind: 'app', placement: resolveActionExecutionPlacementForInput(spec, input.data, origin.caller, origin.surface) };

@@ -488,5 +488,15 @@ export const actionFieldLabelsEn = {
     "One of the agent’s own answers": "One of the agent’s own answers",
     "Instead of answering": "Instead of answering",
     "Pass the question on": "Pass the question on",
+    "Asked by": "Asked by",
+    "About an answer in": "About an answer in",
+    "About a passage in": "About a passage in",
+    "Passage": "Passage",
+    "Asks": "Asks",
+    "Starts and asks": "Starts and asks",
+    "People asked": "People asked",
+    "Added to the Discussion": "Added to the Discussion",
+    "Can read the source from now on": "Can read the source from now on",
+    "Discussion title": "Discussion title",
 } as const;
 export type ActionFieldLabels = Readonly<Record<keyof typeof actionFieldLabelsEn, string>>;

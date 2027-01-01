@@ -54,12 +54,17 @@ function fixture(options: { needsGrant?: boolean; sourceReady?: boolean; lostCre
   sourceReadable?: () => boolean;
   sourceMessageCount?: number;
   useApprovalArtifactIdentity?: boolean;
+  appStartsReviewers?: boolean;
+  canPublish?: () => boolean;
+  onReviewerStart?: () => void;
+  publisherAudience?: string[];
   interceptActionExecution?: ActionExecutorDeps['interceptActionExecution'];
   presentUserActionConfirmation?: ActionExecutorDeps['presentUserActionConfirmation'];
   routeHostChildAction?: ActionExecutorDeps['routeHostChildAction'];
   deps?: Partial<ActionExecutorDeps> } = {}) {
   const events: string[] = [];
   const creates: unknown[] = [], posts: unknown[] = [], invites: unknown[] = [];
+  const sessionPublications: NonNullable<Parameters<NonNullable<ActionExecutorDeps['discussionAction']>>[0]['context']['approvedDiscussionSessionPublication']>[] = [];
   const approvalArtifacts = new Map<string, { header: Record<string, unknown>; body: string; access: 'owner' }>();
   const approvalIds: string[] = [];
   const approvals: ApprovalRequestV2[] = [];
@@ -82,8 +87,9 @@ function fixture(options: { needsGrant?: boolean; sourceReady?: boolean; lostCre
     missingDiscussionSourceAccountIds: options.discussionSourceGap && !grantReady ? ['bob'] : [],
     discussionDisclosure: options.discussionSourceGap && !grantReady ? { ok: false, reason: 'destination_audience_broader' } : { ok: true },
     canGrantSource: options.canGrantSource ?? true,
+    ...(options.appStartsReviewers ? { requesterAppStartsReviewers: true } : {}),
     ...(options.publisherSessionId ? { publisher: { sessionId: options.publisherSessionId, answerPolicy: 'when_addressed',
-      audienceAccountIds: ['alice'], disclosure: options.publisherDisclosure === false
+      audienceAccountIds: options.publisherAudience ?? ['alice'], disclosure: options.publisherDisclosure === false
         ? { ok: false, reason: 'destination_audience_broader' } : { ok: true } } } : {}),
     reviewers: options.noReviewers ? [] : reviewers.map(reviewer => ({ ...reviewer, sourceAccess: 'read',
       runtimeAccountId: 'alice', audienceAccountIds: ['alice', 'bob'], missingSourceAccountIds: grantReady ? [] : ['bob'],
@@ -142,6 +148,12 @@ function fixture(options: { needsGrant?: boolean; sourceReady?: boolean; lostCre
     },
     discussionAction: async args => {
       events.push(args.actionId);
+      if (args.context.approvedDiscussionSessionPublication) {
+        if (options.canPublish?.() === false) {
+          return { ok: false, errorCode: 'session_not_running', error: 'session_not_running', effectAttempted: false };
+        }
+        sessionPublications.push(args.context.approvedDiscussionSessionPublication);
+      }
       if (args.actionId === 'discussion.second_opinion.start') return { ok: true, value: preview() };
       if (args.actionId === 'discussion.create') {
         if (options.createRefused) return { ok: false, errorCode: 'discussion_access_forbidden', error: 'discussion_access_forbidden' };
@@ -175,7 +187,12 @@ function fixture(options: { needsGrant?: boolean; sourceReady?: boolean; lostCre
       return { changed: true, grant: { subject: { kind: 'account', accountId: 'bob' }, accessLevel: 'view', canApprovePermissions: false } };
     },
     sessionSpawnNew: async args => {
+      // The App's scoped transport reuses the Home's occupied participant place.
+      if (options.appStartsReviewers && args.context?.discussionParticipantSessionId) {
+        return { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted', sessionId: args.context.discussionParticipantSessionId };
+      }
       births.push(args);
+      options.onReviewerStart?.();
       return { type: 'success', disposition: 'rejoined', sessionId: reviewers.length > 1 ? `allocated-reviewer-${births.length % reviewers.length}` : 'allocated-reviewer', executionTarget: args.executionTarget,
         organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' } };
     },
@@ -253,10 +270,97 @@ function fixture(options: { needsGrant?: boolean; sourceReady?: boolean; lostCre
       'discussion.second_opinion.start': ['ui'], 'discussion.create': ['ui'], 'discussion.invite': ['ui'],
       'discussion.post': ['ui'], 'session.access.grant.set': ['ui'], 'session.transcript.get': ['ui'], 'session.spawn_new': ['ui'],
     } }) };
-  return { executor, context, events, creates, posts, preview, births, invites, approvals, approvalIds, workflowAdmissions, sourceCost };
+  return { executor, context, events, creates, posts, preview, births, invites, approvals, approvalIds, workflowAdmissions, sourceCost, sessionPublications };
 }
 
 describe('Second opinion canonical Action composition', () => {
+  it.each([
+    { decision: 'reject', audience: ['alice'] },
+    { decision: 'approve', audience: ['alice'] },
+    { decision: 'approve', audience: ['alice', 'outside'] },
+  ] as const)('handles $decision in the App for the original Agent Ask with Session readers $audience', async ({ decision, audience }) => {
+    const reviewer: DiscussionSecondOpinionReviewerV1 = { participantSlotId: 'approved-seat', selection: { kind: 'model', launch: {
+      executionTarget: { serverId: 'home', machineId: 'colleague' }, directory: { kind: 'path', path: '/review' },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'acme.agents', localId: 'reviewer' } }, configuration,
+    } } };
+    let reserved: string | null = null;
+    const f = fixture({ reviewer, appStartsReviewers: true, publisherSessionId: 'source', publisherAudience: [...audience], lostPost: true,
+      placeSessionId: () => { const prior = reserved; reserved = 'allocated-reviewer'; return prior; },
+      deps: { sessionSendMessage: async ({ localId }) => ({ status: 'accepted', localId }) } });
+    const person = { ...f.context, runtimeAccountId: 'alice', serverIdentityId: 'physical-home',
+      actionCaller: { kind: 'host' as const } };
+    const agent = { ...person, surface: 'agent' as const, authority: 'account_automation' as const, bypassApprovals: false,
+      actionCaller: { kind: 'session' as const, sessionId: 'source', starterDepth: 0, turnDepth: 0 },
+      actionRequestId: 'my-opinion', defaultSessionId: 'source', defaultSessionMachineId: 'machine',
+      actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'discussion.second_opinion.start': ['agent'] } }) };
+    const ask = { ...request, reviewers: [reviewer], intent: 'ask', confirmedPreview: f.preview() };
+    const opened = await f.executor.execute('discussion.second_opinion.start', ask, agent);
+    expect(opened, JSON.stringify(opened)).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'opinion-approval-1' } });
+    expect(f.approvals[0]).toMatchObject({ deciderRequirement: 'person' });
+    expect(f.births).toHaveLength(0);
+    expect(f.posts).toHaveLength(0);
+    const decide = () => f.executor.execute('approval.request.decide', { artifactId: 'opinion-approval-1', decision }, person);
+    const first = await decide();
+    if (decision === 'reject') {
+      expect(first, JSON.stringify(first)).toMatchObject({ ok: true, result: { status: 'rejected' } });
+      expect(f.births).toHaveLength(0);
+      expect(f.posts).toHaveLength(0);
+    } else {
+      expect(first, JSON.stringify(first)).toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
+      expect(f.approvals[0]).toMatchObject({ status: 'approved', actionArgs: { question: ask.question } });
+      const second = await decide();
+      expect(second, JSON.stringify(second)).toMatchObject({ ok: true, result: { status: 'executed' } });
+      expect(f.births).toHaveLength(1);
+      expect(f.posts).toHaveLength(2);
+      expect(f.posts[1]).toEqual(f.posts[0]);
+      const author = { sessionId: 'source', artifactId: 'opinion-approval-1' };
+      const returnsToAsker = audience.length === 1;
+      expect(f.sessionPublications).toEqual(returnsToAsker ? [author, author, author, author] : []);
+      expect(f.invites.map(value => DiscussionInviteInputV1Schema.parse(value).participant)
+        .some(participant => participant.kind === 'session' && participant.sessionId === 'source')).toBe(returnsToAsker);
+    }
+    expect(f.approvals).toHaveLength(1);
+  });
+
+  it('keeps one approval available while the asking Session is stopped, including after the reviewer has started', async () => {
+    const reviewer: DiscussionSecondOpinionReviewerV1 = { participantSlotId: 'approved-seat', selection: { kind: 'model', launch: {
+      executionTarget: { serverId: 'home', machineId: 'colleague' }, directory: { kind: 'path', path: '/review' },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'acme.agents', localId: 'reviewer' } }, configuration,
+    } } };
+    let running = false;
+    let reserved: string | null = null;
+    const f = fixture({ reviewer, appStartsReviewers: true, publisherSessionId: 'source',
+      canPublish: () => running,
+      onReviewerStart: () => { running = false; reserved = 'allocated-reviewer'; },
+      placeSessionId: () => reserved,
+      deps: { sessionSendMessage: async ({ localId }) => ({ status: 'accepted', localId }) } });
+    const person = { ...f.context, runtimeAccountId: 'alice', serverIdentityId: 'physical-home',
+      actionCaller: { kind: 'host' as const } };
+    const agent = { ...person, surface: 'agent' as const, authority: 'account_automation' as const, bypassApprovals: false,
+      actionCaller: { kind: 'session' as const, sessionId: 'source', starterDepth: 0, turnDepth: 0 },
+      actionRequestId: 'my-opinion', defaultSessionId: 'source', defaultSessionMachineId: 'machine' };
+    const ask = { ...request, reviewers: [reviewer], intent: 'ask', confirmedPreview: f.preview() };
+    expect(await f.executor.execute('discussion.second_opinion.start', ask, agent)).toMatchObject({
+      ok: true, result: { kind: 'approval_request_created', artifactId: 'opinion-approval-1' },
+    });
+    const decide = () => f.executor.execute('approval.request.decide', { artifactId: 'opinion-approval-1', decision: 'approve' }, person);
+    const paused = async (starts: number) => {
+      expect(await decide()).toMatchObject({ ok: false, errorCode: 'session_not_running', effectAttempted: false });
+      expect(f.approvals[0]?.status).toBe('approved');
+      expect(f.births).toHaveLength(starts);
+      expect(f.posts).toHaveLength(0);
+    };
+    await paused(0);
+    running = true;
+    await paused(1);
+    await paused(1);
+    running = true;
+    expect(await decide()).toMatchObject({ ok: true, result: { status: 'executed' } });
+    expect(f.approvals).toHaveLength(1);
+    expect(f.births).toHaveLength(1);
+    expect(f.posts).toHaveLength(1);
+  });
+
   it('selects one source for preview and rereads one for fresh Ask among 210 committed messages', async () => {
     const longPath = `/work/${'nested-review-source/'.repeat(96)}answer.ts`;
     let sourceText = Array.from({ length: 2048 }, (_, index) => `Source line ${index}: ${longPath}`).join('\n');

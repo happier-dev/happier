@@ -22,6 +22,7 @@ import { resolveResourceGrantAudienceFromFacts, resourceGrantRelationsSelect,
     validateResourceGrantAccountPrincipalsInTx, type ResourceGrantAccessFacts } from '@/app/teams/resourceGrantAccess';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { resolveMachineAdmissionInTx } from '@/app/machines/machineAccess';
+import { readCurrentCommittedSessionInputMachineTargetInTx } from '@/app/session/messages/sessionInputAdmission';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { discussionContextStorageAdapter, discussionGrantStorageAdapter, isDiscussionAccountCredentialAdmittedInTx } from './access';
 import { discussionFailure, discussionSuccess, type DiscussionResult } from './serviceTypes';
@@ -48,6 +49,8 @@ export async function previewDiscussionSecondOpinionInTx(tx: Tx, input: Actor & 
     request: DiscussionSecondOpinionPreviewInputV1;
     /** The person's own App asks. It holds the key of the Discussion a reviewer on another person's computer answers in. */
     askedInApp?: boolean;
+    /** Machine from the authenticated Account sign-in, never from the preview body. */
+    askingMachineId?: string;
 }>): Promise<DiscussionResult<DiscussionSecondOpinionPreviewV1>> {
     const parsed = DiscussionSecondOpinionPreviewInputV1Schema.safeParse(input.request);
     if (!parsed.success) return discussionFailure('discussion_invalid_content');
@@ -281,6 +284,18 @@ export async function previewDiscussionSecondOpinionInTx(tx: Tx, input: Actor & 
 
     // A new reviewer's start asks this same owner. The person or Agent reads its refusal here, before a Discussion exists.
     const foreignMachineIds = new Set<string>();
+    let requesterAppStartsReviewers = false;
+    let appMayStartForPublisher: boolean | undefined;
+    const mayStartForPublisher = async () => {
+        if (!publisher || !publisher.disclosure.ok || input.authentication.sessionRuntimePrincipal
+            || input.authentication.apiTokenGrant || input.authentication.admittedApiTokenGrant
+            || !(input.askedInApp || input.askingMachineId)) return false;
+        const placement = await readCurrentCommittedSessionInputMachineTargetInTx(tx, publisher.sessionId);
+        if (!placement || placement.accountId !== input.actorAccountId
+            || !input.askedInApp && placement.machineId !== input.askingMachineId) return false;
+        const machine = await tx.machine.findUnique({ where: { id: placement.machineId }, select: { accountId: true } });
+        return machine?.accountId === input.actorAccountId;
+    };
     for (const machineId of new Set(request.reviewers.flatMap(({ selection }) => selection.kind === 'session' ? []
         : [(selection.kind === 'agent' ? selection.placement : selection.launch).executionTarget.machineId]))) {
         const admission = await resolveMachineAdmissionInTx(tx, { actorAccountId: input.actorAccountId, machineId,
@@ -289,8 +304,14 @@ export async function previewDiscussionSecondOpinionInTx(tx: Tx, input: Actor & 
         if (admission.kind === 'admitted' || admission.diagnostic?.reason === 'machine_installation_missing') continue;
         if (admission.code !== PQ_ACCOUNT_FOREIGN_MACHINE) return discussionFailure(admission.code);
         // The person's App starts each reviewer there without their sign-in.
-        if (input.askedInApp && (await resolveMachineAdmissionInTx(tx, { actorAccountId: input.actorAccountId,
-            machineId, actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, requesterStart: { kind: 'session', signIn: 'account', startsWithoutSignIn: true } })).kind === 'admitted') continue;
+        if (publisher) appMayStartForPublisher ??= await mayStartForPublisher();
+        if ((appMayStartForPublisher || input.askedInApp)
+            && (await resolveMachineAdmissionInTx(tx, { actorAccountId: input.actorAccountId,
+                machineId, actionId: SESSION_SPAWN_NEW_ACTION_ID_V1,
+                requesterStart: { kind: 'session', signIn: 'account', startsWithoutSignIn: true } })).kind === 'admitted') {
+            requesterAppStartsReviewers = appMayStartForPublisher === true;
+            continue;
+        }
         foreignMachineIds.add(machineId);
     }
 
@@ -379,6 +400,7 @@ export async function previewDiscussionSecondOpinionInTx(tx: Tx, input: Actor & 
         ...(additionalDiscussionAccountIds.length > 0 ? { additionalDiscussionAccountIds } : {}),
         missingDiscussionSourceAccountIds,
         discussionDisclosure, canGrantSource: canGrant && missingDiscussionSourceAccountIds.every(accountId => grantableAccountIds.has(accountId)),
+        ...(requesterAppStartsReviewers ? { requesterAppStartsReviewers: true as const } : {}),
         ...(publisher ? { publisher } : {}), reviewers });
 }
 

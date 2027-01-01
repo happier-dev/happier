@@ -117,7 +117,10 @@ export function presentApprovalFailure(
     }
     // The reviewed change met a newer revision, so the executor applied nothing; its English diagnostic is not product copy.
     if (code === 'content_unavailable') return { reason: t('workflows.contentUnavailable'), code };
-    if (code === 'session_not_running') return { reason: t('approvals.resumeSessionToAnswer'), code };
+    if (code === 'session_not_running') {
+        const didNotRun = typeof error === 'object' && error !== null && 'effectAttempted' in error && error.effectAttempted === false;
+        return { reason: t(didNotRun ? 'errors.sessionNotRunning' : 'approvals.resumeSessionToAnswer'), code };
+    }
     // The saved item an Ask needs is another person's, or gone. Nothing was sent.
     if (code === 'collection_unavailable') return { reason: t('plugins.database.failure.collection_unavailable'), code };
     // Sharing a Session is refused here in the words of its Share page.

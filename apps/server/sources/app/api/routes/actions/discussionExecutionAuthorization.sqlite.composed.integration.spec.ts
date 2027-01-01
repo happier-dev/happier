@@ -85,6 +85,7 @@ import { admitWorkflowRun } from '@/app/workflows/workflowRunService';
 import { claimAutomationRun } from '@/app/automations/automationClaimService';
 import { fetchAutomationAccountCurrentnessWitnessTx } from '@/app/automations/automationAccountCurrentness';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows';
+import { setMachineAccessGrantInTx } from '@/app/machines/machineAccess';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 
 // Runtime composition uses the CLI Vitest resolver, not the Server compiler's
@@ -1013,6 +1014,59 @@ describe('signed Account Discussion HTTP admission', () => {
             expect(await f.verify(invite, { method: 'GET', path: `${roster}?extra=1`, routeInput: { discussionId } })).toBeNull();
             expect(await f.verify(invite, { method: 'GET', path: roster,
                 routeInput: { discussionId: 'another-discussion' } })).toBeNull();
+        } finally { await f.app.close(); }
+    });
+
+    it('admits a colleague-hosted reviewer only for the Session that signed the encrypted Account preview', async () => {
+        const f = await fixture();
+        try {
+            const { sourceSession, sourceExecution } = await createSignedDiscussionModelBirthFixture(f, true, true);
+            if (!sourceSession) throw new Error('Expected the signed asking Session');
+            const { authorization } = sourceExecution.externalActionExecution;
+            const homeId = authorization.binding.serverIdentityId;
+            const coworker = await db.account.create({ data: { encryptionMode: 'plain' } });
+            await makeShareEligibleForTest(f.account.id, coworker.id);
+            const reviewerMachine = await db.machine.create({ data: { ...f.machine, id: randomUUID(),
+                accountId: coworker.id, installationId: randomUUID(), active: true,
+                operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } },
+                operationProtocolCapabilitiesRevision: 1 } });
+            expect(await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: coworker.id, machineId: reviewerMachine.id,
+                principal: { kind: 'account', accountId: f.account.id }, level: 'view' }))).toMatchObject({ kind: 'saved' });
+            const sibling = await db.session.create({ data: { accountId: f.account.id, tag: randomUUID(),
+                encryptionMode: 'plain', metadata: '{}' } });
+            await db.accessKey.create({ data: { accountId: f.account.id, machineId: f.machine.id, sessionId: sibling.id, data: 'source' } });
+            for (const sessionId of [sourceSession.id, sibling.id]) {
+                await db.session.update({ where: { id: sessionId }, data: { runtimeMachineTarget: {
+                    homeId, accountId: f.account.id, sessionId, machineId: f.machine.id, installationId: f.machine.installationId!,
+                } } });
+            }
+            const answer = await db.sessionMessage.create({ data: { sessionId: sourceSession.id, seq: 1, messageRole: 'agent',
+                content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'Original source' } } } } });
+            const preview = (publisherSessionId: string) => {
+                const method = 'POST';
+                const path = DISCUSSION_SECOND_OPINION_PREVIEW_HTTP_PATH_V1;
+                const body = { publisherSessionId, source: { kind: 'session', message: { kind: 'session',
+                    session: { serverId: homeId, sessionId: sourceSession.id }, messageId: answer.id } },
+                    reviewers: [{ participantSlotId: 'approved-seat', selection: { kind: 'model', launch: {
+                        executionTarget: { serverId: homeId, machineId: reviewerMachine.id }, directory: { kind: 'path', path: '/review' },
+                        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+                    } } }] };
+                return f.app.inject({ method, url: path, payload: JSON.stringify(body), headers: {
+                    'content-type': 'application/json', 'x-happier-account-stored-content-protocol': '2',
+                    ...createExternalActionAuthorizedRequestHeaders({ authorization, effectActionId: 'discussion.second_opinion.start',
+                        target: authorization.binding.target, installationId: f.machine.installationId!, method, path, body,
+                        privateKey: f.keyPair.secretKey }),
+                } });
+            };
+            const original = await preview(sourceSession.id);
+            expect(original.statusCode, original.body).toBe(200);
+            expect(original.json()).toMatchObject({ ok: true, value: { requesterAppStartsReviewers: true,
+                publisher: { sessionId: sourceSession.id }, reviewers: [{ disclosure: { ok: true } }] } });
+            const substituted = await preview(sibling.id);
+            expect(substituted.statusCode, substituted.body).toBe(200);
+            expect(substituted.json()).toMatchObject({ ok: true, value: {
+                reviewers: [{ disclosure: { ok: false, reason: 'destination_runtime_not_allowed' } }] } });
+            expect(substituted.json().value).not.toHaveProperty('requesterAppStartsReviewers');
         } finally { await f.app.close(); }
     });
 

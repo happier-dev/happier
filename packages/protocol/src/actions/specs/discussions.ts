@@ -66,6 +66,8 @@ function presentSecondOpinion(input: unknown, context?: ApprovalPresentationCont
   const quote = selectedQuote ?? (source.kind === 'doc_passage' ? source.passage.quote : undefined);
   return { question, title,
     ...(source.kind === 'session' ? { sourceSession: source.message.session.sessionId } : { sourceDoc: source.passage.ref.artifactId }),
+    ...(confirmedPreview?.requesterAppStartsReviewers && confirmedPreview.publisher
+      ? { askingSession: confirmedPreview.publisher.sessionId } : {}),
     ...(quote !== undefined ? { quote } : {}),
     ...(sessions.length > 0 ? { reviewerSessions: sessions } : {}), ...(started.length > 0 ? { reviewers: started } : {}),
     ...(participants?.length ? { participants } : {}),
@@ -167,6 +169,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
           question,
           title: z.optional(title),
           sourceSession: z.optional(z.string()),
+          askingSession: z.optional(z.string()),
           sourceDoc: z.optional(z.string()),
           quote: z.optional(z.string()),
           reviewerSessions: z.optional(z.array(z.string())),
@@ -182,12 +185,13 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
           if (target.success) return { kind: 'machine', id: target.data.machineId, serverId: target.data.serverId, unavailableWithoutName: true };
         }
         if (typeof value !== 'string') return undefined;
-        if (path === 'sourceSession' || path.startsWith('reviewerSessions')) return { kind: 'session', id: value };
+        if (path === 'sourceSession' || path === 'askingSession' || path.startsWith('reviewerSessions')) return { kind: 'session', id: value };
         return path === 'sourceDoc' ? { kind: 'artifact', id: value } : undefined;
       },
       inputHints: { fields: [
         { path: 'question', title: 'Question', widget: 'textarea' },
         { path: 'sourceSession', title: 'About an answer in', widget: 'text' },
+        { path: 'askingSession', title: 'Asked by', widget: 'text' },
         { path: 'sourceDoc', title: 'About a passage in', widget: 'text' },
         { path: 'quote', title: 'Passage', widget: 'textarea' },
         { path: 'reviewerSessions', title: 'Asks', widget: 'json' },

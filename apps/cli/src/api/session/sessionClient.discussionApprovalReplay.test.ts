@@ -1193,8 +1193,11 @@ it.each([
       const secondOpinion = { intent: 'ask' as const, source, title: 'Approved source review', question: 'Check this answer',
         reviewers: [reviewer], publisherSessionId: sessionId,
         retry: { creationLocalId: 'approved-opinion-create', quoteLocalId: 'approved-opinion-quote', questionLocalId: 'approved-opinion-question' },
-        confirmedPreview: preview };
+        confirmedPreview: mode === 'e2ee' ? { ...preview, requesterAppStartsReviewers: true as const,
+          publisher: { sessionId, answerPolicy: 'when_addressed' as const, audienceAccountIds: ['owner'], disclosure: { ok: true as const } } } : preview };
       const opinionApproval = ApprovalRequestV2Schema.parse({ ...request, actionId: 'discussion.second_opinion.start', actionArgs: secondOpinion,
+        ...(mode === 'e2ee' ? { deciderRequirement: 'person' as const, approval: { flow: 'deferred', result: 'required' },
+          preview: { requesterAppStartsReviewers: true } } : {}),
         executionOriginV1: { ...request.executionOriginV1, actionId: 'discussion.second_opinion.start', requestId: 'approved-opinion' } });
       const opinionArtifact = await store.approvalsCreate({ request: opinionApproval, serverId });
       expect(await store.approvalsUpdate({ artifactId: opinionArtifact.artifactId, serverId, request: { ...opinionApproval,
@@ -1241,11 +1244,20 @@ it.each([
       expect(await producer({ actionId: 'discussion.post', input: expectedQuestion, context: opinionPublicationContext }))
         .toMatchObject({ ok: false, errorCode: 'discussion_post_denied' });
       const questionRequest = DiscussionAgentPostRequestV1Schema.parse(capturedPublication);
-      const verifyQuestion = (publication: typeof questionRequest) => readApprovedDiscussionPublication({
-        artifactId: opinionArtifact.artifactId, request: publication, credentials, sessionId, serverId, serverUrl,
-        callerAuthority: 'present_user', isApprovalExecutionOriginCurrent: currentness, executeSourceAction,
+      const verifyQuestion = (publication: typeof questionRequest, askingSession = sessionId,
+        callerAuthority: 'present_user' | 'account_automation' = 'present_user') => readApprovedDiscussionPublication({
+        artifactId: opinionArtifact.artifactId, request: publication, credentials, sessionId: askingSession, serverId, serverUrl,
+        callerAuthority, isApprovalExecutionOriginCurrent: currentness, executeSourceAction,
       });
       expect(await verifyQuestion(questionRequest)).toMatchObject({ sourceSession: request.executionOriginV1.sessionInputSource });
+      const unrelatedSessionId = 'cmv3sameaccountotherasker';
+      expect(await verifyQuestion({ ...questionRequest, sessionId: unrelatedSessionId }, unrelatedSessionId)).toBeNull();
+      const differentReviewer = prepareSecondOpinionQuestionV1({ discussionId: createdDiscussion!.id,
+        sessionIds: [unrelatedSessionId], question: secondOpinion.question,
+        questionLocalId: secondOpinion.retry.questionLocalId, quoteMessageId: 'created-first' });
+      await producer({ actionId: 'discussion.post', input: differentReviewer, context: opinionPublicationContext });
+      expect(await verifyQuestion(DiscussionAgentPostRequestV1Schema.parse(capturedPublication))).toBeNull();
+      if (mode === 'e2ee') expect(await verifyQuestion(questionRequest, sessionId, 'account_automation')).toBeNull();
       expect(await verifyQuestion({ ...questionRequest, discussionId: summary.id })).toBeNull();
       expect(await verifyQuestion({ ...questionRequest, request: { ...questionRequest.request,
         replyTarget: { kind: 'message', messageId: 'other-source-quote' } } })).toBeNull();

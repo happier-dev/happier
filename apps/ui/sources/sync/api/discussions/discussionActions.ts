@@ -7,6 +7,10 @@ import { openAccountScopedBlobCiphertextWithHistory, sealAccountScopedBlobCipher
 import { resolveAccountScopedStorageContext, type AccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { admitOwnItemPlainMode, isAccountModeDowngradeUnverifiedError, type AccountE2eeCustody } from '@happier-dev/sync-client/account/accountModeAdmission';
 import { readAccountE2eeCustody } from '@/auth/storage/tokenStorage';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { isRpcMethodNotAvailableError } from '@happier-dev/protocol/rpcErrors';
+import { readRpcRequestDisposition } from '@happier-dev/sync-client/rpc/rpcDisposition';
+import { DiscussionAgentPublisherRequestV1Schema, DiscussionAgentPublisherResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { projectDiscussionGrantRecipientPreparationFailureV1 } from '@happier-dev/protocol/discussions/errors';
 import { readAccountResourceSealRecipient } from '@/sync/api/account/readAccountResourceSealRecipient';
@@ -153,7 +157,11 @@ type AdapterOptions = Readonly<{
     assertCurrent?: () => void;
     conditionalCacheOwner?: object;
 }>;
-type MutationAdapterOptions = AdapterOptions & Readonly<{ accountE2eeCustody: AccountE2eeCustody }>;
+export type ResumeApprovedDiscussionPublisher = (sessionId: string, context: ActionExecutorContext) => Promise<boolean>;
+type MutationAdapterOptions = AdapterOptions & Readonly<{
+    accountE2eeCustody: AccountE2eeCustody;
+    resumeApprovedPublisher?: ResumeApprovedDiscussionPublisher;
+}>;
 
 function failure(errorCode: string) { return { ok: false as const, errorCode, error: errorCode }; }
 function refusal(code: string): Error & { code: string } { return Object.assign(new Error(code), { code }); }
@@ -945,7 +953,40 @@ export function createDiscussionActionAdapter(options: MutationAdapterOptions): 
                 && listRead.creationLocalId === undefined && listRead.anchorTask === undefined;
             const audiencePreview = actionId === 'discussion.participants.list'
                 ? DISCUSSION_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) : null;
-            const payload = byteUpload ? await requestDiscussionAttachmentUpload(dispatchOptions, byteUpload.metadata, byteUpload.segments, signal, postAccept)
+            const publication = context.approvedDiscussionSessionPublication;
+            let payload: unknown;
+            if (publication && (actionId === 'discussion.create' || actionId === 'discussion.post')) {
+                const { sessionId, artifactId } = publication;
+                const request = DiscussionAgentPublisherRequestV1Schema.parse(actionId === 'discussion.create'
+                    ? { v: 1, sessionId, operation: 'create', request: body }
+                    : { v: 1, sessionId, discussionId: DiscussionPostInputV1Schema.parse(input).discussionId, request: body });
+                const { sessionRpcWithServerAccountScope } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc');
+                const send = () => sessionRpcWithServerAccountScope({
+                    sessionId, scope: options.scope, method: SESSION_RPC_METHODS.DISCUSSION_AGENT_POST_V1,
+                    payload: { request, approvedActionReplay: { artifactId } }, signal,
+                    onIssued: () => { dispatched = true; },
+                });
+                let publicationResult: unknown;
+                try {
+                    publicationResult = await send().catch(async error => {
+                        if (actionId !== 'discussion.create' || signal?.aborted || !isRpcMethodNotAvailableError(error)) throw error;
+                        // As in the CLI relay, the Home confirmed that the create never ran.
+                        // Continue the same publication once the existing Session resume completes.
+                        dispatched = false;
+                        const resumed = await options.resumeApprovedPublisher?.(sessionId, { ...context, signal }).catch(() => false);
+                        if (!resumed || signal?.aborted) throw error;
+                        return send();
+                    });
+                } catch (error) {
+                    const unavailable = isRpcMethodNotAvailableError(error) ? 'session_not_running'
+                        : !signal?.aborted && readRpcRequestDisposition(error) === 'notSent' ? 'discussions_unavailable' : null;
+                    if (unavailable) return { ...failure(unavailable), effectAttempted: false };
+                    throw error;
+                }
+                const response = DiscussionAgentPublisherResponseV1Schema.parse(publicationResult);
+                if (!response.ok) return failure(response.error);
+                payload = response.value;
+            } else payload = byteUpload ? await requestDiscussionAttachmentUpload(dispatchOptions, byteUpload.metadata, byteUpload.segments, signal, postAccept)
                 : await readJson(dispatchOptions, actionId, input, signal, body,
                     listRead?.anchorDocArtifactId !== undefined ? DISCUSSION_LIST_DOC_PROPOSAL_ACCEPT_V1
                         : archiveDemand ? DISCUSSION_LIST_ARCHIVE_ACCEPT_V1
@@ -1170,10 +1211,11 @@ export async function prepareOwedDiscussionRecipientKeys(scope: ServerAccountSco
 }
 
 export async function executeDiscussionActionInAccountContext(account: LazyActionAccountContext, availability: SessionCollaborationAvailability,
-    args: Parameters<DiscussionAction>[0], attachmentSources?: readonly PreparedAttachmentSource[], mutationKeyContext?: DiscussionMutationKeyContext) {
+    args: Parameters<DiscussionAction>[0], attachmentSources?: readonly PreparedAttachmentSource[], mutationKeyContext?: DiscussionMutationKeyContext,
+    resumeApprovedPublisher?: ResumeApprovedDiscussionPublisher) {
     account.assertCurrent();
     const options = discussionAccountOptions(account);
-    return createDiscussionActionAdapter({ ...options, availability, attachmentSources, mutationKeyContext,
+    return createDiscussionActionAdapter({ ...options, availability, attachmentSources, mutationKeyContext, resumeApprovedPublisher,
         readSourceArtifactRecipients: createArtifactAccessApi(account.credentials, { serverId: account.serverId, request: account.request }).readRecipients,
         createTaskOptions: () => createUiTaskResourceOptions({ ...options.scope, credentials: account.credentials,
             request: account.request, signal: args.signal, requireCurrent: () => account.assertCurrent(),

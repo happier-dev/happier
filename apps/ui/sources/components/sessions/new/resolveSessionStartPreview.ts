@@ -13,6 +13,7 @@ type Authentication =
     | Readonly<{ kind: 'accountGroup'; serviceId: string; groupId: string; groupName: string | null }>
     | Readonly<{ kind: 'connectedAccount'; serviceId: string; profileId: string; accountName: string | null }>
     | Readonly<{ kind: 'providerConnection'; connectionId: string; connectionName: string | null }>
+    | Readonly<{ kind: 'unavailable' }>
     | Readonly<{ kind: 'decidedAtStart'; by: 'accountSelection' }>;
 
 type StartFacts = Readonly<{
@@ -46,7 +47,8 @@ function readAuthentication(facts: StartFacts): Authentication | undefined {
     const teamModel = model && 'source' in model && model.source === 'team_resource' ? model : undefined;
     if (teamModel || intent) {
         return readStartTeamKey(facts, { teamId: teamModel?.teamId ?? intent?.teamId, resourceId: teamModel?.resourceId ?? intent?.resourceId,
-            modelId: teamModel?.modelId ?? intent?.providerModelSelection?.modelId, deliveryMode: teamModel?.deliveryMode ?? intent?.deliveryMode });
+            modelId: teamModel?.modelId ?? intent?.providerModelSelection?.modelId, deliveryMode: teamModel?.deliveryMode ?? intent?.deliveryMode })
+            ?? { kind: 'unavailable' };
     }
     const connectionId = modelSelection && readSessionModelSelectionProviderConnectionId(modelSelection);
     if (connectionId) return { kind: 'providerConnection', connectionId, connectionName: facts.connectionName?.(connectionId) ?? null };

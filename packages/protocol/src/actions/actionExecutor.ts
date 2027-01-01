@@ -186,7 +186,7 @@ import { createApprovalReplay, detachApprovedWorkFromDecider, type ApprovalResul
 import { createBlockingApprovalDecisionResolver } from './executor/blockingApprovalDecision.js';
 import { approvalReadFailure as approvalContextUnavailable } from './executor/approvalRead.js';
 import { readApprovalReplayResult } from './executor/approvalResults.js';
-import { isRequesterAppCliSessionStartV1, isRequesterAppHostedCheckNowV1, isRequesterAppSessionAccessV1, isRequesterAppSessionStartV1, resolveApprovalExecutor } from '../approvals/resolveApprovalExecutor.js';
+import { readOwnSecondOpinionAskingMachineV1, isRequesterAppCliSessionStartV1, isRequesterAppHostedCheckNowV1, isRequesterAppSecondOpinionV1, isRequesterAppSessionAccessV1, isRequesterAppSessionStartV1, resolveApprovalExecutor } from '../approvals/resolveApprovalExecutor.js';
 import { readLiveCliApprovalOriginScope } from '../approvals/liveCliOrigin.js';
 import { isDeferredSessionBrowserApproval, readPluginPublicationApprovalSubject } from '../approvals/creation.js';
 import { ProjectOrganizationUpdateInputV1Schema, ProjectOrganizationUpdateOutputV1Schema } from '../projects/projectOrganizationV1.js';
@@ -591,6 +591,7 @@ import { isDiscussionCrewParticipantLaunch, matchesDiscussionParticipantLaunchRe
   projectDiscussionModelParticipantLaunchV1, type DiscussionModelParticipantLaunchV1, type DiscussionCrewParticipantLaunchV1 } from '../discussions/modelParticipantLaunch.js';
 import { DISCUSSION_SECOND_OPINION_START_ACTION_ID_V1 } from '../discussions/idsV1.js';
 import { executeDiscussionSecondOpinionV1 } from './executor/discussionSecondOpinion.js';
+import { DiscussionSecondOpinionStartInputV1Schema, DiscussionSecondOpinionStartResultV1Schema } from '../discussions/secondOpinionActions.js';
 import {
   SESSION_BOARD_ACTION_INPUT_SCHEMAS_V1,
   SessionBoardItemUpsertInputV1Schema,
@@ -2922,7 +2923,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     // terminal rows discovered above remain authoritative and idempotent.
     let request = args.request;
     if (request.v === 2) {
-      if ((isRequesterAppSessionAccessV1(request) || isRequesterAppCliSessionStartV1(request) || isRequesterAppHostedCheckNowV1(request))
+      if ((isRequesterAppSessionAccessV1(request) || isRequesterAppCliSessionStartV1(request) || isRequesterAppHostedCheckNowV1(request)
+        || isRequesterAppSecondOpinionV1(request))
         && !canDecideRequesterAppSessionApproval(request, args.ctx)) {
         return { ok: false, errorCode: 'present_user_required', error: 'present_user_required', effectAttempted: false };
       }
@@ -3476,6 +3478,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ? {
           ...(actionId === ACCOUNT_DELETE_ACTION_ID_V1 ? { accountErasureConsent: readConfirmedAccountErasureConsentV1(request.preview) } : {}),
           approvedActionReplay: { artifactId: args.artifactId,
+            ...(appOwnedContextReplay && isRequesterAppSecondOpinionV1(request) ? { requesterAppStartsReviewers: true as const } : {}),
           ...(fileEditorApproval ? { fileEditorReview: readFileEditorApprovalReview(request.preview) } : {}),
           ...(appOwnedContextReplay && isRequesterAppHostedCheckNowV1(request) ? { hostedCheckNow: true as const } : {}),
           ...(workflowRunUpdateRevision ? { workflowRunUpdateRevision } : {}),
@@ -3774,9 +3777,22 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       && isDiscussionTaskReturnApproval(request);
     const reopened = !settledExec.ok && (isRefusedApprovalDecision(settledExec, true) || audienceChanged)
       ? reopenRefusedApprovalRequestV2({ ...request, updatedAtMs: Math.max(executedAtMs, request.updatedAtMs) }) : null;
-    const nextExecuted = reopened ?? settlement.request;
-    const finishSettlement = (persisted: ApprovalRequest) => reopened && !settledExec.ok
-      ? { ...settledExec, effectAttempted: false } : finishExecution(persisted, settledExec);
+    const opinion = exec.ok && request.v === 2 && isRequesterAppSecondOpinionV1(request)
+      ? DiscussionSecondOpinionStartResultV1Schema.safeParse(exec.result) : null;
+    // The reserved reviewer and the question's existing local ID are reused
+    // when the person retries publication on this approval.
+    const pending = opinion?.success && opinion.data.status === 'pending' ? opinion.data : null;
+    const publicationDidNotRun = pending?.failure?.effectAttempted === false
+      && (pending.errorCode === 'session_not_running' || pending.errorCode === 'discussions_unavailable');
+    const retry = request.v === 2 && pending && (
+      (pending.stage === 'create' && publicationDidNotRun)
+      || (pending.stage === 'ask' && (publicationDidNotRun
+        || pending.errorCode === 'outcome_unknown' || pending.errorCode === 'discussions_unavailable')))
+      ? { ...request, status: 'approved' as const, updatedAtMs: Math.max(executedAtMs, request.updatedAtMs) } : null;
+    const nextExecuted = retry ?? reopened ?? settlement.request;
+    const finishSettlement = (persisted: ApprovalRequest) => retry && !settledExec.ok
+      ? publicationDidNotRun ? { ...settledExec, effectAttempted: false } : settledExec
+      : reopened && !settledExec.ok ? { ...settledExec, effectAttempted: false } : finishExecution(persisted, settledExec);
 
     // The side effect ran after the durable execution claim. If its terminal
     // projection cannot be committed, the Artifact intentionally remains
@@ -3813,7 +3829,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       let updated: unknown;
       try {
         updated = await approvalsUpdate({ artifactId: args.artifactId, request: nextExecuted, serverId: args.artifactServerId,
-          ...(reopened ? { expectedStatus: 'executing' as const } : {}) });
+          ...(reopened || retry ? { expectedStatus: 'executing' as const } : {}) });
       } catch (error) {
         return await terminalPersistenceFailure({ ok: false, ...normalizeActionExecutorThrownError(error, 'approval.settlement') });
       }
@@ -3821,7 +3837,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       if (updateFailure) return await terminalPersistenceFailure(updateFailure);
       return await finishSettlement(nextExecuted);
     } finally {
-      if (!reopened && originIsCurrent && actionId !== null && args.observeExecution) {
+      if (!reopened && !retry && originIsCurrent && actionId !== null && args.observeExecution) {
         void observeTerminalAction(actionId, replayInput, executionContext, exec,
           executionContext.actionCaller ?? replayCaller);
       }
@@ -6316,6 +6332,15 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     if (ctx.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
     const tokenCreateMachineAccess = tokenCreateSignIn && !('ok' in tokenCreateSignIn)
       ? tokenCreateSignIn.currentSignInMachineAccess : undefined;
+    const secondOpinion = actionId === DISCUSSION_SECOND_OPINION_START_ACTION_ID_V1
+      && ctx.actionCaller?.kind === 'session' && (ctx.surface === 'agent' || ctx.surface === 'mcp')
+      && !ctx.approvedActionReplay && !ctx.externalActionCredential
+      && (!ctx.externalActionExecutionAuthorization || readOwnSecondOpinionAskingMachineV1(
+        ctx.externalActionExecutionAuthorization.binding, ctx.runtimeAccountId, ctx.actionCaller.sessionId))
+      && !isFromAnotherPersonV1(ctx.actionRequestAttributionV1, ctx.runtimeAccountId)
+      ? DiscussionSecondOpinionStartInputV1Schema.safeParse(admittedInput).data : undefined;
+    const requesterAppStartsReviewers = secondOpinion?.intent === 'ask'
+      && secondOpinion.confirmedPreview?.requesterAppStartsReviewers === true;
     const resolveBaseApprovalRouting = (executionContext: ActionExecutorContext,
       approvedOperation?: Pick<NonNullable<Awaited<ReturnType<NonNullable<ActionExecutorDeps['readApprovedOperation']>>>>, 'parent' | 'steps'> | null,
       savedAnswers?: ActionsSettingsV1) => {
@@ -6331,7 +6356,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         context,
         approvalReplay: options?.approvalReplay === true || !!ctx.approvedActionReplay?.artifactId,
         deciderRequirement: creatorDeciderRequirement,
-        ...(ctx.requesterAppSessionAccess || asksCredentialOwner || childrenPreparation.deciderRequirement === 'person' || typedArtifactWrite.personReviewRequired
+        ...(ctx.requesterAppSessionAccess || requesterAppStartsReviewers || asksCredentialOwner || childrenPreparation.deciderRequirement === 'person' || typedArtifactWrite.personReviewRequired
           ? { requiresPreparedPersonDecision: true } : {}),
         settings: savedAnswers ?? approvalSettings ?? readInvocationSettings(context),
         ...(tokenCreateMachineAccess === undefined ? {} : { tokenCreateMachineAccess }),
@@ -6945,8 +6970,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         if ('ok' in preparedApproval) return preparedApproval;
         const { preview } = preparedApproval;
         const created = await createActionApprovalRequest({ actionId, input: admittedInput,
-          actionArgs: preparedApproval.actionArgs, preview: ctx.requesterAppSessionAccess
-            ? { ...readRecord(preview), requesterAppSessionAccess: true } : preview,
+          actionArgs: preparedApproval.actionArgs, preview: ctx.requesterAppSessionAccess || requesterAppStartsReviewers
+            ? { ...readRecord(preview), ...(ctx.requesterAppSessionAccess ? { requesterAppSessionAccess: true } : {}),
+              ...(requesterAppStartsReviewers ? { requesterAppStartsReviewers: true } : {}) } : preview,
           context: ctx, hostChild: hostInternal,
           ...(prepareBrowserReview ? { prepareBrowserReview: prepareCurrentApproval } : {}),
           onEffectDispatch: options?.onEffectDispatch,
@@ -11527,7 +11553,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         }
         const personDeciderRequired = existing.v === 2 && existing.deciderRequirement === 'person';
         if (decision === 'approve' && existing.v === 2
-          && (isRequesterAppSessionAccessV1(existing) || isRequesterAppCliSessionStartV1(existing) || isRequesterAppHostedCheckNowV1(existing))
+          && (isRequesterAppSessionAccessV1(existing) || isRequesterAppCliSessionStartV1(existing) || isRequesterAppHostedCheckNowV1(existing)
+            || isRequesterAppSecondOpinionV1(existing))
           && (triggerConsent || narrowsInput || !canDecideRequesterAppSessionApproval(existing, ctx))) {
           return { ok: false, errorCode: 'present_user_required', error: 'present_user_required', effectAttempted: false };
         }

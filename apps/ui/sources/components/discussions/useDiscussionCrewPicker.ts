@@ -7,7 +7,7 @@ import { parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import type { SessionStartPreview } from '@/components/sessions/new/resolveSessionStartPreview';
 import { groupDiscussionCrewStartPreviews } from './resolveDiscussionCrewStartPreviews';
-import { useDiscussionCrewStartPreviews } from './useDiscussionCrewStartPreviews';
+import { useSessionStartPreviews } from '@/components/sessions/new/useSessionStartPreviews';
 import { prepareSessionSpawnStartV1 } from '@happier-dev/protocol/sessions/creation/projectSessionSpawnStartV1';
 
 import { useManagedSessionDefaults } from '@/hooks/teams/useManagedSessionDefaults';
@@ -69,7 +69,7 @@ export function useDiscussionCrewPicker(input: Readonly<{
     const scope = React.useMemo(() => ({ serverId, accountId }), [serverId, accountId]);
     const { members: planned, rows } = React.useMemo(() => {
         const members: DiscussionCrewPickerMember[] = [];
-        const rows: Parameters<typeof useDiscussionCrewStartPreviews>[1][number][] = [];
+        const rows: Parameters<typeof useSessionStartPreviews>[1][number][] = [];
         if (!enabled || !opened || !crewId || roles.status === 'loading') return { members, rows };
         const invited = findInvitedCrewRows(roster, crewId);
         for (const draft of draftAgents ?? []) {
@@ -115,7 +115,7 @@ export function useDiscussionCrewPicker(input: Readonly<{
             const target = start?.ok && start.agentTarget ? start.agentTarget : chosen;
             if (start?.ok && target.kind === 'agent') {
                 const machine = machines?.find(candidate => candidate.id === machineId);
-                rows.push({ crewRowId: row.rowId, target, agentName: entry.title, documents,
+                rows.push({ id: row.rowId, target, agentName: entry.title, documents,
                     prepared: start,
                     computer: machineId ? { id: machineId, name: machine ? getMachineSentenceName(machine) : null } : null });
             }
@@ -125,9 +125,9 @@ export function useDiscussionCrewPicker(input: Readonly<{
         return { members, rows };
     }, [enabled, opened, crewId, roles.status, roles.entries, roster, draftAgents, scope, serverId, machines, defaults,
         startEntryForRow, startEngineForRow, agentIdForRow, presetForRow, setupProblemForRow, engineLabelForRow]);
-    const previews = useDiscussionCrewStartPreviews(scope, rows);
+    const previews = useSessionStartPreviews(scope, rows);
     const members = React.useMemo(() => planned.map(member => member.state === 'ready'
-        ? { ...member, startPreview: previews.get(member.crewRowId) } : member), [planned, previews]);
+        ? { ...member, startPreview: previews.get(member.crewRowId)?.preview } : member), [planned, previews]);
     const groupStartPreviews = React.useCallback((chosenRowIds: ReadonlySet<string>) => groupDiscussionCrewStartPreviews(
         members.flatMap(member => member.state === 'ready' && member.startPreview && chosenRowIds.has(member.crewRowId)
             ? [{ name: member.name, preview: member.startPreview }] : [])), [members]);

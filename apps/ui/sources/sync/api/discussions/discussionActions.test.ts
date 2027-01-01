@@ -6,6 +6,8 @@ import { discardSessionDraftPersistenceWrites, prepareSessionDraftPersistenceSto
 import { resetSessionDraftRepositoryForTests } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { createElement } from 'react';
 import { ArtifactReadBatchHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createRotatedRecoveryAccountFixture } from '@/dev/testkit/fixtures/rotatedRecoveryAccount';
@@ -175,15 +177,72 @@ function http(mode: 'plain' | 'e2ee', loseCreate = false, losePost = false, home
 }
 
 async function adapter(mode: 'plain' | 'e2ee', transport: ReturnType<typeof http>, serverId = scope.serverId, serverIdentityId = recipientHome,
-    commented: Readonly<{ dataKey: Uint8Array; ownerAccountId?: string }> | null = null) {
+    commented: Readonly<{ dataKey: Uint8Array; ownerAccountId?: string }> | null = null,
+    resumeApprovedPublisher?: import('./discussionActions').ResumeApprovedDiscussionPublisher) {
     const secret = ownerSecret;
     const encryption = mode === 'e2ee' ? await Encryption.create(secret) : null;
     return createDiscussionActionAdapter({ accountE2eeCustody: 'absent', scope: { ...scope, serverId }, serverIdentityId, request: transport.request,
         readSourceArtifactRecipients: artifactAccess(transport.request).readRecipients,
         openCommentedArtifact: async () => commented ? { mode: 'e2ee', ...commented } : null,
-        accountMode: mode, encryption, availability: 'available' });
+        accountMode: mode, encryption, availability: 'available', resumeApprovedPublisher });
 }
 const context = { surface: 'ui' as const, serverId: scope.serverId };
+
+it('relays the encrypted approved question to the asking Session under the original approval', async () => {
+    const network = await installSessionOpsNetworkBoundary();
+    const sessionId = 'asking-session';
+    const artifactId = 'existing-approval';
+    const transport = http('e2ee');
+    try {
+        const home = await network.addHome('https://discussion-approved-publication.test', scope.accountId, {
+            encryptionMode: 'e2ee',
+            credentials: { token: createAccountTokenForTests(scope.accountId), secret: encodeBase64(ownerSecret, 'base64url') },
+        });
+        network.setHttpResponder(async url => new URL(String(url)).pathname === `/v2/sessions/${sessionId}`
+            ? json(createPlainSessionByIdResponseFixture(createSessionFixture({ id: sessionId }))) : null);
+        let resumeAvailable = false;
+        let running = false;
+        const execute = await adapter('e2ee', transport, home.id, recipientHome, null, async id => {
+            expect(id).toBe(sessionId);
+            running = resumeAvailable;
+            return running;
+        });
+        const app = { ...context, serverId: home.id };
+        expect(await execute({ actionId: 'discussion.create', input, context: app }))
+            .toMatchObject({ firstMessage: { messageRef: { messageId: 'committed-message' } } });
+        const approved = { ...app, approvedDiscussionSessionPublication: { sessionId, artifactId } };
+        const { RPC_ERROR_CODES } = await import('@happier-dev/protocol/rpc');
+        const stopped = { ok: false, error: 'RPC method not available',
+            errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE, effectAttempted: false } as const;
+        network.setRpcAckResponder(async call => {
+            if (!running) return stopped;
+            expect(call).toMatchObject({ targetId: sessionId, method: SESSION_RPC_METHODS.DISCUSSION_AGENT_POST_V1,
+                payload: { request: { operation: 'create', sessionId,
+                    request: { creationLocalId: input.creationLocalId, titleContent: { t: 'encrypted' } } },
+                    approvedActionReplay: { artifactId } } });
+            return { ok: true, result: { v: 1, ok: true, value: transport.readStored() } };
+        });
+        const create = { actionId: 'discussion.create', input, context: approved } as const;
+        expect(await execute(create)).toMatchObject({ ok: false, errorCode: 'session_not_running', effectAttempted: false });
+        resumeAvailable = true;
+        expect(await execute({ actionId: 'discussion.post', input: { discussionId: createdId, localId: 'approved-question', content },
+            context: approved })).toMatchObject({ ok: false, errorCode: 'session_not_running', effectAttempted: false });
+        expect(await execute(create)).toMatchObject({ firstMessage: { messageRef: { messageId: 'committed-message' } } });
+        network.setRpcAckResponder(async call => {
+            expect(call).toMatchObject({ token: home.token, targetId: sessionId, method: SESSION_RPC_METHODS.DISCUSSION_AGENT_POST_V1,
+                payload: { request: { v: 1, discussionId: createdId, sessionId,
+                    request: { localId: 'approved-question', content: { t: 'encrypted' } } }, approvedActionReplay: { artifactId } } });
+            const body = DiscussionPostRequestV1Schema.parse((call.payload as { request: { request: unknown } }).request.request);
+            const first = transport.readStored()!.firstMessage;
+            return { ok: true, result: { v: 1, ok: true, value: { message: { ...first, id: 'review-question', localId: body.localId,
+                seq: 2, content: body.content, producerV1: { v: 1, kind: 'agent', sessionId } }, messageSeq: 2 } } };
+        });
+        const posted = await execute({ actionId: 'discussion.post', input: { discussionId: createdId, localId: 'approved-question', content },
+            context: { ...app, approvedDiscussionSessionPublication: { sessionId, artifactId } } });
+        expect(posted).toMatchObject({ message: { messageRef: { messageId: 'review-question' }, content, producerV1: { kind: 'agent', sessionId } } });
+        expect(transport.posts).toHaveLength(0);
+    } finally { await network.dispose(); }
+});
 
 it('refuses a readable encrypted invite launch and hides it in the roster', async () => {
     const participantSlotId = 'readable-launch-slot';

@@ -1939,13 +1939,18 @@ describe('First-class Discussions service (SQLite)', () => {
     it.each(['present', 'left'] as const)('returns a published answer to the asking Agent as next-Turn information across Accounts (asker: %s)', async asker => {
         const { owner, invitee, discussionId } = await fixture();
         const asking = await db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
+        const sibling = await db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
         const reviewer = await db.session.create({ data: { accountId: invitee.id, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
         await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: reviewer.id, createdByAccountId: invitee.id, accountId: owner.id, accessLevel: 'edit' } });
-        for (const session of [asking, reviewer]) expect(await inviteDiscussionParticipant({ authentication, actorAccountId: owner.id, discussionId,
+        for (const session of [asking, sibling, reviewer]) expect(await inviteDiscussionParticipant({ authentication, actorAccountId: owner.id, discussionId,
             request: { participant: { kind: 'session', sessionId: session.id } } })).toMatchObject({ ok: true });
         const question = await postDiscussionMessage({ authentication, actorAccountId: owner.id, discussionId,
-            producer: { v: 1, kind: 'agent', sessionId: asking.id }, request: { ...postRequest('Second opinion?'),
-                content: { t: 'plain', v: { v: 1, parts: [{ t: 'mention', participant: { kind: 'session', sessionId: reviewer.id } }] } }, mentionedSessionIds: [reviewer.id] } });
+            producer: { v: 1, kind: 'agent', sessionId: asking.id },
+            request: { ...postRequest('Second opinion?'),
+                content: { t: 'plain', v: { v: 1, parts: [
+                    { t: 'text', text: 'Second opinion?' },
+                    { t: 'mention', participant: { kind: 'session', sessionId: reviewer.id } },
+                ] } }, mentionedSessionIds: [reviewer.id] } });
         if (!question.ok) throw new Error(question.error);
         const asked = { discussionId, messageId: question.value.message.id, throughSeq: question.value.message.seq, participantSessionId: reviewer.id };
         const progress = await inTx(tx => createSessionInputReplyProgressInTx(tx, { accountId: invitee.id, reply: { mode: 'return', discussion: asked } }));
@@ -1965,6 +1970,7 @@ describe('First-class Discussions service (SQLite)', () => {
             request: { ...postRequest('Use the smaller change.'), replyTarget: { kind: 'message', messageId: question.value.message.id },
                 localId: deriveSessionMessageReplyReturnLocalIdV1({ sessionId: reviewer.id, localId: requestLocalId, acceptedTurnId }) } });
         if (!answer.ok) throw new Error(answer.error);
+        expect(await observe(sibling.id, owner.id)).toEqual([]);
         if (asker === 'left') {
             expect(answer.value.message.addressingV1?.participantSessionIds).toEqual([]);
             return;

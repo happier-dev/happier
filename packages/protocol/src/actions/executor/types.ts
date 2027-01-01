@@ -1581,8 +1581,13 @@ export type ActionExecutorContext = Readonly<{
   /** The daemon's policy owner requires the receiving App to ask. Wire-only host fact. */
   approvalRequired?: true;
 
+  /** This App child publishes through the exact original Session and executing approval. */
+  approvedDiscussionSessionPublication?: Readonly<{ sessionId: string; artifactId: string }>;
+
   /** Host-only approved proposal reference. Original caller facts supply defaults, never execution authority or policy. */
   approvedActionReplay?: Readonly<{ artifactId?: string;
+    /** The exact approved Second Opinion whose reviewers need the person's App to start. */
+    requesterAppStartsReviewers?: true;
     /** Digest and disk basis from the mounted editor that prepared this Ask. */
     fileEditorReview?: import('../scopeActionFamily.js').FileEditorApprovalReview;
     /** Approved replay in the requester's App with the saved grant. */
