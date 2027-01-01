@@ -200,12 +200,12 @@ export async function expectColdHomeLaunch(
     let refusedPings = 0;
     let renewalLostNetwork = false;
     const renewalDescriptor = {
-        v: 1, homeServerIdentityId: descriptorIdentity, canonicalServerUrl: serverUrl, revision: 1,
+        v: 1 as const, homeServerIdentityId: descriptorIdentity, canonicalServerUrl: serverUrl, revision: 1,
         endpoints: [
-            { kind: 'iroh', endpointId: 'a'.repeat(64), relayUrls: ['https://relay.example.test/'] },
-            { kind: 'https', url: serverUrl },
+            { kind: 'iroh' as const, endpointId: 'a'.repeat(64), relayUrls: ['https://relay.example.test/'] },
+            { kind: 'https' as const, url: serverUrl },
         ],
-    } as const;
+    };
     if (coldRenewal) vi.stubGlobal('SharedWorker', undefined);
     let keepNextReadPending = false;
     if (carrierFailure) {
