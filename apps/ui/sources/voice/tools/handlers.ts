@@ -955,7 +955,7 @@ export function createVoiceToolHandlers(
           : null;
         res = await waitingRequests.follow({ actionId, input: actionInput, target: actionSessionAddress ?? gitTarget,
           signal: ctx?.signal, stopSignal: ctx?.stopSignal,
-          cardKey: actionRequestId, once: true, run: async ({ signal, ask, onSending }) => {
+          cardKey: actionRequestId, once: true, run: async ({ signal, ask, onSending, onSessionReplyAwaited }) => {
             const result = await invoke(undefined, signal);
             if (result.voiceApprovalGuidance === undefined || !isVoiceActionApprovalPending(result.ok ? result.result : null)) return result;
             const [{ settleAskedAction }, { resolveDefaultActionInvocationServerId }, { readSpokenApprovalQuestion }] = await Promise.all([
@@ -964,7 +964,12 @@ export function createVoiceToolHandlers(
             // The Home that ran the Action holds its request.
             const askedOn = resolveDefaultActionInvocationServerId(actionId, actionInput, { surface: 'voice', defaultSessionId, serverId },
               actionExecuteOptions.resolveServerIdForSessionId);
-            return askedOn ? settleAskedAction({ result, actionId, requestId: actionRequestId, scope: { serverId: askedOn }, ask, onAnswered: onSending,
+            const onAnswered = () => {
+              onSending();
+              // The approved message's answer comes back here, so its Session isn't reported as finished besides.
+              if (sends && input?.reply === 'wait' && actionSessionAddress) onSessionReplyAwaited(actionSessionAddress);
+            };
+            return askedOn ? settleAskedAction({ result, actionId, requestId: actionRequestId, scope: { serverId: askedOn }, ask, onAnswered,
               ...(result.voiceApprovalGuidance === 'spoken_decision' ? { readSpokenQuestion: (artifactId, account) => readSpokenApprovalQuestion({
                 artifactId, account, input: actionInput, prefs: readVoicePrivacySettings(storage.getState().settings) }) } : {}) }) : result;
           } });

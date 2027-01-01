@@ -306,6 +306,8 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
             return written;
         },
         isApprovalExecutionOriginCurrent: async () => true,
+        // An approved message is sent by the Machine that holds its request.
+        sessionSendMessage: ({ sessionId, message, reply, localId }) => receive({ sessionId, message, reply }, serverId, localId) as never,
         // A start reads what the person selected before it asks.
         runtimeActionExecute: ({ actionId, input, context }) => actionId === recordingIds.start ? startRecording(input)
             : actionId === recordingIds.stop ? stopRecording(input, context.actionRequestId)
@@ -357,6 +359,17 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
     const receivedByHome: string[] = [];
     let responseAfter: Promise<void> | undefined;
     const timeouts = new Map<string, () => Promise<unknown>>();
+    const receive = async (message: Record<string, any>, home: string, requestId?: string) => {
+        received.push(message);
+        receivedByHome.push(home);
+        const timeout = timeouts.get(message.sessionId);
+        if (timeout) return await timeout();
+        if (responseAfter) await responseAfter;
+        // What the Home answers when it lost the Session's Machine while it waited.
+        if (answerIsLost) return { ok: false, errorCode: 'action_outcome_unknown', error: 'daemon_acknowledgement_lost' };
+        return { status: 'replied', localId: requestId, outcome: { kind: 'answer', text: 'It is the Save button.',
+            messageRef: { kind: 'session', session: { serverId: home, sessionId: message.sessionId }, messageId: 'answer-1' } } };
+    };
     const sendingHomes = [{ serverId, identityId: 'srv_voice_held', accountId },
         ...(otherServerId ? [{ serverId: otherServerId, identityId: otherIdentityId, accountId: otherAccountId }] : [])];
     for (const destination of sendingHomes) for (const actionId of ['action.spec.get', 'session.message.send'] as const) {
@@ -372,16 +385,7 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
                         actionsSettings: normalizeActionsSettingsV1({ v: 1, actions: {} }) });
                     return described.ok ? described.result : described;
                 }
-                const message = input as Record<string, any>;
-                received.push(message);
-                receivedByHome.push(destination.serverId);
-                const timeout = timeouts.get(message.sessionId);
-                if (timeout) return await timeout();
-                if (responseAfter) await responseAfter;
-                // What the Home answers when it lost the Session's Machine while it waited.
-                if (answerIsLost) return { ok: false, errorCode: 'action_outcome_unknown', error: 'daemon_acknowledgement_lost' };
-                return { status: 'replied', localId: requestId, outcome: { kind: 'answer', text: 'It is the Save button.',
-                    messageRef: { kind: 'session', session: { serverId: destination.serverId, sessionId: message.sessionId }, messageId: 'answer-1' } } };
+                return await receive(input as Record<string, any>, destination.serverId, requestId);
             } });
     }
 
@@ -1059,6 +1063,36 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
             releaseAnswer();
             voiceHooks.onVoiceStopped();
         }
+    });
+
+    it.each(['after', 'before'] as const)('tells an approved message\u2019s answer once when its Session says it finished %s the answer', async order => {
+        await held.end();
+        voiceHooks.onVoiceStopped();
+        held = await startCall({ unnamed: false });
+        await home.setActionPolicy(held.serverId, 'session.message.send', 'voice', 'ask');
+        const address = { serverId: held.serverId, sessionId: TARGET };
+        const ready = (id: string, text: string) =>
+            voiceHooks.onReady(address, [{ kind: 'agent-text', id, localId: null, text, createdAt: Date.now() }]);
+        const releaseAnswer = held.holdSessionAnswer();
+        onTestFinished(() => { releaseAnswer(); voiceHooks.onVoiceStopped(); });
+        useVoiceTargetStore.getState().setPrimaryActionSessionAddress(address);
+        const reply = await held.inReply('sendSessionMessage', { sessionTitle: TARGET_TITLE, message: 'What is this?', reply: 'wait' }, true);
+        const card = await held.card();
+        expect(await reply.answer).toMatchObject({ status: 'success', output: { kind: 'approval_request_created' } });
+        const approving = card.approve();
+        await vi.waitFor(() => expect(held.received).toHaveLength(1));
+        if (order === 'before') await ready('answer-1', 'It is the Save button.');
+        expect(held.told).toEqual([]);
+        releaseAnswer();
+        expect(await approving).toMatchObject({ ok: true });
+        expect((await held.ending()).text).toContain('It is the Save button.');
+        if (order === 'after') await ready('answer-1', 'It is the Save button.');
+        expect(held.told).toHaveLength(1);
+        await voiceHooks.onMessages(address, [{ kind: 'user-text', id: 'later-input', localId: null,
+            text: 'Do something else.', createdAt: Date.now() }]);
+        await ready('later-answer', 'A different turn is finished.');
+        expect(held.told).toHaveLength(2);
+        expect(held.told[1]?.text).toContain('A different turn is finished.');
     });
 
     it('names the recording and destination in the approval even when ordinary Voice sends are allowed', async () => {
