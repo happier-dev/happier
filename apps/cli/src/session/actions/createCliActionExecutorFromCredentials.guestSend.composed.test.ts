@@ -1,7 +1,7 @@
 import { readAgentAccountStartSettingsV1, retainAgentAccountStartSettingsV1 } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
 import { EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_MODEL_CHOICE_BY_OWNER_V1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
-import { installationRecipientAnswerFixture, installationXWingFixture, machineRowKeysFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, machineMetadataKeysFixture, machineRowKeysFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import axios, { AxiosError } from 'axios';
 import tweetnacl from 'tweetnacl';
@@ -27,11 +27,12 @@ import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessio
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
+import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { registerExecutionRunActionRpcHandlers } from '@/rpc/handlers/executionRuns/actionRpcRegistration';
 import { createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
 import { socketRpcCodec } from '@happier-dev/sync-client';
-import { openExternalActionInvocationTransportKeyV1, openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { openExternalActionInvocationTransportKeyV1, openManagedControllerActionCodecV1, openSessionRunStartWorkKeyV1, SessionRunStartWorkKeyHandoffV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -197,6 +198,13 @@ it.each([
           work: { sessionStartSettingsV1: retainAgentAccountStartSettingsV1(undefined, agentAccountSettings) },
           sessionConfigOptionOverridesV1: { v: 1, updatedAt: 5, overrides: { reasoning_effort: { updatedAt: 5, value: 'high' } } } } : {}) }, agentState: null });
       const machineKey = mode === 'e2ee' ? await createResourceDataKey({ suite: 'legacy', purpose: 'machine', credentials: { token, encryption: material }, mode }) : null;
+      const machineContent = createMachineContentCodec(machineKey?.mode === 'e2ee'
+        ? { encryptionMode: 'e2ee', encryptionKey: machineKey.dataKey, encryptionVariant: 'dataKey' }
+        : { encryptionMode: 'plain' });
+      const machineMetadata = machineContent.encodeStored({
+        host: 'studio', platform: 'linux', happyCliVersion: '0.3.0', homeDir: '/home/owner', happyHomeDir: '/home/owner/.happier',
+        ...machineMetadataKeysFixture(key.publicKey),
+      });
       const session = { ...createSessionNotificationContextFixture(sessionId), active: true, encryptionMode: mode, metadataLayoutVersion: 1,
         metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata, machineId,
         dataEncryptionKey: sourceKey?.mode === 'e2ee' ? sourceKey.dataEncryptionKey : null,
@@ -221,6 +229,7 @@ it.each([
       let heldForSignIn: string | undefined;
       const sockets = new Set<ReturnType<typeof createApiSessionSocketStub>>();
       const routed: Array<{ method: unknown; hostUp: boolean }> = [];
+      const openedRunStartHandoffs: boolean[] = [];
       const answerStart = (requestId: string) => {
         homeCut = ownerComputer === 'startsDuringCut';
         if (ownerComputer === 'waitingForSignIn') heldForSignIn = requestId;
@@ -246,7 +255,8 @@ it.each([
           || pathname === '/v1/account/entity-rows/prompt-library')) return { status: 200, data: { status: 'absent' } };
         if (pathname === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 1 } };
         if (pathname === `/v1/machines/${machineId}`) return { status: 200, data: { machine: { id: machineId, active: !machineOff, presenceProtocolVersion: 1, kind: 'persistent',
-          storageMode: mode, dataEncryptionKey: machineKey?.mode === 'e2ee' ? machineKey.dataEncryptionKey : null, revokedAt: null,
+          storageMode: mode, metadata: machineMetadata,
+          dataEncryptionKey: machineKey?.mode === 'e2ee' ? machineKey.dataEncryptionKey : MACHINE_PLAIN_DATA_KEY_MARKER, revokedAt: null,
           replacedByMachineId: null, managedMachineRef: null, installationId,
           ...machineRowKeysFixture(key, installationId), accessClass: forkMode === 'restricted' ? 'restricted' : 'full',
           // The Home's answer for a Machine that runs this person's Sessions without their sign-in.
@@ -378,6 +388,21 @@ it.each([
         if (event !== 'rpc-call') return { ok: true };
         const method = Reflect.get(Object(payload), 'method');
         routed.push({ method, hostUp: session.active });
+        if (mode === 'e2ee' && method === `${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`) {
+          const content = { mode: 'e2ee' as const, cipher: {
+            encryptRaw: async (value: unknown) => encryptSessionPayload({ ctx: sourceEncryption, payload: value }),
+            decryptRaw: async (value: string) => decrypt(sourceEncryption.encryptionKey, sourceEncryption.encryptionVariant, decodeBase64(value)),
+          } };
+          const decoded = await socketRpcCodec.decodeRequestParams(content, Reflect.get(Object(payload), 'params'), method);
+          const { guestWorkKeyHandoff, ...request } = Object(decoded.params);
+          const handoff = SessionRunStartWorkKeyHandoffV1Schema.safeParse(guestWorkKeyHandoff);
+          const opened = handoff.success ? openSessionRunStartWorkKeyV1({
+            handoff: handoff.data, request, homeId: serverIdentityId, accountId: 'guest', sessionId, machineId, installationId,
+            installationXWing: installationXWingFixture(key.secretKey),
+          }) : null;
+          openedRunStartHandoffs.push(opened !== null);
+          opened?.fill(0);
+        }
         if (forkMode && machineKey?.mode === 'e2ee' && method === `${machineId}:${RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT}`) {
           const content = { mode: 'e2ee' as const, cipher: {
             encryptRaw: async (value: unknown) => encodeBase64(encrypt(machineKey.dataKey, 'dataKey', value)),
@@ -497,7 +522,7 @@ it.each([
         waiting.length = 0;
         const away = await executor.execute('session.message.send', { sessionId, message: 'Later', reply: 'none', localId: 'away-input' }, { surface: 'cli', authority: 'present_user' });
         expect.soft(away, JSON.stringify({ mode, without, away, signedActions, waiting })).toMatchObject({ ok: true, result: { status: 'accepted', localId: 'away-input',
-          startFailure: { code: 'machine_offline', message: 'The computer of this Session is offline' } } });
+          startFailure: { code: 'machine_offline', message: '"studio" is offline' } } });
         expect.soft(waiting.map(readEntry)).toEqual([expect.objectContaining({ localId: 'away-input', opened: expect.objectContaining({ role: 'user' }) })]);
         expect.soft(signedActions.splice(0)).toEqual(without ? [] : ['/v1/actions/session.open/execution-authorization']);
       }
@@ -521,7 +546,7 @@ it.each([
       const stopSession = (computer: typeof ownerComputer) => {
         Object.assign(session, { active: false, rollbackEligibleTurnStarts: [1], pendingActivationAuthorization: undefined, pendingActivationFailureDetails: undefined });
         ownerComputer = computer;
-        queued = []; heldForSignIn = undefined; waiting.length = 0; routed.length = 0;
+        queued = []; heldForSignIn = undefined; waiting.length = 0; routed.length = 0; openedRunStartHandoffs.length = 0;
       };
       for (const [name, actionId, input, context] of work) {
         const activeStates = actionId === EXECUTION_RUN_ENSURE_ACTION_ID_V1 ? [false] : [false, true];
@@ -537,6 +562,9 @@ it.each([
             .toEqual(active ? [] : [context.authority === 'account_automation' ? true : undefined]);
           const asked = `${sessionId}:${actionId.startsWith('subagents.') ? 'execution.run.start' : actionId}`;
           expect.soft(routed.filter(call => call.method === asked), facts).toEqual([{ method: asked, hostUp: true }]);
+          if (mode === 'e2ee' && actionId !== EXECUTION_RUN_ENSURE_ACTION_ID_V1) {
+            expect.soft(openedRunStartHandoffs, facts).toEqual([true]);
+          }
         }
       }
       expect.soft(refusedMachineNoticeWrites).toHaveBeenCalled();
