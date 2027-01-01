@@ -75,7 +75,8 @@ test('desktop publication survives intentionally skipped resume/build ancestors 
   // optional resume/build jobs. Each downstream gate must override that default
   // without allowing failed finalization or asset preparation to publish.
   for (const [jobId, requiredSuccess] of [
-    ['build', ['resolve_source']],
+    ['prepare_web', ['resolve_source']],
+    ['build', ['prepare_web']],
     ['finalize', ['resolve_source']],
     ['prepare_assets', ['resolve_source', 'finalize']],
     ['publish_rolling', ['resolve_source', 'prepare_assets']],
@@ -205,8 +206,8 @@ test('build-tauri can reproject an exact immutable production version without ru
   assert.match(raw, /RETRY_VERSION:\s*\$\{\{\s*inputs\.retry_version\s*\}\}/);
   assert.match(raw, /needs\.resolve_source\.outputs\.retry_version/);
   const { jobs } = YAML.parse(raw);
-  assert.ok(jobs.build.if.includes("needs.resolve_source.outputs.retry_version == ''"));
-  assert.ok(jobs.build.if.includes("needs.resolve_source.outputs.build_needed == 'true'"));
+  assert.ok(jobs.prepare_web.if.includes("needs.resolve_source.outputs.retry_version == ''"));
+  assert.ok(jobs.prepare_web.if.includes("needs.resolve_source.outputs.build_needed == 'true'"));
   assert.match(raw, /SOURCE_TAG:\s*ui-desktop-v\$\{\{\s*needs\.resolve_source\.outputs\.retry_version/);
   assert.doesNotMatch(raw, /retry_version must match apps\/ui\/package\.json version/);
   assert.match(raw, /retry_version must match exact immutable candidate apps\/ui version/);
@@ -280,7 +281,9 @@ test('desktop preparation overlaps candidate verification and publication consum
   for (const id of ['publish_hosted', 'promote', 'mobile_native', 'mobile_apk_release']) {
     if (promoter.jobs[id]) assert.match(promoter.jobs[id].if, /!inputs\.preparation_only/);
   }
-  for (const id of ['build', 'finalize', 'reuse_finalized', 'desktop_setup']) {
+  assert.ok(desktop.jobs.build.needs.includes('prepare_web'));
+  assert.match(desktop.jobs.build.if, /needs\.prepare_web\.result == 'success'/);
+  for (const id of ['prepare_web', 'finalize', 'reuse_finalized', 'desktop_setup']) {
     assert.match(desktop.jobs[id].if, /!inputs\.publication_only/, `${id} must not repeat during publication`);
   }
   const assets = desktop.jobs.prepare_assets;

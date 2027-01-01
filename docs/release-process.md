@@ -221,6 +221,13 @@ and `publish-github-release.yml`. Operator promotion, protected deployments,
 WebKit SDK builds, weekly Docker build validation, and manual TestFlight
 recovery keep their existing entries.
 
+In the 0.3 hosted desktop workflow, a Linux job exports the desktop web assets
+once. Native candidate jobs download the export for the same run, source,
+channel, and build version. A job rerun can reuse that export during its
+seven-day retention window. When building a fresh candidate from a pinned
+source, use a workflow revision compatible with the source's desktop build
+scripts. Exact-version release reprojection still uses the published assets.
+
 Hosted CLI, server runtime, HStack, Runner, and self-hosted web releases use
 `scripts/pipeline/release/release-graph.mjs` for build, immutable publication,
 verification, and rolling promotion. Each selected product carries the admitted

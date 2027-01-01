@@ -3803,6 +3803,8 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
           'tauri-target': { type: 'string', default: '' },
           'ui-dir': { type: 'string', default: 'apps/ui' },
           'no-bundle': { type: 'boolean', default: false },
+          'web-only': { type: 'boolean', default: false },
+          'prepared-web': { type: 'boolean', default: false },
           'bundle-only': { type: 'boolean', default: false },
           'dry-run': { type: 'boolean', default: false },
           'secrets-source': { type: 'string', default: 'auto' },
@@ -3867,6 +3869,8 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
           ...(uiDir ? ['--ui-dir', uiDir] : []),
           ...(noBundle ? ['--no-bundle'] : []),
           ...(bundleOnly ? ['--bundle-only'] : []),
+          ...(values['web-only'] ? ['--web-only'] : []),
+          ...(values['prepared-web'] ? ['--prepared-web'] : []),
           ...(dryRun ? ['--dry-run'] : []),
         ],
       });

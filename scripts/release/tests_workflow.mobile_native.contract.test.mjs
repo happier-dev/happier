@@ -174,7 +174,7 @@ test('every build that comes close to the runner memory adds swap before it star
   for (const [workflow, job, build] of [
     ['build-ui-mobile-local', 'build_android', 'EAS build (local runner) (pipeline)'],
     ['release-npm', 'release', 'npm pack (pipeline)'],
-    ['build-tauri', 'build', 'Build desktop candidate binary'],
+    ['build-tauri', 'prepare_web', 'Prepare desktop web export'],
     ['cli-smoke-test', null, 'CLI smoke (pipeline)'],
   ]) {
     const { jobs } = read(`.github/workflows/${workflow}.yml`);
