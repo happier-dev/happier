@@ -2,6 +2,8 @@ import { readSessionOwnLeveledSettingV1 } from '@happier-dev/protocol/sessions/m
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { readWorkStartPreferencesV1, resolveWorkStartPreferencesV1, WORK_START_SETTING_IDS } from '@happier-dev/protocol/sessions/workStartPreferencesV1';
 import { projectStoredAccountLeveledSettingsV1 } from '@happier-dev/protocol/teams/managedDefaults';
+import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
+import { canSessionInputShowOptimisticThinking } from '@/sync/domains/session/input/sessionMessageSendEligibility';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { readRetainedAccountSettingsRaw } from '@/sync/engine/settings/accountSettingsRawSnapshot';
@@ -126,7 +128,7 @@ export async function submitUiSessionMessage(port: SessionSubmitPort, options: S
                 : { ...metaOverrides, [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: structuredInput } };
         }
     }
-    const result = await sendUiSessionMessage(port, options);
+    const result = await sendUiSessionMessageWithThinking(port, options);
     // A message for one of its Runs, or one the App sends by itself, is none the person wrote to this helper.
     if (result.type !== 'send_failed' && result.type !== 'wake_failed' && result.type !== 'rejected'
         && !options.recipient && !options.hostAdmissionOrigin && !isEmbedWindowContext()) {
@@ -235,8 +237,36 @@ async function keepComposerSendOnDevice(
     return kept.persistence === 'none' ? undefined : kept;
 }
 
+async function sendUiSessionMessageWithThinking(
+    port: SessionSubmitPort,
+    options: SubmitSessionUserMessageOptions,
+): Promise<SubmitSessionUserMessageResult> {
+    const { accountLifetime, sessionId } = options;
+    if (!canSessionInputShowOptimisticThinking(options)) return sendUiSessionMessage(port, options);
+    const ownsProjection = () => accountLifetime?.isCurrent() === true
+        && areServerAccountScopesEqual(accountLifetime.scope, getActiveServerAccountScope());
+    let marked = false;
+    let result: SubmitSessionUserMessageResult | undefined;
+    try {
+        result = await sendUiSessionMessage(port, options, () => {
+            if (marked || !ownsProjection()) return;
+            marked = true;
+            storage.getState().markSessionOptimisticThinking(sessionId);
+        });
+        return result;
+    } finally {
+        if (marked && result?.type !== 'success' && ownsProjection()) {
+            storage.getState().clearSessionOptimisticThinking(sessionId);
+        }
+    }
+}
+
 /** Composer and option-chip Send share Action admission; the incumbent submit owner keeps delivery and draft custody. */
-async function sendUiSessionMessage(port: SessionSubmitPort, options: SubmitSessionUserMessageOptions): Promise<SubmitSessionUserMessageResult> {
+async function sendUiSessionMessage(
+    port: SessionSubmitPort,
+    options: SubmitSessionUserMessageOptions,
+    onActionTransportIssued?: () => void,
+): Promise<SubmitSessionUserMessageResult> {
     const embedded = isEmbedWindowContext();
     // The frame hands the message to Home's queue, which keeps it for the Session and asks the owner.
     const keepAtHome = () => {
@@ -337,7 +367,13 @@ async function sendUiSessionMessage(port: SessionSubmitPort, options: SubmitSess
         sessionId: options.sessionId,
         message: options.text,
         ...(structuredInput !== undefined ? { structuredInput } : {}),
-    }, { ...options.actionContext, surface, defaultSessionId: options.sessionId, ...(options.serverId ? { serverId: options.serverId } : {}) });
+    }, { ...options.actionContext, surface, defaultSessionId: options.sessionId,
+        ...(options.serverId ? { serverId: options.serverId } : {}),
+        ...(onActionTransportIssued ? { onTransportIssued: () => {
+            onActionTransportIssued();
+            options.actionContext?.onTransportIssued?.();
+        } } : {}),
+    });
     const failedBeforeHandoff = submitted
         ? submitted.persistence === 'none' && submitted.errorCode === 'server_unreachable'
         : !execution.ok && execution.errorCode === 'server_unreachable';

@@ -8,7 +8,6 @@ import type { SessionPendingWithdrawReasonV1 } from '@happier-dev/protocol/sessi
 import { SESSION_MESSAGE_MOVED_TO_NEW_SESSION_REASON_V1, SessionMessageNotDeliveredV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 import { readSessionMessageByLocalId } from '@/sync/api/session/readSessionMessageByLocalId';
 import { pendingQueuePath } from '@/sync/api/session/pendingQueuePath';
-import { isApprovalResultLocalIdV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { AgentSessionSelectionV1 } from '@happier-dev/protocol/runtime';
 import type { SignedBrokerPressV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -122,6 +121,7 @@ import {
     requiresPendingMessageComposerAdmission,
 } from '@/sync/ops/pendingMessageComposerAdmission';
 import { log } from '@/log';
+import { canSessionInputShowOptimisticThinking } from '@/sync/domains/session/input/sessionMessageSendEligibility';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
@@ -2870,9 +2870,8 @@ async function enqueuePendingMessageV2Owned(params: {
         : recipient ? params.targetMachineId : ordinaryMachineId ?? params.targetMachineId;
     const requestedLocalId = readPendingLocalId(params.localId);
     const localId = requestedLocalId ?? randomUUID();
-    // A review note or an approval's answer waits for the next turn; neither starts work a person would see.
-    const showsThinking = () => !recipient && isActiveScope() && params.hostAdmissionOrigin !== 'file_review_note'
-        && !isApprovalResultLocalIdV1(localId);
+    const showsThinking = () => isActiveScope()
+        && canSessionInputShowOptimisticThinking({ recipient, hostAdmissionOrigin: params.hostAdmissionOrigin, localId });
     let existingOutboxRow: PersistedPendingOutboxMessage | null;
     try {
         existingOutboxRow = requestedLocalId !== null

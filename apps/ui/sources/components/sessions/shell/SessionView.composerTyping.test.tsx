@@ -1257,6 +1257,54 @@ describe('SessionView composer typing', () => {
     }
   });
 
+  it.each(['accepted', 'refused', 'held'] as const)('shows Working while a composer send is %s by the Home', async outcome => {
+    storage.getState().applySessions([{ ...storage.getState().sessions.s1!,
+      runtimePlacement: { kind: 'home' }, encryptionMode: 'plain' }]);
+    const status = () => sessionUtils.getSessionStatus(storage.getState().sessions.s1!).state;
+    const answer = createDeferred<void>();
+    let sends = 0;
+    sendActionReply = async body => {
+      const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body);
+      const { localId } = SessionSendUserTextInputSchema.parse(envelope.input);
+      if (!localId) throw new Error('Expected the composer to name its message');
+      sends += 1;
+      await answer.promise;
+      if (outcome !== 'refused') {
+        const result = outcome === 'accepted' ? { status: 'accepted', localId }
+          : { status: 'held', localId, code: 'session_input_target_unavailable' };
+        return Response.json({ v: 1, requestId: envelope.requestId, actionId: 'session.message.send',
+          execution: { ok: true, result } });
+      }
+      const refusal = projectExternalActionHttpError('action_not_admitted', 'refused');
+      return Response.json(refusal.payload, { status: refusal.statusCode });
+    };
+    const screen = await renderScreen();
+    try {
+      await renderer.act(async () => {
+        const now = Date.now();
+        storage.getState().applySessions([{ ...storage.getState().sessions.s1!,
+          active: true, activeAt: now, presence: 'online', thinking: false, thinkingAt: now,
+          latestTurnId: 'earlier-turn', latestTurnStatus: 'completed',
+          latestTurnStatusObservedAt: now, pendingCount: 0 }]);
+      });
+      expect(status()).toBe('ready');
+      await typeCharacters(screen, '', 'start a turn');
+      await renderer.act(async () => { findAgentInput(screen).props.onSend(); });
+      await vi.waitFor(() => expect(sends).toBe(1));
+      expect.soft(status()).toBe('thinking');
+      await renderer.act(async () => { answer.resolve(); });
+      expect(await submitComposerSnapshotSpy.mock.results[0]!.value).toMatchObject({
+        status: outcome === 'refused' ? 'rejected' : 'accepted',
+      });
+      expect(status()).toBe(outcome === 'accepted' ? 'thinking' : 'ready');
+    } finally {
+      answer.resolve();
+      await screen.unmount();
+      storage.getState().clearSessionOptimisticThinking('s1');
+      storage.getState().applyPendingMessages('s1', []);
+    }
+  });
+
   it.each([
     { name: 'returns to the empty box', typed: '', arrived: false, left: 'refused by the Home' },
     { name: 'stands before the words typed since', typed: 'something newer', arrived: false, left: 'refused by the Home\n\nsomething newer' },
