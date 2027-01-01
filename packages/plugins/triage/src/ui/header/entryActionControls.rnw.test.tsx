@@ -534,6 +534,33 @@ describe('the mounted configured entry action controls', () => {
     expect(row()).toEqual(firstPaint);
   });
 
+  it('keeps Ask quiet on a Task that waits, where there is nothing to start', async () => {
+    const fillOfAsk = async (waiting: boolean) => {
+      const fixture = await createPluginUiTestkit({
+        identity: { instanceId: 'fixture-instance-waiting', mountNonce: `waiting-${String(waiting)}` },
+        authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+        surface: defineUiSurface(() => <TriageEntryActionControls
+          target={{ kind: 'entry', sectionId: 'open', entryRef: testkitEntryRef({ entryId: 'task', kindId: 'task' }),
+            sourceInstanceId: '11111111-1111-4111-8111-111111111111' }}
+          actions={PR_AGENT_ACTIONS.map(action => ({ ...action, appliesTo: ['task'] }))}
+          workflowSubject="task" viewerIsAuthor={false} reviewPreparation="ready" withoutRepository
+          {...(waiting ? { hideStart: true, startDisabledReason: 'Waits for another Task' } : {})} onAction={() => {}} />),
+        surfaceContext: createSurfaceContextFixture(),
+        adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+        handlers: {},
+      });
+      try {
+        await fixture.findByRole('button', { name: 'Ask' });
+        const ask = [...document.querySelectorAll<HTMLElement>('[role="button"]')].find(node => node.textContent === 'Ask');
+        if (ask === undefined) throw new Error('No Ask button');
+        return { fill: getComputedStyle(ask).backgroundColor, starts: document.querySelectorAll('[aria-label="Start"]').length };
+      } finally { await fixture.dispose(); }
+    };
+    const beside = await fillOfAsk(false);
+    expect(beside.starts).toBe(1);
+    expect(await fillOfAsk(true)).toEqual({ fill: beside.fill, starts: 0 });
+  });
+
   it('leaves the row to Ask when the entry’s work came back, and keeps the start as a row of ⋯', async () => {
     const requests: TriageEntryActionRequestV1[] = [];
     const fixture = await createPluginUiTestkit({

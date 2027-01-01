@@ -585,7 +585,7 @@ export function TriageEntryActionControls(
   // Read from the action's own declared mode rather than from the subject: an
   // action needs a prepared workspace because it SAID so, and a subject that
   // happens to be a pull request is not by itself a claim about preparation.
-  const primaryActionId = readTriagePrimaryActionIdV1(offered, reviewPreparation, { workflowSubject, viewerIsAuthor });
+  const primaryActionId = props.hideStart ? null : readTriagePrimaryActionIdV1(offered, reviewPreparation, { workflowSubject, viewerIsAuthor });
   const primary = props.hideStart ? null : readTriageEntryPrimaryActionV1(offered, reviewPreparation, workflowSubject, viewerIsAuthor);
   // The primary keeps its place and press; only its emphasis yields where the fix is not what the entry asks for.
   const decisionFirst = props.agentAtWork === true || (reviewWork !== null && reviewWork !== 'fix')

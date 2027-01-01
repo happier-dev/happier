@@ -46,6 +46,8 @@ export type AccountJsonKvCollectionPort = Readonly<{
 const indexSchema = TodoIndexV1StoredSchema;
 function readSavedLead(todo: TodoItemV1, ownerAccountId: string): string | undefined {
   if (todo.createdBy !== ownerAccountId || !todo.planOrigin) return undefined;
+  // A Task saved alone keeps its origin when it becomes a part; from then on its job says who leads.
+  if (todo.parentId !== undefined && !todo.group) return undefined;
   // Saved Task records predate the Session ID constraints used by the handover Action.
   const sessionId = SessionIdSchema.safeParse(readTodoLeadSessionIdV1(todo));
   return sessionId.success ? sessionId.data : undefined;

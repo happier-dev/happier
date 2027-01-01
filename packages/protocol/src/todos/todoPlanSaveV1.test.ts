@@ -530,6 +530,9 @@ describe('Saving work underway', () => {
     ], { source, sessionId: 'lead' });
     expect(manual.jobTaskId).toBeDefined();
     expect(manual.tasks.find(({ planTaskId }) => planTaskId === firstName)?.taskId).toBe(firstTaskId);
+    const listed = await home.run('tasks.internal.list', {});
+    if (listed.status !== 'ok') throw new Error('Expected the saved Tasks');
+    expect(listed.todos.flatMap(todo => todo.savedLeadSessionId === undefined ? [] : [todo.id])).toEqual([manual.jobTaskId]);
     expect(home.todo(firstTaskId)).toMatchObject({ state: 'started' });
     const secondTask = manual.tasks.find(({ planTaskId }) => planTaskId === secondName)?.taskId;
     expect(secondTask).toBeDefined();
