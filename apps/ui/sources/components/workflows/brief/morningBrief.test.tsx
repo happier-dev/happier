@@ -70,12 +70,12 @@ const writes = () => home.calls.filter(call => /^workflow\.trigger\.(add|update|
 
 /** A Session as a saved Workflow names it: with the Home's own identity, not this device's name for that Home. */
 const address = (sessionId: string) => ({ serverId: HOME_ID, sessionId });
-function savedBrief(over: Readonly<{ id?: string; enabled?: boolean; leads?: readonly string[] }> = {}): WorkflowTriggerSetV1 {
+function savedBrief(over: Readonly<{ id?: string; enabled?: boolean; leads?: readonly string[]; once?: number }> = {}): WorkflowTriggerSetV1 {
     return WorkflowTriggerSetV1Schema.parse({ automationId: over.id ?? 'my-brief', revision: 4, enabled: true, health: 'available', scopeSessionId: null,
         target: { kind: 'inline', definition: morningDigest }, project: { machineId: 'desk-computer', directory: '~' },
         context: { executionTarget: { kind: 'detached_run' }, inputs: { leads: (over.leads ?? ['checkout', 'archived']).map(address) } },
         triggers: [{ id: TRIGGER, kind: 'schedule', enabled: over.enabled ?? true, revision: 1, nextRunAt: AT, createdAt: 1, updatedAt: 1, triggerDefinitionEnvelope: null,
-            schedule: { kind: 'cron', scheduleExpr: '30 7 * * *', everyMs: null, timezone: 'Europe/Zurich' } }] });
+            schedule: over.once !== undefined ? { kind: 'once', scheduledAt: over.once } : { kind: 'cron', scheduleExpr: '30 7 * * *', everyMs: null, timezone: 'Europe/Zurich' } }] });
 }
 /** One ended Run opened: what the lead "checkout" said for itself. */
 const openedBrief = (run: unknown, definition: unknown = morningDigest) => ({ run, definition, authoredDefinition: definition, checkpoint: { rootRecordId: 'root' }, acceptedContext: { inputs: { leads: [address('checkout')] }, morningDigestSpan: { kind: 'first', periodMs: 86_400_000 } },
@@ -237,6 +237,11 @@ describe('Which leads?', () => {
     it('is the brief that is on when an older one is off', () => {
         expect(findMorningBrief([savedBrief({ id: 'older', enabled: false }), savedBrief({ id: 'newer' })])?.set.automationId).toBe('newer');
         expect(findMorningBrief([])).toBeNull();
+    });
+
+    it('is not a brief somebody asked for once', () => {
+        expect(findMorningBrief([savedBrief({ id: 'once', once: AT })])).toBeNull();
+        expect(findMorningBrief([savedBrief({ id: 'once', once: AT }), savedBrief({ id: 'daily', enabled: false })])?.set.automationId).toBe('daily');
     });
 });
 

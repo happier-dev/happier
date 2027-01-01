@@ -38,7 +38,7 @@ export function useAnswersAskFirstState(input: Readonly<{
         said: stage === null ? null : stage === 'done' || stage === 'answer' ? t('channelAnswer.takenBack')
             : t('channelAnswer.askFirstFailed'),
         button: ready && allowed && stage !== 'done' ? (
-            <RoundButton testID={input.testID} size="small" display="inverted" title={t('channelAnswer.askFirst')}
+            <RoundButton testID={input.testID} size="small" display="ghost" title={t('channelAnswer.askFirst')}
                 loading={busy} disabled={busy} onPress={() => { void askFirst(); }} />
         ) : null,
     };

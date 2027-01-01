@@ -117,7 +117,7 @@ function LeadRow({ sessionId, serverId, onRemove }: Readonly<{ sessionId: string
     const name = useLeadName({ sessionId }, serverId);
     return <Item testID={`${TEST_ID}.lead.${sessionId}`} title={name} leftElement={<LeadMark sessionId={sessionId} serverId={serverId} />} showChevron={false}
         rightElement={<IconButton testID={`${TEST_ID}.lead.${sessionId}.remove`} accessibilityLabel={t('morningBrief.remove', { lead: name })} onPress={onRemove}
-            iconName="x" />} />;
+            iconName="x" variant="plain" />} />;
 }
 
 const styles = StyleSheet.create((theme) => ({

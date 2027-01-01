@@ -34,6 +34,7 @@ export const ChannelAnswerLetter = React.memo(function ChannelAnswerLetter(props
     const phone = useViewportClass() === 'compact';
     const leaving = useLeaving(props.sent !== undefined, props.sent?.at ?? null);
     const paper = useAnimatedStyle(() => ({
+        opacity: 1 - 0.06 * leaving.value,
         transform: [{ translateX: 6 * leaving.value }, { translateY: -4 * leaving.value }, { rotate: `${1.4 * leaving.value}deg` }],
     }));
     const stamp = useAnimatedStyle(() => ({ opacity: leaving.value, transform: [{ scale: 1.25 - 0.25 * leaving.value }] }));
@@ -108,7 +109,8 @@ const styles = StyleSheet.create((theme) => ({
         alignItems: 'center',
         gap: theme.space.s8,
         minHeight: 28,
-        marginBottom: theme.space.s6,
+        // A sent letter tilts up to here and stays off the words.
+        marginBottom: theme.space.s12,
     },
     headWords: { flex: 1, minWidth: 0 },
     headTitle: { color: theme.colors.text.primary },

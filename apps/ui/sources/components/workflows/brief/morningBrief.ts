@@ -23,13 +23,13 @@ export function isMorningBriefOn({ set, trigger }: MorningBriefSchedule): boolea
     return set.enabled && trigger.enabled;
 }
 
-/** The person's brief that comes by itself: the one that is on, else the one turned off last. */
+/** The person's brief that comes by itself: the one that is on, else the one turned off last. A brief made once for a date doesn't repeat. */
 export function findMorningBrief(sets: readonly WorkflowTriggerSetV1[]): MorningBriefSchedule | null {
     const found: MorningBriefSchedule[] = [];
     for (const set of sets) {
         if (set.health !== 'available' || set.target?.kind !== 'inline' || !isMorningDigestWorkflowV1(set.target.definition)) continue;
         const leads = readMorningDigestLeadsV1(set.context?.inputs)?.map(lead => lead.sessionId) ?? [];
-        for (const trigger of set.triggers) if (trigger.kind === 'schedule') found.push({ set, trigger, leads });
+        for (const trigger of set.triggers) if (trigger.kind === 'schedule' && trigger.schedule.kind !== 'once') found.push({ set, trigger, leads });
     }
     return found.find(isMorningBriefOn) ?? found[0] ?? null;
 }

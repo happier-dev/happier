@@ -39,9 +39,9 @@ export function useHeldChannelAnswer(request: ApprovalRequest | TargetActionAppr
         <ChannelAnswerFoot testID="channel-answer" waits={waits} state={waits ? t('channelAnswer.waits') : settled.state}
             reason={waits ? t('channelAnswer.waitsWhy') : settled.reason ?? host.reason ?? ''}>
             {waits && (host.decision || !disabled) ? <>
-                {host.decision ? <RoundButton testID="approval-prompt-reject" size="small" display="inverted" disabled={host.decision.busy}
+                {host.decision ? <RoundButton testID="approval-prompt-reject" size="small" display="ghost" disabled={host.decision.busy}
                     title={t('channelAnswer.keep')} onPress={host.decision.onKeep} /> : null}
-                <RoundButton testID="channel-answer.change" size="small" display="inverted" disabled={disabled} onPress={() => setOpen(value => !value)}
+                <RoundButton testID="channel-answer.change" size="small" display="ghost" disabled={disabled} onPress={() => setOpen(value => !value)}
                     title={t(open ? 'channelAnswer.done' : 'channelAnswer.change')} />
                 {host.decision ? <RoundButton testID="approval-prompt-approve" size="small" display="secondary"
                     loading={host.decision.busy} disabled={host.decision.busy || text.trim().length === 0} title={t('channelAnswer.send')} onPress={host.decision.onSend} /> : null}
