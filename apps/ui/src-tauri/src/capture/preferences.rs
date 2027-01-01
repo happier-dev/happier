@@ -4,7 +4,7 @@ use std::{fs, io::Write, path::PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum CaptureBindingKey { CaptureShortcut, InstantWindowShortcut, RecordingShortcut, VoiceShortcut }
+pub enum CaptureBindingKey { CaptureShortcut, InstantWindowShortcut, RecordingShortcut, VoiceShortcut, MainWindowShortcut }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -13,10 +13,13 @@ pub struct Bindings {
     pub instant_window_shortcut: Option<String>,
     pub recording_shortcut: Option<String>,
     pub voice_shortcut: Option<String>,
+    pub main_window_shortcut: Option<String>,
+    pub main_window_shortcut_enabled: bool,
 }
 impl Default for Bindings {
     fn default() -> Self {
-        Self { capture_shortcut: Some("CmdOrCtrl+Shift+2".into()), instant_window_shortcut: None, recording_shortcut: None, voice_shortcut: None }
+        Self { capture_shortcut: Some("CmdOrCtrl+Shift+2".into()), instant_window_shortcut: None, recording_shortcut: None,
+            voice_shortcut: None, main_window_shortcut: None, main_window_shortcut_enabled: false }
     }
 }
 impl Bindings {
@@ -24,7 +27,8 @@ impl Bindings {
         match key { CaptureBindingKey::CaptureShortcut => self.capture_shortcut.as_deref(),
             CaptureBindingKey::InstantWindowShortcut => self.instant_window_shortcut.as_deref(),
             CaptureBindingKey::RecordingShortcut => self.recording_shortcut.as_deref(),
-            CaptureBindingKey::VoiceShortcut => self.voice_shortcut.as_deref() }
+            CaptureBindingKey::VoiceShortcut => self.voice_shortcut.as_deref(),
+            CaptureBindingKey::MainWindowShortcut => self.main_window_shortcut.as_deref() }
     }
 }
 
@@ -51,6 +55,9 @@ impl CapturePreferences {
     }
     pub fn bindings(&self) -> Bindings { self.saved.bindings.clone() }
     pub fn set_binding(&mut self, key: CaptureBindingKey, binding: Option<String>) -> Result<bool, CaptureError> {
+        if key == CaptureBindingKey::MainWindowShortcut {
+            return self.set_main_window_binding(binding, self.saved.bindings.main_window_shortcut_enabled);
+        }
         if self.saved.bindings.get(key) == binding.as_deref() { return Ok(false); }
         let mut next = self.saved.clone();
         match key {
@@ -58,7 +65,18 @@ impl CapturePreferences {
             CaptureBindingKey::InstantWindowShortcut => next.bindings.instant_window_shortcut = binding,
             CaptureBindingKey::RecordingShortcut => next.bindings.recording_shortcut = binding,
             CaptureBindingKey::VoiceShortcut => next.bindings.voice_shortcut = binding,
+            CaptureBindingKey::MainWindowShortcut => unreachable!("main window saves its key and enabled flag together"),
         }
+        self.persist(next)?;
+        Ok(true)
+    }
+    pub fn set_main_window_binding(&mut self, binding: Option<String>, enabled: bool) -> Result<bool, CaptureError> {
+        let enabled = enabled && binding.is_some();
+        if self.saved.bindings.main_window_shortcut == binding
+            && self.saved.bindings.main_window_shortcut_enabled == enabled { return Ok(false); }
+        let mut next = self.saved.clone();
+        next.bindings.main_window_shortcut = binding;
+        next.bindings.main_window_shortcut_enabled = enabled;
         self.persist(next)?;
         Ok(true)
     }
@@ -92,6 +110,28 @@ impl CapturePreferences {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_main_window_key_is_opt_in_and_disabling_it_keeps_the_saved_key() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("capture-preferences.json");
+        std::fs::write(&path, br#"{"captureShortcut":"Alt+2"}"#).unwrap();
+        let key = CaptureBindingKey::MainWindowShortcut;
+        let mut preferences = CapturePreferences::load(path.clone()).unwrap();
+        assert_eq!(preferences.bindings().get(key), None);
+        assert!(!preferences.bindings().main_window_shortcut_enabled);
+        assert!(preferences.set_main_window_binding(Some("Alt+Space".into()), true).unwrap());
+        let mut preferences = CapturePreferences::load(path.clone()).unwrap();
+        assert!(preferences.bindings().main_window_shortcut_enabled);
+        assert!(preferences.set_main_window_binding(Some("Alt+Space".into()), false).unwrap());
+        let mut preferences = CapturePreferences::load(path.clone()).unwrap();
+        assert_eq!(preferences.bindings().get(key), Some("Alt+Space"));
+        assert!(!preferences.bindings().main_window_shortcut_enabled);
+        assert!(preferences.set_main_window_binding(None, true).unwrap());
+        let cleared = CapturePreferences::load(path).unwrap().bindings();
+        assert_eq!(cleared.get(key), None);
+        assert!(!cleared.main_window_shortcut_enabled);
+        assert_eq!(cleared.get(CaptureBindingKey::CaptureShortcut), Some("Alt+2"));
+    }
     #[test]
     fn window_shadow_defaults_off_and_persists_without_rewriting_equal_values() {
         let root = tempfile::tempdir().unwrap();

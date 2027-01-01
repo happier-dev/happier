@@ -268,7 +268,7 @@ pub async fn desktop_first_open_overlay_unavailable(window: WebviewWindow) -> Re
 }
 
 /// Returns true when the opening has taken ownership of main's reveal.
-pub(crate) fn on_main_content(main: &WebviewWindow, request: MainWindowRevealRequest, welcome: Option<Value>) -> bool {
+pub(crate) fn on_main_content(main: &WebviewWindow, request: &MainWindowRevealRequest, welcome: Option<Value>) -> bool {
     let app = main.app_handle();
     let placement = {
         let state = app.state::<FirstOpenState>();
@@ -282,7 +282,7 @@ pub(crate) fn on_main_content(main: &WebviewWindow, request: MainWindowRevealReq
         }
         // Only the startup owner can prepare a normal-launch overlay. macOS also supplies
         // activation before any window has focus. Preserve the original request for fallback.
-        let overlay_request = if cfg!(target_os = "macos") { request } else { MainWindowRevealRequest::User };
+        let overlay_request = if cfg!(target_os = "macos") { request } else { &MainWindowRevealRequest::User };
         let decision = opening.handoff.first_content(welcome.is_some(), || window_chrome::reveal_request_takes_focus(app, overlay_request));
         state.mark(format_args!("main content, {decision:?} (Welcome model={})", welcome.is_some()));
         opening.placement.take().filter(|_| decision == FirstContent::PlayOverlay)
@@ -313,7 +313,7 @@ pub(crate) fn on_main_content(main: &WebviewWindow, request: MainWindowRevealReq
         Some(())
     })();
     if start.is_some() { return true; }
-    let revealed = close_with(app, request, Settlement::Fallback);
+    let revealed = close_with(app, request.clone(), Settlement::Fallback);
     if !attempting_overlay {
         notify_main(app, Host::Settled { outcome: Settlement::Fallback });
     }

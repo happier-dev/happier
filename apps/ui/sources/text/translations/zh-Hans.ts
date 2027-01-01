@@ -6814,6 +6814,23 @@ export const zhHans: TranslationStructure = {
     unavailableTitle: '仅限桌面应用',
     unavailableSubtitle: '在电脑上打开 Happier 桌面应用即可更改这些设置。',
 
+    mainWindow: {
+      title: "Happier 窗口",
+      description: "在任何地方按下即可打开 Happier，再按一次即可隐藏。",
+      enabled: "用快捷键显示或隐藏 Happier",
+      shortcut: "显示或隐藏快捷键",
+      inDesktopSettings: "请在桌面的快捷键设置中选择按键。",
+      notSaved: "更改未保存。请重试。",
+      unavailable: "Happier 无法读取其快捷键。请重新启动 Happier 后重试。",
+      desktopUnavailable: "你的桌面不允许 Happier 使用系统级快捷键。请重新启动 Happier，或检查你的桌面是否支持。",
+      updateApp: "请更新 Happier 桌面应用以使用此快捷键。",
+    },
+    shortcutRefusal: {
+      usedByApp: "另一个应用正在使用此快捷键。请选择其他按键。",
+      refused: "系统拒绝了此快捷键。请选择其他按键。",
+      usedByHappier: ({ shortcut }: { shortcut: string }) => `“${shortcut}”已在使用这些按键。请选择其他按键。`,
+      usedByHappierKept: ({ shortcut }: { shortcut: string }) => `“${shortcut}”已在使用这些按键。之前的按键仍然有效。`,
+    },
     windows: {
       title: "窗口",
       botRailTitle: "会话窗口中的 Bot 栏",

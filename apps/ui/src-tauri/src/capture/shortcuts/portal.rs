@@ -17,6 +17,7 @@ fn id(key: CaptureBindingKey) -> &'static str {
         CaptureBindingKey::InstantWindowShortcut => "capture-window",
         CaptureBindingKey::RecordingShortcut => "record",
         CaptureBindingKey::VoiceShortcut => "voice",
+        CaptureBindingKey::MainWindowShortcut => "main-window",
     }
 }
 fn key(id_value: &str) -> Option<CaptureBindingKey> {
@@ -34,6 +35,11 @@ fn returned(app: &AppHandle, shortcuts: &[Shortcut], configure_supported: bool) 
             .map(|shortcut| shortcut.trigger_description().to_owned())
             .filter(|value| !value.is_empty());
         entry.failure = None;
+        if entry.key == CaptureBindingKey::MainWindowShortcut {
+            entry.requested = entry.active.clone();
+            next.main_window_shortcut = entry.active.clone();
+            next.main_window_enabled = entry.active.is_some();
+        }
     }
     publish(app, next);
 }
@@ -43,7 +49,9 @@ pub(super) fn install(app: &AppHandle, bindings: Bindings) {
     *app.state::<Shortcuts>().portal.lock().unwrap() = Some(sender);
     let mut next = snapshot(app);
     for entry in &mut next.bindings {
-        entry.requested = bindings.get(entry.key).map(str::to_owned);
+        if entry.key != CaptureBindingKey::MainWindowShortcut {
+            entry.requested = bindings.get(entry.key).map(str::to_owned);
+        }
     }
     publish(app, next);
     let app = app.clone();
@@ -82,9 +90,10 @@ async fn run(
             let description = match key { CaptureBindingKey::CaptureShortcut => "Capture screenshot",
                 CaptureBindingKey::InstantWindowShortcut => "Capture frontmost window",
                 CaptureBindingKey::RecordingShortcut => "Record screen",
-                CaptureBindingKey::VoiceShortcut => "Start or end Voice" };
+                CaptureBindingKey::VoiceShortcut => "Start or end Voice",
+                CaptureBindingKey::MainWindowShortcut => "Show or hide Happier" };
             // A native hold key never becomes a toggle implicitly when changing desktop sessions.
-            let preferred = if key == CaptureBindingKey::VoiceShortcut { None }
+            let preferred = if matches!(key, CaptureBindingKey::VoiceShortcut | CaptureBindingKey::MainWindowShortcut) { None }
                 else { bindings.get(key).and_then(registration::portal_hint) };
             NewShortcut::new(id(key), description).preferred_trigger(preferred.as_deref())
         }).collect::<Vec<_>>();
@@ -109,7 +118,13 @@ async fn run(
                     let Some(event) = event else { break; };
                     if event.session_handle().as_str() == path
                         && !app.state::<Shortcuts>().editing.load(Ordering::Acquire) {
-                        if let Some(key) = key(event.shortcut_id()) { dispatch(app, key); }
+                        if let Some(key) = key(event.shortcut_id()) {
+                            let token = if key == CaptureBindingKey::MainWindowShortcut {
+                                event.options().get("activation_token")
+                                    .and_then(|value| <&str>::try_from(value).ok()).map(str::to_owned)
+                            } else { None };
+                            dispatch(app, key, token);
+                        }
                     }
                 }
                 event = changed.next() => {

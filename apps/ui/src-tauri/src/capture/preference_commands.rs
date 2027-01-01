@@ -38,12 +38,13 @@ pub async fn desktop_capture_preference(app: AppHandle, state: State<'_, Capture
         CapturePreferenceKey::InstantWindowShortcut => p.bindings().instant_window_shortcut,
         CapturePreferenceKey::RecordingShortcut => p.bindings().recording_shortcut,
         CapturePreferenceKey::VoiceShortcut => p.bindings().voice_shortcut,
+        CapturePreferenceKey::MainWindowShortcut => p.bindings().main_window_shortcut,
     }))).await
 }
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum CapturePreferenceKey { CaptureShortcut, InstantWindowShortcut, RecordingShortcut, VoiceShortcut, LibraryFolder }
+pub enum CapturePreferenceKey { CaptureShortcut, InstantWindowShortcut, RecordingShortcut, VoiceShortcut, MainWindowShortcut, LibraryFolder }
 
 pub(super) fn publish_preference(app: &AppHandle, key: &str, value: Option<&str>) {
     use tauri::Emitter;
@@ -53,8 +54,8 @@ pub(super) fn publish_preference(app: &AppHandle, key: &str, value: Option<&str>
 #[tauri::command]
 pub fn desktop_capture_shortcuts(app: AppHandle) -> shortcuts::ShortcutSnapshot { shortcuts::snapshot(&app) }
 #[tauri::command]
-pub async fn desktop_capture_set_shortcut(app: AppHandle, key: CaptureBindingKey, binding: Option<String>) -> Result<shortcuts::ShortcutSnapshot, CaptureError> {
-    commands::blocking(move || shortcuts::update_binding(&app, key, binding)).await
+pub async fn desktop_capture_set_shortcut(app: AppHandle, key: CaptureBindingKey, binding: Option<String>, enabled: Option<bool>) -> Result<shortcuts::ShortcutSnapshot, CaptureError> {
+    commands::blocking(move || shortcuts::update_binding(&app, key, binding, enabled)).await
 }
 #[tauri::command]
 pub async fn desktop_capture_shortcut_editing(app: AppHandle, editing: bool) -> Result<(), CaptureError> {

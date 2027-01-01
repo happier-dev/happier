@@ -7406,6 +7406,23 @@ localTailscale: {
     unavailableTitle: 'デスクトップアプリ専用',
     unavailableSubtitle: 'これらの設定を変更するには、コンピューターで Happier のデスクトップアプリを開いてください。',
 
+    mainWindow: {
+      title: "Happier のウィンドウ",
+      description: "どこで押しても Happier を開き、もう一度押すと隠します。",
+      enabled: "ショートカットで Happier を表示または非表示にする",
+      shortcut: "表示と非表示のショートカット",
+      inDesktopSettings: "デスクトップのショートカット設定でキーを選んでください。",
+      notSaved: "変更は保存されませんでした。もう一度お試しください。",
+      unavailable: "Happier はショートカットを読み取れませんでした。Happier を再起動してもう一度お試しください。",
+      desktopUnavailable: "デスクトップが Happier にシステム全体のショートカットの使用を許可していません。Happier を再起動するか、デスクトップが対応しているか確認してください。",
+      updateApp: "このショートカットを使うには、Happier デスクトップアプリを更新してください。",
+    },
+    shortcutRefusal: {
+      usedByApp: "別のアプリがこのショートカットを使っています。別のキーを選んでください。",
+      refused: "システムがこのショートカットを拒否しました。別のキーを選んでください。",
+      usedByHappier: ({ shortcut }: { shortcut: string }) => `「${shortcut}」がすでにこのキーを使っています。別のキーを選んでください。`,
+      usedByHappierKept: ({ shortcut }: { shortcut: string }) => `「${shortcut}」がすでにこのキーを使っています。以前のキーは引き続き使えます。`,
+    },
     windows: {
       title: "ウィンドウ",
       botRailTitle: "セッションウィンドウのBotレール",

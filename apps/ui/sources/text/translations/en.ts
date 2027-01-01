@@ -6634,6 +6634,23 @@ const enSettingsDesktop = {
   unavailableTitle: 'Only in the desktop app',
   unavailableSubtitle:
     "Open Happier's desktop app on your computer to change these settings.",
+  mainWindow: {
+    title: "Happier window",
+    description: "Press it anywhere to open Happier, and again to hide it.",
+    enabled: "Show or hide Happier with a shortcut",
+    shortcut: "Show or hide shortcut",
+    inDesktopSettings: "Choose the keys in your desktop’s shortcut settings.",
+    notSaved: "The change wasn’t saved. Try again.",
+    unavailable: "Happier couldn’t read its shortcuts. Restart Happier to try again.",
+    desktopUnavailable: "Your desktop isn’t letting Happier use system-wide shortcuts. Restart Happier, or check that your desktop supports them.",
+    updateApp: "Update the Happier desktop app to use this shortcut.",
+  },
+  shortcutRefusal: {
+    usedByApp: "Another app uses this shortcut. Choose other keys.",
+    refused: "The system refused this shortcut. Choose other keys.",
+    usedByHappier: ({ shortcut }: { shortcut: string }) => `“${shortcut}” already uses these keys. Choose other keys.`,
+    usedByHappierKept: ({ shortcut }: { shortcut: string }) => `“${shortcut}” already uses these keys. The previous ones still work.`,
+  },
   windows: {
     title: "Windows",
     botRailTitle: "Bot rail in Session windows",

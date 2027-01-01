@@ -6198,6 +6198,23 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
 		        startupTitle: '啟動',
 		        unavailableTitle: '僅限桌面應用程式',
 		        unavailableSubtitle: '在電腦上開啟 Happier 桌面應用程式即可變更這些設定。',
+		        mainWindow: {
+		            title: "Happier 視窗",
+		            description: "在任何地方按下即可開啟 Happier，再按一次即可隱藏。",
+		            enabled: "用快捷鍵顯示或隱藏 Happier",
+		            shortcut: "顯示或隱藏快捷鍵",
+		            inDesktopSettings: "請在桌面的快捷鍵設定中選擇按鍵。",
+		            notSaved: "變更未儲存。請再試一次。",
+		            unavailable: "Happier 無法讀取其快捷鍵。請重新啟動 Happier 後再試一次。",
+		            desktopUnavailable: "你的桌面不允許 Happier 使用系統層級快捷鍵。請重新啟動 Happier，或檢查你的桌面是否支援。",
+		            updateApp: "請更新 Happier 桌面應用程式以使用此快捷鍵。",
+		        },
+		        shortcutRefusal: {
+		            usedByApp: "另一個應用程式正在使用此快捷鍵。請選擇其他按鍵。",
+		            refused: "系統拒絕了此快捷鍵。請選擇其他按鍵。",
+		            usedByHappier: ({ shortcut }: { shortcut: string }) => `「${shortcut}」已在使用這些按鍵。請選擇其他按鍵。`,
+		            usedByHappierKept: ({ shortcut }: { shortcut: string }) => `「${shortcut}」已在使用這些按鍵。之前的按鍵仍然有效。`,
+		        },
 		        windows: {
 		            title: "視窗",
 		            botRailTitle: "工作階段視窗中的 Bot 列",

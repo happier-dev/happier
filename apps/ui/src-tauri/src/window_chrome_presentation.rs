@@ -7,17 +7,31 @@ pub(crate) const MAP_WORK_WINDOW_BEFORE_CONTENT: bool = cfg!(target_os = "linux"
 /// Who asked for the main window. `User`: the Dock, the app icon or launching it again, a tray or
 /// menu item, a shortcut, a notification click. `App`: the app itself (its launch reveal, which a
 /// login item or `open -g` starts in the background, a restored window, a renderer request).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum MainWindowRevealRequest {
     User,
     App,
+    Shortcut { activation_token: Option<String> },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ShortcutAction { Reveal, Hide, Keep }
+
+pub(crate) fn shortcut_action(visible: bool, minimized: bool, focused: bool, fullscreen: bool) -> ShortcutAction {
+    if !visible || minimized || !focused {
+        ShortcutAction::Reveal
+    } else if fullscreen {
+        ShortcutAction::Keep
+    } else {
+        ShortcutAction::Hide
+    }
 }
 
 /// A reveal takes keyboard focus only when the user asked for the window, or when Happier is
 /// already the active app (focus then moves inside Happier). Otherwise it must not take focus from
 /// the app the user is working in.
-pub(crate) fn reveal_takes_focus(request: MainWindowRevealRequest, app_active: bool) -> bool {
-    request == MainWindowRevealRequest::User || app_active
+pub(crate) fn reveal_takes_focus(request: &MainWindowRevealRequest, app_active: bool) -> bool {
+    *request != MainWindowRevealRequest::App || app_active
 }
 
 #[derive(Default)]
@@ -25,7 +39,7 @@ pub(crate) struct MainWindowPresentation {
     maps_before_content: bool,
     rendered: bool,
     requested: bool,
-    user_requested: bool,
+    pending_user: Option<MainWindowRevealRequest>,
 }
 
 impl MainWindowPresentation {
@@ -44,10 +58,14 @@ impl MainWindowPresentation {
     pub(crate) fn request_show(&mut self, request: MainWindowRevealRequest) -> Option<MainWindowRevealRequest> {
         self.requested = true;
         if self.rendered || self.maps_before_content {
-            self.user_requested = false;
+            self.pending_user = None;
             return Some(request);
         }
-        self.user_requested |= request == MainWindowRevealRequest::User;
+        if matches!(request, MainWindowRevealRequest::Shortcut { .. })
+            || (request == MainWindowRevealRequest::User && self.pending_user.is_none())
+        {
+            self.pending_user = Some(request);
+        }
         None
     }
 
@@ -59,8 +77,7 @@ impl MainWindowPresentation {
         if !reveal {
             return None;
         }
-        let by_user = std::mem::take(&mut self.user_requested);
-        Some(if by_user { MainWindowRevealRequest::User } else { MainWindowRevealRequest::App })
+        Some(self.pending_user.take().unwrap_or(MainWindowRevealRequest::App))
     }
 
     /// Returns whether the native host should hide the window for this load.
@@ -76,6 +93,26 @@ mod tests {
     use super::*;
 
     use MainWindowRevealRequest::{App, User};
+
+    #[test]
+    fn a_covered_or_minimized_window_reveals_and_only_the_focused_window_hides() {
+        assert_eq!(shortcut_action(true, false, false, false), ShortcutAction::Reveal);
+        assert_eq!(shortcut_action(true, true, true, false), ShortcutAction::Reveal);
+        assert_eq!(shortcut_action(false, false, false, false), ShortcutAction::Reveal);
+        assert_eq!(shortcut_action(true, false, true, false), ShortcutAction::Hide);
+        assert_eq!(shortcut_action(true, false, true, true), ShortcutAction::Keep);
+    }
+
+    #[test]
+    fn shortcut_reveal_survives_the_tray_window_first_content_handoff() {
+        let mut presentation = MainWindowPresentation::default();
+        let shortcut = MainWindowRevealRequest::Shortcut { activation_token: None };
+        assert!(presentation.request_show(shortcut.clone()).is_none());
+        assert!(presentation.request_show(User).is_none());
+        assert!(presentation.request_show(App).is_none());
+        assert_eq!(presentation.content_rendered(), Some(shortcut));
+        assert!(presentation.content_rendered().is_none());
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
@@ -132,9 +169,9 @@ mod tests {
 
     #[test]
     fn only_the_user_or_an_already_active_happier_moves_focus() {
-        assert!(!reveal_takes_focus(App, false), "a background reveal must not take focus from another app");
-        assert!(reveal_takes_focus(App, true));
-        assert!(reveal_takes_focus(User, false));
-        assert!(reveal_takes_focus(User, true));
+        assert!(!reveal_takes_focus(&App, false), "a background reveal must not take focus from another app");
+        assert!(reveal_takes_focus(&App, true));
+        assert!(reveal_takes_focus(&User, false));
+        assert!(reveal_takes_focus(&User, true));
     }
 }

@@ -79,3 +79,35 @@ it('converts the recorder primary-modifier token at the native binding boundary'
     expect(await binding.commit(localSettingsDefaults, 'Mod+Shift+2', () => undefined)).toBeUndefined();
     expect(await binding.read(localSettingsDefaults)).toBe('CmdOrCtrl+Shift+2');
 });
+
+it('keeps the saved window key when disabling it and refuses an unsuccessful enable', async () => {
+    let enabled = false;
+    let taken = true;
+    const saved = 'Alt+Space';
+    vi.stubGlobal('__TAURI_INTERNALS__', { invoke: async (command: string, args: Record<string, unknown>) => {
+        if (command === 'desktop_capture_set_shortcut' && args.key === 'mainWindowShortcut') {
+            if (!taken || args.enabled === false) enabled = args.enabled === true;
+        } else if (command !== 'desktop_capture_shortcuts') {
+            throw new Error('unexpected desktop effect');
+        }
+        return { backend: 'native', availability: 'ready', configureSupported: false, editing: false,
+            mainWindowEnabled: enabled, mainWindowShortcut: saved,
+            bindings: [{ key: 'mainWindowShortcut', requested: saved, active: enabled ? saved : null,
+                failure: command === 'desktop_capture_set_shortcut' && taken && args.enabled === true ? 'conflict' : null }] };
+    } });
+    const binding = desktopCapturePreferenceBinding('mainWindowShortcutEnabled');
+    const key = desktopCapturePreferenceBinding('mainWindowShortcut');
+    if (binding.scope !== 'local' || !('kind' in binding) || binding.kind !== 'localOwner'
+        || key.scope !== 'local' || !('kind' in key) || key.kind !== 'localOwner') {
+        throw new Error('expected native owner');
+    }
+    const writeLocal = vi.fn();
+    expect(await binding.read(localSettingsDefaults)).toBe(false);
+    expect(await binding.commit(localSettingsDefaults, true, writeLocal)).toBe(SETTING_VALUE_UNAVAILABLE);
+    taken = false;
+    expect(await binding.commit(localSettingsDefaults, true, writeLocal)).toBeUndefined();
+    expect(await binding.read(localSettingsDefaults)).toBe(true);
+    expect(await binding.commit(localSettingsDefaults, false, writeLocal)).toBeUndefined();
+    expect(await key.read(localSettingsDefaults)).toBe(saved);
+    expect(writeLocal).not.toHaveBeenCalled();
+});

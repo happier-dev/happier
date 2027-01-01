@@ -355,15 +355,18 @@ export function subscribeNativeCapture(handler: (state: NativeCaptureSnapshot) =
     return listenDesktopHostEvent('desktopCapture://state', handler);
 }
 
-export type NativeCaptureBindingKey = 'captureShortcut' | 'instantWindowShortcut' | 'recordingShortcut' | 'voiceShortcut';
+export type NativeCaptureBindingKey = 'captureShortcut' | 'instantWindowShortcut' | 'recordingShortcut' | 'voiceShortcut' | 'mainWindowShortcut';
 export type NativeCapturePreferenceKey = NativeCaptureBindingKey | 'libraryFolder';
 export type NativeCaptureShortcutSnapshot = Readonly<{
     backend: 'native' | 'portal';
     availability: 'pending' | 'ready' | 'unavailable' | 'closed';
     configureSupported: boolean;
     editing: boolean;
+    mainWindowEnabled?: boolean;
+    mainWindowShortcut?: string | null;
     bindings: readonly Readonly<{ key: NativeCaptureBindingKey; requested: string | null; active: string | null;
-        failure: 'invalid' | 'conflict' | 'unavailable' | 'desktop_settings_required' | null }>[];
+        failure: 'invalid' | 'conflict' | 'unavailable' | 'desktop_settings_required' | null;
+        conflictingKey?: NativeCaptureBindingKey }>[];
 }>;
 /** This reads the native record, including an unset library override; it resolves no folders. */
 export const readNativeCapturePreference = (key: NativeCapturePreferenceKey): Promise<string | null> =>
@@ -371,6 +374,8 @@ export const readNativeCapturePreference = (key: NativeCapturePreferenceKey): Pr
 export const readNativeCaptureShortcuts = (): Promise<NativeCaptureShortcutSnapshot> => invoke('desktop_capture_shortcuts');
 export const setNativeCaptureShortcut = (key: NativeCaptureBindingKey, binding: string | null): Promise<NativeCaptureShortcutSnapshot> =>
     invoke('desktop_capture_set_shortcut', { key, binding });
+export const setNativeMainWindowShortcutEnabled = (enabled: boolean): Promise<NativeCaptureShortcutSnapshot> =>
+    invoke('desktop_capture_set_shortcut', { key: 'mainWindowShortcut', enabled });
 export const setNativeCaptureShortcutEditing = (editing: boolean): Promise<void> =>
     invoke('desktop_capture_shortcut_editing', { editing });
 export const configureNativeCaptureShortcuts = (): Promise<NativeCaptureShortcutSnapshot> => invoke('desktop_capture_configure_shortcuts');

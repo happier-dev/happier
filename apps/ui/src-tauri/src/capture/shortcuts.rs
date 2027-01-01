@@ -17,11 +17,12 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState as
 mod portal;
 
 pub const SHORTCUT_EVENT: &str = "desktopCapture://shortcuts";
-const KEYS: [CaptureBindingKey; 4] = [
+const KEYS: [CaptureBindingKey; 5] = [
     CaptureBindingKey::CaptureShortcut,
     CaptureBindingKey::InstantWindowShortcut,
     CaptureBindingKey::RecordingShortcut,
     CaptureBindingKey::VoiceShortcut,
+    CaptureBindingKey::MainWindowShortcut,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -46,6 +47,15 @@ pub enum ShortcutFailure {
     Unavailable,
     DesktopSettingsRequired,
 }
+impl From<registration::Failure> for ShortcutFailure {
+    fn from(failure: registration::Failure) -> Self {
+        match failure {
+            registration::Failure::Invalid => Self::Invalid,
+            registration::Failure::Conflict => Self::Conflict,
+            registration::Failure::Unavailable => Self::Unavailable,
+        }
+    }
+}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShortcutBinding {
@@ -53,6 +63,8 @@ pub struct ShortcutBinding {
     pub requested: Option<String>,
     pub active: Option<String>,
     pub failure: Option<ShortcutFailure>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conflicting_key: Option<CaptureBindingKey>,
     #[serde(skip)]
     suspended: Option<String>,
 }
@@ -63,6 +75,8 @@ pub struct ShortcutSnapshot {
     pub availability: Availability,
     pub configure_supported: bool,
     pub editing: bool,
+    pub main_window_enabled: bool,
+    pub main_window_shortcut: Option<String>,
     pub bindings: Vec<ShortcutBinding>,
 }
 struct Shortcuts {
@@ -126,6 +140,8 @@ pub fn install(app: &AppHandle) {
         availability: Availability::Pending,
         configure_supported: false,
         editing: false,
+        main_window_enabled: false,
+        main_window_shortcut: None,
         bindings: KEYS
             .into_iter()
             .map(|key| ShortcutBinding {
@@ -133,6 +149,7 @@ pub fn install(app: &AppHandle) {
                 requested: None,
                 active: None,
                 failure: None,
+                conflicting_key: None,
                 suspended: None,
             })
             .collect(),
@@ -176,16 +193,20 @@ pub fn install(app: &AppHandle) {
     tauri::async_runtime::spawn_blocking(move || {
         let mut next = snapshot(&app);
         next.availability = Availability::Ready;
-        for entry in &mut next.bindings {
+        next.main_window_enabled = bindings.main_window_shortcut_enabled;
+        next.main_window_shortcut = bindings.main_window_shortcut.clone();
+        for index in 0..next.bindings.len() {
+            let key = next.bindings[index].key;
+            if key == CaptureBindingKey::MainWindowShortcut && !next.main_window_enabled {
+                continue;
+            }
+            let requested = bindings.get(key).map(str::to_owned);
+            let owner = conflicting_key(&next.bindings[..index], key, requested.as_deref());
+            let entry = &mut next.bindings[index];
             let mut binding = registration::Binding::default();
-            binding.edit(
-                bindings.get(entry.key).map(str::to_owned),
-                &mut Native {
-                    app: &app,
-                    key: entry.key,
-                },
-            );
+            edit_native(&app, key, &mut binding, requested, owner);
             project(entry, &binding);
+            entry.conflicting_key = owner;
         }
         publish(&app, next);
     });
@@ -197,6 +218,7 @@ fn unavailable(app: &AppHandle, availability: Availability) {
     for binding in &mut next.bindings {
         binding.active = None;
         binding.failure = Some(ShortcutFailure::Unavailable);
+        binding.conflicting_key = None;
     }
     publish(app, next);
 }
@@ -205,11 +227,7 @@ fn project(entry: &mut ShortcutBinding, binding: &registration::Binding) {
     entry.requested = binding.requested.clone();
     entry.active = binding.active.clone();
     entry.suspended = binding.suspended.clone();
-    entry.failure = binding.failure.map(|failure| match failure {
-        registration::Failure::Invalid => ShortcutFailure::Invalid,
-        registration::Failure::Conflict => ShortcutFailure::Conflict,
-        registration::Failure::Unavailable => ShortcutFailure::Unavailable,
-    });
+    entry.failure = binding.failure.map(ShortcutFailure::from);
 }
 
 struct Native<'a> {
@@ -244,10 +262,13 @@ impl registration::OsRegistration for Native<'_> {
                     return;
                 }
                 if !held.swap(true, Ordering::AcqRel) && !editing.load(Ordering::Acquire) {
-                    dispatch(app, key);
+                    dispatch(app, key, None);
                 }
             })
-            .map_err(|_| registration::Failure::Conflict)
+            .map_err(|error| match error {
+                tauri_plugin_global_shortcut::Error::GlobalHotkey(_) => registration::Failure::Conflict,
+                _ => registration::Failure::Unavailable,
+            })
     }
     fn unregister(&mut self, chord: &str) -> Result<(), registration::Failure> {
         let shortcut = chord.parse::<Shortcut>().map_err(|_| registration::Failure::Unavailable)?;
@@ -288,7 +309,7 @@ fn dispatch_voice(app: &AppHandle, event: VoiceShortcut) {
         intent: None,
     });
 }
-fn dispatch(app: &AppHandle, key: CaptureBindingKey) {
+fn dispatch(app: &AppHandle, key: CaptureBindingKey, activation_token: Option<String>) {
     use super::triggers::{self, CaptureIntent};
     let intent = match key {
         CaptureBindingKey::CaptureShortcut => CaptureIntent::Still,
@@ -296,8 +317,25 @@ fn dispatch(app: &AppHandle, key: CaptureBindingKey) {
         CaptureBindingKey::RecordingShortcut => CaptureIntent::Recording,
         // The Wayland portal path only consumes activation.
         CaptureBindingKey::VoiceShortcut => return dispatch_voice(app, VoiceShortcut::Toggle),
+        CaptureBindingKey::MainWindowShortcut => return crate::window_chrome::toggle_main_window_shortcut(app, activation_token),
     };
     triggers::dispatch(app, intent);
+}
+
+fn conflicting_key(bindings: &[ShortcutBinding], key: CaptureBindingKey, requested: Option<&str>) -> Option<CaptureBindingKey> {
+    let id = requested?.parse::<Shortcut>().ok()?.id();
+    bindings.iter().find(|entry| entry.key != key && entry.active.as_deref()
+        .and_then(|chord| chord.parse::<Shortcut>().ok()).is_some_and(|shortcut| shortcut.id() == id))
+        .map(|entry| entry.key)
+}
+
+fn edit_native(app: &AppHandle, key: CaptureBindingKey, binding: &mut registration::Binding, requested: Option<String>, owner: Option<CaptureBindingKey>) {
+    if owner.is_some() {
+        binding.requested = requested;
+        binding.failure = Some(registration::Failure::Conflict);
+    } else {
+        binding.edit(requested, &mut Native { app, key });
+    }
 }
 
 /// The command wrapper runs this on the blocking pool, since native hotkey calls
@@ -306,6 +344,7 @@ pub fn update_binding(
     app: &AppHandle,
     key: CaptureBindingKey,
     requested: Option<String>,
+    enabled: Option<bool>,
 ) -> Result<ShortcutSnapshot, CaptureError> {
     if app.state::<Shortcuts>().editing.load(Ordering::Acquire) {
         set_editing(app, false)?;
@@ -313,7 +352,8 @@ pub fn update_binding(
     let state = app.state::<Shortcuts>();
     let mut current = state.snapshot.lock().unwrap();
     if current.backend == Backend::Portal {
-        if current.bindings.iter().any(|entry| entry.key == key && entry.requested == requested) {
+        if key == CaptureBindingKey::MainWindowShortcut
+            || current.bindings.iter().any(|entry| entry.key == key && entry.requested == requested) {
             return Ok(current.clone());
         }
         drop(current);
@@ -322,11 +362,13 @@ pub fn update_binding(
     if current.availability != Availability::Ready {
         return Ok(current.clone());
     }
-    let entry = current
-        .bindings
-        .iter_mut()
-        .find(|entry| entry.key == key)
-        .unwrap();
+    let main = key == CaptureBindingKey::MainWindowShortcut;
+    let requested = if main && enabled.is_some() { current.main_window_shortcut.clone() } else { requested };
+    let enabled = main && enabled.unwrap_or(current.main_window_enabled) && requested.is_some();
+    let effective = if main && !enabled { None } else { requested.clone() };
+    let check_conflict = !main || enabled || requested != current.main_window_shortcut;
+    let owner = if check_conflict { conflicting_key(&current.bindings, key, requested.as_deref()) } else { None };
+    let entry = current.bindings.iter_mut().find(|entry| entry.key == key).unwrap();
     let prior = entry.clone();
     let mut binding = registration::Binding {
         requested: entry.requested.clone(),
@@ -334,13 +376,16 @@ pub fn update_binding(
         failure: None,
         suspended: entry.suspended.clone(),
     };
-    let mut native = Native { app, key };
-    if !binding.edit(requested.clone(), &mut native) {
-        return Ok(current.clone());
+    if main && requested.as_deref().is_some_and(|chord| chord.parse::<Shortcut>().is_err()) {
+        binding.requested = requested.clone();
+        binding.failure = Some(registration::Failure::Invalid);
+    } else {
+        edit_native(app, key, &mut binding, if owner.is_some() { requested.clone() } else { effective }, owner);
     }
     if binding.failure.is_none() {
         match commands::with_preferences(app, &app.state::<CaptureState>(), |p| {
-            p.set_binding(key, requested.clone())
+            if main { p.set_main_window_binding(requested.clone(), enabled) }
+            else { p.set_binding(key, requested.clone()) }
         }) {
             Ok(true) => {
                 let name = match key {
@@ -348,20 +393,30 @@ pub fn update_binding(
                     CaptureBindingKey::InstantWindowShortcut => "instantWindowShortcut",
                     CaptureBindingKey::RecordingShortcut => "recordingShortcut",
                     CaptureBindingKey::VoiceShortcut => "voiceShortcut",
+                    CaptureBindingKey::MainWindowShortcut => "mainWindowShortcut",
                 };
                 super::preference_commands::publish_preference(app, name, requested.as_deref());
             }
             Ok(false) => {}
             Err(error) => {
-                binding.edit(prior.active.clone(), &mut native);
-                project(entry, &binding);
+                binding.edit(prior.active.clone(), &mut Native { app, key });
+                *entry = prior;
+                entry.active = binding.active;
                 notify(app, &current);
                 return Err(error);
             }
         }
     }
     project(entry, &binding);
-    notify(app, &current);
+    entry.conflicting_key = owner;
+    let changed = *entry != prior;
+    let saved_main = main && binding.failure.is_none()
+        && (current.main_window_enabled != enabled || current.main_window_shortcut != requested);
+    if saved_main {
+        current.main_window_enabled = enabled;
+        current.main_window_shortcut = requested;
+    }
+    if changed || saved_main { notify(app, &current); }
     Ok(current.clone())
 }
 
@@ -387,7 +442,12 @@ pub fn set_editing(app: &AppHandle, editing: bool) -> Result<ShortcutSnapshot, C
                     key: entry.key,
                 },
             );
-            project(entry, &binding);
+            entry.active = binding.active;
+            entry.suspended = binding.suspended;
+            if let Some(failure) = binding.failure {
+                entry.failure = Some(failure.into());
+                entry.conflicting_key = None;
+            }
         }
     }
     current.editing = editing;
@@ -548,7 +608,7 @@ mod registration {
             }
         }
         pub fn edit(&mut self, requested: Option<String>, os: &mut impl OsRegistration) -> bool {
-            if self.requested == requested {
+            if self.requested == requested && self.active == requested {
                 return false;
             }
             let previous = self.clone();
@@ -647,6 +707,10 @@ mod registration {
             assert_eq!(binding.failure, Some(Failure::Conflict));
             assert_eq!(binding.active.as_deref(), Some("Ctrl+Shift+2"));
             assert!(desktop.occupied.contains("Ctrl+Shift+2"));
+            desktop.occupied.remove("Ctrl+Shift+3");
+            assert!(binding.edit(Some("Ctrl+Shift+3".into()), &mut desktop));
+            assert_eq!(binding.active.as_deref(), Some("Ctrl+Shift+3"));
+            assert!(!desktop.occupied.contains("Ctrl+Shift+2"));
             assert!(binding.edit(Some("Ctrl+Shift+4".into()), &mut desktop));
             assert_eq!(binding.active.as_deref(), Some("Ctrl+Shift+4"));
             assert_eq!(binding.failure, None);

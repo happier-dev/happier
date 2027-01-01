@@ -6903,6 +6903,23 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     unavailableTitle: 'Uniquement dans l\'app de bureau',
     unavailableSubtitle: 'Ouvre l\'app de bureau Happier sur ton ordinateur pour modifier ces réglages.',
 
+    mainWindow: {
+      title: "Fenêtre de Happier",
+      description: "Appuyez n’importe où pour ouvrir Happier, puis de nouveau pour le masquer.",
+      enabled: "Afficher ou masquer Happier avec un raccourci",
+      shortcut: "Raccourci pour afficher ou masquer",
+      inDesktopSettings: "Choisissez les touches dans les réglages de raccourcis de votre bureau.",
+      notSaved: "La modification n’a pas été enregistrée. Réessayez.",
+      unavailable: "Happier n’a pas pu lire ses raccourcis. Redémarrez Happier pour réessayer.",
+      desktopUnavailable: "Votre bureau ne laisse pas Happier utiliser de raccourcis globaux. Redémarrez Happier ou vérifiez que votre bureau les prend en charge.",
+      updateApp: "Mettez à jour l’app de bureau Happier pour utiliser ce raccourci.",
+    },
+    shortcutRefusal: {
+      usedByApp: "Une autre app utilise ce raccourci. Choisissez d’autres touches.",
+      refused: "Le système a refusé ce raccourci. Choisissez d’autres touches.",
+      usedByHappier: ({ shortcut }: { shortcut: string }) => `« ${shortcut} » utilise déjà ces touches. Choisissez-en d’autres.`,
+      usedByHappierKept: ({ shortcut }: { shortcut: string }) => `« ${shortcut} » utilise déjà ces touches. Les précédentes fonctionnent toujours.`,
+    },
     windows: {
       title: "Fenêtres",
       botRailTitle: "Barre des Bots dans les fenêtres de Session",

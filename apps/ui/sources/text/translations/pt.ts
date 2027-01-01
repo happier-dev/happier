@@ -7185,6 +7185,23 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
     unavailableTitle: 'Somente no app para desktop',
     unavailableSubtitle: 'Abra o app para desktop do Happier no seu computador para alterar essas configurações.',
 
+    mainWindow: {
+      title: "Janela do Happier",
+      description: "Pressione em qualquer lugar para abrir o Happier e de novo para ocultá-lo.",
+      enabled: "Mostrar ou ocultar o Happier com um atalho",
+      shortcut: "Atalho para mostrar ou ocultar",
+      inDesktopSettings: "Escolha as teclas nas configurações de atalhos da sua área de trabalho.",
+      notSaved: "A alteração não foi salva. Tente novamente.",
+      unavailable: "O Happier não conseguiu ler seus atalhos. Reinicie o Happier para tentar novamente.",
+      desktopUnavailable: "Sua área de trabalho não deixa o Happier usar atalhos em todo o sistema. Reinicie o Happier ou verifique se ela oferece suporte a eles.",
+      updateApp: "Atualize o app para desktop do Happier para usar este atalho.",
+    },
+    shortcutRefusal: {
+      usedByApp: "Outro app usa este atalho. Escolha outras teclas.",
+      refused: "O sistema recusou este atalho. Escolha outras teclas.",
+      usedByHappier: ({ shortcut }: { shortcut: string }) => `“${shortcut}” já usa estas teclas. Escolha outras.`,
+      usedByHappierKept: ({ shortcut }: { shortcut: string }) => `“${shortcut}” já usa estas teclas. As anteriores continuam funcionando.`,
+    },
     windows: {
       title: "Janelas",
       botRailTitle: "Barra de Bots nas janelas de Sessão",

@@ -15,10 +15,12 @@ import { resolveGlassPresentationVariables } from '@/components/ui/glass/glassDo
 import { GlassRuntimeEnvironmentProvider, useGlassRuntimeEnvironment } from '@/components/ui/glass/glassRuntimeEnvironment';
 import { GlassMaterialSettingsProvider, useGlassMaterialSettings } from '@/components/ui/glass/useGlassMaterialSettings';
 import { useReduceTransparency } from '@/hooks/ui/useReduceTransparency';
+import type { NativeCaptureShortcutSnapshot } from '@/desktop/capture/nativeCapture';
 import { t } from '@/text';
 
 import { createCaptureDisclosureState, reduceCaptureDisclosure, type CaptureDisclosureEvent, type CaptureDisclosureState } from '../disclosure/captureDisclosureRule';
 import { SessionChooser } from '@/components/sessions/selection/SessionChooser';
+import { MainWindowShortcutRows, projectMainWindowShortcut } from '@/components/settings/desktop/MainWindowShortcutSection';
 import { ScreenCaptureSettingsRows } from '@/components/settings/desktop/ScreenCaptureSettingsRows';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { CaptureSelectionLayer, type CaptureSelectionMode, type CaptureSelectionWindow } from '../selection/CaptureSelectionLayer';
@@ -84,7 +86,7 @@ function ScreenCaptureSpecimenScene() {
             </CaptureWindowKeyboard>
         );
     }
-    if (scene === 'settings') return <SettingsScene reopen={phase === 'reopen'} />;
+    if (scene === 'settings') return <SettingsScene phase={phase} />;
     if (scene === 'br') return <BrowserAnnotateSpecimen />;
     if (scene === 'scp') return <PhoneChooserScene />;
     return (
@@ -167,8 +169,36 @@ function SelectionScene(props: Readonly<{ scene: 'mp' | 'ws' }>) {
 const SHORTCUT = { status: 'ready' as const, label: '⇧⌘2', note: null, editable: true };
 const UNSET = { status: 'ready' as const, label: null, note: null, editable: true };
 
+/** `?scene=settings&phase=…`: the window shortcut as each native answer reads through its real projection. */
+function mainWindowState(phase: string | undefined) {
+    const answer = (value: Partial<NativeCaptureShortcutSnapshot>, binding: Partial<NativeCaptureShortcutSnapshot['bindings'][number]> = {},
+        unsaved: Parameters<typeof projectMainWindowShortcut>[2] = null) => projectMainWindowShortcut({ status: 'ready', value: {
+        backend: 'native', availability: 'ready', configureSupported: false, editing: false, mainWindowEnabled: true, mainWindowShortcut: 'Alt+Space',
+        bindings: [{ key: 'mainWindowShortcut', requested: 'Alt+Space', active: 'Alt+Space', failure: null, ...binding }], ...value,
+    } }, 'macos', unsaved);
+    const taken = { requested: 'CmdOrCtrl+Shift+2', failure: 'conflict' as const };
+    switch (phase) {
+        case 'unset': return answer({ mainWindowEnabled: false, mainWindowShortcut: null }, { requested: null, active: null });
+        case 'off': return answer({ mainWindowEnabled: false }, { requested: null, active: null });
+        case 'taken': return answer({ mainWindowEnabled: false }, { active: null, failure: 'conflict' });
+        case 'taken-kept': return answer({}, taken);
+        case 'same-key': return answer({ mainWindowEnabled: false }, { active: null, failure: 'conflict', conflictingKey: 'captureShortcut' });
+        case 'same-key-kept': return answer({}, { ...taken, conflictingKey: 'captureShortcut' });
+        case 'refused': return answer({ mainWindowEnabled: false }, { active: null, failure: 'invalid' });
+        case 'not-saved': return answer({ mainWindowEnabled: false }, { requested: null, active: null }, 'mainWindowShortcutEnabled');
+        case 'not-saved-keys': return answer({}, {}, 'mainWindowShortcut');
+        case 'loading': return projectMainWindowShortcut({ status: 'loading' }, 'macos');
+        case 'unavailable': return projectMainWindowShortcut({ status: 'failed', reason: 'native_failure' }, 'macos');
+        case 'older-app': return answer({ bindings: [], mainWindowEnabled: undefined });
+        case 'wayland': return answer({ backend: 'portal', configureSupported: true }, { active: 'Super+Space' });
+        case 'wayland-system': return answer({ backend: 'portal' }, { active: 'Super+Space' });
+        case 'wayland-unavailable': return answer({ backend: 'portal', availability: 'unavailable' }, { active: null, failure: 'unavailable' });
+        default: return answer({});
+    }
+}
+
 /** The section's rows with their real anatomy; native reads answer only in the desktop app. */
-function SettingsScene(props: Readonly<{ reopen: boolean }>) {
+function SettingsScene(props: Readonly<{ phase?: string }>) {
     const [sound, setSound] = React.useState(true);
     const [text, setText] = React.useState(false);
     const [shadow, setShadow] = React.useState(false);
@@ -187,11 +217,12 @@ function SettingsScene(props: Readonly<{ reopen: boolean }>) {
                     onChooseFolder={() => {}}
                     onShowFolder={() => {}}
                     onRecordShortcut={() => {}}
-                    permissions={{ screen: props.reopen ? 'restart_required' : 'granted', windowText: 'request_required' }}
+                    permissions={{ screen: props.phase === 'reopen' ? 'restart_required' : 'granted', windowText: 'request_required' }}
                     onOpenPermission={() => {}}
                     onReopen={() => {}}
                     onOpenApprovals={() => {}}
                 />
+                <MainWindowShortcutRows state={mainWindowState(props.phase)} onEnabledChange={() => {}} onRecord={() => {}} />
             </ItemList>
         </View>
     );

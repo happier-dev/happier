@@ -13,6 +13,7 @@ import { useDesktopLoginStart } from './useDesktopLoginStart';
 import { DesktopOverlaySettingsSection } from './DesktopOverlaySettingsSection';
 import { DesktopWindowChromeSetting } from './DesktopWindowChromeSetting';
 import { DesktopWindowsSettingsSection } from './DesktopWindowsSettingsSection';
+import { MainWindowShortcutSection } from './MainWindowShortcutSection';
 import { ScreenCaptureSettingsSection } from './ScreenCaptureSettingsSection';
 import { DESKTOP_SETTINGS } from './desktopSettings';
 
@@ -62,6 +63,7 @@ export const DesktopAppSettingsScreen = React.memo(function DesktopAppSettingsSc
             ) : null}
 
             {settingRendersOnHost(DESKTOP_SETTINGS.settings.captureShortcut) ? <ScreenCaptureSettingsSection /> : null}
+            {settingRendersOnHost(DESKTOP_SETTINGS.settings.mainWindowShortcut) ? <MainWindowShortcutSection /> : null}
             <DesktopWindowChromeSetting />
             {showOverlaySettings ? <DesktopOverlaySettingsSection /> : null}
             <DesktopWindowsSettingsSection />

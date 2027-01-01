@@ -6923,6 +6923,23 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     unavailableTitle: 'Tylko w aplikacji desktopowej',
     unavailableSubtitle: 'Otwórz aplikację desktopową Happier na komputerze, aby zmienić te ustawienia.',
 
+    mainWindow: {
+      title: "Okno Happier",
+      description: "Naciśnij go w dowolnym miejscu, aby otworzyć Happier, i ponownie, aby go ukryć.",
+      enabled: "Pokazuj lub ukrywaj Happier skrótem",
+      shortcut: "Skrót pokazywania i ukrywania",
+      inDesktopSettings: "Wybierz klawisze w ustawieniach skrótów pulpitu.",
+      notSaved: "Zmiana nie została zapisana. Spróbuj ponownie.",
+      unavailable: "Happier nie mógł odczytać swoich skrótów. Uruchom Happier ponownie, aby spróbować jeszcze raz.",
+      desktopUnavailable: "Twój pulpit nie pozwala Happier używać skrótów w całym systemie. Uruchom Happier ponownie lub sprawdź, czy pulpit je obsługuje.",
+      updateApp: "Zaktualizuj aplikację desktopową Happier, aby używać tego skrótu.",
+    },
+    shortcutRefusal: {
+      usedByApp: "Inna aplikacja używa tego skrótu. Wybierz inne klawisze.",
+      refused: "System odrzucił ten skrót. Wybierz inne klawisze.",
+      usedByHappier: ({ shortcut }: { shortcut: string }) => `„${shortcut}” już używa tych klawiszy. Wybierz inne.`,
+      usedByHappierKept: ({ shortcut }: { shortcut: string }) => `„${shortcut}” już używa tych klawiszy. Poprzednie nadal działają.`,
+    },
     windows: {
       title: "Okna",
       botRailTitle: "Pasek Botów w oknach Sesji",

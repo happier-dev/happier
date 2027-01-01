@@ -7276,6 +7276,23 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
     unavailableTitle: 'Solo nell\'app desktop',
     unavailableSubtitle: 'Apri l\'app desktop di Happier sul tuo computer per modificare queste impostazioni.',
 
+    mainWindow: {
+      title: "Finestra di Happier",
+      description: "Premila ovunque per aprire Happier, e di nuovo per nasconderlo.",
+      enabled: "Mostra o nascondi Happier con una scorciatoia",
+      shortcut: "Scorciatoia per mostrare o nascondere",
+      inDesktopSettings: "Scegli i tasti nelle impostazioni delle scorciatoie del desktop.",
+      notSaved: "La modifica non è stata salvata. Riprova.",
+      unavailable: "Happier non è riuscito a leggere le sue scorciatoie. Riavvia Happier per riprovare.",
+      desktopUnavailable: "Il tuo desktop non permette a Happier di usare scorciatoie di sistema. Riavvia Happier o controlla che il desktop le supporti.",
+      updateApp: "Aggiorna l’app desktop di Happier per usare questa scorciatoia.",
+    },
+    shortcutRefusal: {
+      usedByApp: "Un’altra app usa questa scorciatoia. Scegli altri tasti.",
+      refused: "Il sistema ha rifiutato questa scorciatoia. Scegli altri tasti.",
+      usedByHappier: ({ shortcut }: { shortcut: string }) => `“${shortcut}” usa già questi tasti. Scegline altri.`,
+      usedByHappierKept: ({ shortcut }: { shortcut: string }) => `“${shortcut}” usa già questi tasti. Quelli precedenti funzionano ancora.`,
+    },
     windows: {
       title: "Finestre",
       botRailTitle: "Barra dei Bot nelle finestre di Sessione",

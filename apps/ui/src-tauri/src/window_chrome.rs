@@ -1377,17 +1377,82 @@ pub(crate) fn reveal_main_window(
     window: &WebviewWindow,
     request: presentation::MainWindowRevealRequest,
 ) -> tauri::Result<()> {
-    if reveal_request_takes_focus(app, request) {
-        window.unminimize()?;
-        window.show()?;
-        return window.set_focus();
+    if reveal_request_takes_focus(app, &request) {
+        #[cfg(target_os = "macos")]
+        if matches!(&request, MainWindowRevealRequest::Shortcut { .. }) {
+            return reveal_main_window_on_active_space(app, window);
+        }
+        return reveal_main_window_with_focus(app, window, request);
     }
     show_main_window_without_focus(app, window)
 }
 
 #[cfg(desktop)]
-pub(crate) fn reveal_request_takes_focus(app: &tauri::AppHandle, request: MainWindowRevealRequest) -> bool {
+fn reveal_main_window_with_focus(app: &tauri::AppHandle, window: &WebviewWindow, request: MainWindowRevealRequest) -> tauri::Result<()> {
+    window.unminimize()?;
+    window.show()?;
+    #[cfg(target_os = "linux")]
+    if let MainWindowRevealRequest::Shortcut { activation_token: Some(token) } = request {
+        use gtk::prelude::*;
+        let window = window.clone();
+        // The Wayland GDK backend consumes this on the mapped surface as an XDG activation token.
+        return crate::desktop_panel::run_on_main_thread(app, move || {
+            window.gtk_window().map(|gtk_window| gtk_window.set_startup_id(&token))
+        }, "Main window activation did not return")
+            .map_err(|error| tauri::Error::Io(std::io::Error::other(error)))?;
+    }
+    let _ = (app, request);
+    window.set_focus()
+}
+
+#[cfg(desktop)]
+pub(crate) fn reveal_request_takes_focus(app: &tauri::AppHandle, request: &MainWindowRevealRequest) -> bool {
     presentation::reveal_takes_focus(request, false) || app_is_active(app)
+}
+
+#[cfg(target_os = "macos")]
+fn reveal_main_window_on_active_space(app: &tauri::AppHandle, window: &WebviewWindow) -> tauri::Result<()> {
+    use objc2_app_kit::{NSWindow, NSWindowCollectionBehavior as Behavior, NSWindowStyleMask};
+    let window = window.clone();
+    crate::desktop_panel::run_on_main_thread(app, move || {
+        let native: &NSWindow = unsafe { &*window.ns_window()?.cast() };
+        let original = native.collectionBehavior();
+        let move_here = !native.isOnActiveSpace() && !native.styleMask().contains(NSWindowStyleMask::FullScreen)
+            && !original.contains(Behavior::CanJoinAllSpaces);
+        if move_here {
+            native.setCollectionBehavior(original | Behavior::MoveToActiveSpace);
+        }
+        // Tauri dispatches these calls synchronously when already on its main thread.
+        let result = reveal_main_window_with_focus(window.app_handle(), &window, MainWindowRevealRequest::User);
+        if move_here {
+            native.setCollectionBehavior(original);
+        }
+        result
+    }, "Main window shortcut reveal did not return")
+        .map_err(|error| tauri::Error::Io(std::io::Error::other(error)))?
+}
+
+#[cfg(desktop)]
+fn shortcut_main_window_action(app: &tauri::AppHandle, window: &WebviewWindow) -> tauri::Result<presentation::ShortcutAction> {
+    let (focused, fullscreen) = {
+        #[cfg(target_os = "macos")]
+        {
+            let window = window.clone();
+            let shortcut_app = app.clone();
+            crate::desktop_panel::run_on_main_thread(app, move || {
+                let native: &objc2_app_kit::NSWindow = unsafe { &*window.ns_window()?.cast() };
+                Ok::<_, tauri::Error>((native.isOnActiveSpace() && native.isKeyWindow() && app_is_active(&shortcut_app),
+                    native.styleMask().contains(objc2_app_kit::NSWindowStyleMask::FullScreen)))
+            }, "Main window shortcut state did not return")
+                .map_err(|error| tauri::Error::Io(std::io::Error::other(error)))??
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = app;
+            (window.is_focused()?, false)
+        }
+    };
+    Ok(presentation::shortcut_action(window.is_visible()?, window.is_minimized()?, focused, fullscreen))
 }
 
 /// Whether Happier is the active (frontmost) app. macOS answers for the app, including a launch the
@@ -1448,13 +1513,36 @@ pub(crate) fn request_show_main_window(
     app: &tauri::AppHandle,
     request: presentation::MainWindowRevealRequest,
 ) {
+    schedule_main_window_request(app, request);
+}
+
+#[cfg(desktop)]
+pub(crate) fn toggle_main_window_shortcut(app: &tauri::AppHandle, activation_token: Option<String>) {
+    schedule_main_window_request(app, MainWindowRevealRequest::Shortcut { activation_token });
+}
+
+#[cfg(desktop)]
+fn schedule_main_window_request(app: &tauri::AppHandle, request: MainWindowRevealRequest) {
     let app = app.clone();
     std::thread::spawn(move || {
-        if request == MainWindowRevealRequest::User && crate::first_open::close(&app, request) {
-            return;
-        }
-        if let Err(error) = show_main_window(&app, request) {
-            log::warn!("failed to show the main window: {error}");
+        let result = (|| {
+            if matches!(&request, MainWindowRevealRequest::Shortcut { .. }) {
+                if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+                    use presentation::ShortcutAction;
+                    match shortcut_main_window_action(&app, &window)? {
+                        ShortcutAction::Keep => return Ok(()),
+                        ShortcutAction::Hide => return window.hide(),
+                        ShortcutAction::Reveal => {}
+                    }
+                }
+            }
+            if request != MainWindowRevealRequest::App && crate::first_open::close(&app, request.clone()) {
+                return Ok(());
+            }
+            show_main_window(&app, request)
+        })();
+        if let Err(error) = result {
+            log::warn!("failed to present the main window: {error}");
         }
     });
 }
@@ -1576,7 +1664,7 @@ pub async fn desktop_main_window_content_rendered(window: Window, welcome: Optio
     };
     let main = window.app_handle().get_webview_window(MAIN_WINDOW_LABEL)
         .ok_or("main window unavailable")?;
-    let outcome = if crate::first_open::on_main_content(&main, request, welcome) {
+    let outcome = if crate::first_open::on_main_content(&main, &request, welcome) {
         Ok(true)
     } else if maps_before_content {
         // Already mapped by its request, and out of sight if an opening had been prepared over it.

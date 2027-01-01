@@ -25,6 +25,14 @@ export const DESKTOP_SETTINGS = defineSettingsPage({
                 captureFolder: { storage: desktopCapturePreferenceBinding('libraryFolder') },
             },
         },
+        mainWindow: {
+            titleKey: 'settingsDesktop.mainWindow.title',
+            host: settingsHosts.tauriDesktop,
+            settings: {
+                mainWindowShortcutEnabled: { storage: desktopCapturePreferenceBinding('mainWindowShortcutEnabled') },
+                mainWindowShortcut: { storage: desktopCapturePreferenceBinding('mainWindowShortcut') },
+            },
+        },
         window: {
             host: settingsHosts.desktop,
             settings: { nativeTitleBar: { storage: desktopWindowChromeBinding } },

@@ -7076,6 +7076,23 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
     unavailableTitle: 'Solo en la app de escritorio',
     unavailableSubtitle: 'Abre la app de escritorio de Happier en tu ordenador para cambiar estos ajustes.',
 
+    mainWindow: {
+      title: "Ventana de Happier",
+      description: "Púlsalo en cualquier lugar para abrir Happier, y otra vez para ocultarlo.",
+      enabled: "Mostrar u ocultar Happier con un atajo",
+      shortcut: "Atajo para mostrar u ocultar",
+      inDesktopSettings: "Elige las teclas en los ajustes de atajos de tu escritorio.",
+      notSaved: "El cambio no se guardó. Inténtalo de nuevo.",
+      unavailable: "Happier no pudo leer sus atajos. Reinicia Happier para volver a intentarlo.",
+      desktopUnavailable: "Tu escritorio no permite que Happier use atajos en todo el sistema. Reinicia Happier o comprueba que tu escritorio los admite.",
+      updateApp: "Actualiza la app de escritorio de Happier para usar este atajo.",
+    },
+    shortcutRefusal: {
+      usedByApp: "Otra app usa este atajo. Elige otras teclas.",
+      refused: "El sistema rechazó este atajo. Elige otras teclas.",
+      usedByHappier: ({ shortcut }: { shortcut: string }) => `«${shortcut}» ya usa estas teclas. Elige otras.`,
+      usedByHappierKept: ({ shortcut }: { shortcut: string }) => `«${shortcut}» ya usa estas teclas. Las anteriores siguen funcionando.`,
+    },
     windows: {
       title: "Ventanas",
       botRailTitle: "Barra de Bots en las ventanas de Sesión",
