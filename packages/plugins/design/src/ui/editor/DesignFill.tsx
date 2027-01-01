@@ -1278,6 +1278,53 @@ function BulkPictureCell(props: BulkPictureControls & {
   </fieldset>;
 }
 
+function BulkTextCellInput(props: {
+  source: DesignBulkSource;
+  className: string;
+  name: string;
+  text: string;
+  disabled?: boolean;
+  onChange: () => void;
+  onEdit: (value: string) => void;
+  onFinish?: () => void;
+}) {
+  const pending = useRef<{ source: DesignBulkSource; value: string } | null>(null);
+  const latest = useRef(props);
+  latest.current = props;
+  const handOffEdit = () => {
+    const current = pending.current;
+    pending.current = null;
+    if (current?.source === latest.current.source) latest.current.onEdit(current.value);
+  };
+  useLayoutEffect(() => handOffEdit, []);
+  const commit = () => {
+    handOffEdit();
+    props.onFinish?.();
+  };
+  return <input
+    className={props.className}
+    aria-label={props.name}
+    defaultValue={props.text}
+    disabled={props.disabled}
+    autoFocus={!!props.onFinish}
+    onChange={event => {
+      props.onChange();
+      pending.current = { source: props.source, value: event.currentTarget.value };
+    }}
+    onBlur={commit}
+    onKeyDown={event => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        commit();
+      }
+      if (event.key === 'Escape' && props.onFinish) {
+        pending.current = null;
+        props.onFinish();
+      }
+    }}
+  />;
+}
+
 function BulkTable(props: BulkPictureControls & {
   bulk: BulkState;
   length: number;
@@ -1299,7 +1346,6 @@ function BulkTable(props: BulkPictureControls & {
   const [editing, setEditing] = useState<{
     index: number;
     column: string;
-    draft: string;
     source: BulkState['source'];
   } | null>(null);
   const byKey = new Map(
@@ -1314,23 +1360,12 @@ function BulkTable(props: BulkPictureControls & {
   const template = {
     gridTemplateColumns: `34px repeat(${columns.length + (props.outcomes ? 1 : 0)}, minmax(0, 1fr))`,
   };
-  // Blur and Enter share the same edit handoff as removal of the wide table.
-  const open = useRef(editing);
-  const latest = useRef(props);
-  latest.current = props;
-  const handOffEdit = () => {
-    const current = open.current;
-    open.current = null;
-    if (current && current.source === latest.current.bulk.source) {
-      latest.current.onEdit(current.index, current.column, current.draft);
-    }
-  };
-  useLayoutEffect(() => handOffEdit, []);
-  const commit = () => {
-    handOffEdit();
-    setEditing(null);
-  };
   const end = Math.min(props.length, range.start + range.count);
+  useLayoutEffect(() => {
+    if (editing && (editing.index < range.start || editing.index >= end || editing.source !== props.bulk.source)) {
+      setEditing(null);
+    }
+  }, [editing, range.start, end, props.bulk.source]);
   const visibleRows: ReactNode[] = [];
   for (let index = range.start; index < end; index++) {
     const record = props.recordAt(index);
@@ -1362,29 +1397,18 @@ function BulkTable(props: BulkPictureControls & {
             </span>
           );
           const text = bulkCellText(record[column]);
-          if (editing?.index === index && editing.column === column) {
+          if (editing?.index === index && editing.column === column && editing.source === props.bulk.source) {
             return (
               <span key={column} role="cell">
-                <input
+                <BulkTextCellInput
+                  source={props.bulk.source}
                   className="dcf-cell"
-                  aria-label={name}
-                  value={editing.draft}
+                  name={name}
+                  text={text}
                   disabled={props.creating}
-                  autoFocus
-                  onChange={(event) => {
-                    props.onCellChange();
-                    const next = { ...editing, draft: event.currentTarget.value };
-                    open.current = next;
-                    setEditing(next);
-                  }}
-                  onBlur={commit}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter') commit();
-                    if (event.key === 'Escape') {
-                      open.current = null;
-                      setEditing(null);
-                    }
-                  }}
+                  onChange={props.onCellChange}
+                  onEdit={value => props.onEdit(index, column, value)}
+                  onFinish={() => setEditing(null)}
                 />
               </span>
             );
@@ -1397,11 +1421,7 @@ function BulkTable(props: BulkPictureControls & {
                 disabled={props.creating || props.outcomes?.[index] !== undefined}
                 className={`dcf-cellv${missing ? ' miss' : ''}`}
                 aria-label={name}
-                onClick={() => {
-                  const next = { index, column, draft: text, source: props.bulk.source };
-                  open.current = next;
-                  setEditing(next);
-                }}
+                onClick={() => setEditing({ index, column, source: props.bulk.source })}
               >
                 {parameter.kind === 'color' && text ? (
                   <i className="sw" style={{ background: text }} />
@@ -1455,6 +1475,7 @@ function BulkTable(props: BulkPictureControls & {
 
 function BulkPhoneCells(props: BulkPictureControls & {
   index: number;
+  source: DesignBulkSource;
   mapping: DesignBulkMapping;
   record: DesignBulkRecord;
   row: DesignBulkRow | undefined;
@@ -1468,18 +1489,16 @@ function BulkPhoneCells(props: BulkPictureControls & {
       const parameter = props.work.parameters?.find(candidate => candidate.key === key);
       if (parameter?.kind === 'image') return <BulkPictureCell key={column} {...props} index={index}
         column={column} parameter={parameter} value={props.row?.values[key]} />;
-      const text = bulkCellText(record[column]);
-      const commit = (next: string) => onEdit(index, column, next);
       return <label key={column} className="dcf-fld">
         <span className="l">{column}</span>
-        <input className="dcf-in" aria-label={say('plugins.design.ui.row3', 'Row {value} {column}', { value: index + 1, column })} defaultValue={text}
+        <BulkTextCellInput
+          source={props.source}
+          className="dcf-in"
+          name={say('plugins.design.ui.row3', 'Row {value} {column}', { value: index + 1, column })}
+          text={bulkCellText(record[column])}
           onChange={props.onCellChange}
-          onBlur={event => commit(event.currentTarget.value)}
-          onKeyDown={event => {
-            if (event.key !== 'Enter') return;
-            event.preventDefault();
-            commit(event.currentTarget.value);
-          }} />
+          onEdit={value => onEdit(index, column, value)}
+        />
       </label>;
     })}
   </section>;
@@ -2082,7 +2101,7 @@ export function DesignFill(props: {
                     }}
                   />
                 ) : null}
-                {phoneRecord && bulk.bulk ? <BulkPhoneCells key={selected} index={selected}
+                {phoneRecord && bulk.bulk ? <BulkPhoneCells key={selected} index={selected} source={bulk.bulk.source}
                   {...bulkPictureControls} mapping={bulk.bulk.mapping} record={phoneRecord}
                   row={bulk.entryAt(selected)?.row} onCellChange={draft.cancelBulkFileRead} onEdit={bulk.edit} /> : null}
                 <BulkSourceCard bulk={bulk.bulk} fillDraft={draft} problem={fill.bulkImportProblem} onLoad={loadBulk} compact />

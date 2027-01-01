@@ -4962,28 +4962,42 @@ it.each(['one input row', 'one usable row of two'] as const)('fills grouped Bulk
   });
 });
 
-it.each(['resize', 'Escape', 'Enter', 'blur'] as const)('submits the bulk cell after %s through the checkout Action', async finish => {
+it.each(['resize', 'phone to wide', 'scroll away', 'Escape', 'Enter', 'blur'] as const)('submits the bulk cell after %s through the checkout Action', async finish => {
   const fixture = await mountCheckoutFill();
   const studio = await fixture.mount();
-  await prepareRepoBulk(studio.root, false, 'Hero · Desktop');
+  const csv = finish === 'scroll away'
+    ? ['headline', 'First offer', 'Second offer', ...Array.from({ length: 20 }, (_, i) => `Offer ${i + 3}`)].join('\n')
+    : undefined;
+  await prepareRepoBulk(studio.root, false, 'Hero · Desktop', csv);
+  if (finish === 'phone to wide') {
+    await act(async () => { window.innerWidth = 390; window.dispatchEvent(new Event('resize')); });
+    await act(async () => button(studio.root, 'Select row 1').click());
+  }
   const cell = 'Row 1 headline';
-  await act(async () => button(studio.root, cell).click());
+  if (finish !== 'phone to wide') await act(async () => button(studio.root, cell).click());
   const editor = studio.root.querySelector<HTMLInputElement>('input[aria-label="Row 1 headline"]')!;
+  if (finish === 'phone to wide') editor.focus();
   expect(editor.ownerDocument.activeElement).toBe(editor);
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(editor, 'Typed by hand');
     editor.dispatchEvent(new Event('input', { bubbles: true }));
   });
-  if (finish !== 'blur' && finish !== 'resize') {
+  if (finish === 'Escape' || finish === 'Enter') {
     await act(async () => editor.dispatchEvent(new KeyboardEvent('keydown', { key: finish, bubbles: true })));
   }
   if (finish === 'Enter' || finish === 'blur') await act(async () => editor.blur());
 
-  for (const width of [390, 1440]) {
+  if (finish === 'scroll away') {
+    const rows = studio.root.querySelector<HTMLElement>('.dcf-grid .dcf-rows')!;
+    await act(async () => { rows.scrollTop = 500; rows.dispatchEvent(new Event('scroll')); });
+    expect(editor.isConnected).toBe(false);
+  }
+  const widths = finish === 'scroll away' ? [] : finish === 'phone to wide' ? [1440] : [390, 1440];
+  for (const width of widths) {
     await act(async () => { window.innerWidth = width; window.dispatchEvent(new Event('resize')); });
     expect(Boolean(studio.root.querySelector('.dce-touch'))).toBe(width === 390);
   }
-  await act(async () => button(studio.root, 'Create 2 slides').click());
+  await act(async () => button(studio.root, finish === 'scroll away' ? 'Create 22 slides' : 'Create 2 slides').click());
   await act(async () => vi.waitFor(() => expect(studio.replacePageLocation).toHaveBeenCalledWith(
     expect.stringContaining('repo-work/ws/desktop/.happier/designs/'), expect.anything(),
   )));
