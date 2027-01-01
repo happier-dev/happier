@@ -20,7 +20,9 @@ import {
 } from '@/sync/domains/session/listing/sessionListRenderable';
 import { buildSessionListRenderableMetadataComparison } from '@/sync/domains/session/listing/sessionListRenderableMetadataComparison';
 import { isSessionListRenderableOwnerProjection, readSessionListRenderableOwnerMetadataView } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
+import { projectSessionOwnWorkEndCutoff } from '@/sync/domains/session/control/sessionStopHold';
 import { readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { isSessionAccessOwner } from './normalizeSessionAccessProjection';
 import { carrySessionLayout1OwnerProjection, isSessionAgentStateVisible } from './readSessionLayout1OwnerProjection';
 
 import { storage } from '@/sync/domains/state/storage';
@@ -1146,6 +1148,11 @@ export async function buildUpdatedSessionListRenderablePatchFromSocketUpdate(par
             ? updateBody.agentState.version : renderable.agentStateVersion,
         metadata: mergedRenderableMetadata,
         agentActivityHeadline,
+        previousOwnWorkEndedAtMs: parsedMetadata === undefined || retainOwnerProjection
+            ? renderable.previousOwnWorkEndedAtMs
+            : nextMetadataLayoutVersion === 0 && isSessionAccessOwner(renderable.access, renderable.accessLevel)
+                ? projectSessionOwnWorkEndCutoff(parsedMetadata)
+                : undefined,
         imageInputAvailability: parsedMetadata === undefined || retainOwnerProjection
             ? renderable.imageInputAvailability
             : decideSessionImageInputAvailability(parsedMetadata),

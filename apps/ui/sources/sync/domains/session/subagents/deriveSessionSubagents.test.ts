@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { createSessionOwnerMetadataV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { readSessionLayout1OwnerMetadata, projectSessionLayout1OwnerMetadata } from '@/sync/engine/sessions/readSessionLayout1OwnerProjection';
+
 import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import type { Message, ToolCallMessage } from "@happier-dev/session-core/messages";
 import type { MessageMeta } from "@happier-dev/session-core/messages";
@@ -630,6 +636,56 @@ describe('deriveSessionSubagents: sidechain rows after the owning session runtim
     it('leaves the subagent running while a stopped Session is started again', () => {
         expect(deriveSidechainStatus({ session: { ...ended, active: true, presence: 'online',
             metadata: { flavor: 'codex', sessionExplicitStopV1: explicitStop } } })).toBe('running');
+    });
+
+    it.each(['legacy', 'encrypted owner'] as const)('retires old work after each Resume (%s)', (layout) => {
+        const firstStopAt = NOW_MS - 20_000;
+        const secondStopAt = NOW_MS - 10_000;
+        const session = (previousOwnWorkEndedAtMs?: number) => {
+            const metadata = { path: '/repo', host: 'host', flavor: 'codex', lifecycleState: 'running' as const,
+                ...(previousOwnWorkEndedAtMs === undefined ? {} : { previousOwnWorkEndedAtMs }) };
+            const running = createSessionFixture({ active: true, activeAt: NOW_MS, metadata });
+            if (layout === 'legacy') return running;
+
+            const owner = createSessionOwnerMetadataV1({ metadata });
+            if (!owner.ok) throw new Error('Expected valid owner metadata');
+            const secret = new Uint8Array(32).fill(7);
+            const ownerMetadataEnvelope = sealSessionOwnerMetadataEnvelopeV1({
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                material: { type: 'legacy', secret },
+                ownerMetadata: owner.ownerMetadata,
+                randomBytes: (length) => new Uint8Array(length).fill(4),
+            });
+            const ownerMetadataRead = readSessionLayout1OwnerMetadata({
+                accountMode: 'e2ee',
+                credentials: { token: 'token', secret: Buffer.from(secret).toString('base64url') },
+                accountCurrentness: createLegacyAccountEncryptionCurrentnessFixture({ secret }),
+                access: running.access ?? null,
+                ownerMetadataEnvelope,
+            });
+            const projected = projectSessionLayout1OwnerMetadata({
+                sharedMetadata: projectSessionSharedMetadataV1({ metadata }),
+                ownerMetadataRead,
+            });
+            if (projected.kind !== 'owner') throw new Error('Expected a decrypted owner view');
+            return { ...running, encryptionMode: 'e2ee' as const, metadataLayoutVersion: 1, metadata: null,
+                ownerMetadataView: projected.ownerMetadataView };
+        };
+        const helper = (id: string, createdAt: number) => createToolMessage({
+            id, name: 'SubAgent', state: 'running', createdAt, result: { status: 'running' }, toolExtras: { id },
+        });
+        const messages = [
+            helper('old', firstStopAt - 1_000),
+            helper('between', firstStopAt + 1_000),
+            helper('new', secondStopAt + 1_000),
+        ];
+        const statuses = (cutoff?: number) => Object.fromEntries(deriveSessionSubagents({
+            session: session(cutoff), messages, nowMs: NOW_MS,
+        }).map((row) => [row.transcript.toolId, row.status]));
+
+        expect(statuses()).toEqual({ old: 'running', between: 'running', new: 'running' });
+        expect.soft(statuses(firstStopAt)).toEqual({ old: 'cancelled', between: 'running', new: 'running' });
+        expect(statuses(secondStopAt)).toEqual({ old: 'cancelled', between: 'cancelled', new: 'running' });
     });
 
     it('keeps the subagent of a quiet Session working however old the last sign of either is', () => {

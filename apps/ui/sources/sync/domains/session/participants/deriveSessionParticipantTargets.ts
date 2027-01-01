@@ -1,6 +1,7 @@
 import type { ParticipantRecipientV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
 
-import type { Message, ToolCall } from "@happier-dev/session-core/messages";
+import type { Message, ToolCall } from '@happier-dev/session-core/messages';
+import { readEndedOwnWorkStatus, readToolCallObservedAtMs } from '@happier-dev/session-core/transcript';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { applyExecutionRunControlCapabilities } from '@/sync/domains/session/subagents/executionRuns/applyExecutionRunControlCapabilities';
 import { resolveSessionSubagentAutoRecipient } from '@/sync/domains/session/subagents/autoRecipient/resolveSessionSubagentAutoRecipient';
@@ -19,17 +20,21 @@ export function deriveSessionParticipantTargets(params: Readonly<{
     activeExecutionRuns?: readonly SessionSubagentActiveExecutionRunState[];
     canControlExecutionRuns?: boolean;
 }>): ReadonlyArray<SessionParticipantTarget> {
-    const subagents = applyExecutionRunControlCapabilities(deriveSessionSubagents(params), {
+    const ownWorkEnd = readSessionOwnWorkEnd(params.session, Date.now());
+    const subagents = applyExecutionRunControlCapabilities(deriveSessionSubagents({ ...params, ownWorkEnd }), {
         canControlExecutionRuns: params.canControlExecutionRuns !== false,
     });
     const targets = [...deriveSessionSubagentRecipients(subagents)];
-    // A whole team lives in the Session's own process, as its members do.
-    if (readSessionOwnWorkEnd(params.session, Date.now()) !== null) return targets;
+    // A whole team lives in the Session's own process, as its members do. Only evidence
+    // from the running process can establish the team available to receive a broadcast.
+    if (ownWorkEnd && ownWorkEnd.unlessObservedAfterMs === undefined) return targets;
+    const providerMessages = ownWorkEnd === null ? params.messages : params.messages.filter((message) =>
+        readEndedOwnWorkStatus(ownWorkEnd, message.kind === 'tool-call' ? readToolCallObservedAtMs(message) : message.createdAt) === null);
     return [
         ...deriveProviderParticipantTargets({
             accountScope: params.accountScope,
             session: params.session,
-            messages: params.messages,
+            messages: providerMessages,
             currentTargets: targets,
         }),
         ...targets,

@@ -283,6 +283,8 @@ function useMergedSessionAgentActivity(params: Readonly<{
     const fallbackNowMs = Math.max(runtimeNowMs, Date.now());
     const ownWorkEnd = session !== null ? params.roster.ownWorkEnd
         : params.runtimeSource ? readSessionOwnWorkEnd(params.runtimeSource, fallbackNowMs) : null;
+    const ownWorkEndStatus = ownWorkEnd?.status;
+    const ownWorkEndUnlessObservedAfterMs = ownWorkEnd?.unlessObservedAfterMs;
     const expirations = session === null && params.runtimeSource ? readSessionRuntimePresentationFreshnessExpirations(params.runtimeSource, fallbackNowMs) : [];
     useSessionListRuntimeWake(expirations.length > 0 ? Math.min(...expirations) : null);
 
@@ -316,8 +318,11 @@ function useMergedSessionAgentActivity(params: Readonly<{
             if (asksThisPerson) kinds.add('user_action');
             return toLocalAgentActivityEntry({ subagent, attentionKinds: SESSION_AGENT_ACTIVITY_ATTENTION_KINDS.filter((kind) => kinds.has(kind)) });
         });
+        const ownWorkEnd = ownWorkEndStatus === undefined ? null
+            : { status: ownWorkEndStatus, unlessObservedAfterMs: ownWorkEndUnlessObservedAfterMs };
         return deriveAgentActivityEntries({ headline, local, ownWorkEnd, runListAnswered });
-    }, [attentionKindsBySubagentId, headline, heldRunIds, pendingByRun, subagents, ownWorkEnd, runListAnswered]);
+    }, [attentionKindsBySubagentId, headline, heldRunIds, pendingByRun, subagents,
+        ownWorkEndStatus, ownWorkEndUnlessObservedAfterMs, runListAnswered]);
 
     const derivedEntries = React.useMemo(
         () => sortAgentActivityEntries(merged.entries, merged.evidenceAtMsById),

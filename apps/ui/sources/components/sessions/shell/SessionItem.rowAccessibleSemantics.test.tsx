@@ -417,6 +417,31 @@ describe('SessionItem outer row accessible semantics', () => {
         expect(hidden.hosts).toBe((await renderListed('agents-none', {}, calm)).hosts);
     });
 
+    it('counts only Agents observed after Resume in the unopened Session list', async () => {
+        const cutoff = NOW_MS - 10_000;
+        const base = createRowSession({ active: true, activeAt: NOW_MS }, 'agents-resumed');
+        const session = buildSessionListRenderableFromSession({
+            ...base,
+            metadata: {
+                ...base.metadata!,
+                lifecycleState: 'running', previousOwnWorkEndedAtMs: cutoff,
+                sessionAgentActivityHeadlineV1: {
+                    v: 1, backendId: 'claude', updatedAt: NOW_MS,
+                    activeEntries: [
+                        { entryId: 'old', kind: 'workflow_agent', title: 'Old helper', status: 'running', updatedAt: cutoff },
+                        { entryId: 'new', kind: 'workflow_agent', title: 'New helper', status: 'running', updatedAt: NOW_MS },
+                    ],
+                },
+            },
+        });
+        const calm = resolveSessionRowLayout({ preset: 'calm' });
+        const layout = { ...calm, middle: ['currentWork', 'spacer', 'agents', 'progress'] as typeof calm.middle,
+            hidden: calm.hidden.filter(slot => slot !== 'agents') };
+        const screen = await renderScreen(<SessionItem session={session} rowViewModel={createSessionItemRowViewModel({ session })} rowLayout={layout} />);
+
+        expect(String(readOuterRow(screen, session.id).props.accessibilityLabel)).toContain('Working agents: 1');
+    });
+
     it('clears the working indicator when the row’s only scheduled wake expires', async () => {
         vi.useRealTimers();
         vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });

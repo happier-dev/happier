@@ -16,8 +16,9 @@ function createToolMessage(params: {
     result?: any;
     children?: Message[];
     toolExtras?: Record<string, unknown>;
+    createdAt?: number;
 }): ToolCallMessage {
-    const now = Date.now();
+    const now = params.createdAt ?? Date.now();
     return {
         kind: 'tool-call',
         id: params.id,
@@ -436,6 +437,27 @@ describe('deriveSessionParticipantTargets', () => {
 
         expect(targets.flatMap(({ recipient }) => recipient.kind === 'agent_team_member' ? [recipient.memberId] : []))
             .toEqual(teammates);
+    });
+
+    it.each(['create', 'send'] as const)('offers only the team observed in the resumed Session (%s)', (observation) => {
+        const now = Date.now();
+        const cutoff = now - 10_000;
+        const session = createSessionFixture({ active: true, activeAt: now, metadata: {
+            path: '/repo', host: 'host', flavor: 'claude', lifecycleState: 'running', previousOwnWorkEndedAtMs: cutoff,
+        } });
+        const old = createToolMessage({ id: 'old', seq: 1, name: 'AgentTeamCreate', state: 'completed',
+            createdAt: cutoff - 2_000, input: { team_name: 'old' }, result: { ok: true } });
+        const recent = observation === 'create'
+            ? createToolMessage({ id: 'new', seq: 2, name: 'AgentTeamCreate', state: 'completed',
+                createdAt: cutoff + 2_000, input: { team_name: 'new' }, result: { ok: true } })
+            : createToolMessage({ id: 'send', seq: 2, name: 'AgentTeamSendMessage', state: 'completed',
+                createdAt: cutoff + 2_000, input: { team_name: 'new', agent_id: 'beta@new', message: 'Please continue.' },
+                result: { ok: true } });
+        const broadcasts = (messages: readonly Message[]) => deriveSessionParticipantTargets({ session, messages })
+            .flatMap(({ recipient }) => recipient.kind === 'agent_team_broadcast' ? [recipient.teamId] : []);
+
+        expect.soft(broadcasts([old])).toEqual([]);
+        expect(broadcasts([old, recent])).toEqual(['new']);
     });
 
     it('includes a freshly launched Claude teammate from subagent_launch.v1 meta even when prior team tool calls already exist', () => {

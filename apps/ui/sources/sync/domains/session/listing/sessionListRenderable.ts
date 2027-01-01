@@ -7,7 +7,7 @@ import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions
 import { reconcileSessionViewerRequestCounts } from '../readState/sessionViewer';
 import { classifySessionTupleApplyCurrentness, reconcileSessionRequestProjection, reconcileSessionTupleProjection, sessionTupleProjectionFields } from '../sessionTupleApplyCurrentness';
 import { reconcileSessionLifecycleProjection, sessionLifecycleProjectionFields } from '../sessionLifecycleProjection';
-import { isSessionProcessLost } from '../control/sessionStopHold';
+import { isSessionProcessLost, projectSessionOwnWorkEndCutoff } from '../control/sessionStopHold';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { readSessionAnswersWorkerQuestionsV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
@@ -201,6 +201,8 @@ export interface SessionListRenderableSession {
      * activity when equal Session ids exist on different Homes.
      */
     agentActivityHeadline?: SessionAgentActivityHeadlineV1 | null;
+    /** The admitted owner's previous runtime end, for compact activity presentation. */
+    previousOwnWorkEndedAtMs?: number;
     workDisplay?: SessionWorkDisplayV1 | null;
     workflowHeadline?: SessionWorkflowActivityHeadlineV1 | null;
     /** The guard's word for this row (plan 50 G3-2): a stop is coming, or the guard stopped it. */
@@ -862,6 +864,9 @@ export function buildSessionListRenderableFromSession(
     const agentActivityHeadline = rawAgentActivityHeadline == null
         ? null
         : parseSessionAgentActivityHeadlineV1(rawAgentActivityHeadline);
+    const previousOwnWorkEndedAtMs = !isSessionAccessOwner(session.access, session.accessLevel) ? undefined
+        : preserveMetadata ? previous?.previousOwnWorkEndedAtMs
+        : projectSessionOwnWorkEndCutoff(identityMetadata);
     const rawWorkflowHeadline = display
         ? display.owner?.sessionWorkflowActivityHeadlineV1 : renderableSourceMetadata?.sessionWorkflowActivityHeadlineV1;
     const parsedWorkflow = parseWorkflowHeadlineCached(rawWorkflowHeadline);
@@ -906,6 +911,7 @@ export function buildSessionListRenderableFromSession(
             : metadataUndecided || preserveMetadata
                 ? previous?.imageInputAvailability
                 : decideSessionImageInputAvailability(readSessionOwnerMetadataView(session)),
+        previousOwnWorkEndedAtMs,
         agentActivityHeadline: sameNullableJsonValue(previous?.agentActivityHeadline, agentActivityHeadline)
             ? previous?.agentActivityHeadline ?? null
             : agentActivityHeadline,
@@ -1257,6 +1263,8 @@ export function preserveSessionListRenderableStaleFields(
         agentActivityHeadline: preserveMetadata
             ? previous.agentActivityHeadline ?? null
             : next.agentActivityHeadline ?? null,
+        previousOwnWorkEndedAtMs: preserveMetadata && isSessionAccessOwner(next.access, next.accessLevel)
+            ? previous.previousOwnWorkEndedAtMs : next.previousOwnWorkEndedAtMs,
         workerQuestionHandling: preserveMetadata
             && (readSessionMetadataLayoutVersion(next.metadataLayoutVersion) === 0 || isSessionListRenderableOwnerProjection(next))
                 ? previous.workerQuestionHandling ?? null
@@ -1318,6 +1326,7 @@ export function areSessionListRenderablesEqual(
         && (previous.projectKey ?? null) === (next.projectKey ?? null)
         && (previous.botPausedAt ?? null) === (next.botPausedAt ?? null)
         && sameNullableJsonValue(previous.agentActivityHeadline, next.agentActivityHeadline)
+        && previous.previousOwnWorkEndedAtMs === next.previousOwnWorkEndedAtMs
         && previous.seq === next.seq
         && previous.createdAt === next.createdAt
         && previous.updatedAt === next.updatedAt
@@ -1384,7 +1393,7 @@ export function areSessionListRenderablesEqual(
 
 // Versioned facts reach their canonical merge owners even when the envelope is stale.
 // Viewer/access and other ordinary fields continue to follow envelope ordering.
-const metadataProjectionFields = ['agentActivityHeadline', 'encryptedContentAvailability', 'imageInputAvailability'] as const;
+const metadataProjectionFields = ['agentActivityHeadline', 'previousOwnWorkEndedAtMs', 'encryptedContentAvailability', 'imageInputAvailability'] as const;
 const independentlyOrderedSessionListFields = new Set<PropertyKey>([
     ...sessionLifecycleProjectionFields, ...sessionTupleProjectionFields, SESSION_LIST_DOCUMENT_ADMISSION,
 ]);
@@ -1636,6 +1645,7 @@ export function isSessionListRenderableWarmCacheProgressOnlyChange(
     if (previous.encryptedContentAvailability !== next.encryptedContentAvailability) return false;
     if ((previous.lockedDisplayTitle ?? null) !== (next.lockedDisplayTitle ?? null)) return false;
     if (!sameNullableJsonValue(previous.agentActivityHeadline, next.agentActivityHeadline)) return false;
+    if (previous.previousOwnWorkEndedAtMs !== next.previousOwnWorkEndedAtMs) return false;
     if (previous.personExplicitStopAtMs !== next.personExplicitStopAtMs) return false;
     if (!sameNullableJsonValue(previous.forkV1, next.forkV1)) return false;
     if (previous.workDisplay !== next.workDisplay) return false;

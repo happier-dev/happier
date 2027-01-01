@@ -159,6 +159,8 @@ export interface Session {
     computerMachineBinding?: V2SessionRecord['computerMachineBinding'] | null,
     /** Producer-owned memory-only route projection; never changes the Session access role. */
     metadataProjection?: 'sessionOnly' | 'displayOnly',
+    /** The admitted work-end cutoff on a Session shell built from the list. */
+    previousOwnWorkEndedAtMs?: number,
     metadata: Metadata | null,
     /**
      * Ephemeral safe shared title retained for an authorized layout-v1 recipient while the

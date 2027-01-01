@@ -1,8 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AgentStateSchema } from '@happier-dev/session-core/state';
+import { readSessionAgentActivityHeadlineFromMetadata } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityHeadlineV1';
 
 import type { Session } from '@/sync/domains/state/storageTypes';
-import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
+import { applySessionListRenderablePatch, type SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
+import { buildSessionFromListRenderable } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
+import { readSessionOwnWorkEnd } from '@/sync/domains/session/control/sessionStopHold';
+import { countHeadlineLiveAgents } from '@/sync/domains/session/agentActivity/deriveAgentActivityCounts';
 import type { EncryptionScopeInput } from '@/sync/encryption/encryption';
 import { storage } from '@/sync/domains/state/storage';
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
@@ -311,6 +315,43 @@ describe('buildUpdatedSessionFromSocketUpdate (plaintext)', () => {
 
     expect(patch.metadata?.summaryText).toBe('New summary');
     expect(patch.metadata?.flavor).toBe('codex');
+  });
+
+  it('updates which Agents are working when a Resume reaches the unopened row over the socket', async () => {
+    const now = 1_700_000_000_000;
+    const renderable = createSessionListRenderableSessionFixture({ active: true, activeAt: now });
+    const headline = {
+      v: 1, backendId: 'claude', updatedAt: now,
+      activeEntries: [
+        { entryId: 'old', kind: 'workflow_agent', title: 'Old helper', status: 'running', updatedAt: now - 20_000 },
+        { entryId: 'between', kind: 'workflow_agent', title: 'Later helper', status: 'running', updatedAt: now - 10_000 },
+        { entryId: 'new', kind: 'workflow_agent', title: 'New helper', status: 'running', updatedAt: now },
+      ],
+    };
+    const resume = async (row: SessionListRenderableSession, version: number, cutoff: number) => {
+      const patch = await buildUpdatedSessionListRenderablePatchFromSocketUpdate({
+        renderable: row,
+        updateBody: { metadata: { version, value: JSON.stringify({
+          path: '/work', host: 'host', lifecycleState: 'running', previousOwnWorkEndedAtMs: cutoff,
+          sessionAgentActivityHeadlineV1: headline,
+        }) } },
+        updateSeq: version, updateCreatedAt: now + version, sessionEncryption: null,
+      });
+      return applySessionListRenderablePatch(row, patch);
+    };
+    const count = (row: SessionListRenderableSession) => countHeadlineLiveAgents(
+      row.agentActivityHeadline, () => readSessionOwnWorkEnd(row, now),
+    );
+    const first = await resume(renderable, renderable.metadataVersion + 1, now - 15_000);
+    const second = await resume(first, first.metadataVersion + 1, now - 5_000);
+
+    expect.soft(count(first)).toBe(2);
+    expect.soft(count(second)).toBe(1);
+    const shell = buildSessionFromListRenderable(second);
+    expect(countHeadlineLiveAgents(
+      readSessionAgentActivityHeadlineFromMetadata(shell.metadata),
+      () => readSessionOwnWorkEnd(shell, now),
+    )).toBe(1);
   });
 
   it('projects a newer Agent headline into the exact list-row socket patch', async () => {

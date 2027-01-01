@@ -64,24 +64,42 @@ export function readKeptAnswerWait(
   return !ended ? 'computer' : session.resumingAt != null ? 'resuming' : 'resume';
 }
 
+function readPreviousOwnWorkEndedAtMs(ownerMetadata: ReturnType<typeof readSessionOwnerMetadataView>): number | undefined {
+  const cutoff = ownerMetadata?.previousOwnWorkEndedAtMs;
+  return typeof cutoff === 'number' && Number.isFinite(cutoff) ? cutoff : undefined;
+}
+
+/** Carry the cutoff only from owner metadata of a Session Happier runs. */
+export function projectSessionOwnWorkEndCutoff(ownerMetadata: ReturnType<typeof readSessionOwnerMetadataView>): number | undefined {
+  const cutoff = readPreviousOwnWorkEndedAtMs(ownerMetadata);
+  return cutoff !== undefined && !isExternalSessionTakeoverRequiredV1(ownerMetadata) ? cutoff : undefined;
+}
+
 const OWN_WORK_STOPPED: SessionOwnWorkEnd = { status: 'cancelled' };
 const OWN_WORK_OUT_OF_REACH: SessionOwnWorkEnd = { status: 'unknown' };
 
 /**
  * Whether the work inside this Session's own process, its Agent's subagents, has ended with it; `null` while it may go on.
  * Nobody but that process could report their end, so a stopped, archived or lost Session ends them at once, and one out
- * of reach says nothing about them until its computer is back.
+ * of reach says nothing about them until its computer is back. After Resume, only work observed after the
+ * previous process ended can still be active.
  */
 export function readSessionOwnWorkEnd(
-  session: Parameters<typeof isSessionProcessLost>[0] & Parameters<typeof readSessionRuntimeLostSinceMs>[0],
+  session: Parameters<typeof isSessionProcessLost>[0] & Parameters<typeof readSessionRuntimeLostSinceMs>[0]
+    & Readonly<{ previousOwnWorkEndedAtMs?: number }>,
   nowMs: number,
 ): SessionOwnWorkEnd | null {
   const lostSinceMs = readSessionRuntimeLostSinceMs(session, nowMs);
+  const projectedCutoff = session.previousOwnWorkEndedAtMs;
+  const ownerMetadata = projectedCutoff === undefined ? readSessionOwnerMetadataView(session) : null;
+  // The compact projection already classified its owner metadata before discarding private fields.
   // Happier doesn't run this one: its transcript can go on while we last saw it long ago.
-  if (isExternalSessionTakeoverRequiredV1(readSessionOwnerMetadataView(session))) {
+  if (projectedCutoff === undefined && isExternalSessionTakeoverRequiredV1(ownerMetadata)) {
     return lostSinceMs === null ? null : { status: 'unknown', unlessObservedAfterMs: lostSinceMs };
   }
   if (session.archivedAt != null || (session.active !== true && isSessionStoppedOrArchived(session))
     || isSessionProcessLost(session)) return OWN_WORK_STOPPED;
-  return lostSinceMs === null ? null : OWN_WORK_OUT_OF_REACH;
+  if (lostSinceMs !== null) return OWN_WORK_OUT_OF_REACH;
+  const cutoff = projectedCutoff ?? readPreviousOwnWorkEndedAtMs(ownerMetadata);
+  return cutoff === undefined ? null : { status: 'cancelled', unlessObservedAfterMs: cutoff };
 }

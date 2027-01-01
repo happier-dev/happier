@@ -524,6 +524,8 @@ export function buildSessionFromListRenderable(
         receivedRuleCount: renderable.receivedRuleCount,
         metadata: projectedMetadata,
         metadataProjection: heldFullDocuments ? heldFullDocuments.metadataProjection : 'displayOnly',
+        previousOwnWorkEndedAtMs: heldFullDocuments ? undefined
+            : metadataCurrent ? renderable.previousOwnWorkEndedAtMs : options.baseSession?.previousOwnWorkEndedAtMs,
         workDisplay: metadataCurrent || !options.baseSession
             ? renderable.workDisplay : options.baseSession.workDisplay,
         // The row owns this ephemeral projection; a stale base must not revive a retired title.

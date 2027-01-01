@@ -2051,6 +2051,8 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                             metadataVersion: incoming.metadataVersion,
                             metadataUnavailable: incoming.metadataUnavailable,
                             encryptedContentAvailability: incoming.encryptedContentAvailability,
+                            agentActivityHeadline: incoming.agentActivityHeadline,
+                            previousOwnWorkEndedAtMs: incoming.previousOwnWorkEndedAtMs,
                             [SESSION_OWNER_METADATA_PROJECTION]: owner,
                             [SESSION_LIST_DOCUMENT_ADMISSION]: admitOpenedSessionListDisplayMetadata(admission, incoming),
                         });
