@@ -4074,6 +4074,7 @@
 | `./scm` | `encodeCompareRef` | value | any |
 | `./scm` | `evaluateScmRemoteMutationPolicy` | value | any |
 | `./scm` | `evaluateScmRemoteMutationPreconditions` | value | daemon |
+| `./scm` | `githubRepositoryCollisionScope` | value | any |
 | `./scm` | `gitlabRepositoryEventSourceInstanceId` | value | any |
 | `./scm` | `hasForbiddenGitRefName` | value | any |
 | `./scm` | `isScmPatchBoundToPath` | value | any |
@@ -4088,6 +4089,7 @@
 | `./scm` | `parseScmPatchPaths` | value | any |
 | `./scm` | `parseScmRemoteUrl` | value | any |
 | `./scm` | `parseUnifiedDiffHunks` | value | any |
+| `./scm` | `readGithubRepositoryCollisionScopeId` | value | any |
 | `./scm` | `readScmHostingRepositoryIdentityFromWebUrl` | value | any |
 | `./scm` | `resolveScmReviewBranchPushTarget` | value | any |
 | `./scm` | `resolveScmScopedChangedPaths` | value | any |

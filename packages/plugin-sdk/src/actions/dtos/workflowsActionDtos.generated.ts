@@ -338,6 +338,7 @@ export type WorkflowsActionInputById = {
         states?: ('cancelled' | 'claimed' | 'dispatch_failed' | 'expired' | 'failed' | 'interrupted' | 'missed' | 'outcome_uncertain' | 'pause_requested' | 'paused' | 'queued' | 'running' | 'skipped' | 'succeeded' | 'waiting_for_review')[] | undefined;
         attention?: 'required' | undefined;
         originSessionId?: string | undefined;
+        workSessionId?: string | undefined;
         includeActiveWaits?: true | undefined;
         includeAnsweredReviews?: true | undefined;
         originDiscussionId?: string | undefined;

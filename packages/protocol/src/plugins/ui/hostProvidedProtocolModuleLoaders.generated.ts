@@ -2057,6 +2057,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/messages/structured/reviewFindingsV2': () => require('@happier-dev/protocol/messages/structured/reviewFindingsV2'),
     '@happier-dev/protocol/messages/structured/reviewFollowUpV1': () => require('@happier-dev/protocol/messages/structured/reviewFollowUpV1'),
     '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1': () => require('@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1'),
+    '@happier-dev/protocol/messages/structured/sessionPlanOfferV1': () => require('@happier-dev/protocol/messages/structured/sessionPlanOfferV1'),
     '@happier-dev/protocol/messages/structured/sessionSummaryShardV1': () => require('@happier-dev/protocol/messages/structured/sessionSummaryShardV1'),
     '@happier-dev/protocol/messages/structured/sessionSynopsisV1': () => require('@happier-dev/protocol/messages/structured/sessionSynopsisV1'),
     '@happier-dev/protocol/messages/structured/subagentCommandV1': () => require('@happier-dev/protocol/messages/structured/subagentCommandV1'),

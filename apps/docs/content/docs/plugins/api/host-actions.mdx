@@ -25977,6 +25977,23 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `applyTiming` (select): Apply timing
 - `clientId` (text): Client id
 
+## `session.plan.offer`
+
+**Offer a plan** — Show or update the plan in your own Session. Use wait when the person or setting asks you to wait. Use continue for very large work when you can go ahead with parts that are right either way. List begun parts with their titles and the plan Task IDs where applicable. Publishing creates no Tasks.
+
+- Safety: `safe`; side effect: `write`.
+- Approval: `none` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `agent`, `api`.
+
+**Input guidance**
+
+- `mode` (select): Mode
+- `plan` (json): Plan
+- `begunParts` (json): Begun parts
+- `sessionId` (select): Session id
+
 ## `session.public_link.create`
 
 **Create Session public link** — No additional description is published.
@@ -33525,6 +33542,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `origin` (select): Origin
 - `states` (multiselect): States
 - `originSessionId` (text): Origin session id
+- `workSessionId` (text): Work session id
 - `includeActiveWaits` (boolean): Include active waits
 - `includeAnsweredReviews` (boolean): Include answered reviews
 - `originDiscussionId` (text): Origin discussion id

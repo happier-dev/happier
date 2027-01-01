@@ -2056,6 +2056,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/messages/structured/reviewFindingsV2',
     '@happier-dev/protocol/messages/structured/reviewFollowUpV1',
     '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1',
+    '@happier-dev/protocol/messages/structured/sessionPlanOfferV1',
     '@happier-dev/protocol/messages/structured/sessionSummaryShardV1',
     '@happier-dev/protocol/messages/structured/sessionSynopsisV1',
     '@happier-dev/protocol/messages/structured/subagentCommandV1',
