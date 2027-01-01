@@ -248,7 +248,7 @@ function ConfidentialSecretApprovalContent(props: ConfidentialSecretApprovalProp
     const { theme } = useUnistyles();
     const trayRowPaddingPx = ITEM_ROW_PADDING_HORIZONTAL[useResolvedItemDensity()];
     const runFill = !isActionInputs(reviewed) && reviewed.actionId === BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1
-        && reviewed.request.executionOrigin?.kind === 'run' ? reviewed.request : null;
+        && 'savedSecretReference' in reviewed.request ? reviewed.request : null;
     const machineId = isActionInputs(reviewed) ? reviewed.machineId : runFill?.machineId ?? null;
     const computerName = useServerScopedMachine(props.serverId, runFill ? machineId : null, readComputerName);
     const otherOwner = useServerScopedMachine(props.serverId, machineId, readOtherMachineOwner);

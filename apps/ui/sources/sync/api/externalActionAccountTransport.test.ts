@@ -5915,7 +5915,7 @@ describe('captured Account Action response decoding', () => {
             const { readWorkflowRunStartRecipientV1 } = await import('@happier-dev/protocol/execution/runs/runStartChoicesReceiptV1');
             const { computeMachineInstallationKeyFingerprintsV1 } = await import('@happier-dev/protocol/machines/identity/installationKeySchemas');
             expect(readWorkflowRunStartRecipientV1(deriveAccountContentRootV2(secret), {
-                ...root, machineId, installationId, runId: input.runId,
+                serverIdentityId: root.serverIdentityId, accountId: root.accountId, installationId, runId: input.runId,
             }, startChoicesReceipt!)).toEqual({ custodianAccountId: custodian.accountId, pin: { machineId,
                 ...computeMachineInstallationKeyFingerprintsV1({
                     installationMlDsa65PublicKey: decodeBase64(installationRecipientAnswerFixture(installation, installationId).installationMlDsa65PublicKey, 'base64url'),
@@ -10467,7 +10467,7 @@ it.each([
         const root = { ...binding, accountId: captured.accountId, actionId, requestId: 'private-fill-press',
             target: { kind: 'machine' as const, machineId } };
         const runId = ownEncrypted ? 'scheduled-run' : 'admitted-run';
-        const receipt = sealRunStartChoicesReceiptV1(contentRoot, { ...root, machineId, installationId,
+        const receipt = sealRunStartChoicesReceiptV1(contentRoot, { serverIdentityId: root.serverIdentityId, accountId: root.accountId, installationId,
             runId: kind === 'another Run' ? 'different-run' : runId }, [], getRandomBytes, { custodianAccountId,
             pin: { machineId, ...computeMachineInstallationKeyFingerprintsV1({
                 installationMlDsa65PublicKey: decodeBase64(pinnedRecipient.installationMlDsa65PublicKey, 'base64url'),
@@ -10512,7 +10512,7 @@ it.each([
             const execution = { ok: true as const, result: { status: 'filled', code: 'filled' } };
             const envelope = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body).envelope;
             if (envelope.v === 1) return { body: { v: 1, actionId, requestId: root.requestId, execution } };
-            const material = openExternalActionInvocationTransportKeyV1({ authorization: executionAuthorization,
+            const material = openExternalActionInvocationTransportKeyV1({ authorization: executionAuthorization!,
                 machineId, installationId, serverIdentityId: root.serverIdentityId,
                 installationXWing: installationXWingFixture(admittedKey.secretKey) });
             if (!material && !own) throw new Error('Expected the invocation key sealed to the guest installation');
