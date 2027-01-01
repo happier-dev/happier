@@ -777,7 +777,8 @@ describe('core e2e: External Sessions plugin reload and account rotation', () =>
     });
     // The same status can be published once more before the daemon stops.
     expect(accountAObservationAfterStop).toEqual({
-      ...accountAObservationAfterReloadPulse,
+      // It was assigned inside the wait above, which TypeScript doesn't follow.
+      ...(accountAObservationAfterReloadPulse as ExternalAgentObservationSnapshotV1),
       observedAtMs: expect.any(Number),
       expiresAtMs: expect.any(Number),
     });
