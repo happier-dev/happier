@@ -129,7 +129,7 @@ type CliBuilds = Readonly<{
     createCredentialedAccountArtifactStore(credentials: EncryptedCliCredentials | { token: string; encryption: null; credentialProvenance: 'stored_session' },
         options: { serverIdentityId: string }): { bindDesignBuilds(options: {
             signal: AbortSignal; verifyHome(serverId: string): Promise<void>; readOriginalImage(): Promise<never>;
-        }): DesignBuilds };
+        }): DesignBuilds & Required<Pick<DesignBuilds, 'readPicture'>> };
     runWithServerHttpBaseUrl<T>(url: string, run: () => Promise<T>): Promise<T>;
 }>;
 

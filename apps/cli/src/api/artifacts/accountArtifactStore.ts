@@ -258,8 +258,8 @@ export type DesignBuildSaveImage = DesignBuildSaveInput['images'][number];
 export type DesignBuildAdmission = ReturnType<typeof ArtifactDesignBuildAdmissionResultV1Schema.parse> | (Pick<
   ReturnType<typeof ArtifactDesignBuildAudienceWidenedV1Schema.parse>, 'buildNumber' | 'readers'
 > & { designTitle: string | null });
-/** The command host uses the numbered manifest for picture selection. */
-export interface CliDesignBuilds extends Required<Omit<NonNullable<PluginAccountActionContext['services']['designBuilds']>, 'savePicked' | 'readPicture'>> {
+/** The command host opens retained builds and pictures. Picking a new picture belongs to the App. */
+export interface CliDesignBuilds extends Required<Omit<NonNullable<PluginAccountActionContext['services']['designBuilds']>, 'savePicked'>> {
   admit(input: Pick<DesignBuildSaveInput, 'design' | 'requestId' | 'sessionId'>): Promise<DesignBuildAdmission>;
 }
 
@@ -2933,6 +2933,11 @@ export function createAccountArtifactStore(params: Readonly<{
           if (!builds.length) return [];
           const codec = await openBuildCodec(design.artifactId);
           return builds.map(build => openBuild(codec, build));
+        },
+        async readPicture(design, reference) {
+          await options.verifyHome(design.serverId);
+          const codec = await openBuildCodec(design.artifactId);
+          return openArtifactBinary(design.artifactId, reference, codec, options);
         },
         async read(design, number, selectPicture, readOptions) {
           await options.verifyHome(design.serverId);

@@ -1,6 +1,7 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 
+import { x25519 } from '@noble/curves/ed25519';
 import axios from 'axios';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -11,7 +12,8 @@ import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protoco
 import { decodeBinaryUploadMetadataV1, readBinaryUploadFrameV1 } from '@happier-dev/transfers';
 import { z } from 'zod/mini';
 
-import { artifactReadResponse } from '@/testkit/http/artifactHome';
+import { sealResourceBinaryContent } from '@/api/encryption/resourceBinaryContent';
+import { artifactReadResponse, storedDocumentHeaderRow } from '@/testkit/http/artifactHome';
 import { createAccountArtifactStore } from './accountArtifactStore';
 
 afterEach(() => { vi.restoreAllMocks(); });
@@ -160,4 +162,38 @@ it.each([
     expect(new URL(get.mock.calls[0]![0]).pathname).toBe(`/v1/artifacts/${design.artifactId}/design-builds/summaries`);
     expect(new URL(get.mock.calls[0]![0]).searchParams.get('projection')).toBe('newest');
     expect(post).not.toHaveBeenCalled();
+});
+
+it.each(['plain', 'e2ee'] as const)('opens a %s picture by reference without reading the numbered Build', async mode => {
+    const machineKey = mode === 'e2ee' ? randomBytes(32) : null;
+    const credentials = { token: 'owner', encryption: machineKey
+        ? { type: 'dataKey' as const, machineKey, publicKey: x25519.getPublicKey(machineKey) }
+        : null };
+    const { row, dataKey } = await storedDocumentHeaderRow({ id: design.artifactId, ownerAccountId: 'owner', mode, credentials });
+    const bytes = new TextEncoder().encode('Stored PNG bytes');
+    const reference = ArtifactBlobReferenceV1Schema.parse({
+        blobId: randomUUID(), mime: 'image/png', sizeBytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'),
+    });
+    const blobPath = `/v1/artifacts/${design.artifactId}/blobs/${reference.blobId}`;
+    const content = await sealResourceBinaryContent({ mode, dataKey }, bytes);
+    const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
+        if (new URL(url).pathname !== blobPath) throw new Error(`Unexpected GET ${url}`);
+        return { status: 200, data: { blobId: reference.blobId, content } };
+    });
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown) => {
+        if (new URL(url).pathname !== '/v1/artifacts/read') throw new Error(`Unexpected POST ${url}`);
+        return artifactReadResponse(body, id => id === row.id ? row : null);
+    });
+    const service = createAccountArtifactStore({ credentials, getAccountEncryptionMode: async () => mode }).bindDesignBuilds({
+        signal: new AbortController().signal,
+        async verifyHome(serverId) { expect(serverId).toBe(design.serverId); },
+        async readOriginalImage() { throw new Error('Expected only a stored picture'); },
+    });
+
+    await expect(service.readPicture(design, reference)).resolves.toEqual(bytes);
+    expect(get.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([blobPath]);
+    await expect(service.readPicture(design, { ...reference, sizeBytes: bytes.length + 1 }))
+        .rejects.toMatchObject({ code: 'artifact_content_unavailable' });
+    await expect(service.readPicture(design, { ...reference, sha256: '0'.repeat(64) }))
+        .rejects.toMatchObject({ code: 'artifact_content_unavailable' });
 });
