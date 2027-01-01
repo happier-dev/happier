@@ -1268,7 +1268,7 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     }
   });
 
-  it('keeps admitting cursorless pages when Home would refuse a repeated gap warning', async () => {
+  it.each([false, true])('admits every fetched cursorless page (first gap report refused: %s)', async (refuseFirstReport) => {
     const name = 'alert.fired';
     const requestedCursors: Array<string | null | undefined> = [];
     const pair = await createStubSep3415McpPair({
@@ -1298,6 +1298,7 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
         if (status.code !== 'historyGap' || status.admissionStatus) return;
         const page = requestedCursors.length;
         gapReports.push(page);
+        if (gapReports.length === 1 && refuseFirstReport) throw new Error('Home did not accept the first gap warning');
         if (page === 2) throw new Error('Home did not accept the repeated gap warning');
       },
     });
@@ -1307,7 +1308,7 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       }]);
       await vi.waitFor(() => expect(requestedCursors).toEqual([null, null, null, null]));
       expect(attempted).toEqual(['e1', 'e2', 'e3']);
-      expect(gapReports).toEqual([1]);
+      expect(gapReports).toEqual(refuseFirstReport ? [1, 1] : [1]);
       expect(checkpointStore.saveCalls).toEqual([]);
     } finally {
       await manager.dispose();

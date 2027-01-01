@@ -1362,8 +1362,7 @@ export function createSep3415EventObserverManager(
 
               if (result.truncated || hasUndeliveredHistoryGap()) {
                 // A refused warning must reach Home before a recovered page can move the saved position.
-                const gapReport = reportHistoryGap();
-                if (gapReport) await gapReport;
+                await reportHistoryGap()?.catch(() => reportHistoryGap());
               }
 
               let batchCursor: string | null = lastCursor;
@@ -1423,12 +1422,14 @@ export function createSep3415EventObserverManager(
               await abortableDelay(nextDelayMs, signal);
             } catch (error) {
               if (signal.aborted) break;
-              const gapReport = reportObservationFailure(
-                result || !positionLoaded ? undefined : await readPeerRefusal(error),
-                result || !positionLoaded ? 'admissionUnavailable' : MCP_EVENT_SOURCE_UNAVAILABLE,
-              );
-              // A failed status report must not stop polling from the last saved cursor.
-              if (gapReport) await gapReport.catch(() => undefined);
+              // This page already retried an undelivered gap before reaching the failure path.
+              if (!result || !hasUndeliveredHistoryGap()) {
+                const gapReport = reportObservationFailure(
+                  result || !positionLoaded ? undefined : await readPeerRefusal(error),
+                  result || !positionLoaded ? 'admissionUnavailable' : MCP_EVENT_SOURCE_UNAVAILABLE,
+                );
+                if (gapReport) await gapReport.catch(() => undefined);
+              }
               const retryDelayMs = Math.max(backoffMs, result?.hasMore ? 0 : (readPollIntervalMs(result) ?? 0));
               await abortableDelay(retryDelayMs, signal);
               backoffMs = Math.min(maxBackoffMs, backoffMs * 2);
