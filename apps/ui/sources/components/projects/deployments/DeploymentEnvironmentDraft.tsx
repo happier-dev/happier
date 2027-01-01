@@ -312,8 +312,7 @@ async function deployCreatedEnvironment(input: Readonly<{
   }
   const deploy = () => {
     input.onDispatch();
-    return input.deploy({ environmentId: input.environmentId, targetLinkId: input.targetLinkId,
-      ...(input.sourceMethod ? { sourceMethod: input.sourceMethod } : {}) }, undefined, input.confirm);
+    return input.deploy({ environmentId: input.environmentId, targetLinkId: input.targetLinkId }, undefined, input.confirm);
   };
   const first = await runDeploymentAction(deploy, DEPLOYMENT_DEPLOY_ACTION_ID_V1);
   if (first.kind !== 'refused' || !first.failure || input.controllerMachineId === null) return first;

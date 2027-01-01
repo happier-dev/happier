@@ -185,7 +185,8 @@ describe('Environment draft Machine Home', () => {
       }) });
       await answerExternalActionAccountForHome(homes, serverId, { ...controller, actionId: 'deployments.deploy',
         deploymentSource: { id: projectSourceId, revision: 1 }, execute: raw => observe(() => {
-          expect(raw).toMatchObject({ environmentId, targetLinkId: linkId, sourceMethod: 'upload' });
+          expect(raw).toMatchObject({ environmentId, targetLinkId: linkId });
+          expect(raw).not.toHaveProperty('sourceMethod');
           operations.push('deploy');
           return { ok: true, environmentId, revision: 3, deploymentId: 'deployed-site', deploymentRevision: 1, state: 'succeeded' };
       }) });
@@ -2995,7 +2996,8 @@ describe('Environment draft Machine Home', () => {
             } } },
         } : null,
         execute: async input => {
-          expect(input).toMatchObject({ environmentId: 'created-environment', targetLinkId: 'railway-link', sourceMethod: 'gitIntegration' });
+          expect(input).toMatchObject({ environmentId: 'created-environment', targetLinkId: 'railway-link' });
+          expect(input).not.toHaveProperty('sourceMethod');
           attempts.push('deploy');
           if (checkout && attempts.length === 1) return { checkoutRequired: true };
           if (holdDeploy) {
@@ -3012,7 +3014,7 @@ describe('Environment draft Machine Home', () => {
       const deployedExisting: unknown[] = [];
       const actions = reviewNotice ? { ...realActions,
         deploy: async (...[input, , confirmation]: Parameters<typeof realActions.deploy>) => {
-          expect(input).toMatchObject({ sourceMethod: 'upload' });
+          expect(input).not.toHaveProperty('sourceMethod');
           if (attempts.length === 0) {
             attempts.push('checkout-required');
             return { ok: false as const, error: 'deployment_source_checkout_required' as const,

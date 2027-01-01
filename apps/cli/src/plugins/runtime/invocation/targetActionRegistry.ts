@@ -238,6 +238,7 @@ type TargetActionConnectedAccountOperationBinding = Readonly<{
 export type BrokeredActionCustodianGrant = import('@happier-dev/protocol/teams/credentials/resourceRefV1').TeamCredentialResourceRefV1 & Readonly<{
     purpose: import('@happier-dev/protocol').QualifiedConnectedAccountPurposeV1;
     source: import('@happier-dev/protocol/teams/credentials/sourceBindingV1').TeamCredentialSourceBindingV1;
+    deploymentSource?: PluginInvocationServicesSeed['deploymentSource'];
 }>;
 
 export type InvokeTargetActionParams = Readonly<{
@@ -1087,6 +1088,11 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                             && isJsonObject(input) && typeof input.guestHostPublicKey === 'string';
                         const remote = projectContributedActionExecuteResult(await executeBrokeredAction({
                             input: effectInput,
+                            ...(seed.deploymentSource ? { deploymentSource: {
+                                source: seed.deploymentSource,
+                                execInvocationSignal: invocation.execInvocationSignal,
+                                execOutputObserver: invocation.execOutputObserver,
+                            } } : {}),
                             ...(carriesGuestHostKey ? { readGuestHostPrivateKey: async () => {
                                 const service = createMachineProvisionersInvocationService({ seed });
                                 if (!service) throw new PluginError({ code: 'plugin_service_unavailable' });

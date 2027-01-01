@@ -25,7 +25,7 @@ import { createQualifiedConnectedAccountEstablishedRuntimeOwner } from '@/daemon
 import { createAccountSettingsConnectedAccountSecrets, createQualifiedConnectedAccountDaemonPersistence } from '@/daemon/connectedServices/qualifiedConnectedAccountDaemonPersistence';
 import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
@@ -44,6 +44,8 @@ import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/re
 import { createDaemonExternalActionContributedInvoker } from '@/daemon/externalActions/createDaemonExternalActionContributedInvoker';
 import * as machineServices from '../../../../../packages/plugins/machine-services/src/index';
 import { createRequesterBoundDeploymentActionDeps } from '@/daemon/externalActions/deploymentActionDeps';
+import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
+import type { HostAgentIsolationLaunchContext } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { createOwnServerDeploymentRuntimeForHost } from '@/deployments/targets/ownServer/ownServerDeploymentHostRuntime';
 import * as vercel from '../../../../../packages/plugins/deploy-vercel/src/index';
 import { PLUGIN as VERCEL_MACHINE_PLUGIN, PLUGIN_MANIFEST as VERCEL_MACHINE } from '../../../../../packages/plugins/machine-vercel/src/manifest';
@@ -73,6 +75,7 @@ import { createTeamCredentialBrokerActionExecutor } from './teamCredentialAction
 import { withTeamCredentialActionRuntime } from './teamCredentialActionRuntime';
 import { logger } from '@/ui/logger';
 import { createTeamCredentialBrokerActionPurposeExecutor } from './teamCredentialActionClient';
+import { createTeamCredentialDeploymentSourceHandoff } from './teamCredentialDeploymentSourceHandoff';
 import { projectConnectedAccountActionFormOptions } from '@happier-dev/cli-common/connectedAccounts';
 import { connectedAccountActionFormSelectionV1JsonSchema } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 
@@ -80,6 +83,7 @@ const brokerProvider = vi.hoisted(() => ({ requests: [] as Array<{ authorization
 const vercelProvider = vi.hoisted(() => ({
   requests: [] as Array<{ method: string; path: string; authorization: string | null }>,
   deployments: [] as string[],
+  uploadedFiles: [] as string[],
   servingDeployment: null as string | null,
   variables: [] as { id: string; key: string; value: string; target: string[]; type: string; updatedAt: number }[],
   fetch(url: string, init?: { headers?: HeadersInit; method?: string; body?: unknown }) {
@@ -92,13 +96,19 @@ const vercelProvider = vi.hoisted(() => ({
       link: { type: 'github', org: 'team', repo: 'orders', repoId: '123', productionBranch: 'main' },
       ...(vercelProvider.servingDeployment
         ? { targets: { production: { id: vercelProvider.servingDeployment, aliasAssigned: true, alias: ['orders.vercel.app'] } } } : {}) });
+    if (path === '/v2/files' && init?.method === 'POST' && init.body instanceof Uint8Array) {
+      vercelProvider.uploadedFiles.push(new TextDecoder().decode(init.body));
+      return Response.json({});
+    }
     if (path === '/v13/deployments' && init?.method === 'POST') {
       const body = typeof init.body === 'string' ? init.body
         : init.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : undefined;
       if (!body) throw new Error('Expected Vercel deployment JSON');
-      expect(JSON.parse(body)).toMatchObject({ project: 'prj_orders', target: 'production',
-        gitSource: { type: 'github', repoId: '123', ref: '1234567890123456789012345678901234567890',
-          sha: '1234567890123456789012345678901234567890' } });
+      const deployment = JSON.parse(body);
+      expect(deployment).toMatchObject({ project: 'prj_orders', target: 'production' });
+      if (deployment.files) expect(deployment.files).toContainEqual(expect.objectContaining({ file: 'index.html' }));
+      else expect(deployment.gitSource).toMatchObject({ type: 'github', repoId: '123',
+        ref: '1234567890123456789012345678901234567890', sha: '1234567890123456789012345678901234567890' });
       const id = `dpl_orders_${vercelProvider.deployments.length + 1}`;
       vercelProvider.deployments.push(id);
       return Response.json({ id, projectId: 'prj_orders', readyState: 'BUILDING' });
@@ -322,6 +332,7 @@ export async function startTeamCredentialActionRuntimeFixture({ personalShare, r
     railwayProvider.requests.length = 0;
     vercelProvider.requests.length = 0;
     vercelProvider.deployments.length = 0;
+    vercelProvider.uploadedFiles.length = 0;
     vercelProvider.servingDeployment = null;
     vercelProvider.variables.length = 0;
     railwayProvider.workspaceAvailable = true;
@@ -436,8 +447,9 @@ export async function startTeamCredentialActionRuntimeFixture({ personalShare, r
   const createTunnel = (accountId: string, machineId: string, runtime: typeof source) =>
     createProviderBrokerMachineCarrierTunnelOpen({ accountId, localMachineId: machineId, runtime, resolveTrustRoots: () => trustRoots });
   const openTunnel = createTunnel(shared.recipient.id, shared.machine.id, source);
+  const deploymentSourceHandoff = createTeamCredentialDeploymentSourceHandoff();
   const createBrokerExecute = (token: string, machineId: string, tunnelOpen: typeof openTunnel) =>
-    createTeamCredentialBrokerActionPurposeExecutor({ initiatorMachineId: machineId,
+    createTeamCredentialBrokerActionPurposeExecutor({ initiatorMachineId: machineId, deploymentSourceHandoff,
       openTunnel: async request => {
         const tunnel = await tunnelOpen(request);
         if (portable) return tunnel;
@@ -494,6 +506,9 @@ api.actions.register('options', async (input, context) => {
     ...(vercelTeam ? [{ manifest: machineServices.manifest, files: await readPortablePluginFiles(machineServices.manifest, 'machine-services'),
       instantiateCommittedModule: () => ({ activate: machineServices.activate }) }] : []),
   ] : null;
+  const readAgentIsolation: HostAgentIsolationLaunchContext['read'] = () => ({
+    enabled: false, status: { kind: 'disabled' }, workspaceRoots: [],
+  });
   const createRuntime = async (credentials: typeof recipientCredentials, machineId: string, name: string, requester: boolean) => {
     const executeBrokered = requester ? brokerExecute : ownerBrokerExecute;
     const happyHomeDir = join(directory, name);
@@ -522,6 +537,12 @@ api.actions.register('options', async (input, context) => {
         loadResult: await loadInstalledPlugins({ happyHomeDir: homeDir }), provenance: 'external' })),
       runtimeOptions: { connectedAccounts: purposes.owner, actionFormConnectedAccounts: purposes,
         ...(portable ? { resolveCurrentMachineId: () => machineId,
+          ...(vercelTeam ? {
+            readDaemonRequesterWorkAttribution: () => ({ serverId: homeId, machineId,
+              accountId: requester ? shared.recipient.id : shared.custodian.id,
+              installationId: requester ? installationId : custodianInstallationId }),
+            agentIsolation: { read: readAgentIsolation },
+          } : {}),
           deploymentAccountExecution: { credentials, serverUrl, serverId: homeId, serverIdentityId: homeId, machineId,
             connectedAccountPurposes: purposes, isCurrent: async () => true },
           ...(executeBrokered ? { executeTeamCredentialBrokerAction: executeBrokered } : {}),
@@ -539,7 +560,7 @@ api.actions.register('options', async (input, context) => {
     authorizeModelCatalog: unreachable,
     sourceOwner: createTeamCredentialBrokerSourceOwner({ machineId: shared.broker.id, custody: { retire: unreachable },
       selectConnectedServicesSourceMember: unreachable, openConnectedServicesSource: unreachable, openProviderConnectionSource: unreachable }),
-    actionOperations: { execute: createTeamCredentialBrokerActionExecutor({ purposeBindings: custodian.purposes,
+    actionOperations: { execute: createTeamCredentialBrokerActionExecutor({ purposeBindings: custodian.purposes, deploymentSourceHandoff,
       withRuntime: async (read, request) => await runWithServerHttpBaseUrl(serverUrl, () => withTeamCredentialActionRuntime({
         native: custodian.lease, action: request.action,
         account: { purposeBindings: custodian.purposes, signal: request.signal, accountExecution: { credentials: custodianCredentials,
@@ -604,6 +625,11 @@ api.actions.register('options', async (input, context) => {
     const requesterOperationContext = createRequesterAccountOperationContext({
       machineId, custodianAccountId: accountId, installationIdentity,
     });
+    const filesystem = createFilesystemEffectAdmission({
+      ...(vercelTeam ? { readAgentIsolation } : {}),
+      resolveHomeServerIdentityId: async () => homeId,
+      resolveHostIdentity: async () => ({ machineId, installationId, custodianAccountId: accountId }),
+    });
     const createExecutor = (credentials: Parameters<typeof createCliActionExecutorFromCredentials>[0]['credentials']) => {
       const acquirePluginRuntimeRegistryLease = () => runtime.controller.acquireRuntimeRegistry({
         resolveRuntimeRegistry: async () => runtime.registry,
@@ -614,7 +640,11 @@ api.actions.register('options', async (input, context) => {
       const host = {
         credentials, installedCredentials, machineId, serverId: homeId, serverHttpBaseUrl: serverUrl,
         acquirePluginRuntimeRegistryLease,
-        resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' } as const),
+        resolveRequesterIdentity: async (context: Parameters<NonNullable<typeof filesystem.resolveActionRequester>>[0]) => {
+          const requester = await filesystem.resolveActionRequester!(context);
+          try { return { ...requester.identity, canExecuteWorkspaceOnDaemon: requester.canExecuteWorkspaceOnDaemon }; }
+          finally { await requester.dispose(); }
+        },
       };
       return createCliActionExecutorFromCredentials({
         credentials,
@@ -694,7 +724,7 @@ api.actions.register('options', async (input, context) => {
   if (ownerBrokerExecute && custodianIdentity) await registerRequester({ socket: custodianSocket, machineId: shared.broker.id, installationIdentity: custodianIdentity,
     keys: custodianKeys, credentials: custodianCredentials, accountId: shared.custodian.id, encryption: null, runtime: custodian,
     executeBrokered: ownerBrokerExecute });
-  const createSavedEnvironment = async (controllerMachineId: string, deployerMode: 'managers' | 'members' = 'managers') => {
+  const createSavedEnvironment = async (controllerMachineId: string, deployerMode: 'managers' | 'members' = 'managers', folder = false) => {
     // A detached deployment still runs on the controller after the socket call returns.
     const controllerIdentityPath = controllerMachineId === shared.broker.id ? custodianIdentityPath : identityPath;
     if (!Reflect.set(configuration, 'installationIdentityFile', controllerIdentityPath)) throw new Error('Could not configure the deployment controller');
@@ -705,15 +735,38 @@ api.actions.register('options', async (input, context) => {
     const { createDeploymentEnvironmentInTx }: typeof import('../../../../server/sources/app/deployments/deploymentEnvironmentService') =
       await import(server + 'app/deployments/deploymentEnvironmentService');
     const owner = shared.custodian.id;
+    const workspaceId = crypto.randomUUID();
+    if (folder) {
+      const { seedTestServerProfile, removeTestServerProfile } = await import('@/testkit/serverProfiles');
+      const profile = await seedTestServerProfile({ id: homeId, homeId, serverUrl });
+      onTestFinished(() => removeTestServerProfile(profile));
+      const { pluginReloadController } = await import('@/plugins/runtime/reload/singleton');
+      const { createAdmittedPluginRuntimeFixture } = await import('@/plugins/testkit/admittedRuntime');
+      const scm = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+        runtimeOptions: { pluginIds: ['happier.scm.backend.git'] } });
+      onTestFinished(scm.dispose);
+      const { createProjectAccountSnapshotMutation } = await import('@/workspaces/projectAccountRows');
+      for (const [requester, credentials] of [['owner', custodianCredentials], ['colleague', recipientCredentials]] as const) {
+        const rootPath = join(directory, `orders-${requester}`);
+        await mkdir(rootPath);
+        await writeFile(join(rootPath, 'index.html'), `${requester} folder bytes\n`);
+        const updated = await runWithServerHttpBaseUrl(serverUrl, () => createProjectAccountSnapshotMutation({ credentials, serverId: homeId })(snapshot => ({
+          ...snapshot, workspaceRefs: [...snapshot.workspaceRefs, { id: workspaceId, serverId: homeId, machineId: controllerMachineId,
+            rootPath, createdAtMs: Date.now() }],
+        })));
+        expect(updated.status).toBe('applied');
+      }
+    }
     const source = await inTx(tx => createProjectSourceInTx(tx, owner, {
       serverId: homeId, requestKey: crypto.randomUUID(), name: 'Orders', audience: [],
       owner: { kind: 'team', teamId: shared.team.id },
-      repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
-        repository: { nameWithOwner: 'team/orders', cloneUrl: 'https://github.com/team/orders.git' }, protocol: 'https' },
+      ...(!folder ? { repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+        repository: { nameWithOwner: 'team/orders', cloneUrl: 'https://github.com/team/orders.git' }, protocol: 'https' } } : {}),
     }, shared.input.authentication));
     if (!source.ok) throw new Error(`Fixture Project Source refused: ${source.error}`);
     const kind = 'deployment-environment.v1';
-    const content = { name: 'Orders', retainPreviousDeployments: 1, definition: { kind: 'repository', ref: 'main' }, bindings: [] };
+    const content = { name: 'Orders', retainPreviousDeployments: 1,
+      definition: folder ? { kind: 'folder', workspaceId } : { kind: 'repository', ref: 'main' }, bindings: [] };
     const artifact = await createArtifact({ actorUserId: owner, artifactId: crypto.randomUUID(), kind: `v1:other:${kind}`,
       header: decodeBase64(encodePlainArtifactStoredContent({ kind, title: 'Orders' })),
       body: decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify(content) })),
@@ -721,7 +774,7 @@ api.actions.register('options', async (input, context) => {
     if (!artifact.ok) throw new Error(`Fixture Environment artifact refused: ${artifact.error}`);
     await db.artifactGrant.create({ data: { principalKind: 'team', teamId: shared.team.id, accessLevel: 'admin',
       createdByAccountId: owner, artifactId: artifact.artifact.id } });
-    await db.machineGrant.create({ data: { principalKind: 'team', teamId: shared.team.id, accessLevel: 'admin',
+    await db.machineGrant.create({ data: { principalKind: 'team', teamId: shared.team.id, accessLevel: folder ? 'view' : 'admin',
       createdByAccountId: owner, machineId: controllerMachineId } });
     const environment = await inTx(tx => createDeploymentEnvironmentInTx(tx, owner, {
       serverId: homeId, projectSourceId: source.source.id, requestKey: crypto.randomUUID(), protection: 'nonProduction',

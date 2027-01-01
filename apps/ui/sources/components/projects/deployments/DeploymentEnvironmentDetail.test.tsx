@@ -4944,7 +4944,7 @@ describe('Project deployments page', () => {
       }
       await waitForHomeGovernance(() => expect(deploy, JSON.stringify({ text: screen.getTextContent(),
         requests: homes.requests.slice(beforeRead).map(request => `${request.method} ${request.path}`) })).toHaveBeenLastCalledWith({ environmentId: detail.environment.id,
-        targetLinkId: detail.environment.runtimeTargetLinkId, sourceMethod: recorded ?? 'gitIntegration', requestKey: expect.any(String) }));
+        targetLinkId: detail.environment.runtimeTargetLinkId, requestKey: expect.any(String) }));
       expect(homes.requests.slice(beforeRead).filter(request =>
         request.path.split('?')[0] === `/v1/projects/sources/${detail.environment.projectSourceId}`)).toHaveLength(1);
       const protectedReads = homes.requests.slice(beforeRead)

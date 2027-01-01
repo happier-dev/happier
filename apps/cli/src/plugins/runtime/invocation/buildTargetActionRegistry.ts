@@ -585,7 +585,8 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                     if (!input.isCurrent()) return { status: 'unavailable', code: 'input_type_retired', message: 'Input invocation is retired' };
                 }
                 return admittedTeamPrincipal
-                    ? { status: 'admitted' as const, connectedAccountTeamPrincipal: admittedTeamPrincipal }
+                    ? { status: 'admitted' as const, connectedAccountTeamPrincipal: admittedTeamPrincipal,
+                        ...(input.brokeredGrant.deploymentSource ? { deploymentSource: input.brokeredGrant.deploymentSource } : {}) }
                     : null;
             } else if (roles?.length) {
                 const unavailable = (code = 'deployment_target_role_unavailable') => ({

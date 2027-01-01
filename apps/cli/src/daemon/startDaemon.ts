@@ -370,6 +370,7 @@ import { createTeamCredentialBrokerActionExecutor } from '@/providers/broker/tea
 import { createTeamCredentialBrokerWatcherRead } from '@/providers/broker/teamCredentialBrokerWatcherRead';
 import { withTeamCredentialActionRuntime } from '@/providers/broker/teamCredentialActionRuntime';
 import { createTeamCredentialBrokerActionPurposeExecutor } from '@/providers/broker/teamCredentialActionClient';
+import { createTeamCredentialDeploymentSourceHandoff } from '@/providers/broker/teamCredentialDeploymentSourceHandoff';
 import { openTeamCredentialProviderBroker } from '@/api/client/providerBrokerApi';
 import { createDefaultPluginInstallationPublisherHeader } from '@/plugins/installations/publisherProof';
 import { PROVIDER_BROKER_OPEN_HTTP_PATH_V1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
@@ -2080,7 +2081,9 @@ export async function startDaemon(
         openTunnel: openTeamCredentialQuotaTunnel,
       })(request);
     };
+    const deploymentSourceHandoff = createTeamCredentialDeploymentSourceHandoff();
     const executeTeamCredentialBrokerAction = createTeamCredentialBrokerActionPurposeExecutor({
+      deploymentSourceHandoff,
       get initiatorMachineId() { return machineId; },
       openBroker: async (request, signal, requestHeaders) => await runWithServerHttpBaseUrl(
         readDaemonHomeServerHttpBaseUrl(), () => api.openTeamCredentialProviderBroker(request, { signal, requestHeaders })),
@@ -4828,6 +4831,7 @@ export async function startDaemon(
                   actionOperations: {
                     admit: async (request, signal) => await api.admitTeamCredentialProviderBrokerRequest(request, { signal }),
                     execute: createTeamCredentialBrokerActionExecutor({
+                      deploymentSourceHandoff,
                       purposeBindings: connectedAccountPurposeBindingRuntime,
                       withRuntime: async (read, request) => {
                         const lease = await acquireAuthoritativePluginRuntimeRegistryLease({

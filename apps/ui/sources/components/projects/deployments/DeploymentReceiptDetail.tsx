@@ -558,10 +558,10 @@ export const DeploymentReceiptDetail = React.memo(
           return;
         }
         const current = { ...placement,
-          ...(content.sourceMethod ? { sourceMethod: content.sourceMethod } : {}),
           ...('onFailure' in content ? { onFailure: content.onFailure } : {}),
           ...('services' in content && content.services ? { services: content.services } : {}) };
-        const retry = { ...current, retryDeploymentId: deployment.id };
+        const retry = { ...current, retryDeploymentId: deployment.id,
+          ...(content.sourceMethod ? { sourceMethod: content.sourceMethod } : {}) };
         if (againSavedDefinition) void againPress.press(() => deploy(current), options);
         else if (againSha) void againPress.press(() => deploy({ ...retry, sha: againSha }), options);
         else if (againSourceIntent) void againPress.press(() => deploy({ ...retry, sourceIntent: againSourceIntent }), options);

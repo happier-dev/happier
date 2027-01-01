@@ -201,6 +201,7 @@ export type ActionPurposeBindingAdmissionInput = Omit<Parameters<ConnectedAccoun
 }>;
 export type BrokeredActionExecutionInput = Readonly<{
   input: JsonValue;
+  deploymentSource?: import('@/providers/broker/teamCredentialDeploymentSourceHandoff').BrokeredDeploymentSource;
   readGuestHostPrivateKey?: () => Promise<string>;
   beforeHandlerInvocation?: () => void | Promise<void>;
 }>;

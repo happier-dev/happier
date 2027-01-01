@@ -257,10 +257,11 @@ describe('two-Account finite broker Action through the real generic registry and
   });
 
   it.each([
-    { requesterMode: 'plain', actorKind: 'owner' },
-    { requesterMode: 'plain', actorKind: 'member' },
-    { requesterMode: 'e2ee', actorKind: 'member' },
-  ] as const)('checks a brokered Vercel project as a $requesterMode $actorKind', async ({ requesterMode, actorKind }) => {
+    { requesterMode: 'plain', actorKind: 'owner', folder: false },
+    { requesterMode: 'plain', actorKind: 'member', folder: false },
+    { requesterMode: 'e2ee', actorKind: 'member', folder: false },
+    { requesterMode: 'plain', actorKind: 'owner', folder: true },
+  ] as const)('checks a brokered Vercel project as a $requesterMode $actorKind (folder=$folder)', async ({ requesterMode, actorKind, folder }) => {
     const fixture = await startTeamCredentialActionRuntimeFixture({ personalShare: false, railwayRole: null, vercelTeam: true, requesterMode });
     const { shared, homeId, serverUrl } = fixture;
     if (!shared.broker) throw new Error('Missing broker Machine');
@@ -346,7 +347,7 @@ describe('two-Account finite broker Action through the real generic registry and
       const environment = actorKind === 'member' && requesterMode === 'plain'
         ? await fixture.createSavedEnvironment(actor.machineId) : null;
       const draftInput = { v: 1, serverId: homeId, credentialRef, credentialPrincipal, providerAccountId: 'team_orders',
-        ...(actorKind === 'owner' ? { sourceMethod: 'gitIntegration',
+        ...(actorKind === 'owner' && !folder ? { sourceMethod: 'gitIntegration',
           repository: { kind: 'github', deployment: 'https://github.com', repository: 'team/orders' } }
           : { sourceMethod: 'upload' }), providerEnvironment: { kind: 'native', selection: { kind: actorKind === 'owner' ? 'production' : 'preview' } },
         ...(environment ? { environmentId: environment.environmentId, expectedRevision: environment.revision } : {}) };
@@ -374,7 +375,7 @@ describe('two-Account finite broker Action through the real generic registry and
       } });
       if (actorKind === 'owner') {
         phase = 'Link the checked Vercel project';
-        const linkEnvironment = await fixture.createSavedEnvironment(actor.machineId, 'members');
+        const linkEnvironment = await fixture.createSavedEnvironment(actor.machineId, 'members', folder);
         const { buildPlatformTargetLinkInput } = await import('../../../../ui/sources/components/projects/deployments/platformTargetLink');
         const { DeploymentTargetLinkProviderContentV1Schema } = await import('@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1');
         const linkInput = buildPlatformTargetLinkInput({
@@ -405,7 +406,7 @@ describe('two-Account finite broker Action through the real generic registry and
         const { DeploymentReceiptResultV1Schema } = await import('@happier-dev/protocol/deployments/deploymentActionsV1');
         const address = { serverId: homeId, environmentId: link.environmentId };
         const target = { ...address, targetLinkId: link.targetLinkId };
-        const deployInput = { ...target, sourceMethod: 'gitIntegration', sha: '1234567890123456789012345678901234567890' };
+        const deployInput = folder ? target : { ...target, sourceMethod: 'gitIntegration', sha: '1234567890123456789012345678901234567890' };
         const owner = (id: ActionId, input: unknown) => execute(actor.accountId, actor.machineId, actor.credentials, id, input);
         const colleague = (id: ActionId, input: unknown) => execute(shared.recipient.id, actor.machineId, fixture.recipientCredentials, id, input);
         const confirmAndWait = async (accountId: string, send: typeof owner) => {
@@ -424,13 +425,22 @@ describe('two-Account finite broker Action through the real generic registry and
           if (!receipt.ok || !('deploymentId' in receipt)) throw new Error('Missing completed Vercel Deploy');
           return receipt.deploymentId;
         };
-        phase = 'Confirm first Git-connected Deploy and wait for serving';
+        phase = 'Confirm the owner Deploy and wait for serving';
         const firstDeployment = await confirmAndWait(actor.accountId, owner);
         expect(fixture.vercelProvider.servingDeployment).toBe('dpl_orders_1');
-        phase = 'Confirm colleague Git-connected redeploy and wait for serving';
+        phase = 'Confirm the colleague Deploy and wait for serving';
+        if (folder) {
+          expect(shared.recipient.id).not.toBe(actor.accountId);
+          const refused = (await colleague(DEPLOYMENT_DEPLOY_ACTION_ID_V1, {
+            ...target, sourceMethod: 'gitIntegration', requestKey: crypto.randomUUID(),
+          })).result;
+          expect(refused, JSON.stringify(refused)).toMatchObject({ ok: false, errorCode: 'action_forbidden', effectAttempted: false });
+        }
         const secondDeployment = await confirmAndWait(shared.recipient.id, colleague);
         expect(secondDeployment).not.toBe(firstDeployment);
         const secondRelease = { ...target, deploymentId: secondDeployment };
+        if (folder) expect(fixture.vercelProvider.uploadedFiles.filter(file => file.endsWith(' folder bytes\n')))
+          .toEqual(['owner folder bytes\n', 'colleague folder bytes\n']);
         const readServing = async () => {
           const current = (await owner(DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, address)).result;
           expect(current, JSON.stringify(current)).toMatchObject({ ok: true, result: {
@@ -441,9 +451,15 @@ describe('two-Account finite broker Action through the real generic registry and
           if (!environment.ok) throw new Error('Missing Environment');
           return environment.environment;
         };
-        phase = 'Read the serving release and both build logs';
+        phase = 'Read the serving release';
         const serving = await readServing();
         expect(fixture.vercelProvider.servingDeployment).toBe('dpl_orders_2');
+        if (folder) {
+          expect(fixture.directMaterialReads).toBe(0);
+          expect(fixture.vercelProvider.requests.every(request => request.authorization === 'Bearer shared-token')).toBe(true);
+          return;
+        }
+        phase = 'Read the provider observation and both build logs';
         const observation = (await colleague(DEPLOYMENT_OBSERVATION_GET_ACTION_ID_V1, secondRelease)).result;
         expect(observation, JSON.stringify(observation)).toMatchObject({ ok: true, result: { ok: true,
           receipt: { deployment: { id: secondDeployment, state: 'succeeded' }, providerDeploymentId: 'dpl_orders_2' },

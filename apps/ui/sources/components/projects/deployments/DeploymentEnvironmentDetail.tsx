@@ -582,13 +582,13 @@ export const DeploymentEnvironmentDetail = React.memo(
         && failurePolicyDraft.environmentId === props.environmentId
         ? failurePolicyDraft.value : DEFAULT_DEPLOYMENT_ON_FAILURE_V1
       : undefined;
+    const selectedSourceMethod = platform?.sourceMethods.includes('upload')
+      ? currentMethodCheck?.outcome?.kind === 'ready' ? 'gitIntegration'
+        : selectedMethod !== null && selectedMethod.targetLinkId === runtime?.id && platform.sourceMethods.includes(selectedMethod.value)
+          ? selectedMethod.value : undefined
+      : undefined;
     const sourceMethod = platform?.sourceMethods.includes('upload')
-      ? resolveDeploymentSourceMethodV1({
-        explicit: currentMethodCheck?.outcome?.kind === 'ready' ? 'gitIntegration'
-          : selectedMethod !== null && selectedMethod.targetLinkId === runtime?.id && platform.sourceMethods.includes(selectedMethod.value)
-          ? selectedMethod.value : undefined,
-        recorded: runtimeContent?.sourceMethod,
-      })
+      ? resolveDeploymentSourceMethodV1({ explicit: selectedSourceMethod, recorded: runtimeContent?.sourceMethod })
       : undefined;
     // Its Triggers run where it is deployed (OPS-AUTOMATIONS-1102 D2), or on its controller before anything is.
     const triggerMachineId = machineIds[0] ?? controllerMachineId;
@@ -1087,7 +1087,7 @@ export const DeploymentEnvironmentDetail = React.memo(
           }
           const input = buildInput(requestKey, current);
           if (props.lifetime && !('hostedCredential' in input) && !('sourceIntent' in input && input.sourceIntent?.kind === 'stored')) await prepareDeploymentSourceCheckout(props.lifetime, current,
-            projectSource.resolveSource, 'sourceMethod' in input ? input.sourceMethod : sourceMethod);
+            projectSource.resolveSource, 'sourceMethod' in input ? input.sourceMethod : undefined);
           return deployAction(input);
         }, { controlKey: requestKey, ...(request ? { request } : {}), reviewAgain: () => start(true) });
       };
@@ -1104,7 +1104,7 @@ export const DeploymentEnvironmentDetail = React.memo(
         const usesSelectedBranch = hosted?.brokerReview || hosted?.hostedBrokerEntry || hosted?.hostedCredential.teamCredentialResourceId
           || hosted?.hostedReview?.target === RAILWAY_DEPLOYMENT_TARGET_KEY_V1;
         return hosted ? { environmentId, ...hosted, requestKey, ...(usesSelectedBranch && branch ? { branch } : {}) }
-          : { environmentId, targetLinkId, requestKey, ...(onFailure ? { onFailure } : {}), ...(sourceMethod ? { sourceMethod } : {}) };
+          : { environmentId, targetLinkId, requestKey, ...(onFailure ? { onFailure } : {}), ...(selectedSourceMethod ? { sourceMethod: selectedSourceMethod } : {}) };
       });
     };
     const noSingleVersion = fleetServing !== 'several' ? null
@@ -1129,7 +1129,7 @@ export const DeploymentEnvironmentDetail = React.memo(
         await pressDeploy();
       } else if (liveSha) {
         await pressOnOverview(requestKey => ({ environmentId, targetLinkId: availability.targetLinkId, requestKey,
-          ...(onFailure ? { onFailure } : {}), sha: liveSha, ...(sourceMethod ? { sourceMethod } : {}) }));
+          ...(onFailure ? { onFailure } : {}), sha: liveSha, ...(selectedSourceMethod ? { sourceMethod: selectedSourceMethod } : {}) }));
       }
     };
     const deployBlocked =
@@ -1611,7 +1611,7 @@ export const DeploymentEnvironmentDetail = React.memo(
     // "Deploy when finished" runs the repository's newest commit after the running one; a stored definition has no newer
     // source to wait for, so it is offered only where a repository can move ahead (R16-D2).
     const deployWhenFinished = ready && deployAction && availability.kind === 'ready' && detail.content.definition.kind === 'repository' ? () => {
-      void pressOnOverview(requestKey => ({ environmentId, targetLinkId: availability.targetLinkId, requestKey, ...(onFailure ? { onFailure } : {}), whenBusy: 'supersede', ...(sourceMethod ? { sourceMethod } : {}) }));
+      void pressOnOverview(requestKey => ({ environmentId, targetLinkId: availability.targetLinkId, requestKey, ...(onFailure ? { onFailure } : {}), whenBusy: 'supersede', ...(selectedSourceMethod ? { sourceMethod: selectedSourceMethod } : {}) }));
     } : null;
     const liveDomain = liveAddress?.attention ? liveAddress.domain : null;
     const checkDomainHealth = canDeploy ? props.domainActions?.checkDomainHealth : undefined;

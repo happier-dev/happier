@@ -21,6 +21,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { logger } from '@/ui/logger';
 import { executeTeamCredentialBrokerAction } from './teamCredentialActionClient';
 import { providerBrokerApplicationFailureBody } from './providerBrokerApplicationFailure';
+import { createTeamCredentialDeploymentSourceHandoff } from './teamCredentialDeploymentSourceHandoff';
 
 const actionInput = {
   teamId: 'team', selection: { source: 'team_resource', resourceId: 'resource', deliveryMode: 'brokered' },
@@ -154,6 +155,18 @@ describe('finite Team broker Action client', () => {
       data: { details: { usageLimit } },
     });
     expect(openTunnel).not.toHaveBeenCalled();
+  });
+
+  it('refuses a folder upload when the admitted credential is on a different Machine', async () => {
+    const admit = vi.fn(async () => { throw new Error('unexpected source access'); });
+    const openTunnel = vi.fn(async () => { throw new Error('unexpected tunnel'); });
+    await expect(executeTeamCredentialBrokerAction({ ...actionInput, signal: new AbortController().signal,
+      deploymentSourceHandoff: createTeamCredentialDeploymentSourceHandoff(),
+      deploymentSource: { source: { identity: { environmentId: 'environment', deploymentId: 'deployment' }, admit } },
+      openBroker: async () => opened(), openTunnel,
+    })).rejects.toMatchObject({ code: 'deployment_target_role_unavailable' });
+    expect(openTunnel).not.toHaveBeenCalled();
+    expect(admit).not.toHaveBeenCalled();
   });
 
   it('keeps a Home refusal typed and never opens a credential fallback', async () => {

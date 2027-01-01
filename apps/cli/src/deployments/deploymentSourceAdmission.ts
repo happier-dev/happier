@@ -12,18 +12,27 @@ export function matchesDeploymentRepositoryBuildSelection(
     return isDeepStrictEqual(intent.railpack, saved.railpack) && isDeepStrictEqual(intent.compose, saved.compose);
 }
 
+export function matchesDeploymentFolderDefinition(
+    definition: Extract<NonNullable<DeploymentEnvironmentDetailV1['content']>['definition'], { kind: 'folder' }>,
+    intent: Extract<DeploymentSourceIntentV1, { kind: 'folder' }>,
+): boolean {
+    const authored = {
+        kind: intent.kind,
+        workspaceId: intent.workspaceId,
+        ...(intent.compose === undefined ? {} : { compose: intent.compose }),
+        ...(intent.includeEnvFiles === undefined ? {} : { includeEnvFiles: intent.includeEnvFiles }),
+    };
+    // Saved copies are read from the Environment when it deploys; a captured folder doesn't carry them.
+    const { copiesPerComputer: _copies, ...selection } = definition;
+    return isDeepStrictEqual(authored, selection);
+}
+
 /** Placement and row versions may advance without changing the exact definition.
  * Retained recovery uses its receipt proof rather than today's editor content. */
 export function admitDeploymentSourceIntent(environment: Pick<DeploymentEnvironmentDetailV1, 'content'>, intent: DeploymentSourceIntentV1): void {
     const definition = requireOpenedDeploymentEnvironmentForHost(environment).content.definition;
-    const authored = intent.kind === 'folder'
-        ? { kind: intent.kind, workspaceId: intent.workspaceId,
-            ...(intent.compose === undefined ? {} : { compose: intent.compose }),
-            ...(intent.includeEnvFiles === undefined ? {} : { includeEnvFiles: intent.includeEnvFiles }) }
-        : intent;
-    if (intent.kind !== definition.kind || (intent.kind === 'repository' && definition.kind === 'repository'
-        ? !matchesDeploymentRepositoryBuildSelection(definition, intent)
-        : !isDeepStrictEqual(authored, definition))) {
-        throw createActionExecuteFailureError({ ok: false, errorCode: 'deployment_conflict', error: 'deployment_conflict' });
-    }
+    if (intent.kind === 'folder' && definition.kind === 'folder' && matchesDeploymentFolderDefinition(definition, intent)) return;
+    if (intent.kind === 'repository' && definition.kind === 'repository' && matchesDeploymentRepositoryBuildSelection(definition, intent)) return;
+    if (intent.kind === 'stored' && isDeepStrictEqual(intent, definition)) return;
+    throw createActionExecuteFailureError({ ok: false, errorCode: 'deployment_conflict', error: 'deployment_conflict' });
 }
