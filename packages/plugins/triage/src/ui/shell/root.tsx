@@ -20,6 +20,7 @@ import {
   Button,
   Collection,
   CollectionToolbar,
+  ContentInset,
   EmptyState,
   ErrorState,
   Heading,
@@ -2603,7 +2604,8 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   // already names the saved views in the list's own place, and its one Retry re-reads the Account too.
   const outageSpeaksForAccount = state.kind === 'unavailable' && state.retryable;
   const accountNotice = accountNoticeLabel === null || (editingSources && sourcesUnreachable) || outageSpeaksForAccount ? null : (
-    <>
+    // A line under the toolbar stands on the page's text edge, as the title and the rows do (every `ContentInset` here).
+    <ContentInset><Stack gap="small">
     <Status
       tone="warning"
       label={accountNoticeLabel}
@@ -2619,7 +2621,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     />
     {marks.readFailure === null ? null : <ActionFailureDetails code={marks.readFailure.code}
       requestId={readPluginErrorRequestIdV1(marks.readFailure)} detail={marks.readFailure.data.message} showReason={false} />}
-    </>
+    </Stack></ContentInset>
   );
 
   /**
@@ -3198,7 +3200,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   if (state.kind === 'sourcesUnreachable' || state.kind === 'readFailed') {
     const { title, description } = readTriageListReadFailureNotice(state, text);
     listReadFailure = (
-      <Stack gap="xsmall" align="flex-start">
+      <ContentInset><Stack gap="xsmall" align="flex-start">
         <Status tone="warning" label={title} value={description}
           action={coldSourceReadFailure ? undefined : state.retryable ? (
             <TriageFailureLineAction label={retryLabel}
@@ -3210,7 +3212,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
           codes={[window.snapshot.error?.code, ...(window.snapshot.error?.diagnostics ?? [])]}
           requestId={window.snapshot.error?.requestId}
         />
-      </Stack>
+      </Stack></ContentInset>
     );
   }
   // The view-health projection partitions the sources. A single toolbar control covers both partitions.
@@ -3233,8 +3235,8 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     const line = machineUnreachable === null && machineFailureStatus !== null ? machineFailureStatus
       : <Status tone="warning" label={notice.title} value={notice.description}
         action={canRetry ? <TriageFailureLineAction label={retryLabel} onPress={requestRefresh} /> : undefined} />;
-    return primaryNext === undefined ? line
-      : <Stack gap="small" align="flex-start">{line}{primaryNext}</Stack>;
+    return <ContentInset>{primaryNext === undefined ? line
+      : <Stack gap="small" align="flex-start">{line}{primaryNext}</Stack>}</ContentInset>;
   };
 
   const collectionSort = React.useMemo(() => nothingToArrange ? undefined : {
@@ -3339,7 +3341,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
               {/* A linked Session problem is a note under the toolbar: the page's name leads. A read in progress says
                   nothing here: each row's Agent cell already holds its place, so no line appears and goes and moves the list. */}
               {listedEntryRefs.length === 0 || (!sessionActivityUnavailable && !sessionActivity.unreachable) ? null : (
-                <Status
+                <ContentInset><Status
                   tone={sessionActivityUnavailable ? 'warning' : 'muted'}
                   labelKey={sessionActivityUnavailable
                     ? 'plugins.triage.surface.sessionActivity.unavailable'
@@ -3357,7 +3359,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
                       onPress={() => executeMountedOperation({ kind: 'retrySessionActivity' })}
                     />
                   ) : undefined}
-                />
+                /></ContentInset>
               )}
           {views.details}
           {accountNotice}
@@ -3571,7 +3573,8 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
             />
           )}
 
-          {rowCount === 0 || emptyBelowPins?.kind === 'sourceFailure' ? null : machineFailureStatus}
+          {rowCount === 0 || emptyBelowPins?.kind === 'sourceFailure' || machineFailureStatus === null ? null
+            : <ContentInset>{machineFailureStatus}</ContentInset>}
 
           {/*
             Pins are durable user intent with no upstream owner, so the way they
@@ -3582,7 +3585,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
           */}
 
           {marks.notice === null ? null : (
-            <Status tone={marks.notice.tone} label={marks.notice.message} />
+            <ContentInset><Status tone={marks.notice.tone} label={marks.notice.message} /></ContentInset>
           )}
             </Stack>
           )}
