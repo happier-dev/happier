@@ -12,6 +12,7 @@ import { flushSync } from 'react-dom';
 import { Fragment, createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { CanvasCommentReplyInputV1Schema, CanvasDiscussionNoteV1Schema, isPluginActionApprovalRequestCreated, type CanvasDiscussionNoteV1, type DiscussionOpenedMessageV1 } from '@happier-dev/plugin-sdk/actions';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
+import { ActionSessionAddressV1Schema, type ActionSessionAddressV1 } from '@happier-dev/plugin-sdk/sessions';
 import { isRecord } from '@happier-dev/plugin-sdk';
 import type { ArtifactReviewAnchorV1, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import type { DesignFeedbackDraftDevice } from './designMarkupDrafts.js';
@@ -21,7 +22,7 @@ import { messageReactionKey } from '@happier-dev/plugin-ui/data';
 import { resolveMessageReactionToggle, summarizeMessageReactions, usePostedGif, type PostedGifResolution } from '@happier-dev/plugin-ui/data';
 
 import { designLayerLocation, editDesignWorkLayers, type DesignLayerEditV1, type DesignWorkV1 } from '../../artifacts/designWorkV1.js';
-import { readableDesignMessage, readDesignHandoff, type DesignHandoff, type DesignMarkupApprovalObservation } from '../designMessages.js';
+import { designMarkupApprovalInbox, readableDesignMessage, readDesignHandoff, type DesignHandoff, type DesignMarkupApprovalObservation } from '../designMessages.js';
 import { DesignFramePreview, designPreviewViewport, type DesignPanelPreview } from '../designPanelCard.js';
 import { useDesignCommentShortcodes, type ReadDesignCommentShortcodes } from './designCommentShortcodes.js';
 import { Segmented } from './designEffectControls.js';
@@ -581,7 +582,7 @@ export type DesignTellDrawing = Readonly<{ kind: 'loading' }>
     | Readonly<{ kind: 'ready'; pngBase64: string; note: string; waitingForApproval: boolean; saveFailed?: boolean; approvalOutcome?: DesignHandoff; onRemove(): void }>;
 
 export type DesignCommentSubmissionResult = Readonly<{
-    accepted: boolean; threadId?: string; handoff?: DesignHandoff; outcomeUnknown?: boolean;
+    accepted: boolean; threadId?: string; handoff?: DesignHandoff; outcomeUnknown?: boolean; tellSession?: ActionSessionAddressV1;
 }>;
 
 type DesignFeedbackTarget = 'agent' | 'comment';
@@ -593,7 +594,11 @@ type StandalonePost = Readonly<{
     linkReplyTo?: string;
     itemEncryptionMode?: 'plain' | 'e2ee';
 }>;
-type TellApproval = NonNullable<DesignHandoff['approvalPending']>;
+type TellApproval = Readonly<{
+    receipt: NonNullable<DesignHandoff['approvalPending']>;
+    note: string;
+    session?: ActionSessionAddressV1;
+}>;
 type FeedbackDraft = DesignCommentDraft & Readonly<{
     audience?: DesignFeedbackTarget;
     localId?: string;
@@ -613,7 +618,10 @@ function readFeedbackDraft(stored: Record<string, unknown> | undefined, linkThre
     const text = typeof stored?.text === 'string' ? stored.text : '';
     const expressions = readStoredDraftExpressions(stored?.expressions);
     const linkReplyTo = linkThread && typeof stored?.linkReplyTo === 'string' ? stored.linkReplyTo : undefined;
-    const tellApproval = isPluginActionApprovalRequestCreated(stored?.tellApproval) ? stored.tellApproval : undefined;
+    const approval = stored?.tellApproval;
+    const session = isRecord(approval) ? ActionSessionAddressV1Schema.safeParse(approval.session) : undefined;
+    const tellApproval = isRecord(approval) && isPluginActionApprovalRequestCreated(approval.receipt) && typeof approval.note === 'string'
+        ? { receipt: approval.receipt, note: approval.note, ...(session?.success ? { session: session.data } : {}) } : undefined;
     let audience: DesignFeedbackTarget | undefined;
     if (tellApproval) audience = 'agent';
     else if (text || expressions.length) {
@@ -654,7 +662,7 @@ export function designTellAgentNameReader(hostApi: Partial<Pick<PluginUiHostApi,
     if (!sessionId || !hostApi?.readSession) return undefined;
     return async signal => (await hostApi.readSession!(sessionId, { includeActivity: false, signal }))?.agent?.displayName;
 }
-type DesignTellStatus = Readonly<{ tone: 'busy' | 'done' | 'waiting' | 'failed'; text: string; approvalPending?: true }>;
+type DesignTellStatus = Readonly<{ tone: 'busy' | 'done' | 'waiting' | 'failed'; text: string; approvalPending?: true; note?: string }>;
 function designTellStatus(result: DesignCommentSubmissionResult | undefined, inSession: boolean, inThread: boolean): DesignTellStatus | null {
     const handoff = result?.handoff;
     if (handoff?.approvalPending) return { tone: 'waiting', text: handoff.outcome, approvalPending: true };
@@ -662,9 +670,9 @@ function designTellStatus(result: DesignCommentSubmissionResult | undefined, inS
         : { tone: 'failed', text: `${handoff?.outcome ?? say('plugins.design.ui.couldntSendIt', 'Couldn’t send it.')} ${say('plugins.design.ui.yourNoteIsKept', 'Your note is kept.')}` };
     // Only the Session's own answer says "delivered"; a host that opened something else has already shown it.
     if (!handoff) return inThread ? { tone: 'done', text: say('plugins.design.ui.openedInSideChat', 'Opened in Side Chat') } : null;
-    if (handoff.newDraftOpened || !inSession) return { tone: 'done', text: say('plugins.design.ui.openedAsADraftIn', 'Opened as a draft in a new Session') };
+    if (handoff.newDraftOpened) return { tone: 'done', text: say('plugins.design.ui.openedAsADraftIn', 'Opened as a draft in a new Session') };
     return handoff.sendResult && 'status' in handoff.sendResult && (handoff.sendResult.status === 'held' || handoff.sendResult.status === 'failed')
-        ? { tone: 'waiting', text: handoff.outcome } : { tone: 'done', text: say('plugins.design.ui.deliveredToThisSession', 'Delivered to this session') };
+        ? { tone: 'waiting', text: handoff.outcome } : { tone: 'done', text: inSession ? say('plugins.design.ui.deliveredToThisSession', 'Delivered to this session') : handoff.outcome };
 }
 
 /** One line until the words need more; the height limit is the stylesheet's. */
@@ -691,7 +699,7 @@ export function DesignCommentPopover(props: {
     canComment: boolean;
     expressionHost?: DesignCommentExpressionHost;
     draftDevice?: DesignFeedbackDraftDevice;
-    observeTellApproval?: (approval: TellApproval, signal: AbortSignal) => Promise<DesignMarkupApprovalObservation>;
+    observeTellApproval?: (receipt: TellApproval['receipt'], signal: AbortSignal, sendSession?: ActionSessionAddressV1) => Promise<DesignMarkupApprovalObservation>;
     focusedMessageId?: string;
     onThreadCreated?: (threadId: string) => void;
     onCommentSettled?: () => void;
@@ -922,13 +930,18 @@ export function DesignCommentPopover(props: {
     useEffect(() => {
         if (!tellApproval || !observeTellApproval) return;
         const observer = new AbortController();
+        const reportUnavailable = (outcome?: string) => {
+            if (!observer.signal.aborted) setStatus({ tone: 'waiting', text: designMarkupApprovalInbox(outcome),
+                approvalPending: true, note: tellApproval.note });
+        };
         const settleApproval = async ({ settled, handoff }: DesignMarkupApprovalObservation) => {
-            if (!settled || observer.signal.aborted) return;
+            if (observer.signal.aborted) return;
+            if (!settled) return reportUnavailable(handoff.outcome);
             await settleDraft(async () => {
                 if (observer.signal.aborted) return true;
                 const kept = (await readStoredDraft()).tellApproval;
                 if (observer.signal.aborted) return true;
-                if (kept && kept.artifactId !== tellApproval.artifactId) {
+                if (kept && kept.receipt.artifactId !== tellApproval.receipt.artifactId) {
                     showDraft({ ...latestDraft.current, tellApproval: kept });
                     return true;
                 }
@@ -938,14 +951,16 @@ export function DesignCommentPopover(props: {
                 }
                 if (!observer.signal.aborted) {
                     showDraft({ ...latestDraft.current, tellApproval: undefined });
-                    setStatus(designTellStatus({ accepted: handoff.delivered, handoff }, inSession, Boolean(threadId)));
+                    const status = designTellStatus({ accepted: handoff.delivered, handoff }, false, Boolean(threadId));
+                    setStatus(status && { ...status, note: tellApproval.note });
                 }
                 return true;
             }, { keepsNote: true });
         };
-        void observeTellApproval(tellApproval, observer.signal).then(settleApproval, () => {});
+        void observeTellApproval(tellApproval.receipt, observer.signal, tellApproval.session)
+            .then(settleApproval, () => reportUnavailable());
         return () => observer.abort();
-    }, [draftDevice, draftKey, inSession, observeTellApproval, tellApproval, threadId]);
+    }, [draftDevice, draftKey, observeTellApproval, tellApproval, threadId]);
     useGrowingField(composer, draft);
     const pickerRequest = useRef<AbortController | null>(null);
     useEffect(() => () => pickerRequest.current?.abort(), [threadId]);
@@ -991,7 +1006,7 @@ export function DesignCommentPopover(props: {
         : waitingForDrawingApproval
             ? { tone: 'waiting', text: say('plugins.design.ui.waitingForApprovalBeforeIt', 'Waiting for approval before it is sent.') }
             : telling && tellApproval
-                ? { tone: 'waiting', text: readDesignHandoff(tellApproval).outcome }
+                ? submittedStatus ?? { tone: 'waiting', text: readDesignHandoff(tellApproval.receipt).outcome }
                 : telling ? submittedStatus : null;
     const hasContent = Boolean(draft.trim() || drawing?.kind === 'ready' || (!telling && (pendingExpressions.length > 0 || value.standalonePost)));
     // An open thread can go to the agent as it is, without another word.
@@ -1045,11 +1060,13 @@ export function DesignCommentPopover(props: {
             const created = result?.threadId;
             const pending = telling && !drawing ? result?.handoff?.approvalPending : undefined;
             if (pending && observeTellApproval) {
+                const session = result?.tellSession;
+                const approval: TellApproval = { receipt: pending, note: draft, ...(session ? { session } : {}) };
                 await settleDraft(async () => {
-                    const saved = await writeTellApproval(pending);
+                    const saved = await writeTellApproval(approval);
                     return !saved || saved.status === 'ready';
                 }, { keepsNote: true });
-                showDraft({ ...latestDraft.current, tellApproval: pending, audience: 'agent' });
+                showDraft({ ...latestDraft.current, tellApproval: approval, audience: 'agent' });
             } else if (!telling && (result?.accepted || created)) {
                 if (!standalone) {
                     draftRecovery.current.note = undefined;
@@ -1369,7 +1386,7 @@ export function DesignCommentPopover(props: {
                 <DesignIcon name="alert" size={13} /><span>{say('plugins.design.ui.couldNotSaveThisDrawing', 'Could not save this drawing on this device.')}</span>
             </p> : null}
             {status ? <p className={`tell ${status.tone}`} role={status.tone === 'failed' ? 'alert' : 'status'}>
-                {status.tone === 'busy' ? <i className="dce-spin" /> : <DesignIcon name={status.tone === 'done' ? 'check' : 'alert'} size={13} />}<span>{status.text}</span>
+                {status.tone === 'busy' ? <i className="dce-spin" /> : <DesignIcon name={status.tone === 'done' ? 'check' : 'alert'} size={13} />}<span>{status.note && status.note !== draft ? <><q>{status.note}</q>{' '}</> : null}{status.text}</span>
             </p> : null}
             {sheet && !props.thread?.resolved ? <div className="dce-feedback-actions">
                 {submit}

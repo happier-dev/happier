@@ -41,8 +41,9 @@ export function designCanvasNodeRef(work: DesignWorkV1, basis: Readonly<{ ref: C
 /** Feedback for the agent through the Session's input handoff: sent to this Session, or opened as a draft in a new one. */
 export async function tellDesignAgent(executeAction: ExecuteAction, feedback: Readonly<{
   serverId: string; sessionId?: string; title: string; work: DesignWorkV1; target: CanvasNodeRefV1 | RepoFeedbackTarget; note: string;
-}>, options: { signal: AbortSignal }) {
+}>, { signal, host }: { signal: AbortSignal; host?: Parameters<typeof presentDesignHandoff>[0] }) {
   const { serverId, sessionId, title, work, target, note } = feedback;
+  const tellSession = sessionId ? { serverId, sessionId } : undefined;
   const frame = work.frames[target.frameId];
   const location = frame ? designLayerName(frame, target.nodeId) : say('plugins.design.ui.canvas', 'Canvas');
   const artifact = 'baseRevision' in target;
@@ -52,18 +53,18 @@ export async function tellDesignAgent(executeAction: ExecuteAction, feedback: Re
     frameId: target.frameId, expectedFrameRevision: target.frameRevision, nodeIds: [target.nodeId],
     ...(target.viewportId ? { viewportId: target.viewportId } : {}), ...(target.modeId ? { modeId: target.modeId } : {}),
   };
-  const handoff = readDesignHandoff(await executeAction(SESSION_INPUT_HANDOFF_ACTION_ID_V1, {
+  const handoff = await presentDesignHandoff(host, readDesignHandoff(await executeAction(SESSION_INPUT_HANDOFF_ACTION_ID_V1, {
     v: 1,
-    ...(sessionId
-      ? { sessionChoice: { kind: 'existing', session: { selector: 'sessions', addresses: [{ serverId, sessionId }] } }, delivery: 'send' }
+    ...(tellSession
+      ? { sessionChoice: { kind: 'existing', session: { selector: 'sessions', addresses: [tellSession] } }, delivery: 'send' }
       : { sessionChoice: { kind: 'new' }, newSession: { kind: 'new', seed: { currentUiContext: designUiContext({
           title, reference: target.ref, revision: artifact ? target.baseRevision.bodyVersion : target.repoSaveBasis,
           detail: artifact ? { target } : selection }) } }, delivery: 'compose' }),
     input: { text: `Feedback on "${title}", ${location}: ${note}`,
       ...(sessionId || !artifact ? { attachments: [designSelectionAttachment(selection)] } : {}) },
     idempotencyKey: `design-feedback:${globalThis.crypto.randomUUID()}`,
-  }, options));
-  return { accepted: handoff.delivered && (handoff.newDraftOpened === true || handoff.sendResult !== undefined), handoff };
+  }, { signal })), signal);
+  return { accepted: handoff.delivered && (handoff.newDraftOpened === true || handoff.sendResult !== undefined), handoff, tellSession };
 }
 
 /** One comment, prepared once per draft so that posting it again is the same comment. */
@@ -129,6 +130,7 @@ export function DesignFeedbackSheet(props: Readonly<{
   presentation: Pick<RenderContext, 'hostApi' | 'surface'> & { expressionHost: DesignCommentExpressionHost };
   subject: DesignFeedbackSubject | undefined;
   waitForMarkupApproval?: WaitForDesignMarkupApproval;
+  waitForHandoffApproval?: WaitForDesignMarkupApproval;
   sessionId: string;
   executeAction: ExecuteAction;
   presentFailure?: PresentDesignFailure;
@@ -160,10 +162,11 @@ export function DesignFeedbackSheet(props: Readonly<{
   const device = attached?.device;
   const scene = attached?.scene;
   const waitForMarkupApproval = props.waitForMarkupApproval;
+  const waitForTellApproval = props.waitForHandoffApproval ?? waitForMarkupApproval;
   const observeTellApproval = useMemo((): TellApprovalObserver | undefined =>
-    waitForMarkupApproval && ((approval, observer) =>
-      observeDesignMarkupApproval(waitForMarkupApproval, hostApi, approval, AbortSignal.any([signal, observer]))),
-  [hostApi, signal, waitForMarkupApproval]);
+    waitForTellApproval && ((approval, observer, sendSession) =>
+      observeDesignMarkupApproval(waitForTellApproval, hostApi, approval, AbortSignal.any([signal, observer]), sendSession)),
+  [hostApi, signal, waitForTellApproval]);
   useEffect(() => {
     if (!subject || !receipt || !submittedDraft || !device || !scene || !waitForMarkupApproval) return;
     const controller = new AbortController();
@@ -243,9 +246,8 @@ export function DesignFeedbackSheet(props: Readonly<{
     }
     if (!note) return { accepted: false };
     try {
-      const result = await tellDesignAgent(props.executeAction, { serverId: subject.ref.serverId, sessionId: props.sessionId,
-        title: where, work: subject.work, target, note }, { signal });
-      return { ...result, handoff: await presentDesignHandoff(hostApi, result.handoff, signal) };
+      return await tellDesignAgent(props.executeAction, { serverId: subject.ref.serverId, sessionId: props.sessionId,
+        title: where, work: subject.work, target, note }, { signal, host: hostApi });
     } catch (error) {
       return { accepted: false, handoff: { delivered: false,
         outcome: await failureText(error, say('plugins.design.ui.theFeedbackWasNotSent', 'The feedback was not sent.'), props.presentFailure, signal) } };

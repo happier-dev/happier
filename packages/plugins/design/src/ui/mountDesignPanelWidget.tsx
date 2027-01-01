@@ -90,6 +90,7 @@ type MountInput = Readonly<{
     /** The page's presentation for the card's Feedback sheet, the host's flow sheet; without it the card offers no Feedback. */
     feedbackPresentation?: Parameters<typeof DesignFeedbackSheet>[0]['presentation'];
     waitForMarkupApproval?: Parameters<typeof DesignFeedbackSheet>[0]['waitForMarkupApproval'];
+    waitForHandoffApproval?: Parameters<typeof DesignFeedbackSheet>[0]['waitForHandoffApproval'];
     /** Shows a Work that was never saved (a Keep improving round the review rejected) read-only, at its frame. */
     onPreviewDraft?: (opened: DesignArtifactEditorOpened, frameId: string) => void;
     /** The host's words for a refused Action (the page's one presenter); without it a refusal reads as Design's own sentence. */
@@ -925,7 +926,7 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
             setCardAction(current => current.improving === improving ? { ...current, improving: undefined } : current);
         }} />
         {input.feedbackPresentation && feedbackOn ? <DesignFeedbackSheet presentation={input.feedbackPresentation} sessionId={input.session.sessionId}
-            subject={feedbackOn} waitForMarkupApproval={input.waitForMarkupApproval}
+            subject={feedbackOn} waitForMarkupApproval={input.waitForMarkupApproval} waitForHandoffApproval={input.waitForHandoffApproval}
             executeAction={input.executeAction} signal={input.signal} onPosted={() => readComments(feedbackOn.ref, true)} onClose={() => setFeedbackOn(undefined)}
             {...(input.presentFailure ? { presentFailure: input.presentFailure } : {})} /> : null}
     </div>;

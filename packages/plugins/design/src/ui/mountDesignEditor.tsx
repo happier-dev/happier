@@ -1824,7 +1824,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const result = await tellDesignAgent(input.executeAction, { serverId: input.serverId,
         ...(input.sessionId ? { sessionId: input.sessionId } : {}), title, work: saved?.work ?? work,
         target: pin && 'repoSaveBasis' in pin && frame ? { ...target, ...pin, frameRevision: frame.frameRevision,
-          viewportId: frame.viewportId, modeId: frame.modeId } : nodeRef(target), note }, options);
+          viewportId: frame.viewportId, modeId: frame.modeId } : nodeRef(target), note }, { ...options, host: input.hostApi });
       if (!root || input.signal.aborted) return;
       input.onStatus(result.handoff.outcome);
       return result;
@@ -4306,9 +4306,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return presented;
   }
 
-  async function settleMarkupApproval(approval: NonNullable<DesignHandoff['approvalPending']>, signal: AbortSignal) {
-    if (!input.waitForMarkupApproval) throw new Error(say('plugins.design.ui.checkInboxForTheRequest', 'Check Inbox for the request before retrying.'));
-    return observeDesignMarkupApproval(input.waitForMarkupApproval, input.hostApi, approval, signal);
+  async function settleMarkupApproval(approval: NonNullable<DesignHandoff['approvalPending']>, signal: AbortSignal,
+    sendSession?: Parameters<typeof observeDesignMarkupApproval>[4]) {
+    const wait = sendSession ? input.waitForHandoffApproval ?? input.waitForMarkupApproval : input.waitForMarkupApproval;
+    if (!wait) throw new Error(say('plugins.design.ui.checkInboxForTheRequest', 'Check Inbox for the request before retrying.'));
+    return observeDesignMarkupApproval(wait, input.hostApi, approval, signal, sendSession);
   }
 
   function presentMarkupApprovalOutcome(message: string) {

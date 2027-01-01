@@ -97,6 +97,7 @@ import { designBuildPictureFailureText, errorMessage } from '../designMessages.j
 import { DesignForm } from '../DesignForm.js';
 import { DesignAssetImportPicker, type DesignAssetImportExecuteAction, type DesignAssetImportItem, type DesignAssetImportSelection, type OpenDesignAssetPack } from '../DesignAssetImportPicker.js';
 import { createDesignMarkupDrafts, EMPTY_DESIGN_MARKUP_DRAFT, designFeedbackDraftTarget, designPanelMarkupScene, readDesignProposalAskDrafts, writeDesignProposalAskDraft, type DesignDraftDevice, type DesignProposalAskDrafts } from './designMarkupDrafts.js';
+import type { ActionSessionAddressV1 } from '@happier-dev/plugin-sdk/sessions';
 import { captureDesignMarkup, type SavedMarkupScene } from './designMarkupHandoff.js';
 import { DesignMenu, DesignOverflowMenu } from './DesignMenu.js';
 import { DesignLayerRowMenu, type DesignLayerRowActions } from './DesignLayerRowMenu.js';
@@ -266,7 +267,8 @@ export type DesignCanvasEditorProps = Readonly<{
   /** Markup drawn on the design, in design pixels, with the person's note. */
   markupDraftDevice?: DesignDraftDevice;
   panelMarkupFrameId?: string;
-  onSettleMarkupApproval?: (approval: NonNullable<DesignHandoff['approvalPending']>, signal: AbortSignal) => Promise<DesignMarkupApprovalObservation>;
+  onSettleMarkupApproval?: (approval: NonNullable<DesignHandoff['approvalPending']>, signal: AbortSignal,
+    sendSession?: ActionSessionAddressV1) => Promise<DesignMarkupApprovalObservation>;
   onMarkupApprovalOutcome?: (message: string) => void;
   onSendMarkup?: (strokes: readonly DesignMarkupStroke[], note: string,
     capture: (scene: SavedMarkupScene) => Promise<DesignMarkupImage>) => Promise<DesignHandoff>;

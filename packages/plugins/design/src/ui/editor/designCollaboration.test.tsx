@@ -519,7 +519,7 @@ describe('Design collaboration', () => {
             expect(phone.button('Send')?.disabled).toBe(true);
             await act(async () => phone.button('Send')!.click());
             expect(onAskAgent).toHaveBeenCalledOnce();
-            expect(observe).toHaveBeenLastCalledWith(handoff.approvalPending, expect.any(AbortSignal));
+            expect(observe).toHaveBeenLastCalledWith(handoff.approvalPending, expect.any(AbortSignal), undefined);
             await act(async () => settle({ settled: true, handoff: { delivered: false, outcome: 'Not sent.' } }));
             expect(composer.textContent).toContain('Not sent.');
             expect(phone.button('Send')?.disabled).toBe(false);

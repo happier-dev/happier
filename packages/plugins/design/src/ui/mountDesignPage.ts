@@ -1174,7 +1174,7 @@ export async function mountDesignPage(context: RenderContext) {
             launchInput: details ? { panelRunId: details.panelRunId, session } : launchInput, executeAction,
             presentFailure: failureWords,
             feedbackPresentation: { hostApi, surface: context.surface, expressionHost },
-            waitForMarkupApproval,
+            waitForMarkupApproval, waitForHandoffApproval,
             readSessionEngine,
             readInvocations: (runId, readOptions) => readInvocations(runId, { ...readOptions, fresh: true }),
             observeInvocations: async (runId, receive, watchOptions) => {

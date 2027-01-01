@@ -1,4 +1,6 @@
 import type { JsonValue } from '@happier-dev/plugin-sdk';
+import { SESSION_INPUT_HANDOFF_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
+import type { ActionSessionAddressV1 } from '@happier-dev/plugin-sdk/sessions';
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 
 import type { DesignTokenModeV1 } from '../../artifacts/designSystemV1.js';
@@ -47,8 +49,10 @@ export async function observeDesignMarkupApproval(
   host: Parameters<typeof presentDesignHandoff>[0],
   receipt: Parameters<WaitForDesignMarkupApproval>[0],
   signal: AbortSignal,
+  sendSession?: ActionSessionAddressV1,
 ) {
-  const observation = readDesignHandoffApproval(await wait(receipt, signal));
+  const observation = readDesignHandoffApproval(await wait(receipt, signal),
+    receipt.actionId === SESSION_INPUT_HANDOFF_ACTION_ID_V1 ? undefined : sendSession);
   return { ...observation, handoff: await presentDesignHandoff(host, observation.handoff, signal) };
 }
 

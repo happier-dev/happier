@@ -2872,6 +2872,7 @@ describe('Design Panel journeys from the mounted card', () => {
         surfaceFacts?: Partial<import('@happier-dev/plugin-sdk/ui').SurfaceContext>,
         readBinary?: (address: Extract<PluginHostedWebArtifactBinaryOperationV1, { operation: 'artifact.blob.read' }>['arguments'][0]) => Uint8Array | undefined,
         activity?: { active: boolean },
+        journeySession = targetSession,
     ) {
         const element = document.createElement('main');
         element.innerHTML = '<p id="status"></p><button id="retry"></button><button id="more"></button><ul id="works"></ul><section id="work"></section>';
@@ -2881,13 +2882,13 @@ describe('Design Panel journeys from the mounted card', () => {
         const close = () => { lifetime.abort(); element.remove(); };
         disposers.push(close);
         const binding = resolveConfiguredWidgetInputs({
-            instance: designPanelPublication(panelRunId, targetSession).source.instance,
+            instance: designPanelPublication(panelRunId, journeySession).source.instance,
             descriptor: { inputs, inputSchema }, providedContext: {}, viewerValues: {},
         });
         if (binding.status !== 'ready') throw new Error('The board item could not open its Panel');
         await act(async () => mountDesignPageFixture({
             surface: { ...surfaceFacts, mount: { kind: 'embedded', role: detailsInput ? 'detailsTab' : 'widget' },
-                target: { kind: 'session', sessionId: targetSession.sessionId }, accountScope: scoped },
+                target: { kind: 'session', sessionId: journeySession.sessionId }, accountScope: scoped },
             launchInput: detailsInput ?? binding.input, signal: lifetime.signal, hostApi, activity,
             ...(readBinary ? { [PLUGIN_UI_PRIVATE_HOSTED_WEB_ACCOUNT_DATA_TRANSPORT_KEY]: {
                 kind: 'available',
@@ -5440,6 +5441,95 @@ describe('Design Panel journeys from the mounted card', () => {
         }
         expect(native.sends).toHaveLength(1);
         expect(started).toEqual([]);
+    });
+
+    it.each(['approve', 'reject'] as const)('settles a native Tell approval after reopening in another Session: %s', async decision => {
+        const home = await createDesignMixFixture({ targetSession, requireHandoffApproval: 'child' });
+        onTestFinished(home.dispose);
+        const source = pinned('destination');
+        const variants = [{ index: 0, status: 'completed', results: { variant: {
+            variant: { ...source.ref, revision: source.revision }, frameIds: [frameId],
+        } } }];
+        const values = new Map<string, string>();
+        const handleDeviceState = createPluginDeviceState({
+            getString: key => values.get(key),
+            set: (key, value) => { values.set(key, value); },
+            delete: key => { values.delete(key); },
+        }, [scoped.serverId, scoped.accountId, DESIGN_PLUGIN_ID], DESIGN_PANEL_CARD_ID);
+        const decided = Promise.withResolvers<void>();
+        const observations: string[] = [];
+        const handoffs: unknown[] = [];
+        const firstNote = 'Make the plan picker easier to reach.';
+        const nextNote = 'Leave more space below the header.';
+        async function open(sessionAddress: typeof targetSession) {
+            const host = {
+                deviceState: async request => handleDeviceState(request),
+                async readResource(reference) {
+                    if (typeof reference !== 'object' || !('hostRead' in reference) || reference.hostRead !== 'approval.result') {
+                        throw new Error('Expected only the handoff approval result');
+                    }
+                    const { actionId, artifactId } = reference.input;
+                    observations.push(actionId);
+                    await decided.promise;
+                    return { contentType: 'application/json', digest: 'receipt',
+                        bytes: new TextEncoder().encode(JSON.stringify(home.readHandoffApproval(artifactId))) };
+                },
+                async watchResource() { return { dispose() {} }; },
+                executeAction: (async (id: string, value: unknown) => {
+                    if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) {
+                        return get({ finished: true, sessionId: sessionAddress.sessionId, output: { variants } });
+                    }
+                    if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+                    if (id === 'discussion.list') return { v: 1, serverId: targetSession.serverId, nextCursor: null, incomplete: false, discussions: [] };
+                    if (id === SESSION_INPUT_HANDOFF_ACTION_ID_V1) handoffs.push(value);
+                    return home.executeNative(id, value);
+                }) as NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['executeAction']>,
+            } satisfies Parameters<typeof mountJourney>[1];
+            const page = await mountJourney(runId, host, undefined, createSurfaceContextFixture({ reducedMotion: true }),
+                undefined, undefined, sessionAddress);
+            await page.click('More');
+            await page.click('Feedback');
+            const field = () => page.element.querySelector('textarea');
+            return { ...page, field, write: async (note: string) => {
+                await act(async () => {
+                    const element = field()!;
+                    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(element, note);
+                    element.dispatchEvent(new Event('input', { bubbles: true }));
+                });
+            } };
+        }
+        const first = await open(targetSession);
+        await first.write(firstNote);
+        await first.click('Send');
+        expect(first.element.textContent).toContain('Waiting for approval before it is sent.');
+        expect(home.sends).toHaveLength(0);
+        await act(async () => first.close());
+
+        const reopened = await open({ ...targetSession, sessionId: 'different-feedback-session' });
+        expect(reopened.field()).toHaveProperty('value', firstNote);
+        await reopened.write(nextNote);
+        const send = () => reopened.element.querySelector('button[aria-label="Send"]');
+        expect(send()).toHaveProperty('disabled', true);
+        await act(async () => { (send() as HTMLButtonElement).click(); });
+        expect(handoffs).toHaveLength(1);
+        await act(async () => {
+            await home.decideHandoff(decision);
+            decided.resolve();
+        });
+        expect(observations).toContain('session.message.send');
+        expect(reopened.field()).toHaveProperty('value', nextNote);
+        expect(send()).toHaveProperty('disabled', false);
+        if (decision === 'approve') {
+            expect(home.sends).toEqual([expect.objectContaining({ session: targetSession,
+                input: expect.objectContaining({ text: expect.stringContaining(firstNote) }) })]);
+            expect(reopened.element.textContent).toContain('Sent to your Session.');
+            expect(reopened.element.textContent).toContain(firstNote);
+            expect(reopened.element.textContent).not.toContain('Delivered to this session');
+        } else {
+            expect(home.sends).toHaveLength(0);
+            expect(reopened.element.textContent).toContain('Approval was declined.');
+        }
+        expect(home.messageWrites).toHaveLength(decision === 'approve' ? 1 : 0);
     });
 
     it.each(['replays the sticker', 'removes the refused sticker'] as const)('shows a posted comment on its card and %s', async stickerRecovery => {
