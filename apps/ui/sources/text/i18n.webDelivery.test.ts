@@ -21,6 +21,7 @@ it('loads selected web copy before activation and keeps explicit voice demand in
             splitting: true,
             format: 'esm',
             platform: 'browser',
+            conditions: ['happier-source'],
             define: { __DEV__: 'false', 'process.env.EXPO_OS': '"web"', 'process.env.NODE_ENV': '"production"' },
             alias: { 'react-native': resolve('sources/platform/shims/reactNativeWebShim.ts') },
             resolveExtensions: ['.web.tsx', '.web.ts', '.web.jsx', '.web.js', '.tsx', '.ts', '.jsx', '.js'],
