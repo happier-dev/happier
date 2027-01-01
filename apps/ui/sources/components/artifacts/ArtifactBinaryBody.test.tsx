@@ -42,6 +42,11 @@ vi.mock('expo-modules-core', async importOriginal => ({
         : null,
 }));
 
+// The App's packaged files are the boundary: the PDF program is one of them, read when a PDF opens.
+const PDF_PROGRAM_URI = 'file:///app/assets/pdf-program';
+vi.mock('@/components/ui/media/pdf/pdfjsWebViewBundle.generated', () => ({ requirePdfjsWebViewBundleAsset: () => 'pdf-program' }));
+vi.mock('expo-asset', () => ({ Asset: { fromModule: (asset: string) => ({ localUri: `file:///app/assets/${asset}`, downloadAsync: async () => {} }) } }));
+
 // The physical WebView is the boundary. It keeps the identity its document is bound to, which every answer repeats.
 const pdfDocument = vi.hoisted(() => ({ id: null as string | null }));
 vi.mock('react-native-webview', async () => {
@@ -75,6 +80,7 @@ const blobRequests = new Map<string, () => Promise<Response>>();
 beforeEach(async () => {
     await import('expo-file-system');
     nativeBoundary.filesystem!.files.clear();
+    nativeBoundary.filesystem!.files.set(PDF_PROGRAM_URI, [...new TextEncoder().encode('/* pdf program */')]);
     const { storage } = await import('@/sync/domains/state/storage');
     const settings = { filesImagePreviewMaxBytes: 1_000_000 };
     storage.getState().applySettingsLocal(settings);
