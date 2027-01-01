@@ -1120,9 +1120,10 @@ describe('settled machine-local folder file-arrival observer', () => {
         if (whileStopped === 'file came and went') await unlink(missedPath);
 
         const confirmed: string[] = [];
-        const sentGaps: { triggerId: string; at: number }[] = [];
+        const sentGaps: { triggerId: string; revision: number; at: number }[] = [];
         const gaps: typeof sentGaps = [];
         const observing: string[] = [];
+        const admissions: { file: string; triggers: string[] }[] = [];
         let definitions = [definition];
         let revision = 1;
         let invalidate = () => {};
@@ -1144,15 +1145,21 @@ describe('settled machine-local folder file-arrival observer', () => {
                     actions: {
                         ...storageContext.services.actions,
                         async execute(id: string, input: {
-                            kind?: string; knownRevision?: string; code?: string; triggerId: string; lastObservedAt: number;
+                            kind?: string; knownRevision?: string; code?: string; triggerId: string; triggerRevision: number; lastObservedAt: number;
                         }) {
                             if (id === 'automation.event.sources.list') {
                                 return input.knownRevision === String(revision) ? { kind: 'unchanged', revision: String(revision) }
                                     : { kind: 'page', revision: String(revision), definitions, nextCursor: null };
                             }
+                            if (id === 'automation.event.admit') {
+                                const arrival = AutomationEventAdmitInputV1Schema.parse(input);
+                                admissions.push({ file: (arrival.payload as { relativePath: string }).relativePath,
+                                    triggers: arrival.definitions.map(({ triggerId }) => triggerId) });
+                                return { results: arrival.definitions.map(() => ({ kind: 'admitted', runId: 'run-1', checkpointSafe: true })) };
+                            }
                             if (id !== 'automation.event.source.status.report') throw new Error(`Unexpected action ${id}`);
                             if (input.kind !== 'source') return {};
-                            const gap = { triggerId: input.triggerId, at: input.lastObservedAt };
+                            const gap = { triggerId: input.triggerId, revision: input.triggerRevision, at: input.lastObservedAt };
                             if (input.code === 'observation_gap') {
                                 sentGaps.push(gap);
                                 await reportGap(missedPath);
@@ -1175,18 +1182,18 @@ describe('settled machine-local folder file-arrival observer', () => {
             return { async stop() { controller.abort(); await running; } };
         };
         const savedFiles = () => Object.keys(([...store.values()][0]!.value as { files: Record<string, unknown> }).files);
-        return { storageContext, store, definition, setDefinitions, confirmed, sentGaps, gaps, observing, startObserver, savedFiles };
+        return { dir, storageContext, store, definition, setDefinitions, confirmed, sentGaps, gaps, observing, admissions, startObserver, savedFiles };
     }
 
     it.each(['nothing changed', 'file came and went', 'file arrived'] as const)(
         'tells once about the time without a watch when %s, and again after the next restart',
         async whileStopped => {
-            const { confirmed, gaps, observing, startObserver, savedFiles } = await setupMissedFile(undefined, watch, whileStopped);
+            const { confirmed, gaps, observing, admissions, startObserver, savedFiles } = await setupMissedFile(undefined, watch, whileStopped);
             const startedAt = Date.now();
             const first = startObserver();
             try {
                 await vi.waitFor(() => expect(observing).toHaveLength(1));
-                expect(gaps).toEqual([{ triggerId: 'folder-trig-1', at: expect.any(Number) }]);
+                expect(gaps).toEqual([{ triggerId: 'folder-trig-1', revision: 1, at: expect.any(Number) }]);
                 expect(gaps[0]!.at).toBeGreaterThanOrEqual(startedAt);
                 expect(gaps[0]!.at).toBeLessThanOrEqual(Date.now());
                 expect(savedFiles()).toEqual(whileStopped === 'file arrived' ? ['missed.pdf'] : []);
@@ -1201,7 +1208,7 @@ describe('settled machine-local folder file-arrival observer', () => {
             } finally {
                 await second.stop();
             }
-            // A Run would need an admission, which this Home refuses with another code.
+            expect(admissions).toEqual([]);
             expect(confirmed).toEqual(['observation_gap', 'none', 'observation_gap', 'none']);
         },
     );
@@ -1268,6 +1275,87 @@ describe('settled machine-local folder file-arrival observer', () => {
             await observer.stop();
         }
         expect(gaps.map(gap => gap.triggerId)).toEqual(['folder-trig-1', 'folder-trig-2']);
+    });
+
+    it.each(['Home refused the report', 'saving the baseline failed'])(
+        'keeps a waiting gap from a trigger that was added after it, when %s',
+        async cause => {
+            let beforeRetry = () => {};
+            let failed = false;
+            const failOnce = () => {
+                if (failed) return;
+                failed = true;
+                beforeRetry();
+                throw new Error(cause);
+            };
+            const { dir, storageContext, definition, setDefinitions, gaps, observing, admissions, startObserver } = await setupMissedFile(
+                () => { if (cause === 'Home refused the report') failOnce(); }, watch, 'nothing changed');
+            const added = { ...definition, triggerId: 'folder-trig-2' };
+            const addedLater = { ...definition, triggerId: 'folder-trig-3' };
+            beforeRetry = () => setDefinitions([definition, added]);
+            if (cause === 'saving the baseline failed') {
+                vi.spyOn(storageContext.services.storage.daemon, 'set').mockImplementationOnce(async () => failOnce());
+            }
+            const observer = startObserver();
+            try {
+                await vi.waitFor(() => expect(observing).toEqual(expect.arrayContaining(['folder-trig-1', 'folder-trig-2'])));
+                expect(failed).toBe(true);
+                setDefinitions([definition, added, addedLater]);
+                await vi.waitFor(() => expect(observing).toContain('folder-trig-3'));
+                expect(gaps.length).toBeGreaterThan(0);
+                expect([...new Set(gaps.map(gap => gap.triggerId))]).toEqual(['folder-trig-1']);
+                // Home keeps one row for each time.
+                expect(new Set(gaps.map(gap => gap.at)).size).toBe(1);
+
+                await writeFile(join(dir, 'live.pdf'), 'arrived while watched');
+                await vi.waitFor(() => expect(admissions).toEqual([
+                    { file: 'live.pdf', triggers: ['folder-trig-1', 'folder-trig-2', 'folder-trig-3'] },
+                ]));
+            } finally {
+                await observer.stop();
+            }
+        },
+    );
+
+    it('still tells a trigger that was edited while its gap report was waiting', async () => {
+        let beforeRetry = () => {};
+        let refused = false;
+        const { definition, setDefinitions, sentGaps, gaps, observing, startObserver } = await setupMissedFile(() => {
+            if (refused) return;
+            refused = true;
+            beforeRetry();
+            throw new Error('Home temporarily refused the gap report');
+        }, watch, 'nothing changed');
+        beforeRetry = () => setDefinitions([{ ...definition, triggerRevision: 2 }]);
+        const observer = startObserver();
+        try {
+            await vi.waitFor(() => expect(observing).toHaveLength(1));
+        } finally {
+            await observer.stop();
+        }
+        expect(gaps).toEqual([{ triggerId: 'folder-trig-1', revision: 2, at: sentGaps[0]!.at }]);
+    });
+
+    it('drops a trigger from a waiting gap when it was turned off and on meanwhile', async () => {
+        const { storageContext: context, definition } = await setupMissedFile(undefined, watch, 'nothing changed');
+        const other = { ...definition, triggerId: 'folder-trig-2' };
+        const definitions = [definition, other];
+        const adapter = createFolderArrivalEventSourceAdapter();
+        const subscription = adapter.subscribeWake!(async () => {});
+        const args = { context, definition, definitions, source: adapter.decode(definition)!, isCurrent: async () => true };
+        const retire = (next: typeof definitions) =>
+            adapter.retire!({ context, definitions: next, revision: '1', isCurrent: async () => true });
+        try {
+            const gap = await adapter.observe(args);
+            expect(definitions.map(gap.selectStatusDefinition!)).toEqual([true, true]);
+            await retire([other]);
+            await retire(definitions);
+            const waiting = await adapter.observe(args);
+            expect(waiting.status).toEqual(gap.status);
+            expect(definitions.map(waiting.selectStatusDefinition!)).toEqual([false, true]);
+        } finally {
+            subscription.dispose();
+        }
     });
 
     it('reports an unexpected native watcher close to Home as one more gap', async () => {

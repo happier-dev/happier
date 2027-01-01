@@ -50,6 +50,11 @@ export type PluginCheckpointedEventAttemptResultV1<TCheckpoint> = Readonly<{
     nextEligibleAt: number | null;
     /** Finite provider classification, projected through the existing source-status owner. */
     status?: Pick<Extract<PluginActionInputById['automation.event.source.status.report'], { kind: 'source' }>, 'state' | 'code' | 'lastObservedAt'>;
+    /**
+     * Restricts `status` to the definitions it is about, such as the ones that
+     * lived through a dated gap. The others are reported as observing.
+     */
+    selectStatusDefinition?: (definition: PluginCheckpointedEventSourceDefinitionV1) => boolean;
 }>;
 
 export type PluginCheckpointedEventSourceAdapterV1<TSource, TCheckpoint> = Readonly<{
@@ -164,6 +169,7 @@ async function processCheckpointedAttempt(
 type ObserverSourceState = {
     nextEligibleAt: number | null | undefined;
     status?: NonNullable<PluginCheckpointedEventAttemptResultV1<unknown>['status']>;
+    selectStatusDefinition?: PluginCheckpointedEventAttemptResultV1<unknown>['selectStatusDefinition'];
 };
 
 type ObserverState = {
@@ -391,21 +397,25 @@ export async function runCheckpointedPluginEventObserverV1<TSource, TCheckpoint>
                     const sourceState: ObserverSourceState = state.sources.get(key) ?? { nextEligibleAt: undefined };
                     state.sources.set(key, sourceState);
                     const requested = requestedSources.has(undefined) || requestedSources.has(definition.sourceInstanceId);
-                    const reportSource = async (status: NonNullable<PluginCheckpointedEventAttemptResultV1<TCheckpoint>['status']>, nextRetryAt: number | null) => {
+                    const reportSource = async (status: NonNullable<PluginCheckpointedEventAttemptResultV1<TCheckpoint>['status']>, nextRetryAt: number | null,
+                        selectStatusDefinition?: PluginCheckpointedEventAttemptResultV1<TCheckpoint>['selectStatusDefinition']) => {
                         sourceState.status = status;
+                        sourceState.selectStatusDefinition = selectStatusDefinition;
                         let acknowledged = true;
                         for (const member of group) {
+                            const selected = selectStatusDefinition?.(member) ?? true;
+                            const memberStatus = selected ? status : { state: 'observing' as const, code: 'none' };
                             const report = {
                                 kind: 'source', automationId: member.automationId, triggerId: member.triggerId, triggerRevision: member.triggerRevision,
-                                eventRef: member.eventRef, sourceSelectorId: member.sourceSelectorId, ...status,
-                                nextRetryAt: status.state === 'observing' ? null : nextRetryAt,
+                                eventRef: member.eventRef, sourceSelectorId: member.sourceSelectorId, ...memberStatus,
+                                nextRetryAt: memberStatus.state === 'observing' ? null : nextRetryAt,
                                 observedDelta: 0, admittedDelta: 0, skippedDelta: 0,
                             } satisfies PluginActionInputById['automation.event.source.status.report'];
                             const key = statusKey(member);
                             const signature = createCanonicalJsonSigningInput(report);
                             if (reportedStatuses.get(key) === signature) continue;
                             if (await reportPluginEventSourceStatus(cycleContext, report)) reportedStatuses.set(key, signature);
-                            else acknowledged = false;
+                            else if (selected) acknowledged = false;
                         }
                         return acknowledged;
                     };
@@ -413,7 +423,7 @@ export async function runCheckpointedPluginEventObserverV1<TSource, TCheckpoint>
                         result: PluginCheckpointedEventAttemptResultV1<TCheckpoint>, disposition: PluginEventDispositionV1) => {
                         if (result.checkpoint === undefined) return;
                         // Once saved, the new baseline cannot show this gap again.
-                        if (result.status?.code === 'observation_gap' && !(await reportSource(result.status, result.nextEligibleAt))) {
+                        if (result.status?.code === 'observation_gap' && !(await reportSource(result.status, result.nextEligibleAt, result.selectStatusDefinition))) {
                             throw new Error('Event source gap report was not acknowledged');
                         }
                         cycleContext.signal.throwIfAborted();
@@ -445,7 +455,7 @@ export async function runCheckpointedPluginEventObserverV1<TSource, TCheckpoint>
                         }
                         if (disposition.failure !== undefined && nextEligibleAt !== null) {
                             await reportSource({ state: 'backingOff', code: disposition.failure.code }, nextEligibleAt);
-                        } else if (disposition.failure === undefined && result.status !== undefined) await reportSource(result.status, nextEligibleAt);
+                        } else if (disposition.failure === undefined && result.status !== undefined) await reportSource(result.status, nextEligibleAt, result.selectStatusDefinition);
                         else if (result.observations.length === 0 && disposition.kind === 'checkpointSafe') await reportSource({ state: 'observing', code: 'none' }, null);
                     };
                     try {
@@ -464,7 +474,7 @@ export async function runCheckpointedPluginEventObserverV1<TSource, TCheckpoint>
                         if (!requested && (next === null || (next !== undefined && next > now()))) {
                             // A new subscriber inherits this source's last produced status;
                             // per-member acknowledgement signatures only suppress equal writes.
-                            if (sourceState.status) await reportSource(sourceState.status, next);
+                            if (sourceState.status) await reportSource(sourceState.status, next, sourceState.selectStatusDefinition);
                             continue;
                         }
                         const decoded = source.decode(definition);

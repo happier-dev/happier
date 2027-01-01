@@ -173,6 +173,10 @@ type FolderRecipients = ReadonlyMap<string, PluginCheckpointedEventSourceDefinit
 function folderRecipientKey({ automationId, triggerId, triggerRevision, sourceSelectorId }: PluginCheckpointedEventSourceDefinitionV1): string {
     return JSON.stringify([automationId, triggerId, triggerRevision, sourceSelectorId]);
 }
+/** An edited trigger is still the same one: it lived through a gap that began before the edit. */
+function folderTriggerKey({ automationId, triggerId }: PluginCheckpointedEventSourceDefinitionV1): string {
+    return JSON.stringify([automationId, triggerId]);
+}
 type FolderReadContext = Pick<PluginInvocationContext, 'chosenMachine' | 'signal'>;
 type FolderWatcherRef = NonNullable<BackgroundServiceContext['materialization']>;
 type FolderArrivalAdapter = PluginCheckpointedEventSourceAdapterV1<FolderArrivalSourceConfigV1, FolderCheckpointCandidate> & Readonly<{
@@ -342,6 +346,8 @@ export function createFolderArrivalEventSourceAdapter(
         /** Attaching ends a time in which a saved watch was lost; not so right after its last trigger was turned on again. */
         attachEndsGap: boolean;
         recipients: FolderRecipients;
+        /** The triggers that were watching when the latest gap was found and have stayed since. */
+        gapTriggers: Set<string>;
         /** Retry the observation and its matching baseline together until the checkpoint is saved. */
         pendingCheckpoint: PluginCheckpointedEventAttemptResultV1<FolderCheckpointCandidate> | null;
         baselineFiles?: FolderCheckpointV1['files'];
@@ -541,6 +547,7 @@ export function createFolderArrivalEventSourceAdapter(
             observationGap: false,
             attachEndsGap: !turnedOff.delete(stateKey),
             recipients: new Map(definitions.map(definition => [folderRecipientKey(definition), definition])),
+            gapTriggers: new Set(),
             pendingCheckpoint: null,
             settleTimers: new Map(),
             folderRefresh,
@@ -726,6 +733,8 @@ export function createFolderArrivalEventSourceAdapter(
                 const recipients = activeRecipients.get(key);
                 if (recipients) {
                     state.recipients = recipients;
+                    const watching = new Set([...recipients.values()].map(folderTriggerKey));
+                    for (const trigger of state.gapTriggers) if (!watching.has(trigger)) state.gapTriggers.delete(trigger);
                 } else {
                     disposeWatchState(state);
                     liveWatchers.delete(key);
@@ -849,6 +858,8 @@ export function createFolderArrivalEventSourceAdapter(
             }
             const gap = (newlyAttached && state.attachEndsGap) || (scanArrivals !== undefined && scanArrivals.size > 0);
             state.attachEndsGap = true;
+            const gapTriggers = new Set([...state.recipients.values()].map(folderTriggerKey));
+            if (gap) state.gapTriggers = gapTriggers;
             const status = gap
                 ? { state: 'attention' as const, code: 'observation_gap', lastObservedAt: observedAt }
                 : watcherDegraded ? { state: 'attention' as const, code: 'watcher_error' } : undefined;
@@ -932,6 +943,7 @@ export function createFolderArrivalEventSourceAdapter(
                 complete: true,
                 nextEligibleAt: null,
                 ...(status ? { status } : {}),
+                ...(gap ? { selectStatusDefinition: (member: PluginCheckpointedEventSourceDefinitionV1) => gapTriggers.has(folderTriggerKey(member)) } : {}),
             };
             // Keep the classified identities and gap date while Machine routing is unavailable.
             if (observations.length > 0 || gap) state.pendingCheckpoint = result;
