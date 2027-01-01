@@ -851,6 +851,49 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
         }, { authentication: "real" });
     });
 
+    it.each(["current Full guest", "another guest", "withdrawn", "Restricted"] as const)(
+        "only accepts a pick for the current Full guest without committed placement (%s)", async access => {
+            const f = await fixture(true);
+            await shareMachine(f, "full");
+            await pairInstallation(f);
+            await f.connectAccount();
+            const target = f.target(f.sessionA.id);
+            const grant = f.connectedGrant(target.sessionId);
+            const url = `/v1/sessions/${target.sessionId}/machine-secret-grants`;
+            let accountId = f.account.id;
+            if (access === "another guest") {
+                const other = await db.account.create({ data: { encryptionMode: "plain" }, select: { id: true } });
+                await shareMachine({ ...f, account: other }, "full");
+                accountId = other.id;
+            } else if (access === "withdrawn") {
+                expect(await inTx(tx => removeMachineAccessGrantInTx(tx, {
+                    actorAccountId: f.custodian.id, machineId: target.machineId,
+                    principal: { kind: "account", accountId },
+                }))).toMatchObject({ kind: "removed", effectiveAccess: "none" });
+            } else if (access === "Restricted") {
+                await shareMachine(f, "restricted");
+            }
+            const token = await auth.createToken(accountId, undefined, { kind: "account", authority: "present_user", signIn: "new" });
+            const headers = { authorization: `Bearer ${token}` };
+            await withAuthenticatedTestApp(sessionRoutes, async app => {
+                const current = access === "current Full guest";
+                const discovery = await app.inject({ method: "GET", url: `${url}/lent?project=1`, headers });
+                expect(discovery.statusCode).toBe(200);
+                const restricted = access === "Restricted";
+                expect(discovery.json().projectSelection).toEqual(current || restricted ? expect.objectContaining({
+                    machineId: target.machineId, installationId: target.installationId, custodianAccountId: f.custodian.id,
+                    ...(restricted ? { accessRestricted: true } : {}),
+                }) : null);
+                const picked = await app.inject({ method: "POST", url, headers, payload: {
+                    operation: "set", ...target, grants: [grant], connectedAccountPick: true,
+                } });
+                expect(picked.statusCode, picked.body).toBe(current ? 200 : access === "another guest" ? 404 : 403);
+                expect(picked.json()).toEqual(current ? { ok: true, grants: [grant] }
+                    : { ok: false, error: access === "another guest" ? "session_unavailable" : "machine_unavailable" });
+            }, { authentication: "real" });
+            expect(await db.machineSecretGrant.count({ where: { sessionId: target.sessionId } })).toBe(access === "current Full guest" ? 1 : 0);
+        });
+
     it("lends one currently usable guest Project to its attached installation after Session start", async () => {
         const f = await fixture(true);
         await shareMachine(f, "full");

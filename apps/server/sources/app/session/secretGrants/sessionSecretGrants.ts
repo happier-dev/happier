@@ -192,8 +192,12 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
     const exactTarget = (grant: MachineSessionSecretGrantV1) => grant.sessionId === target.sessionId
         && grant.machineId === target.machineId && grant.installationId === target.installationId;
     if (request.operation === 'set' || request.operation === 'pick') {
-        const admission = await readCurrentAttachedRunMachineAdmissionInTx({ tx, accountId: actorAccountId,
-            sessionId: target.sessionId, machineId: target.machineId, lockAuthority: true, currentAccessOnly: changesAttachedSelection });
+        const pickPlacement = picksConnectedAccount
+            ? await readGuestSessionSelectionPlacementInTx(tx, session, target.machineId) : undefined;
+        if (pickPlacement?.accessRestricted && session.runtimeMachineTarget == null) return failure('machine_unavailable');
+        const admission = picksConnectedAccount ? pickPlacement?.admission
+            : await readCurrentAttachedRunMachineAdmissionInTx({ tx, accountId: actorAccountId,
+                sessionId: target.sessionId, machineId: target.machineId, lockAuthority: true, currentAccessOnly: changesProject });
         if (admission?.installationId !== target.installationId) return failure('machine_unavailable');
         const { machineId } = target;
         const recipient = await readMachineInstallationRecipientInTx(tx, { machineId, ...(actor.enrolledStepIssuer ? { enrolledForRun: true } : {}) });
@@ -205,7 +209,8 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
         const selectsAttachedSavedSecrets = actor.attachedSavedSecretIssuer && !publicationProof
             && session.originKind !== 'run_step' && session.encryptionMode === 'e2ee'
             && issued.length > 0 && issued.every(({ credential }) => credential.kind === 'savedSecret');
-        const placement = changesAttachedSelection || selectsAttachedSavedSecrets ? readStoredSessionMachineBinding(session) : undefined;
+        const placement = picksConnectedAccount ? pickPlacement?.target
+            : changesProject || selectsAttachedSavedSecrets ? readStoredSessionMachineBinding(session) : undefined;
         const attachedForeignInstallation = admission.custodianAccountId !== actorAccountId && placement?.machineId === target.machineId
             && placement.installationId === target.installationId && placement.homeId === recipient.recipient.homeId;
         if (changesAttachedSelection) {
@@ -607,36 +612,48 @@ export async function readSessionLentAccountsInTx(tx: Tx, input: Readonly<{ acco
             grant.machineId === machineId && grant.installationId === installationId) } : {}) };
 }
 
-/** The current committed guest placement supplies the recipient even before the person has lent a Project. */
+/**
+ * The guest's current selection recipient. A refused start with no committed
+ * placement can discover its sole current guest computer.
+ */
+async function readGuestSessionSelectionPlacementInTx(
+    tx: Tx,
+    session: Parameters<typeof readStoredSessionMachineBinding>[0],
+    writeMachineId?: string,
+) {
+    if (session.archivedAt !== null) return null;
+    const stored = readStoredSessionMachineBinding(session);
+    if (!stored && session.runtimeMachineTarget != null) return null;
+    const { accountId, id: sessionId } = session;
+    const candidates = stored ? [{ machineId: stored.machineId }]
+        : await tx.accessKey.findMany({ where: { accountId, sessionId }, select: { machineId: true } });
+    const current: NonNullable<Awaited<ReturnType<typeof readCurrentAttachedRunMachineAdmissionInTx>>>[] = [];
+    for (const { machineId } of candidates) {
+        const admission = await readCurrentAttachedRunMachineAdmissionInTx({ tx, accountId, sessionId, machineId,
+            currentAccessOnly: true, lockAuthority: writeMachineId === machineId });
+        if (admission) current.push(admission);
+    }
+    const [admission] = current;
+    if (current.length !== 1 || !admission || admission.custodianAccountId === accountId) return null;
+    const { machineId, installationId } = admission;
+    if (writeMachineId !== undefined && writeMachineId !== machineId) return null;
+    if (stored && stored.installationId !== installationId) return null;
+    const accessRestricted = !await hasFullGuestSignInAccessInTx(tx, { machineId, accountId });
+    const homeId = stored?.homeId ?? await readCurrentServerIdentityId(process.env, tx);
+    if (!homeId) return null;
+    return { target: { homeId, accountId, sessionId, machineId, installationId }, admission, accessRestricted };
+}
+
 export async function readSessionProjectSelectionInTx(tx: Tx, input: Readonly<{
     accountId: string; sessionId: string;
 }>): Promise<SessionProjectSelectionV1 | null> {
     const session = await tx.session.findUnique({ where: { id: input.sessionId },
         select: { id: true, accountId: true, archivedAt: true, runtimeMachineTarget: true } });
     if (!session || session.accountId !== input.accountId) return null;
-    let target = readStoredSessionMachineBinding(session);
-    if (!target) {
-        const keys = await tx.accessKey.findMany({ where: { accountId: input.accountId, sessionId: input.sessionId },
-            select: { machineId: true } });
-        const current: Array<{
-            machineId: string;
-            admission: NonNullable<Awaited<ReturnType<typeof readCurrentAttachedRunMachineAdmissionInTx>>>;
-        }> = [];
-        for (const key of keys) {
-            const admission = await readCurrentAttachedRunMachineAdmissionInTx({ tx, ...input, machineId: key.machineId, currentAccessOnly: true });
-            if (admission) current.push({ machineId: key.machineId, admission });
-        }
-        if (current.length === 1 && current[0].admission.custodianAccountId !== input.accountId) {
-            const homeId = await readCurrentServerIdentityId(process.env, tx);
-            if (!homeId) return null;
-            target = { homeId, accountId: input.accountId, sessionId: input.sessionId,
-                machineId: current[0].machineId, installationId: current[0].admission.installationId };
-        }
-    }
-    if (!target) return null;
+    const placement = await readGuestSessionSelectionPlacementInTx(tx, session);
+    if (!placement) return null;
+    const { target, admission, accessRestricted } = placement;
     const { machineId, installationId } = target;
-    const admission = await readCurrentAttachedRunMachineAdmissionInTx({ tx, ...input, machineId, currentAccessOnly: true });
-    if (!admission || admission.installationId !== installationId || admission.custodianAccountId === input.accountId) return null;
     const installation = await readLentInstallationInTx(tx, { ...input, machineId, installationId,
         admittedCustodianAccountId: admission.custodianAccountId });
     if (!installation || installation.homeId !== target.homeId) return null;
@@ -646,7 +663,7 @@ export async function readSessionProjectSelectionInTx(tx: Tx, input: Readonly<{
     const workspaceRef = project && await isSessionGrantProjectAvailableInTx(tx, { ...input, machineId, project }) ? project : null;
     const hasProject = workspaceRef !== null || Boolean(row?.name === null && row.contentEnvelope);
     return { ...installation, machineId, installationId, workspaceRef, hasProject,
-        ...(await hasFullGuestSignInAccessInTx(tx, { machineId, accountId: input.accountId }) ? {} : { accessRestricted: true as const }) };
+        ...(accessRestricted ? { accessRestricted: true as const } : {}) };
 }
 
 async function readLentInstallationInTx(tx: Tx, input: Readonly<{

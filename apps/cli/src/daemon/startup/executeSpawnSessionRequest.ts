@@ -963,6 +963,7 @@ export async function executeSpawnSessionRequest(
             };
 
         let committedBirth: Pick<CommittedDaemonLaunchSession, 'sessionId' | 'created' | 'starting'> | null = null;
+        let cleanupRefusedCrewRequester: (() => Promise<void>) | undefined;
         const executeLaunch = async (): Promise<SpawnSessionResult> => {
         try {
             const cleanupSpawnResources = async () => {
@@ -1885,7 +1886,18 @@ export async function executeSpawnSessionRequest(
                     return await refuseSpawn(projectDaemonSpawnUnavailable('requester_session_custody_unavailable', 'Requester Session custody unavailable'));
                 }
                 launchOptions = { ...launchOptions, requesterSessionCredentialFile: custody.path };
-                launchResourceScope.register({ onFailure: custody.cleanup, onExit: () => undefined });
+                launchResourceScope.register({
+                    onFailure: () => {
+                        // A fresh Crew Session can survive a launch refusal. Its
+                        // settlement decides whether to keep its bound requester.
+                        if (committedLaunchSession?.created && options.initialSessionRolesV1?.startedCrewRow) {
+                            cleanupRefusedCrewRequester = custody.cleanup;
+                            return;
+                        }
+                        return custody.cleanup();
+                    },
+                    onExit: () => undefined,
+                });
             }
             // The start also brought its person's Off and Ask choices, with Restricted access too.
             if (scopedSessionRequester && scopedStartAuthorization) {
@@ -3099,6 +3111,11 @@ export async function executeSpawnSessionRequest(
                 ? { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.CANCELLED, errorMessage: 'cancelled' } : ended;
             if (!committed) return result;
             if (committed.created && runnerGone) {
+                const waitsForSignIn = waitsForAgentSignIn(result.errorCode, options.initialSessionRolesV1);
+                if (waitsForSignIn && cleanupRefusedCrewRequester) {
+                    requesterRuntime?.bootstrap.transferLaunchCleanup();
+                    cleanupRefusedCrewRequester = undefined;
+                }
                 await committed.starting?.settle(committed.sessionId);
                 // Another person's Session belongs to them, so this Machine settles it with the start they signed.
                 if (scopedSessionRequester) {
@@ -3116,7 +3133,7 @@ export async function executeSpawnSessionRequest(
                 // Same-key Retry needs the admitted managed target. A terminal
                 // refusal or a person's Cancel releases its creation scope.
                 if (!(options.manager && waitsForConnectedAccount === true)
-                    && !waitsForAgentSignIn(result.errorCode, options.initialSessionRolesV1)
+                    && !waitsForSignIn
                     && (!options.managedTargetPlacement || personCancelled || !projectSessionSpawnFailure(result).retryable)) {
                     await archiveSessionOnceInactive({ token: params.credentials.token,
                         sessionId: committed.sessionId,
@@ -3128,6 +3145,9 @@ export async function executeSpawnSessionRequest(
             }
             return { ...result, sessionId: committed.sessionId };
         } finally {
+            await cleanupRefusedCrewRequester?.().catch(() => {
+                logger.warn('[DAEMON RUN] Could not release the requester of the refused Crew start');
+            });
             (committedBirth as Pick<CommittedDaemonLaunchSession, 'starting'> | null)?.starting?.releasePreparation();
             stopObservingCancellation?.();
         }
