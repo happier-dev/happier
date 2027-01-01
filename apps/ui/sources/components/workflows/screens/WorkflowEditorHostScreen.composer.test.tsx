@@ -23,7 +23,7 @@ import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, 
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { getActionSpec} from '@happier-dev/protocol/actions/actionSpecs';
-import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, MACHINES_COMMAND_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { StrictJsonValueSchema} from '@happier-dev/protocol/json/strictJsonValue';
 import { WorkflowRunStartRequestV1Schema, WorkflowInvocationListRequestV1Schema,
     type WorkflowRunGetResultV1} from '@happier-dev/protocol/workflows/actionsV1';
@@ -3708,17 +3708,23 @@ describe('editor workflow composer', () => {
         expect(body.props.draftStore.get().blocks).toHaveLength(3);
     });
 
-    it.each(['completed', 'failed'] as const)('uses the inspected producer for Test step after %s', async outcome => {
+    it.each(['completed', 'failed', 'reading', 'optional reading', 'reading with a seed and pin'] as const)('uses the inspected producer for Test step after %s', async outcome => {
         const definitionId = '8fab3a81-5e64-4000-8000-000000000057';
         const project = { machineId: 'machine-1', directory: '/repo' };
-        const producer: WorkflowBlock = { kind: 'code', id: 'check', input: [], code: 'return "Fresh result";' };
+        const reportsReading = outcome.includes('reading');
+        const seedWithPin = outcome === 'reading with a seed and pin';
+        const producer: WorkflowBlock = reportsReading ? {
+            kind: 'action', id: 'check', actionId: MACHINES_COMMAND_RUN_ACTION_ID_V1,
+            report: { kind: 'reading' }, input: { command: { kind: 'literal', value: 'echo reading' } },
+        } : { kind: 'code', id: 'check', input: [], code: 'return "Fresh result";' };
         const path = { blockId: producer.id, scope: [] };
-        const definition = createWorkflowDefinitionFixture({ inputs: [], blocks: [
-            producer,
-            { kind: 'code', id: 'consume', input: [
-                { kind: 'result', producer: { blockId: producer.id, scope: { kind: 'current' } }, path: [] },
-            ], code: 'return input[0];' },
-        ] });
+        const result = { kind: 'result', producer: { blockId: producer.id, scope: { kind: 'current' } },
+            path: reportsReading ? ['reading'] : [] } as const;
+        const consumer: WorkflowBlock = outcome === 'optional reading'
+            ? { kind: 'action', id: 'consume', actionId: MACHINES_COMMAND_RUN_ACTION_ID_V1,
+                input: { command: { kind: 'literal', value: 'echo optional' }, stdin: { ...result, optional: true } } }
+            : { kind: 'code', id: 'consume', input: [result], code: 'return input[0];' };
+        const definition = createWorkflowDefinitionFixture({ inputs: [], blocks: [producer, consumer] });
         await seedSavedDefinition(definitionId, definition);
         const runs = [
             createWorkflowRunSummaryFixture({ id: '8fab3a81-5e64-4000-8000-000000000058',
@@ -3751,22 +3757,42 @@ describe('editor workflow composer', () => {
             const root = createWorkflowInvocationIndexFixture({ id: 'root', runId: run.id, lifecycle: current ? 'running' : 'completed' });
             const check = createWorkflowInvocationIndexFixture({ id: 'check', runId: run.id, parentRecordId: root.id, sequence: '1',
                 memberOrdinal: '0', contentRevision: String(parentRevision),
-                lifecycle: !current ? 'completed' : !advanced ? 'running' : outcome });
+                lifecycle: !current || reportsReading ? 'completed' : !advanced ? 'running' : outcome === 'failed' ? 'failed' : 'completed' });
             const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', blockKind: producer.kind,
                 invocationPath: path, logicalInvocationRecordId: check.id, attempt: check.attempt,
-                ...(check.lifecycle === 'completed' ? { result: current ? 'Fresh result' : 'Older result' } : {}),
+                ...(check.lifecycle === 'completed' ? { result: reportsReading ? { reading: 'Ordinary output' }
+                    : current ? 'Fresh result' : 'Older result' } : {}),
+                ...(reportsReading && { reading: {
+                    reading: { kind: 'value', measure: current ? 'Latest measurement' : 'Prior measurement', subject: 'Page', unit: 's', value: 3.8,
+                        coverage: 'complete', period: { from: 1, to: 2 } },
+                    source: { revision: '2c6a5cb', environment: 'local', runner: 'computer',
+                        invocation: { runId: run.id, invocationRecordId: check.id, invocationAttempt: check.attempt } },
+                } }),
             });
+            const consume = !current && seedWithPin ? createWorkflowInvocationIndexFixture({
+                id: 'consume', runId: run.id, parentRecordId: root.id, sequence: '2', memberOrdinal: '1', lifecycle: 'completed',
+            }) : undefined;
             if ('progressEnvelopes' in input && input.progressEnvelopes === true) {
+                if (consume && 'invocationId' in input && input.invocationId === consume.id) {
+                    const consumerProgress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
+                        blockKind: 'code', invocationPath: { blockId: 'consume', scope: [] }, logicalInvocationRecordId: consume.id,
+                        attempt: consume.attempt, result: 'Prior consumption' });
+                    return { body: { invocations: [consume], parentRevision, keyCensus: runKeyCensus(run.id),
+                        progressEnvelopesByInvocationId: { [consume.id]: storedProgress({ index: consume, parentRevision, progress: consumerProgress }, 'account-a') } } };
+                }
                 return { body: { invocations: [check], parentRevision, keyCensus: runKeyCensus(run.id),
                     progressEnvelopesByInvocationId: { [check.id]: storedProgress({ index: check, parentRevision, progress }, 'account-a') } } };
             }
-            return { body: { invocations: [root, check], parentRevision, keyCensus: runKeyCensus(run.id) } };
+            return { body: { invocations: consume ? [root, check, consume] : [root, check], parentRevision, keyCensus: runKeyCensus(run.id) } };
         } });
         runStart.mockImplementation(async request => ({ admission: 'created',
             run: createWorkflowRunSummaryFixture({ id: request.runId, sourceArtifactId: definitionId }) }));
         const screen = await renderScreen(<AppPaneProvider><WorkflowEditorHostScreen source={{ kind: 'saved', definitionId }} /></AppPaneProvider>, {
             createNodeMock: () => ({ measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) => receive(600, 100, 160, 40) }),
         });
+        const { WorkflowStepIoOverlay } = await import('../editor/stepIo/WorkflowStepIoOverlay');
+        let pinScope: React.ComponentProps<typeof WorkflowStepIoOverlay>['pinScope'] = null;
+        const { pinWorkflowOutput, unpinWorkflowOutput } = await import('@/sync/domains/workflows/workflowPinnedOutputs');
         try {
             await screen.pressByTestIdAsync('workflow-editor-view:flow');
             await screen.pressByTestIdAsync('workflow-editor-flow-node-consume');
@@ -3776,18 +3802,52 @@ describe('editor workflow composer', () => {
                 .some(input => input && typeof input === 'object' && 'runId' in input && input.runId === runId
                     && 'progressEnvelopes' in input && input.progressEnvelopes === true);
             await waitForHomeGovernance(() => {
-                expect(bodyRead(earlier.id)).toBe(true);
+                if (!reportsReading) expect(bodyRead(earlier.id)).toBe(true);
                 expect(screen.findByTestId(testStep)?.props.disabled).toBe(false);
             });
-            advanced = true;
-            const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
-            await act(async () => publishHomeAccountChange(appliedHome.serverId, [`workflow-run:${latest.id}`]));
-            await waitForHomeGovernance(() => expect(
-                getStorage().getState().workflowRunInvocationsByRunId[workflowRunStoreKey(latest.id)]?.factsById.check?.lifecycle,
-            ).toBe(outcome));
-            await vi.waitFor(() => expect(screen.findByTestId(testStep)?.props.disabled).toBe(false));
+            if (reportsReading) {
+                if (screen.findByTestId(`${io}-tabs:input`)) await screen.pressByTestIdAsync(`${io}-tabs:input`);
+                await screen.pressByTestIdAsync(`${io}-input-mode:values`);
+                await waitForHomeGovernance(() => expect(bodyRead(latest.id)).toBe(true));
+                await vi.waitFor(() => expect(screen.getTextContent()).toContain('Latest measurement'));
+                if (seedWithPin) {
+                    const select = async (id: string, measurement: string) => {
+                        await act(async () => screen.root.findByType(WorkflowStepIoOverlay).props.onSelectRun(id));
+                        await vi.waitFor(() => {
+                            expect(screen.getTextContent()).toContain(measurement);
+                            expect(screen.findByTestId(testStep)?.props.disabled).toBe(false);
+                        });
+                    };
+                    await select(earlier.id, 'Prior measurement');
+                    const scope = screen.root.findByType(WorkflowStepIoOverlay).props.pinScope;
+                    if (!scope) throw new Error('Expected the editor pin scope');
+                    pinScope = scope;
+                    await act(async () => pinWorkflowOutput(scope.scope, scope.workflowId, {
+                        occurrencePath: path, output: { reading: 'Ordinary pin' },
+                    }));
+                    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Ordinary pin'));
+                    expect(screen.getTextContent()).not.toContain('Prior measurement');
+                    await screen.pressByTestIdAsync(testStep);
+                    expect(screen.getTextContent()).toContain('workflows.run.stepIo.testNeedsResult');
+                    expect(startRequests()).toHaveLength(0);
+                    await act(async () => unpinWorkflowOutput(scope.scope, scope.workflowId, path));
+                    await select(latest.id, 'Latest measurement');
+                    await screen.pressByTestIdAsync(testStep);
+                    expect(screen.getTextContent()).toContain('workflows.run.stepIo.testNeedsResult');
+                    expect(startRequests()).toHaveLength(0);
+                    await select(earlier.id, 'Prior measurement');
+                }
+            } else {
+                advanced = true;
+                const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+                await act(async () => publishHomeAccountChange(appliedHome.serverId, [`workflow-run:${latest.id}`]));
+                await waitForHomeGovernance(() => expect(
+                    getStorage().getState().workflowRunInvocationsByRunId[workflowRunStoreKey(latest.id)]?.factsById.check?.lifecycle,
+                ).toBe(outcome));
+                await vi.waitFor(() => expect(screen.findByTestId(testStep)?.props.disabled).toBe(false));
+            }
             await screen.pressByTestIdAsync(testStep);
-            if (outcome === 'failed') {
+            if (outcome === 'failed' || outcome === 'reading') {
                 expect(screen.getTextContent()).toContain('workflows.run.stepIo.testNeedsResult');
                 expect(startRequests()).toHaveLength(0);
                 return;
@@ -3796,10 +3856,18 @@ describe('editor workflow composer', () => {
             const review = screen.findByTestId(start);
             if (review) await screen.pressByTestIdAsync(start);
             await waitForHomeGovernance(() => expect(startRequests()).toHaveLength(1));
-            expect(startRequests()[0]?.source).toMatchObject({
-                testStep: { fromOccurrencePath: { blockId: 'consume', scope: [] }, mockOutputs: [{ occurrencePath: path, output: 'Fresh result' }] },
-            });
+            const source = startRequests()[0]?.source;
+            if (reportsReading) {
+                expect(source).not.toHaveProperty('testStep.mockOutputs');
+                if (seedWithPin) expect(source).toHaveProperty('testStep.seed', { seededFromRunId: earlier.id, sourceAttemptId: 'consume' });
+                else expect(source).not.toHaveProperty('testStep.seed');
+            } else {
+                expect(source).toMatchObject({
+                    testStep: { fromOccurrencePath: { blockId: 'consume', scope: [] }, mockOutputs: [{ occurrencePath: path, output: 'Fresh result' }] },
+                });
+            }
         } finally {
+            if (pinScope) unpinWorkflowOutput(pinScope.scope, pinScope.workflowId, path);
             await screen.unmount();
         }
     });

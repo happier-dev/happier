@@ -105,7 +105,7 @@ import {
   createWorkflowTestStepResultPlanner,
   resolveWorkflowStepOccurrencePath,
   workflowEditorBlockIdForRunOccurrence,
-  type WorkflowTestStepResultRead,
+  type WorkflowTestStepResultPlan,
 } from './workflowStepOccurrence';
 
 export type WorkflowStepIoCentreTab = 'step' | 'settings';
@@ -137,7 +137,7 @@ type WorkflowStepIoExpansion = Readonly<{ expanded: boolean; onChange: (expanded
 type WorkflowStepIoNavigation = Readonly<{ onShowResult: () => void }>;
 type WorkflowStepIoSettings = React.ReactNode | ((navigation: WorkflowStepIoNavigation) => React.ReactNode);
 
-const NO_RESULT_READS: readonly WorkflowTestStepResultRead[] = Object.freeze([]);
+
 const NO_PINS: readonly WorkflowPinnedOutput[] = Object.freeze([]);
 
 function readBlockFacts(
@@ -317,22 +317,29 @@ export function WorkflowStepIoOverlay(
   const selectedSeed = !previousSource && invocationId && props.runId && props.canSeedRun
     ? { seededFromRunId: props.runId, sourceAttemptId: invocationId } : undefined;
   const seed = retainedSource?.seed ?? selectedSeed;
+  // A recorded occurrence supplies its accepted inputs even when this editor cannot attach a replay seed.
+  const sourceInputs = retainedSource
+    ? selectedDetail?.acceptedContext.inputs ?? retainedSource.sourceInputs
+    : invocationId ? selectedDetail?.acceptedContext.inputs : undefined;
   // Without a Run that reached this step, its earlier results come from the last Run that has them.
   const resultReads = useWorkflowEditorSelector(draftStore, (draft) => {
-    if (!canTestStep || seed !== undefined) return null;
+    if (!canTestStep || (seed !== undefined && pins.length === 0)) return null;
     const planner = createWorkflowTestStepResultPlanner(draft, occurrence);
-    return planner.dynamic ? 'dynamic' : JSON.stringify(planner.plan().reads);
+    if (seed !== undefined) return JSON.stringify(planner.plan(sourceInputs, undefined, pins));
+    return planner.dynamic ? 'dynamic' : JSON.stringify(planner.plan());
   });
-  const neededResults = React.useMemo((): readonly WorkflowTestStepResultRead[] => resultReads === null || resultReads === 'dynamic'
-    ? NO_RESULT_READS : (JSON.parse(resultReads) as WorkflowTestStepResultRead[]).filter(({ occurrencePath }) =>
-      !pins.some(pin => sameStrictJsonValue(pin.occurrencePath, occurrencePath))), [pins, resultReads]);
+  const neededResults = React.useMemo((): WorkflowTestStepResultPlan | undefined => {
+    if (resultReads === null || resultReads === 'dynamic') return undefined;
+    const plan = JSON.parse(resultReads) as WorkflowTestStepResultPlan;
+    return { ...plan, reads: plan.reads.filter(({ occurrencePath }) =>
+      !pins.some(pin => sameStrictJsonValue(pin.occurrencePath, occurrencePath))) };
+  }, [pins, resultReads]);
   const recentRunIds = React.useMemo(() => [...new Set([...(props.runId === null ? [] : [props.runId]),
     ...props.runChoices.map(run => run.id)])], [props.runChoices, props.runId]);
-  const lastResults = useWorkflowTestStepResults({ enabled: neededResults.length > 0 && !sourceUnresolved,
+  const lastResults = useWorkflowTestStepResults({ enabled: Boolean(neededResults?.reads.length) && !sourceUnresolved,
     needed: neededResults, runIds: recentRunIds, retained: previousSource?.lastResults, lifetime: props.runLifetime });
   const testStepBusy = props.testStepPending === true || lastResults.searching || (sourceUnresolved && props.runHistory.failure === null);
-  const missingResults = neededResults.filter(({ occurrencePath, optional }) =>
-    !optional && !lastResults.results.some(result => sameStrictJsonValue(result.occurrencePath, occurrencePath)));
+  const missingResults = lastResults.missing;
   const [missingResultsAsked, setMissingResultsAsked] = React.useState(false);
   const [kind, name, label, runs, agentId] =
     facts === null ? [null, '', '', '', null] : (JSON.parse(facts) as [WorkflowBlockShownKind, string, string, string, string | null]);
@@ -476,13 +483,13 @@ export function WorkflowStepIoOverlay(
   const stepNumber = position === null ? null : (JSON.parse(position) as [number])[0];
   const [stepPosition, stepTotal, previousId, nextId] = position === null || props.onOpenBlock === undefined
     ? [null, null, null, null] : (JSON.parse(position) as [number, number, string | null, string | null]);
-  const stepNames = (reads: readonly WorkflowTestStepResultRead[]) => joinList(reads.map(({ occurrencePath }) => {
-    const producer = findWorkflowBlock(draftStore.get(), occurrencePath.blockId);
-    return producer === null ? occurrencePath.blockId : workflowBlockReferenceLabel(producer);
+  const stepNames = (ids: readonly string[]) => joinList(ids.map(blockId => {
+    const producer = findWorkflowBlock(draftStore.get(), blockId);
+    return producer === null ? blockId : workflowBlockReferenceLabel(producer);
   }));
   const testStepNote = missingResults.length > 0
     ? missingResultsAsked && !lastResults.searching ? t('workflows.run.stepIo.testNeedsResult', { steps: stepNames(missingResults) }) : null
-    : lastResults.results.length > 0 ? t('workflows.run.stepIo.testUsesLastResult', { steps: stepNames(lastResults.results) }) : null;
+    : lastResults.results.length > 0 ? t('workflows.run.stepIo.testUsesLastResult', { steps: stepNames(lastResults.results.map(({ occurrencePath }) => occurrencePath.blockId)) }) : null;
   // The debugged occurrence says beside the name how it ended, in place of the retry it was configured with.
   const debuggedFact = cut === null ? undefined : occurrences.find(({ fact }) => fact.id === invocationId)?.fact;
   const failedAttempt = debuggedFact?.lifecycle === 'failed' ? debuggedFact.attempt : null;
@@ -560,10 +567,6 @@ export function WorkflowStepIoOverlay(
       setMissingResultsAsked(true);
       return;
     }
-    // A recorded occurrence supplies its accepted inputs even when this editor cannot attach a replay seed.
-    const sourceInputs = retainedSource
-      ? selectedDetail?.acceptedContext.inputs ?? retainedSource.sourceInputs
-      : invocationId ? selectedDetail?.acceptedContext.inputs : undefined;
     const eventSourceRunId = props.useRecordedEventForTest
       ? retainedSource?.eventSourceRunId ?? (selectedDetail?.triggerEventValues?.length ? selectedDetail.run.id : undefined)
       : undefined;
@@ -580,7 +583,7 @@ export function WorkflowStepIoOverlay(
       ...(resultReads === 'dynamic' ? {
         resultSelection: { draft: draftStore.get(), runIds: recentRunIds, lifetime: props.runLifetime },
         lastResults: previousSource?.lastResults,
-      } : neededResults.length === 0 ? {} : { lastResults: lastResults.results }),
+      } : neededResults?.reads.length ? { lastResults: lastResults.results } : {}),
       ...(seed === undefined ? {} : { seed }),
       ...(sourceInputs === undefined ? {} : { sourceInputs }),
       ...(eventSourceRunId === undefined ? {} : { eventSourceRunId }),

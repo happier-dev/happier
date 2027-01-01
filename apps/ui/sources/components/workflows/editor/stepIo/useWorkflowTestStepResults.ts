@@ -28,7 +28,7 @@ type Plan = (read: (path: WorkflowInvocationPathV1) => JsonValue | undefined) =>
  */
 export function useWorkflowTestStepResults(input: Readonly<{
   enabled: boolean;
-  needed?: readonly WorkflowTestStepResultRead[];
+  needed?: WorkflowTestStepResultPlan;
   selection?: Readonly<{ key: string; plan: Plan; pins: readonly WorkflowPinnedOutput[] }>;
   runIds: readonly string[];
   retained: readonly WorkflowPinnedOutput[] | undefined;
@@ -65,7 +65,7 @@ export function useWorkflowTestStepResults(input: Readonly<{
   const plan = React.useMemo(() => selection?.plan(path => {
     const result = current(path);
     return 'output' in result ? result.output : undefined;
-  }) ?? { reads: needed ?? [], unresolvedSelectors: [] }, [current, needed, selection]);
+  }) ?? needed ?? { reads: [], missingInputs: [] }, [current, needed, selection]);
   const unresolved = React.useMemo(() => plan.reads.flatMap(read => {
     const result = current(read.occurrencePath);
     return 'nextIndex' in result ? [{ ...read, nextIndex: result.nextIndex }] : [];
@@ -102,7 +102,7 @@ export function useWorkflowTestStepResults(input: Readonly<{
       setState({ ...search, reads });
     }
   }, [factsByPath, nextIndex, progress, runId, runReads, search, settled]);
-  const missing = new Set(plan.unresolvedSelectors);
+  const missing = new Set(plan.missingInputs);
   const results = plan.reads.flatMap(({ occurrencePath, optional }) => {
     const key = JSON.stringify(occurrencePath);
     if (pins.has(key)) return [];
