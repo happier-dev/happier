@@ -35,9 +35,15 @@ describe('FileBinaryState (image previews)', () => {
     afterEach(standardCleanup);
 
     it('does not call a displayed picture a binary file that cannot be displayed', async () => {
-        const screen = await renderScreen(<PhotoState uri="file:///cache/photo.jpg" />);
+        const uri = 'file:///cache/photo.jpg';
+        const screen = await renderScreen(<PhotoState uri={uri} />);
+
+        expect(screen.findAllHostsByTestId('file-image-preview-loading')).toHaveLength(1);
+        expect(screen.getTextContent()).not.toContain(NOTICE);
+        await act(async () => screen.findAllByType('Image')[0].props.onLoad?.({ nativeEvent: { source: { uri, width: 1, height: 1 } } }));
 
         expect(screen.findAllHostsByTestId('file-image-preview')).toHaveLength(1);
+        expect(screen.findAllHostsByTestId('file-image-preview-loading')).toHaveLength(0);
         expect(screen.getTextContent()).toContain(filePath);
         expect(screen.getTextContent()).not.toContain(NOTICE);
         expect(screen.getTextContent()).not.toContain('files.binaryFile');
@@ -47,6 +53,7 @@ describe('FileBinaryState (image previews)', () => {
         const screen = await renderScreen(<PhotoState uri="file:///cache/broken.jpg" />);
 
         await act(async () => screen.findAllByType('Image')[0].props.onError?.({ nativeEvent: { error: 'decode failed' } }));
+        expect(screen.findAllHostsByTestId('file-image-preview-loading')).toHaveLength(0);
         expect(screen.getTextContent()).toContain(NOTICE);
 
         await screen.update(<PhotoState uri="file:///cache/repaired.jpg" />);

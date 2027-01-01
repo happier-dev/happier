@@ -89,6 +89,7 @@ describe('FileBinaryState (svg previews)', () => {
         );
 
         expect(screen.tree.findAllByType('SvgAst' as any).length).toBe(0);
+        expect(screen.findAllHostsByTestId('file-image-preview')).toHaveLength(0);
         expect(screen.getTextContent()).toContain('files.cannotDisplayBinary');
     });
 });
