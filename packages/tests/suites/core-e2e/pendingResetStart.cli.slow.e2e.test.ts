@@ -96,6 +96,7 @@ afterAll(async () => {
   if (failures.length) throw new AggregateError(failures, 'Pending reset-start journey cleanup failed');
 });
 
+// Starting Home, enrolling the Account and Machine, and waiting for daemon control are serial.
 beforeAll(async () => {
   const sourceOptions = [process.env.NODE_OPTIONS, '--import', pathToFileURL(join(repoRootDir(),
     'packages/cli-common/registerSourceRuntime.mjs')).href].filter(Boolean).join(' ');
@@ -162,7 +163,7 @@ beforeAll(async () => {
     HAPPIER_CODEX_PATH: codex, HAPPIER_CODEX_APP_SERVER_BIN: codex, HAPPIER_CODEX_EXECUTION_RUN_TRANSPORT: 'appServer',
     NODE_OPTIONS: [sourceOptions, `--import=${quotaPreload}`].join(' ') };
   daemon = await startTestDaemon({ testDir, happyHomeDir: homeDir, env, requireMachineControlReady: true });
-});
+}, 360_000);
 
 async function waitForPairedContentRoot() {
   const { serversDir } = resolveCliHomeStoragePaths(homeDir);
