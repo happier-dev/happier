@@ -69,6 +69,8 @@ export type SeoOverviewHistory =
   | Exclude<SeoSearchHistory, { kind: 'ready' }>
   | (Extract<SeoSearchHistory, { kind: 'ready' }> & Readonly<{
       offlineCrawlMachine?: string;
+      /** Set while the chosen device or country is being read, or when that read failed: its numbers aren't here yet. */
+      searchRead?: Exclude<SeoSearchHistory, { kind: 'ready' | 'offline' }>;
       /** Null until the first crawl finishes. */
       health: SeoHealth | null;
       healthLine: string;
@@ -264,6 +266,7 @@ function KpiTile(
     kpi: SeoKpi | null;
     label: string;
     plotted: boolean;
+    loading: boolean;
     onToggle?: (() => void) | undefined;
   }>,
 ) {
@@ -280,7 +283,7 @@ function KpiTile(
   };
   if (!props.onToggle) return (
     <Stack testID={testID} style={style}>
-      <SeoKpiFigure kpi={kpi} label={props.label} plotted />
+      <SeoKpiFigure kpi={kpi} label={props.label} loading={props.loading} plotted />
     </Stack>
   );
   return (
@@ -304,7 +307,7 @@ function KpiTile(
           backgroundColor: props.plotted ? theme.colors.text : 'transparent',
         }}
       />
-      <SeoKpiFigure kpi={kpi} label={props.label} plotted={props.plotted} />
+      <SeoKpiFigure kpi={kpi} label={props.label} loading={props.loading} plotted={props.plotted} />
     </HappierPressable>
   );
 }
@@ -523,10 +526,11 @@ function SearchChart(
   }, [props.days]);
   if (series.length === 0) return <Stack style={{ height: (props.summary ? SUMMARY_CHART_HEIGHT : CHART_HEIGHT) + MARKER_BAND }} />;
   return (
-    <Stack style={{ paddingTop: props.markers.length > 0 ? MARKER_BAND : 0 }}>
+    <Stack style={{ paddingTop: props.markers.length > 0 || (props.pending && !props.summary) ? MARKER_BAND : 0 }}>
     <StackedSeriesChart
       theme={theme}
-      label={text('plugins.seo.ui.clicksAndImpressions', 'Clicks and impressions')}
+      label={props.pending ? text('plugins.seo.ui.readingSearchHistory', 'Reading search history')
+        : text('plugins.seo.ui.clicksAndImpressions', 'Clicks and impressions')}
       series={series}
       variant="area"
       size={props.summary ? 'tile' : 'full'}
@@ -625,15 +629,18 @@ export function SearchCard(props: Readonly<{
             key={id}
             label={kpiLabel(id, text)}
             kpi={ready?.kpis.find((kpi) => kpi.id === id) ?? null}
+            loading={history.kind === 'loading'}
             plotted={ready !== null && plotted.includes(id)}
             onToggle={DEFAULT_PLOTTED.includes(id) ? () => toggle(id) : undefined}
           />
         ))}
       </Row>}
       {history.kind !== 'offline' ? <Stack gap="small" style={{ padding: theme.spacing.medium }}>
-        {history.kind === 'ready' ? (
+        {history.kind === 'failed' ? (
+          <Action.Failure layout="centered" title={history.title} execution={history.failure} onRetry={history.onRetry} />
+        ) : (
           <>
-            {props.unplottedSearchDeploys?.length ? <Stack gap="xsmall">
+            {ready && props.unplottedSearchDeploys?.length ? <Stack gap="xsmall">
               {props.unplottedSearchDeploys?.map(deploy => (
                 <Button key={deploy.id} title={text('plugins.seo.ui.searchImpact2', 'Search impact · {version}', { version: deploy.title })}
                   variant="plain" size="small" onPress={() => setImpactId(deploy.id)} />
@@ -641,18 +648,20 @@ export function SearchCard(props: Readonly<{
             </Stack> : null}
             {!props.deploysOnly ? <>
               <SearchChart
-                days={history.days}
+                // While a device or country is read, the plot keeps its place and its room.
+                pending={history.kind === 'loading'}
+                days={ready?.days ?? []}
                 plotted={plotted}
-                markers={history.markers}
+                markers={ready?.markers ?? NO_MARKERS}
                 onOpenDiff={props.onOpenDeployDiff}
                 onOpenSearchImpact={props.renderDeploySearchImpact ? setImpactId : undefined}
               />
               <Row gap="medium" align="center" wrap>
-                {history.finalThrough ? (
+                {ready?.finalThrough ? (
                   <Text
                     variant="meta"
                     tone="secondary"
-                    value={text('plugins.seo.ui.finalDataThrough', 'Final data through {date}', { date: history.finalThrough })}
+                    value={text('plugins.seo.ui.finalDataThrough', 'Final data through {date}', { date: ready.finalThrough })}
                   />
                 ) : null}
                 <Stack grow />
@@ -677,10 +686,6 @@ export function SearchCard(props: Readonly<{
               </Stack>
             ) : null}
           </>
-        ) : history.kind === 'failed' ? (
-          <Action.Failure layout="centered" title={history.title} execution={history.failure} onRetry={history.onRetry} />
-        ) : (
-          <LoadingState title={text('plugins.seo.ui.readingSearchHistory', 'Reading search history')} rows={6} />
         )}
       </Stack> : null}
     </ItemGroup>
@@ -903,7 +908,7 @@ export function SeoOverview(props: SeoOverviewProps) {
       ) : (
         <>
           <FilterBar {...props} />
-          <SearchCard {...props} />
+          <SearchCard {...props} history={history.kind === 'ready' ? history.searchRead ?? history : history} />
         </>
       )}
       {history.kind === 'ready' ? (

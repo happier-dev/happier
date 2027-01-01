@@ -552,6 +552,42 @@ describe('the site surface', () => {
     expect(clicks()).toContain('654');
   });
 
+  it('never shows the numbers of all devices under a device that is loading or failed', async () => {
+    const boundary = handlers(false, []);
+    const mobileReads = [Promise.withResolvers<JsonValue>(), Promise.withResolvers<JsonValue>()];
+    const readMobile = vi.fn(() => mobileReads[readMobile.mock.calls.length - 1]!.promise);
+    const executeAction = async (call: PluginUiTestkitExecuteActionInput) => {
+      if ((call.action as { localId?: string }).localId !== SEO_ACTION_IDS.gscReport) return boundary.executeAction(call);
+      if (isCountryChoices(call.input)) return json({ countries: [] });
+      return (call.input as { device?: string }).device === 'mobile' ? readMobile() : json(REPORT);
+    };
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: 'site-fathom' });
+    await settle(mounted, '11.7k');
+    await settle(mounted, 'Fix 3 critical with agent');
+    const search = () => mounted!.byTestId('seo-search-card')?.textContent ?? '';
+
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('radio', { name: 'Mobile' })));
+    await vi.waitFor(() => expect(readMobile).toHaveBeenCalledOnce());
+    expect.soft(search()).not.toContain('11.7k');
+    expect.soft(mounted.text()).toContain('Fix 3 critical with agent');
+
+    await act(async () => mobileReads[0]!.reject(new PluginError({ code: 'gsc_unavailable' })));
+    await settle(mounted, 'Search filter could not be applied');
+    expect.soft(search()).toContain('Search filter could not be applied');
+    expect.soft(search()).not.toContain('11.7k');
+
+    await mounted.pressByName('Retry');
+    await vi.waitFor(() => expect(readMobile).toHaveBeenCalledTimes(2));
+    await act(async () => mobileReads[1]!.resolve(json({
+      ...REPORT, daily: [{ ...REPORT.daily.at(-1), clicks: 123, impressions: 456 }],
+    })));
+    await vi.waitFor(() => expect(search()).toContain('123'));
+
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('radio', { name: 'All' })));
+    await vi.waitFor(() => expect(search()).toContain('11.7k'));
+    expect(search()).not.toContain('123');
+  });
+
   it('reloads Search totals for the same selected country when the property changes', async () => {
     const boundary = handlers(false, []);
     const propertyB = 'https://fathom.dev/';
@@ -615,6 +651,7 @@ describe('the site surface', () => {
       input && 'compareDeployCrawlId' in (input as object));
     expect(comparisonCalls()).toHaveLength(0);
     await act(async () => mounted!.kit.press(await mounted!.getByRole('radio', { name: 'Mobile' })));
+    await settle(mounted, '11.7k');
     await mounted.pressByName('4f2a91c');
     expect(comparisonCalls()).toHaveLength(0);
     await mounted.pressByName('Search impact');

@@ -361,7 +361,6 @@ export function deployMarkers(
   report: SeoReport,
   days: readonly SeoChartDay[],
   options: Readonly<{
-    hideImpressions?: boolean;
     labels?: Readonly<Record<string, SeoDeployLabel>>;
     critical?: Readonly<Record<string, number>>;
     now: number;
@@ -377,7 +376,7 @@ export function deployMarkers(
     const day = index.get(date);
     if (day === undefined) return [];
     const label = options.labels?.[deploy.deploymentId];
-    const change = options.hideImpressions ? null : deploy.impressionsChange ?? null;
+    const change = deploy.impressionsChange ?? null;
     return [
       {
         id: deploy.crawlId,

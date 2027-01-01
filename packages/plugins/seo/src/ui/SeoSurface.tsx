@@ -539,17 +539,23 @@ export function SeoSiteSurface(
     historyPlacement: cloud ? 'cloud' : placement.read.kind === 'loading' ? null : 'machine',
     latestFinalDate: report?.latestFinalDate ?? null,
   }, words);
-  const hasSelection = device !== 'all' || !!country;
+  const searchFiltersEnabled = connectedAccount !== null && !!site.gscProperty;
+  const hasSelection = searchFiltersEnabled && (device !== 'all' || !!country);
   const selectedReport = filteredReport.kind === 'ready' ? filteredReport.value : null;
   const chartReport = (hasSelection ? selectedReport : null) ?? report;
-  const observations = country ? selectedReport?.daily ?? [] : chartReport?.daily ?? [];
+  const observations = chartReport?.daily ?? [];
   const retainedDays = country ? report?.daily ?? observations : observations;
   const comparedWith = (!country || observations.length) ? comparisonWindow(retainedDays, period, words) : null;
   const history: SeoOverviewHistory = chartReport
     ? {
         kind: 'ready',
         ...projectSearchCardHistory(chartReport, observations, period,
-          { now, labels: deployLabels, hideImpressions: !!country && !selectedReport }, words, retainedDays),
+          { now, labels: deployLabels }, words, retainedDays),
+        // The numbers of every device and country never stand under a selected one.
+        ...(hasSelection && filteredReport.kind !== 'ready' ? { searchRead: filteredReport.kind === 'failed'
+          ? { kind: 'failed' as const, title: text('plugins.seo.ui.searchFilterCouldNotBe', 'Search filter could not be applied'),
+              failure: filteredReport.failure, onRetry: retryFilteredReport }
+          : { kind: 'loading' as const } } : {}),
         health: audit ? siteHealth(audit, issues) : null,
         ...(auditRead.kind === 'failed' ? { healthRead: { kind: 'failed' as const, failure: auditRead.failure, onRetry: retryAudit } }
           : auditRead.kind === 'loading' ? { healthRead: { kind: 'loading' as const } } : {}),
@@ -748,18 +754,16 @@ export function SeoSiteSurface(
       ) : null}
       learning={tab === 'learning' ? <SeoSiteLearning site={site} machineName={machineName} connectedAccount={connectedAccount} placement={placement} /> : null}
       overview={
-        <Stack gap="medium">
-        {hasSelection && filteredReport.kind === 'failed' ? <Action.Failure layout="centered" execution={filteredReport.failure} title={text('plugins.seo.ui.searchFilterCouldNotBe', 'Search filter could not be applied')} onRetry={retryFilteredReport} /> : null}
         <SeoOverview
           period={period}
           onPeriodChange={setPeriod}
-          device={device}
+          device={searchFiltersEnabled ? device : 'all'}
           onDeviceChange={setDevice}
-          searchFiltersEnabled={connectedAccount !== null && !!site.gscProperty}
+          searchFiltersEnabled={searchFiltersEnabled}
           onConnectSearch={connectedAccount !== null && site.gscProperty ? undefined : () => void connectSource('gsc')}
           {...(comparedWith ? { comparedWith } : {})}
           {...(country || (hasSearchData && countryChoices.kind === 'ready') ? { countryFilter: {
-            value: country, choices: countryChoices.kind === 'ready' ? countryChoices.value.countries ?? [] : [], onChange: setCountry,
+            value: searchFiltersEnabled ? country : '', choices: countryChoices.kind === 'ready' ? countryChoices.value.countries ?? [] : [], onChange: setCountry,
           } } : {})}
           history={history}
           running={
@@ -811,7 +815,6 @@ export function SeoSiteSurface(
           onFixCritical={() => openAgent(fixCriticalIntent({ name: header.name }, critical, words))}
           onRecrawl={crawlNow}
         />
-        </Stack>
       }
       audit={
         <Stack gap="medium">
