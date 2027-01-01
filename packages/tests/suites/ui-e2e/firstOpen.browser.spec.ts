@@ -60,6 +60,7 @@ test.describe.configure({ timeout: 420_000 });
 let server: StartedServer | undefined;
 let ui: StartedUiWeb | undefined;
 let uiBaseUrl: string;
+let fixtureHomeUrl: string;
 let newerHomeProxy: HttpRequestRecordingProxy | undefined;
 let newerHomeActive = false;
 const exerciseNewerHome = process.env.HAPPIER_E2E_FIRST_OPEN_NEWER_HOME === '1';
@@ -71,6 +72,7 @@ test.beforeAll(async () => {
         if (exerciseNewerHome) throw new Error('The newer Home journey needs an owned fixture Home');
         const { appUrl, homeUrl } = await prepareFirstOpenExternalFixture(target);
         uiBaseUrl = appUrl;
+        fixtureHomeUrl = homeUrl;
         console.log('First Open worker Home ready', homeUrl);
         return;
     }
@@ -99,6 +101,7 @@ test.beforeAll(async () => {
         },
     });
     await requireFirstOpenFixtureHome(server.baseUrl);
+    fixtureHomeUrl = newerHomeProxy?.baseUrl ?? server.baseUrl;
     if (target.kind === 'shared-expo') {
         uiBaseUrl = firstOpenAppUrl(target.uiUrl, '/', homeUrl);
         return;
@@ -407,13 +410,16 @@ test('J4 | phone signup lands at the root tab shell', async ({ page }) => {
  * Everything the computer knows comes from that link; only the Agent's executable is a stand-in.
  */
 async function connectOwnComputer(page: Page, testInfo: TestInfo) {
-    if (!server) throw new Error('Connecting a computer needs its own Home');
-    const home = newerHomeProxy?.baseUrl ?? server.baseUrl;
+    const home = fixtureHomeUrl;
     // On Linux a source daemon starts Sessions through the CLI's own native helper.
     if (process.platform === 'linux') await prepareNativeCustody(join(repoRootDir(), 'apps', 'cli'), undefined, { sessionTargets: false });
     await openApp(page);
     await waitForWelcomeMethods(page);
-    await page.getByTestId('welcome-primary-start').click();
+    if (liveStack) {
+        await createDisposableHomeJourneyAccount(page, home);
+    } else {
+        await page.getByTestId('welcome-primary-start').click();
+    }
     await expectHome(page);
 
     const cliHomeDir = testInfo.outputPath('cli-home');
@@ -498,12 +504,15 @@ test('J3 | a new person connects a computer, reopens the Session and gets a seco
             expect(new URL(page.url()).pathname).toBe(sessionPath);
         });
     } finally {
-        await daemon.stop();
+        const stopped = await daemon.stop().then(() => true, () => false);
+        expect.soft(stopped, 'Stopping the disposable daemon and its Sessions').toBe(true);
     }
 });
 
 test('J5 | the first Session is in My work, on the Sessions page and behind the phone tabs', async ({ page }, testInfo) => {
     test.setTimeout(900_000);
+    if (!server) throw new Error('The Sessions library journey needs its own Home');
+    const ownedHome = server.baseUrl;
     const consoleIssues = new Set<string>();
     let sawNewerHomeUpdate = false;
     if (newerHomeProxy) {
@@ -533,7 +542,7 @@ test('J5 | the first Session is in My work, on the Sessions page and behind the 
         daemon = await test.step('Create an Account and connect its test computer', () => connectOwnComputer(page, testInfo));
         newerHomeActive = true;
         const sessionId = await askFromHome(page, 'Find me again later');
-        const occurrence = sessionListOccurrenceId(await resolveCanonicalServerIdForUi(server!.baseUrl), sessionId);
+        const occurrence = sessionListOccurrenceId(await resolveCanonicalServerIdForUi(ownedHome), sessionId);
         const inSession = (url: URL) => url.pathname === `/session/${encodeURIComponent(sessionId)}`;
 
         const myWork = page.getByTestId('navigation-sidebar').getByTestId(`session-list-item-${occurrence}`);
@@ -560,7 +569,7 @@ test('J5 | the first Session is in My work, on the Sessions page and behind the 
         await expect(row).toBeVisible();
 
         await test.step('With more Sessions than one page, All loads the oldest only when continued', async () => {
-            const home = server!.baseUrl;
+            const home = ownedHome;
             // No open App: Sessions that arrive live would be listed without reading a page.
             await page.goto('about:blank');
             // The approved terminal holds this Account's keys, so it can add stored Sessions without starting an Agent.
@@ -723,6 +732,29 @@ async function openAccountScannerFromSettings(page: Page) {
 }
 
 let homeJourneyAccount: { baseUrl: string; token: string } | undefined;
+
+async function createDisposableHomeJourneyAccount(page: Page, baseUrl: string) {
+    const home = new URL(baseUrl);
+    const [signup, click] = await Promise.allSettled([
+        page.waitForResponse(response => {
+            const url = new URL(response.url());
+            return url.origin === home.origin && (url.pathname === '/v1/auth' || url.pathname === '/v2/auth/account/create')
+                && response.request().method() === 'POST' && response.ok();
+        }).then(async response => {
+            const auth: unknown = await response.json();
+            if (!auth || typeof auth !== 'object' || !('token' in auth) || typeof auth.token !== 'string') {
+                throw new Error('Welcome did not return the disposable Account bearer');
+            }
+            homeJourneyAccount = { baseUrl, token: auth.token };
+            return auth.token;
+        }),
+        page.getByTestId('welcome-primary-start').click(),
+    ]);
+    if (click.status === 'rejected') throw click.reason;
+    if (signup.status === 'rejected') throw signup.reason;
+    return signup.value;
+}
+
 test.afterEach(async ({ request }) => {
     const account = homeJourneyAccount;
     if (!account) return;
@@ -730,11 +762,12 @@ test.afterEach(async ({ request }) => {
     const headers = { authorization: `Bearer ${account.token}` };
     const deleted = await request.post(new URL('/v1/auth/account/delete', account.baseUrl).href, {
         headers, data: { confirmation: 'DELETE' },
-    });
-    expect(deleted.status(), 'Disposable Home Account deletion').toBe(200);
-    const profile = await request.get(new URL('/v1/account/profile', account.baseUrl).href, { headers });
-    expect(profile.status(), 'Deleted Home Account bearer').toBe(401);
-    console.log('FO_QA1_ACCOUNT_ERASURE', { erase: deleted.status(), readback: profile.status() });
+    }).then(response => response.status(), () => null);
+    const profile = await request.get(new URL('/v1/account/profile', account.baseUrl).href, { headers })
+        .then(response => response.status(), () => null);
+    expect.soft(deleted, 'Disposable Home Account deletion').toBe(200);
+    expect.soft(profile, 'Deleted Home Account bearer').toBe(401);
+    console.log('FO_QA1_ACCOUNT_ERASURE', { erase: deleted, readback: profile });
 });
 
 function measureTriageTraffic(page: Page, home: string) {
@@ -768,22 +801,10 @@ test('firstOpen.07.F3 edits Triage inputs in the signed second client and reopen
         await page.emulateMedia({ reducedMotion: 'reduce' });
         await openApp(page);
         await waitForWelcomeMethods(page);
-        const [signup] = await Promise.all([
-            page.waitForResponse(response => {
-                const url = new URL(response.url());
-                return url.origin === home.origin && (url.pathname === '/v1/auth' || url.pathname === '/v2/auth/account/create')
-                    && response.request().method() === 'POST' && response.ok();
-            }),
-            page.getByTestId('welcome-primary-start').click(),
-        ]);
-        const auth: unknown = await signup.json();
-        if (!auth || typeof auth !== 'object' || !('token' in auth) || typeof auth.token !== 'string') {
-            throw new Error('Welcome did not return the disposable F3 Account bearer');
-        }
-        homeJourneyAccount = { baseUrl, token: auth.token };
+        const token = await createDisposableHomeJourneyAccount(page, baseUrl);
         await expectHome(page);
         const recoveryKey = await revealRecoveryKey(page);
-        const accountId = await readOriginalAccountId(baseUrl, auth.token);
+        const accountId = await readOriginalAccountId(baseUrl, token);
         const layoutUrl = new URL(`/v1/artifacts/${buildHomeHubArtifactIdV1(accountId)}`, home);
         const isLayoutWrite = (request: Request) => request.method() === 'POST' && request.url() === layoutUrl.href;
         await openApp(page);
