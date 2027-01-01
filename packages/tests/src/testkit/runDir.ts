@@ -1,5 +1,5 @@
 import { mkdirSync, statfsSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { delimiter, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { projectLogsDir } from './paths';
 import { sweepE2eRunLogs } from '../../../../scripts/testing/evidenceRetention.mjs';
@@ -65,6 +65,11 @@ export function createRunDirs(opts?: { runLabel?: string; logsDir?: string }): R
   assertRunLogsFreeDisk({ logsDir });
   const runDir = resolve(logsDir, runId);
   mkdirSync(runDir, { recursive: true });
+  // A workspace in here is not part of the repository around it, unless a test makes one of its own. Otherwise a
+  // Session records that whole checkout before it takes the next message.
+  process.env.GIT_CEILING_DIRECTORIES = [...new Set([
+    ...(process.env.GIT_CEILING_DIRECTORIES ?? '').split(delimiter).filter(Boolean), logsDir,
+  ])].join(delimiter);
   // The heartbeat already swept the shared root before handing off an owned
   // capture. Direct callers use the same policy at their allocation boundary.
   if (!ownedRunLogsDir || logsDir !== resolve(ownedRunLogsDir)) {
