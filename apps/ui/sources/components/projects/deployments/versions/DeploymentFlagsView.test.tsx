@@ -3,7 +3,7 @@ import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
-import { createManyVisitorFlags, createVisitorFlags, VISITOR_VERSIONS_NOW } from '@/dev/testkit/fixtures/visitorVersionsFixtures';
+import { createManyVisitorFlags, createVisitorFlags, createVisitorVersion, VISITOR_VERSIONS_NOW } from '@/dev/testkit/fixtures/visitorVersionsFixtures';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -42,6 +42,20 @@ it('puts many flags into sections and piles, removes a pile in one go, and finds
     // Everybody has had it for four days only: neither a flag for some nor one that can go.
     await act(async () => { filters()[0]!.onChange('everybody'); });
     expect(rows()).toEqual([flags.at(-1)!.title]);
+});
+
+it('classifies a flag as staying when Test kept it and Production did not', async () => {
+    const flags = createManyVisitorFlags();
+    const [first, ...others] = flags;
+    const test = createVisitorVersion({
+        environmentId: 'env-test', environmentName: 'Test', production: false, keptOnPurpose: true,
+    });
+    const kept = { ...first!, environments: [createVisitorVersion(), test] };
+    const screen = await renderScreen(<DeploymentFlagsView changes={[kept, ...others]} nowMs={VISITOR_VERSIONS_NOW}
+        visible onOpen={() => {}} />);
+    const filters = screen.tree.findByType(VersionsToolbar).props.filters as React.ComponentProps<typeof VersionsToolbar>['filters'];
+    await act(async () => filters[0]!.onChange('stays'));
+    expect(screen.findByTestId(`visitor-flags.${kept.key}`)).not.toBeNull();
 });
 
 it('shows five of a long section and the rest when asked, and keeps the columns of a few', async () => {

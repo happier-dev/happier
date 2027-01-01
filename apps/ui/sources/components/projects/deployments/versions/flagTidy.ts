@@ -21,13 +21,19 @@ export function flagQuietDays(change: Pick<DeploymentChangeView, 'environments'>
     return Math.max(0, Math.floor((nowMs - flagPublishedAt(change)) / DAY_MS));
 }
 
+/** The Environments that keep this flag out of the tidy piles. */
+export function flagKeptEnvironments({ environments }: Pick<DeploymentChangeView, 'environments'>) {
+    return environments.filter(version => version.keptOnPurpose);
+}
+
 /**
  * Which pile a flag is in. It only sorts: nothing changes or leaves because of it.
  * `complete` says that every Environment was read; without that, or before an app was ever seen asking, nothing is suggested.
  */
 export function flagTidy({ environments }: Pick<DeploymentChangeView, 'environments'>, nowMs: number, complete: boolean): FlagTidy | null {
     if (!complete || environments.length === 0) return null;
-    if (environments.some((version) => version.keptOnPurpose || versionTestHolds(version) || version.lastAskedOnDay === null || version.publishedAtMs === null)) return null;
+    if (flagKeptEnvironments({ environments }).length > 0) return null;
+    if (environments.some((version) => versionTestHolds(version) || version.lastAskedOnDay === null || version.publishedAtMs === null)) return null;
     const quietDays = flagQuietDays({ environments }, nowMs);
     if (quietDays < SETTLED_DAYS) return null;
     const one = environments[0]!.oneVersionId;

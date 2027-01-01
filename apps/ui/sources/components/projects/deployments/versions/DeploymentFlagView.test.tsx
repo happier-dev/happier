@@ -20,6 +20,7 @@ const { projectDeploymentVersionReadRow } = await import('./deploymentVersionRea
 const { FlagPanel } = await import('./FlagPanel');
 const { FlagWhy } = await import('./FlagWhy');
 const { VersionPicture } = await import('./VersionPicture');
+const { PageHeaderMenu } = await import('@/components/ui/layout/PageHeaderEntityParts');
 const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
 const { SafeExpoImage } = await import('@/components/ui/media/SafeExpoImage');
 const { StyleSheet } = await import('react-native');
@@ -302,6 +303,34 @@ it('keeps the place of a page’s picture and every name while the picture comes
 
     const unseen = await renderScreen(page(UNSEEN_PAGES.slice(0, 2)));
     expect(picturePlace(unseen.tree.findAllByType(VersionPicture)[0]!).aspectRatio).not.toBe(before.places[0]!.aspectRatio);
+});
+
+it('undoes a keep from Production only in writable Environments that kept it', async () => {
+    const production = createVisitorVersion();
+    const test = createVisitorVersion({
+        environmentId: 'env-test', environmentName: 'Test', production: false, revision: 3, keptOnPurpose: true,
+    });
+    const preview = createVisitorVersion({
+        environmentId: 'env-preview', environmentName: 'Preview', production: false, revision: 5, keptOnPurpose: true,
+    });
+    const locked = createVisitorVersion({
+        environmentId: 'env-locked', environmentName: 'Locked', production: false, keptOnPurpose: true, mayChange: false,
+    });
+    const clear = vi.fn<DeploymentVersionActions['keepOnPurpose']>().mockResolvedValue({ status: 'done' });
+    const screen = await renderScreen(<DeploymentFlagView
+        change={createVisitorChange({ environments: [production, test, preview, locked] })}
+        environmentId={production.environmentId} nowMs={VISITOR_VERSIONS_NOW}
+        actions={{ ...createVisitorVersionActions(), keepOnPurpose: clear }}
+        onBack={() => {}} onSelectEnvironment={() => {}} onOpenTest={() => {}} onOpenApproval={() => {}}
+        onTryWithVisitors={() => {}} />);
+    const actions = screen.tree.findByType(PageHeaderMenu).props.actions as React.ComponentProps<typeof PageHeaderMenu>['actions'];
+    const keep = actions.find(action => action.testID === 'visitor-flag.keep');
+    expect(keep).toMatchObject({ checked: true, disabled: false });
+    await act(async () => { await keep!.onSelect(); });
+    expect(clear.mock.calls.map(([input]) => input)).toEqual([
+        { environmentId: test.environmentId, key: test.key, expectedRevision: 3, keep: false },
+        { environmentId: preview.environmentId, key: preview.key, expectedRevision: 5, keep: false },
+    ]);
 });
 
 type Change = Parameters<DeploymentVersionActions['setAudience']>[0];

@@ -30,7 +30,7 @@ import { FlagFaces } from './FlagFaces';
 import { FlagGuardBand, FlagGuardReport, FlagGuardSentence } from './FlagGuard';
 import { flagGuardChoices, goesOnByItself, guardTitles, stepLooksOn, type FlagGuards, nameInSentence } from './flagGuards';
 import { FlagPanel, SIDE_GAP_PHONE_PX, SIDE_GAP_PX } from './FlagPanel';
-import { flagTidy } from './flagTidy';
+import { flagKeptEnvironments, flagTidy } from './flagTidy';
 import { servedChoice } from './servedChange';
 import { NumberStepper } from './NumberStepper';
 import { TestLinks, VersionDesignLink } from './TestLinks';
@@ -224,9 +224,25 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
     const removes = onRemoveFromCode && tidy === 'removable' && !pageChange && !draft && !copyTo && !version.off && audience.share >= 100 ? onRemoveFromCode : null;
     if (onTryWithVisitors && !testRuns && !startsHere) menu.push({ id: 'try', testID: 'visitor-flag.try', title: `${t('visitorVersions.tryWithVisitors')}…`, subtitle: t('visitorVersions.tryHint'), onSelect: onTryWithVisitors });
     if (onRemoveFromCode && tidy === 'removable') menu.push({ id: 'remove', testID: 'visitor-flag.remove', title: t('visitorVersions.removeFromCode'), onSelect: onRemoveFromCode });
-    const { keepOnPurpose } = actions;
-    if (tidy || version.keptOnPurpose) menu.push({ id: 'keep', testID: 'visitor-flag.keep', title: t('visitorVersions.keepOnPurpose'), checked: version.keptOnPurpose,
-        onSelect: () => void run('keep', () => keepOnPurpose({ environmentId: version.environmentId, key, expectedRevision: revision, keep: !version.keptOnPurpose })) });
+    const kept = flagKeptEnvironments(change);
+    const isKept = kept.length > 0;
+    const keepTargets = isKept ? kept.filter(candidate => candidate.mayChange) : [version];
+    if (tidy || isKept) menu.push({ id: 'keep', testID: 'visitor-flag.keep', title: t('visitorVersions.keepOnPurpose'), checked: isKept,
+        disabled: !version.mayChange || keepTargets.length === 0, onSelect: async () => {
+            let effectEnvironment = version.environmentName;
+            const result = await run('keep', async () => {
+                for (const target of keepTargets) {
+                    const result = await actions.keepOnPurpose({ environmentId: target.environmentId,
+                        key: target.key, expectedRevision: target.revision, keep: !isKept });
+                    if (result.status !== 'done') {
+                        effectEnvironment = target.environmentName;
+                        return result;
+                    }
+                }
+                return { status: 'done' };
+            });
+            if (result && effectEnvironment !== version.environmentName) setNote(versionEffectNote(result, effectEnvironment));
+        } });
     const somebody = testRuns || share >= 100 ? null : (
         <DropdownMenu testID="visitor-flag.people" open={choosing} onOpenChange={setChoosing} items={chooseItems} selectedId="" matchTriggerWidth={false} onSelect={(id) => { setChoosing(false); void choose(id); }}
             trigger={({ toggle }) => <TextLinkButton testID="visitor-flag.people" icon="plus" label={t('visitorVersions.somebody')} disabled={busy !== null} onPress={toggle} />} />

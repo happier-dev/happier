@@ -15,7 +15,7 @@ import { useDeviceType } from '@/utils/platform/responsive';
 
 import type { DeploymentChangeView, DeploymentClosedEnvironmentView, DeploymentVersionDraftView, DeploymentVersionView } from './deploymentVersionViews';
 import { FLAG_PLACES, flagPlaceEffect, flagPosition, hasChosen } from './flagPlaces';
-import { flagPublishedAt, flagTidy } from './flagTidy';
+import { flagKeptEnvironments, flagPublishedAt, flagTidy } from './flagTidy';
 import { FlagApps, flagAppName } from './FlagApps';
 import { FlagPile } from './FlagPile';
 import { servedChoice } from './servedChange';
@@ -140,9 +140,9 @@ export const DeploymentFlagsView = React.memo(function DeploymentFlagsView({ cha
     const [whole, setWhole] = React.useState<ReadonlySet<string>>(() => new Set());
     const sectionOf = React.useCallback((change: DeploymentChangeView): FlagSection => {
         if (change.environments.some((version) => testWaits(version.test))) return 'waits';
-        const version = shownVersion(change);
-        const seenBy = flagState(version);
-        return version?.keptOnPurpose ? 'stays' : flagTidy(change, nowMs, complete) ?? (seenBy === 'nobody' || seenBy === 'everybody' ? seenBy : 'run');
+        if (flagKeptEnvironments(change).length > 0) return 'stays';
+        const seenBy = flagState(shownVersion(change));
+        return flagTidy(change, nowMs, complete) ?? (seenBy === 'nobody' || seenBy === 'everybody' ? seenBy : 'run');
     }, [complete, nowMs]);
     const people = React.useMemo(() => [...new Set(changes.flatMap((change) => shownVersion(change)?.changedByName ?? []))].sort((a, b) => a.localeCompare(b)), [changes]);
     const apps = React.useMemo(() => [...new Set(changes.flatMap((change) => shownVersion(change)?.askedBy ?? []))], [changes]);
