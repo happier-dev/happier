@@ -2,7 +2,7 @@ import { AnalyticsViewReadChartV1Schema, AnalyticsViewReadInputV1Schema, Analyti
     canEditAnalyticsViewChartV1, DataViewRefV1Schema, resolveAnalyticsViewAlertSeriesV1, resolveAnalyticsViewHostedSourceV1, type DatabaseStatementReadSavedQueryInputV1 } from '@happier-dev/database-protocol/v1';
 import type { PluginContributionRef, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated, type ActionsService, type PluginActionDefinition, type PluginActionReadObserver } from '@happier-dev/plugin-sdk/actions';
-import { DatabaseOperationResultV1Schema, type DatabaseOperationResultV1 } from '@happier-dev/plugin-sdk/database';
+import { DatabaseCompletenessV1Schema, DatabaseOperationResultV1Schema, type DatabaseOperationResultV1 } from '@happier-dev/plugin-sdk/database';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
     defineProtocolLiteral,
@@ -59,7 +59,7 @@ const statementFields = {
     tableRevision: AnalyticsViewRevisionV1Schema.optional(),
     canEditChart: defineProtocolLiteral(true).optional(),
 };
-const chartFields = { ...observedView, chart: AnalyticsViewReadChartV1Schema };
+const chartFields = { ...observedView, chart: AnalyticsViewReadChartV1Schema, statementCompleteness: DatabaseCompletenessV1Schema.optional() };
 const chartUnavailableFields = { ...observedView, chartUnavailable: text };
 const unavailableFields = { ...viewResult, unavailable: defineProtocolLiteral(collectorViewUnavailable) };
 const failureFields = { ok: defineProtocolLiteral(false), code: text, status: text };

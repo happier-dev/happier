@@ -1,3 +1,5 @@
+import { createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
+import { projectHappierUiEnvironment } from '../../../../../../packages/plugin-ui/src/environment/projectEnvironment';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -10,7 +12,7 @@ import { installRealActionExecutorModuleLoader, serveAccountHomes } from '@/dev/
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { t } from '@/text';
 import { resolvePluginSurfaceStateAction } from '@/components/sessions/panes/PluginSurfaceFallback';
-import { createWidgetSnapshotCaptureSlot, WidgetSnapshotCaptureContext } from '@/components/widgets/definitions/widgetSnapshotCapture';
+import { buildWidgetSnapshotPreview, createWidgetSnapshotCaptureSlot, WidgetSnapshotCaptureContext } from '@/components/widgets/definitions/widgetSnapshotCapture';
 import { resolvePluginSurfaceStatePresentation } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { createPluginUiProjectedActionResolver } from '@/sync/domains/plugins/ui/projection';
 
@@ -575,6 +577,7 @@ describe('DeclarativePluginSurface document source feedback', () => {
         onRetry = vi.fn(),
         model = textModel,
         captureSlot = createWidgetSnapshotCaptureSlot(),
+        readTablePage?: (input: unknown, signal: AbortSignal) => Promise<unknown>,
     ) => {
         const presentation = resolvePluginSurfaceStatePresentation({ state, hasRetainedContent: true });
         return renderScreen(
@@ -589,6 +592,8 @@ describe('DeclarativePluginSurface document source feedback', () => {
                     openSurface={openSurface}
                     openSurfaceAvailable={false}
                     accountLifetime={createAccountLifetime()}
+                    environment={readTablePage ? projectHappierUiEnvironment(createSurfaceContextFixture()) : undefined}
+                    readTablePage={readTablePage}
                     documentSourcePresentation={{
                         presentation,
                         action: resolvePluginSurfaceStateAction({ recoveryAction: presentation.recoveryAction, onRetry }),
@@ -597,6 +602,27 @@ describe('DeclarativePluginSurface document source feedback', () => {
             </WidgetSnapshotCaptureContext.Provider>,
         );
     };
+
+    it('captures continued rows from the mounted table without another read', async () => {
+        const table = (value: string, next?: string) => ({
+            kind: 'table' as const, path: 'root', order: 0,
+            data: { kind: 'value' as const, value: { rows: [{ value }] } },
+            rows: ['rows'], columns: [{ label: 'Order', field: { path: ['value'], type: 'string' as const } }],
+            ...(next === undefined ? {} : { incomplete: true, next }),
+        });
+        const model = PluginDeclarativeProjectedModelV1Schema.parse({ ...textModel, root: table('First row', 'next') });
+        const captureSlot = createWidgetSnapshotCaptureSlot();
+        const read = vi.fn(async () => table('Continued row'));
+        const screen = await render('available', vi.fn(), model, captureSlot, read);
+        const capture = () => buildWidgetSnapshotPreview(captureSlot.capture(), 'Orders', 0);
+        const loadMore = screen.findByProps({ title: 'Load more' });
+        await act(async () => { loadMore?.props.onPress(); });
+        expect(screen.getTextContent()).toContain('Continued row');
+        expect(capture()?.document.root).toMatchObject({
+            kind: 'table', data: { value: [{ c0: 'First row' }, { c0: 'Continued row' }] },
+        });
+        expect(read).toHaveBeenCalledOnce();
+    });
 
     it('keeps the last body and says nothing while a refresh runs, but still reports a stale source', async () => {
         const refreshing = await render('refreshing');

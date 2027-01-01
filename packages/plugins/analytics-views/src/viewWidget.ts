@@ -4,7 +4,7 @@ import {
 } from '@happier-dev/database-protocol/v1';
 import type { PluginContributionRef } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
-import { databaseStatementTable, databaseStatementTableRow, measureDatabaseStatementTableJson, type DatabaseCellV1, type DatabaseFailureV1, type DatabaseOperationResultV1, type DatabaseStatementCostV1 } from '@happier-dev/plugin-sdk/database';
+import { databaseStatementTable, databaseStatementTableRow, measureDatabaseStatementTableJson, type DatabaseCellV1, type DatabaseCompletenessV1, type DatabaseFailureV1, type DatabaseOperationResultV1, type DatabaseStatementCostV1 } from '@happier-dev/plugin-sdk/database';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginDynamicResourceRuntime } from '@happier-dev/plugin-sdk/resources';
@@ -80,11 +80,15 @@ const directSourceLabel = { key: 'plugins.analyticsViews.category.direct', fallb
 
 function renderChart(title: PluginUiDeclarativeNodeV2, about: readonly PluginUiDeclarativeNodeV2[], label: string, chart: AnalyticsViewChart,
     axis: 'period' | 'category' | 'referrer',
+    statementCompleteness?: DatabaseCompletenessV1,
+    resultIncomplete = false,
 ) {
+    const statementIncomplete = statementCompleteness?.complete === false;
+    const sourceHasMore = !resultIncomplete && (statementIncomplete ? statementCompleteness.reason === 'page' : chart.hasMore);
     const rows: Array<AnalyticsViewChart['rows'][number] & { categoryLabel?: typeof directSourceLabel }> = [];
     const partial = chart.rows.some(row => row.partial);
     // Reserve room for the source coverage label before filling rows.
-    const more: PluginUiDeclarativeNodeV2 = { kind: 'text', text: chart.hasMore
+    const more: PluginUiDeclarativeNodeV2 = { kind: 'text', text: sourceHasMore
         ? 'More results are available from the source.' : 'Some results are unavailable.' };
     const children: PluginUiDeclarativeNodeV2[] = [title, chartNode(label, chart.style, rows, partial, axis === 'period' ? 'period' : 'category'), more, ...about];
     const document = widgetDocument(children);
@@ -110,11 +114,11 @@ function renderChart(title: PluginUiDeclarativeNodeV2, about: readonly PluginUiD
         valuesRemaining -= values;
         bytesRemaining -= bytes;
     }
-    const whole = !chart.hasMore && rows.length === chart.rows.length;
+    const whole = !resultIncomplete && !statementIncomplete && !sourceHasMore && rows.length === chart.rows.length;
     if (whole) children.splice(children.indexOf(more), 1);
     return {
         document: definePluginDeclarativeDocumentV1(document),
-        page: { data: 1, ...(whole ? {} : { notice: chart.hasMore ? 'moreAtSource' as const : 'incomplete' as const }) },
+        page: { data: 1, ...(whole ? {} : { notice: sourceHasMore ? 'moreAtSource' as const : 'incomplete' as const }) },
     };
 }
 
@@ -247,14 +251,17 @@ function renderAnalyticsViewResource(detailPage: boolean, readAction: PluginCont
         const completeness = result?.completeness ?? ('completeness' in value
             ? value.completeness as NonNullable<typeof result>['completeness'] : undefined);
         const incomplete = completeness?.complete === false;
-        if (incomplete) about.unshift(unavailableViewTableRows);
         about.push(...openView);
         if (mapping && observedAtMs !== undefined) {
-            const projection = 'chart' in value ? { chart: value.chart as AnalyticsViewChart }
+            const projection = 'chart' in value ? {
+                chart: value.chart as AnalyticsViewChart,
+                statementCompleteness: 'statementCompleteness' in value ? value.statementCompleteness as DatabaseCompletenessV1 : undefined,
+            }
                 : 'chartUnavailable' in value ? { chartUnavailable: value.chartUnavailable }
                 : result && projectDatabaseViewChart({ mapping, range: input.range, observedAtMs, result });
             if (projection) {
-                const { document, page } = projection.chart ? renderChart(title, about, mapping.measureColumn, projection.chart, 'period')
+                const { document, page } = projection.chart
+                    ? renderChart(title, about, mapping.measureColumn, projection.chart, 'period', projection.statementCompleteness, incomplete)
                     : { page: { data: 0, notice: 'unavailable' as const }, document: definePluginDeclarativeDocumentV1(widgetDocument([
                         title, { kind: 'status', label: 'Unavailable', value: 'Some results are unavailable.', tone: 'warning' },
                         ...about,
@@ -266,6 +273,7 @@ function renderAnalyticsViewResource(detailPage: boolean, readAction: PluginCont
                 }, canEditChart);
             }
         }
+        if (incomplete) about.unshift(unavailableViewTableRows);
         if (!result) throw new PluginError({ code: 'analytics_view_invalid_source_result' });
         const statement = viewTableStatement(result.results);
         if ('tableRevision' in value && statement) {

@@ -123,6 +123,7 @@ import {
     type AdmittedDeclarativeSetting,
 } from './declarativeStaticModel';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
+import { freezePluginDeclarativeDataNodeV1, type PluginDeclarativeDataNodeV1 } from '@happier-dev/protocol/plugins/contributions/ui/declarativeDataV1';
 import { useDeclarativeWidgetSnapshotCapture, type WidgetSnapshotCapture } from '@/components/widgets/definitions/widgetSnapshotCapture';
 
 /** Private presentation projection; the public environment ABI stays author-safe. */
@@ -792,9 +793,17 @@ export function DeclarativePluginSurface(props: Readonly<{
     const qualifiedId = admittedModel?.qualifiedId ?? props.pluginId;
     const visible = admittedModel !== null;
     const staticReadIdentity = React.useMemo(() => ({}), [qualifiedId, occurrenceId, props.accountLifetime]);
+    const shownTables = React.useMemo(() => new Map<string, () => PluginDeclarativeDataNodeV1>(), [root, props.readTablePage]);
+    const registerShownTable = React.useCallback((path: string, read: () => PluginDeclarativeDataNodeV1) => {
+        shownTables.set(path, read);
+        return () => { shownTables.delete(path); };
+    }, [shownTables]);
     const readSnapshot = React.useMemo(() => root ? (): WidgetSnapshotCapture => ({
         document: { version: 1, root },
-        frozenByPath: new Map(),
+        frozenByPath: new Map([...shownTables].map(([path, read]) => {
+            const table = read();
+            return [path, freezePluginDeclarativeDataNodeV1(table, undefined)];
+        })),
         documentSourcePending: props.documentSourceSnapshot?.pending,
         digests: props.documentSourceSnapshot?.digest ? [props.documentSourceSnapshot.digest] : [],
         readIdentity: props.documentSourceSnapshot?.readIdentity ?? staticReadIdentity,
@@ -804,7 +813,7 @@ export function DeclarativePluginSurface(props: Readonly<{
             && props.captureIsCurrent?.() !== false
             && (props.documentSourceSnapshot?.current ?? true),
         refresh: async () => { await props.documentSourceSnapshot?.refresh(); },
-    }) : null, [root, documentError, props.interactionEnabled, props.accountLifetime, props.documentSourceSnapshot, props.captureIsCurrent, staticReadIdentity]);
+    }) : null, [root, documentError, props.interactionEnabled, props.accountLifetime, props.documentSourceSnapshot, props.captureIsCurrent, staticReadIdentity, shownTables]);
     useDeclarativeWidgetSnapshotCapture(readSnapshot);
     const collectionCommandCatalog: DeclarativeCollectionCommandCatalog = admittedModel
         ? admittedModel
@@ -1553,6 +1562,7 @@ export function DeclarativePluginSurface(props: Readonly<{
         return fallbackNode;
     };
     renderContext = {
+        registerShownTable,
         colors: theme.colors,
         presentationTheme,
         widgetPresentation,

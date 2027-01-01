@@ -1,3 +1,4 @@
+import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import type { SavedDatabaseQueryRefV1 } from '@happier-dev/database-protocol/v1';
 import type { Disposable, PluginContributionRef, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { ActionsService, PluginActionReadInvalidation } from '@happier-dev/plugin-sdk/actions';
@@ -89,11 +90,14 @@ export async function observeAnalyticsView(
     // The host keeps this observer across document reads. An exact Artifact
     // change can repin the source, so settle the watch before waking the read.
     let pending = Promise.resolve();
-    const notify = () => { if (isActive()) invalidate(); };
+    const notify = Object.assign(() => { if (isActive()) invalidate(); }, {
+        retire(error?: Parameters<PluginActionReadInvalidation['retire']>[0]) {
+            if (isActive()) invalidate.retire(error);
+        },
+    });
     const onArtifact = () => {
         pending = pending.then(() => isActive() ? bindSource() : undefined)
-            // The read Action delivers the source owner's typed refusal.
-            .then(notify, notify);
+            .then(notify, error => notify.retire(isPluginError(error) ? error : undefined));
     };
 
     async function dispose() {

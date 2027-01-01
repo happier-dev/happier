@@ -18,6 +18,8 @@ import { HappierStatus } from '../presentation/status/Status.js';
 import { HappierSpinner } from '../presentation/feedback/Spinner.js';
 import { HAPPIER_TONE_COLOR_TOKEN, resolveHappierToneTextColor, type HappierTone } from '../presentation/semantics.js';
 import type { HappierUiAccessibility, HappierUiTheme } from '../environment/index.js';
+import type { PluginJsonValueV2 } from '@happier-dev/plugin-sdk';
+import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { readPluginDeclarativeChartCategoryLabelV1 } from '@happier-dev/plugin-sdk/ui';
 import type { PluginDeclarativeCountedGroupStateV1, PluginDeclarativeCountedGroupsNodeV1, RenderContext } from '@happier-dev/plugin-sdk/ui';
 import type { PluginUiDeclarativeNodeV2 as PluginDeclarativeNodeV2, PluginUiDeclarativeToneV2 as PluginDeclarativeToneV2 } from '@happier-dev/plugin-sdk/ui';
@@ -215,6 +217,7 @@ export type DeclarativeNodeRenderContext = Readonly<{
         row: unknown,
     ) => HappierCountedGroupRequest | undefined;
     tablePaging?: DeclarativeTablePaging;
+    registerShownTable?: (path: string, read: () => TableNode) => () => void;
     host: DeclarativeRenderingHost;
     presentationTheme: HappierUiTheme;
     widgetPresentation?: RenderContext['widgetPresentation'];
@@ -445,6 +448,20 @@ function PagedDeclarativeTable({ base, initial, path, context, paging }: Readonl
     const current = page?.base === base && page.read === paging.read ? page : undefined;
     const next = current ? current.next : initial.next;
     const incomplete = current ? current.incomplete : initial.incomplete;
+    const shownRows = current?.rows;
+    const registerShownTable = context.registerShownTable;
+    React.useLayoutEffect(() => {
+        if (!registerShownTable || !shownRows) return;
+        return registerShownTable(path, () => ({
+            ...initial,
+            // The transport projection creates a fresh JSON value for this document.
+            data: { kind: 'value', value: projectNativeJsonValueForTransport(shownRows) as PluginJsonValueV2 },
+            rows: [],
+            next,
+            incomplete: next !== undefined || incomplete === true,
+        }));
+    }, [initial, incomplete, next, path, registerShownTable, shownRows]);
+
     async function loadMore() {
         if (next === undefined || request.current) return;
         const controller = new AbortController();
