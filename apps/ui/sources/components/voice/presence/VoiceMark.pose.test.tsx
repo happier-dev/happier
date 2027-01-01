@@ -7,7 +7,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen, type RenderScreenResult } from '@/dev/testkit';
 import { setReducedMotionPreferenceOverride } from '@/hooks/ui/useReducedMotionPreference';
 import type { VoiceMarkCanvasProps } from './voiceMarkCanvasTypes';
+import { buildVoicePresenceFixture } from '@/components/dev/voicePresence/voicePresenceFixtures';
 import { VoiceMarkArt } from './VoiceMark';
+import { VoiceTopBarPresence } from './VoiceTopBarPresence';
 
 const motion = vi.hoisted(() => ({
     onPoseStart: null as (() => void) | null,
@@ -107,6 +109,17 @@ describe('VoiceMark interrupted pose', () => {
         expect(motion.morphs).toEqual([1, 0]);
         expect(canvas().morph.value).toBe(1);
         expect(screen.findByTestId('mark-rest')?.props.style).toMatchObject({ opacity: 0 });
+    });
+
+    it('streams the top bar\'s resting glyph into the planet when a call starts there, and back when it is over', async () => {
+        screen = await renderScreen(<VoiceTopBarPresence voice={buildVoicePresenceFixture('rest')} />);
+        expect(motion.morphs).toEqual([]);
+        await screen.update(<VoiceTopBarPresence voice={buildVoicePresenceFixture('connecting')} />);
+        expect(motion.morphs).toEqual([1]);
+        await screen.update(<VoiceTopBarPresence voice={buildVoicePresenceFixture('listening')} />);
+        expect(motion.morphs).toEqual([1]);
+        await screen.update(<VoiceTopBarPresence voice={buildVoicePresenceFixture('rest')} />);
+        expect(motion.morphs).toEqual([1, 0]);
     });
 
     it('retargets consecutive planet poses from the displayed Brand frame', async () => {

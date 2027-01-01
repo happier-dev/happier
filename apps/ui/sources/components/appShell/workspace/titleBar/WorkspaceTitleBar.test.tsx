@@ -71,7 +71,7 @@ function tab(id: string, overrides: Partial<WorkspaceTab> = {}): WorkspaceTab {
     return { id, target: { kind: `removed:${id}`, params: {} }, pinned: false, preview: false, ...overrides };
 }
 
-function Harness(props: Readonly<{ initial: WorkspaceState; clusterEndPx: number; trailingStartPx?: number; chromeActive?: boolean; phone?: boolean; tabsOnly?: boolean; catalog?: readonly CompactAppDestination[] }>) {
+function Harness(props: Readonly<{ initial: WorkspaceState; clusterEndPx: number; chromeActive?: boolean; phone?: boolean; tabsOnly?: boolean; catalog?: readonly CompactAppDestination[] }>) {
     const [state, dispatch] = React.useReducer(reduceWorkspaceState, props.initial);
     const canvasControlsRef = React.useRef<SplitCanvasHostControls | null>(null);
     const currentState = React.useRef(state);
@@ -103,7 +103,7 @@ function Harness(props: Readonly<{ initial: WorkspaceState; clusterEndPx: number
             {React.createElement('WorkspaceStateProbe', { state, dispatch, geometry })}
             {props.tabsOnly ? <WorkspaceGroupTabs workspace={value} group={state.groups['group:1']} catalog={props.catalog ?? EMPTY_CATALOG}
                 focused placement="bar" /> : props.chromeActive === undefined ? <>
-                <WorkspaceTitleBar catalog={EMPTY_CATALOG} clusterEndPx={props.clusterEndPx} stripHeightPx={40} trailingStartPx={props.trailingStartPx} />
+                <WorkspaceTitleBar catalog={EMPTY_CATALOG} clusterEndPx={props.clusterEndPx} stripHeightPx={40} />
                 <WorkspaceShell catalog={EMPTY_CATALOG} />
             </> : <AppShellMaterialFrame showChrome={props.chromeActive} dragEnabled={false} leftOffsetPx={0}
                 sidebarWidth={320} rail={null} column={null} peek={null}
@@ -293,11 +293,8 @@ describe('WorkspaceTitleBar', () => {
             'workspace-group-group_1': { x: 300, width: 1100 },
         }) });
         const measure = async (width: number) => act(async () => {
-            invokeTestInstanceHandler(screen.findHostByTestId('app-shell-title-strip')!, 'onLayout', {
+            invokeTestInstanceHandler(screen.findHostByTestId('workspace-title-bar')!, 'onLayout', {
                 nativeEvent: { layout: { x: 0, y: 0, width, height: 40 } },
-            });
-            invokeTestInstanceHandler(screen.findHostByTestId('app-shell-title-strip-trailing')!, 'onLayout', {
-                nativeEvent: { layout: { x: 0, y: 0, width: width === 0 ? 0 : 40, height: 40 } },
             });
         });
         try {
@@ -437,19 +434,23 @@ describe('WorkspaceTitleBar', () => {
         }
     });
 
-    it('reserves the measured trailing control span, including a resize that hides a covered pane', async () => {
+    it('shows no tabs for a pane that the strip\'s trailing controls cover, and shows them again when they give way', async () => {
         const frames = windowMeasurement({
             'workspace-title-bar': { x: 0, width: 1440 },
             'workspace-group-group_1': { x: 300, width: 560 },
             'workspace-group-group_2': { x: 870, width: 560 },
         });
-        const screen = await renderScreen(<Harness initial={threePanes()} clusterEndPx={200} trailingStartPx={1200} />, { createNodeMock: frames });
-        expect(screen.findByTestId('workspace-bar-segment-group:2')?.props.style)
-            .toEqual(expect.arrayContaining([expect.objectContaining({ left: 870, width: 330 })]));
-        await act(async () => { screen.tree.update(<Harness initial={threePanes()} clusterEndPx={200} trailingStartPx={850} />); });
+        const screen = await renderScreen(<Harness initial={threePanes()} clusterEndPx={200} />, { createNodeMock: frames });
+        const layout = (width: number) => act(async () => {
+            invokeTestInstanceHandler(screen.findHostByTestId('workspace-title-bar')!, 'onLayout', { nativeEvent: { layout: { x: 0, y: 0, width, height: 40 } } });
+        });
+        await layout(1200);
+        expect(screen.findByTestId('workspace-bar-segment-group:2')).not.toBeNull();
+        await layout(850);
         expect(screen.findByTestId('workspace-bar-segment-group:2')).toBeNull();
-        expect(screen.findByTestId('workspace-bar-segment-group:1')?.props.style)
-            .toEqual(expect.arrayContaining([expect.objectContaining({ left: 300, width: 550 })]));
+        expect(screen.findByTestId('workspace-bar-segment-group:1')).not.toBeNull();
+        await layout(1200);
+        expect(screen.findByTestId('workspace-bar-segment-group:2')).not.toBeNull();
     });
     it('offers recently closed tabs even when all open tabs fit and reopens the chosen tab', async () => {
         let state = createWorkspaceState(tab('a'));
@@ -481,7 +482,7 @@ describe('WorkspaceTitleBar', () => {
         expect(second && hasTestId(second, 'workspace-tab-c')).toBe(true);
         expect(screen.findByTestId('workspace-bar-segment-group:3')).toBeNull();
         // Over its pane: the segment spans exactly the pane's measured span.
-        expect(first?.props.style).toEqual(expect.arrayContaining([expect.objectContaining({ left: 300, width: 560 })]));
+        expect(first?.props.style).toEqual(expect.arrayContaining([expect.objectContaining({ left: 300, maxWidth: 560 })]));
 
         // The top-row panes keep no strip of their own; the pane below keeps one with its tabs.
         const top = screen.findByTestId('workspace-group-group_1');
@@ -533,7 +534,7 @@ describe('WorkspaceTitleBar', () => {
             }),
         });
         expect(screen.findByTestId('workspace-bar-segment-group:1')?.props.style)
-            .toEqual(expect.arrayContaining([expect.objectContaining({ left: 372, width: 488 })]));
+            .toEqual(expect.arrayContaining([expect.objectContaining({ left: 372, maxWidth: 488 })]));
     });
 
     it('names a session tab after the session, live: renaming the session renames its tab', async () => {
