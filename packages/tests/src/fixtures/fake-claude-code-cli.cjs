@@ -2264,6 +2264,22 @@ if (isSdkStreamJson) {
   if (scenario === 'terminal-resume') {
     const input = readline.createInterface({ input: process.stdin, terminal: false });
     let parentUuid = null;
+    if (resumeSessionId) {
+      // A resumed Claude prompt continues from the existing conversation's leaf.
+      try {
+        const previousRows = fs.readFileSync(transcriptPath, 'utf8').trimEnd().split('\n');
+        for (const encoded of previousRows.reverse()) {
+          if (!encoded) continue;
+          const row = JSON.parse(encoded);
+          if (row.isSidechain !== true && (row.type === 'user' || row.type === 'assistant') && typeof row.uuid === 'string') {
+            parentUuid = row.uuid;
+            break;
+          }
+        }
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+    }
     void (async () => {
       void sessionStartReported.then(renderLocalIdleComposer);
       for await (const line of input) {

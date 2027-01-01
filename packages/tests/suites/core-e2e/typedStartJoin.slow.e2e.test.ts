@@ -1034,6 +1034,53 @@ describe.runIf(process.platform === 'linux')('a typed Agent joins its Home from 
     expect((await sessions(person)).map(session => session.id)).toEqual([sessionId]);
   });
 
+  it('publishes a typed native resume once after slow Home creation', async () => {
+    const { testDir, person, agent, machine } = await enroll('late-native-resume');
+    const nativeId = randomUUID();
+    const oldTurns = ['first native turn ' + randomUUID(), 'second native turn ' + randomUUID()];
+    // Create the conversation through the vendor process before it has a Happier Session.
+    const native = spawn(process.execPath, [agent.executablePath], {
+      cwd: machine.workspaceDir,
+      env: { ...process.env, CLAUDE_CONFIG_DIR: agent.configDir, HAPPIER_E2E_FAKE_CLAUDE_SESSION_ID: nativeId },
+      stdio: ['pipe', 'pipe', 'inherit'],
+    });
+    onTestFinished(() => { if (native.exitCode === null && native.signalCode === null) native.kill(); });
+    let nativeOutput = '';
+    native.stdout.setEncoding('utf8').on('data', chunk => { nativeOutput += chunk; });
+    const nativeClosed = once(native, 'close');
+    native.stdin.end([...oldTurns, '/exit', ''].join('\n'));
+    expect(await nativeClosed).toEqual([0, null]);
+    for (const text of oldTurns) {
+      expect(nativeOutput).toContain(fakeClaudeEchoResponseText(text));
+      expect(await nativeInputs(agent, text)).toHaveLength(1);
+    }
+    expect(await sessions(person)).toEqual([]);
+
+    const birth = holdBirth();
+    const { hold, pty } = await startCold(machine, testDir, { agent, argv: ['claude', '--resume', nativeId] });
+    hold.release();
+    await waitFor(() => birth.arrivals > 0, { context: 'the resume Session create is held before reaching Home', timeoutMs: gateMs });
+    expect(await sessions(person)).toEqual([]);
+    birth.release();
+    await pty.composer('resumed Claude opens after Home creation');
+    const text = 'first sentence after native resume ' + randomUUID();
+    pty.send(text + '\r');
+    await pty.answer(text, 'the resumed Agent answers in the terminal');
+    const sessionId = await onlySession(person);
+    await waitForJoined(machine, pty, sessionId);
+    for (const turn of [...oldTurns, text]) await verifyPublishedTurn(person, sessionId, turn);
+    await verifyReopen(person, sessionId, [...oldTurns, text].map(input => ({ text: input, input })));
+    // Read the settled transcript after reopening, when replay and live follow have both run.
+    const messages = await readPublishedMessages(person, sessionId);
+    for (const turn of [...oldTurns, text]) {
+      expect(messages.filter(message => message?.role === 'user' && JSON.stringify(message.content)?.includes(turn))).toHaveLength(1);
+      expect(messages.filter(message => message?.role !== 'user'
+        && JSON.stringify(message?.content)?.includes(fakeClaudeEchoResponseText(turn)))).toHaveLength(1);
+    }
+    expect(await nativeInputs(agent, text)).toHaveLength(1);
+    expect((await sessions(person)).map(session => session.id)).toEqual([sessionId]);
+  });
+
   const openCodeModelId = 'openai/gpt-5.2';
 
   async function writeAgentProbe(testDir: string, executableName: string, openCode = false) {
