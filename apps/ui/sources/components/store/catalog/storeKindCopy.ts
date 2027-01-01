@@ -1,4 +1,4 @@
-import { isWave2CommunityArtifactKindV1, type Wave2CommunityArtifactKindV1 } from '@happier-dev/protocol/registries';
+import { isWave2CommunityArtifactKindV1, WAVE2_COMMUNITY_ARTIFACT_KINDS_V1, type Wave2CommunityArtifactKindV1 } from '@happier-dev/protocol/registries';
 import { REGISTRY_KIND_WORDS_EN } from '@happier-dev/protocol/registries/registryKindCopy';
 import { t } from '@/text';
 import { isStoreLibraryKind, STORE_KIND_ORDER, type StoreKind } from './storeKinds';
@@ -44,4 +44,26 @@ export function storeListingKindWord(kind: string): string {
     if (isWave2CommunityArtifactKindV1(kind)) return storeKindWord(kind);
     const storeKind = STORE_KIND_ORDER.find((candidate) => candidate === kind);
     return storeKind ? storeKindWord(storeKind) : kind;
+}
+
+/** The categories a publisher files a listing under: the Store's own kinds, what most people publish first. */
+const LEADING_CATEGORY_KINDS = ['designTemplate', 'designSystem', 'workflow', 'prompt', 'plugin', 'theme', 'asset'] as const;
+export const STORE_LISTING_CATEGORY_KINDS = [
+    ...LEADING_CATEGORY_KINDS,
+    ...WAVE2_COMMUNITY_ARTIFACT_KINDS_V1.filter(kind => kind !== 'prompt'),
+] as const;
+
+/** What a listing stores for a category: its English kind word, the same in every publisher's language. */
+export function storeListingCategoryValue(kind: (typeof STORE_LISTING_CATEGORY_KINDS)[number]): string {
+    return REGISTRY_KIND_WORDS_EN[kind];
+}
+
+export function storeListingCategoryKind(value: string): (typeof STORE_LISTING_CATEGORY_KINDS)[number] | undefined {
+    return STORE_LISTING_CATEGORY_KINDS.find(kind => storeListingCategoryValue(kind) === value);
+}
+
+/** A stored category as the person reads it: the Store's own name, or the publisher's words where it is none of them. */
+export function storeListingCategoryLabel(value: string): string {
+    const kind = storeListingCategoryKind(value);
+    return kind ? kindCopy(kind).title : value;
 }

@@ -62,7 +62,8 @@ import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 import { StoreItemMark } from '../catalog/StoreItemMark';
-import { storeListingKindWord } from '../catalog/storeKindCopy';
+import { storeListingCategoryLabel, storeListingKindWord } from '../catalog/storeKindCopy';
+import { StoreListingCategoryField } from '../publish/StoreListingCategoryField';
 import { STORE_KIND_ORDER, type StoreKind } from '../catalog/storeKinds';
 import {
   readStoreListingTags,
@@ -834,7 +835,7 @@ function ListingDetail(
     && listing.galleryKeys.some(key => !listing.restrictedGallery?.some(media => media.key === key));
   const coverUri = listing.cover ? storedImageUrl(listing.cover) : undefined;
   const rowEditProps = (field: ListingDetailEdit) => ({ field, editable, expanded: edit === field, toggle: toggleEdit });
-  const textField = (field: 'title' | 'summary' | 'tags' | 'category', summary?: React.ReactNode) => {
+  const textField = (field: 'title' | 'summary' | 'tags', summary?: React.ReactNode) => {
     const title = t(`capabilities.store.community.publish.${field}Label`);
     return <ListingDetailField key={field} {...rowEditProps(field)} title={title} summary={summary ?? draft[field] ?? undefined}>
       {edit === field ? (
@@ -844,7 +845,7 @@ function ListingDetail(
             value={draft[field] ?? ''}
             multiline={field === 'summary'}
             growWithText={field === 'summary'}
-            autoCapitalize={field === 'tags' || field === 'category' ? 'none' : undefined}
+            autoCapitalize={field === 'tags' ? 'none' : undefined}
             editable={editable}
             accessibilityLabel={title}
             onChangeText={value => update(field, value)}
@@ -1030,7 +1031,22 @@ function ListingDetail(
                 } />
               ) : null}
             </ListingDetailField>
-            {textField('category')}
+            <ListingDetailField {...rowEditProps('category')}
+              title={t('capabilities.store.community.publish.categoryLabel')}
+              summary={draft.category ? storeListingCategoryLabel(draft.category) : undefined}>
+              {edit === 'category' ? (
+                <Item title={null} showChevron={false} accessoryLayout="stacked" rightElement={
+                  <StoreListingCategoryField
+                    unlabelled
+                    testID="store.mine.details.category"
+                    value={draft.category ?? ''}
+                    listed={listing.category}
+                    disabled={!editable}
+                    onChange={value => update('category', value)}
+                  />
+                } />
+              ) : null}
+            </ListingDetailField>
             <ListingDetailField {...rowEditProps('licence')}
               title={t('capabilities.store.community.publish.licenceLabel')} summary={storePublishLicenceName(draft)}>
               {edit === 'licence' ? (

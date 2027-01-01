@@ -48,7 +48,7 @@ import { readStoreWorkflowSetup, STORE_WORKFLOW_SETUP_MESSAGE } from '../communi
 import { StorePayloadPreview } from '../catalog/StorePayloadPreviewView';
 import { isStoreArtifactPayload, isStoreExactDocumentPayload } from '../catalog/storePayloadPreview';
 import { joinList } from '@/utils/text/joinList';
-import { storeKindWord } from '../catalog/storeKindCopy';
+import { storeKindWord, storeListingCategoryValue } from '../catalog/storeKindCopy';
 import { StoreFrozenDesignGalleryCapture, type StoreFrozenDesignGalleryCaptureProps, type StoreFrozenDesignGalleryFailure } from './StoreFrozenDesignGalleryCapture';
 import { StoreListingGalleryField } from './StoreListingGalleryField';
 import { appendStoreGalleryUploads, EMPTY_STORE_LISTING_GALLERY, storeGalleryImageUri, storeGalleryMetadata, type StoreListingGallery } from './storeListingGallery';
@@ -62,6 +62,7 @@ import {
   type StorePublishDraft,
   type StorePublishLicence,
 } from './storePublication';
+import { StoreListingCategoryField } from './StoreListingCategoryField';
 import { SavedStoreDestinationState } from './SavedStoreDestinationState';
 import { StorePublishCrewNeeds } from './StorePublishCrewNeeds';
 import { useSavedStoreDestination } from './useStorePublishDestinations';
@@ -157,7 +158,7 @@ export function StorePublishSheet(
     summary: '',
     description: '',
     tags: '',
-    category: '',
+    category: storeListingCategoryValue(props.publication.registryKind),
     licence: 'ccBy',
     customLicence: '',
   }));
@@ -560,21 +561,12 @@ export function StorePublishSheet(
               testID="store.publish.title"
             />
           </HappierField>
-          {/* The same free-text Category My listings edits later; it files the listing in the Store. */}
-          <HappierField
-            label={t('capabilities.store.community.publish.categoryLabel')}
-            hint={t(`${wording}.categoryHint`)}
-            theme={pluginTheme}
-          >
-            <HappierTextField
-              label={t('capabilities.store.community.publish.categoryLabel')}
-              value={draft.category ?? ''}
-              disabled={disabled}
-              onChangeText={(value) => update('category', value)}
-              theme={pluginTheme}
-              testID="store.publish.category"
-            />
-          </HappierField>
+          <StoreListingCategoryField
+            testID="store.publish.category"
+            value={draft.category ?? ''}
+            disabled={disabled}
+            onChange={(value) => update('category', value)}
+          />
           <HappierField
             label={t('capabilities.store.community.publish.summaryLabel')}
             hint={t(`${wording}.summaryHint`)}

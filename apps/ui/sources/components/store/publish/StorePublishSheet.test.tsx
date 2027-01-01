@@ -102,6 +102,13 @@ function storeFeatures(bits: Readonly<Partial<Record<'communityIndex' | 'happier
   return features;
 }
 
+async function pickCategory(screen: Awaited<ReturnType<typeof renderScreen>>, kind: string) {
+  await screen.pressByTestIdAsync('store.publish.category.trigger');
+  const row = `store.publish.category:${kind}`;
+  await vi.waitFor(() => expect(screen.findAllHostsByTestId(row).length).toBeGreaterThan(0));
+  await screen.pressByTestIdAsync(row);
+}
+
 async function fillListing(
   screen: Awaited<ReturnType<typeof renderScreen>>,
 ) {
@@ -471,7 +478,7 @@ describe('Publish to Store', () => {
         galleryKeys: [],
         tags: ['icons', 'line'],
         cover: null,
-        category: null,
+        category: 'Asset pack',
         license: 'CC BY 4.0',
         publisherByline: 'Mika Tanaka',
         version: '3',
@@ -488,16 +495,34 @@ describe('Publish to Store', () => {
     }
   });
 
-  it('asks for the listing Category in the first publish and sends it with the listing (lab share/publish)', async () => {
+  it('offers the Store’s categories as a list, starts on the one for this kind and sends the picked one (lab share/publish)', async () => {
     const { screen, posts } = await open(() =>
       Response.json({ slug: 'line-icons', version: '3' }, { status: 201 }),
     );
     try {
-      screen.changeTextByTestId('store.publish.category', '  Shapes & icons ');
+      const box = () => screen.findByTestId('store.publish.category.trigger')?.props.accessibilityLabel;
+      expect(box()).toContain(t('capabilities.store.kinds.asset.title'));
+      await pickCategory(screen, 'designTemplate');
+      await vi.waitFor(() => expect(box()).toContain(t('capabilities.store.kinds.designTemplate.title')));
       await fillListing(screen);
       await screen.pressByTestIdAsync('store.publish.primary');
       await vi.waitFor(() => expect(posts).toHaveLength(1));
-      expect((posts[0]!.body as { category: unknown }).category).toBe('Shapes & icons');
+      expect((posts[0]!.body as { category: unknown }).category).toBe('Design template');
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('publishes without a category when the person picks none', async () => {
+    const { screen, posts } = await open(() =>
+      Response.json({ slug: 'line-icons', version: '3' }, { status: 201 }),
+    );
+    try {
+      await pickCategory(screen, 'none');
+      await fillListing(screen);
+      await screen.pressByTestIdAsync('store.publish.primary');
+      await vi.waitFor(() => expect(posts).toHaveLength(1));
+      expect((posts[0]!.body as { category: unknown }).category).toBeNull();
     } finally {
       await screen.unmount();
     }
@@ -739,14 +764,14 @@ describe('Publish to Store', () => {
       // Nothing here is listed in a Store: no likes, and each hint speaks of the file.
       const shown = screen.getTextContent();
       expect(screen.findByTestId('store.publish.preview.likes')).toBeNull();
-      for (const hint of ['previewHint', 'categoryHint', 'summaryHint', 'licenceHint', 'bylineHint', 'contentTitle', 'removedNothing'] as const) {
+      for (const hint of ['previewHint', 'summaryHint', 'licenceHint', 'bylineHint', 'contentTitle', 'removedNothing'] as const) {
         expect(shown).not.toContain(t(`capabilities.store.community.publish.${hint}`));
         expect(shown).toContain(t(`capabilities.store.community.publish.file.${hint}`));
       }
       expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(true);
       screen.changeTextByTestId('store.publish.title', 'Дизайн');
       screen.changeTextByTestId('store.publish.summary', 'Twelve calm line icons.');
-      screen.changeTextByTestId('store.publish.category', 'Shapes & icons');
+      await pickCategory(screen, 'theme');
       screen.changeTextByTestId('store.publish.byline', 'Mika Tanaka');
       await vi.waitFor(() => expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(false));
       await screen.pressByTestIdAsync('store.publish.primary');
@@ -761,7 +786,7 @@ describe('Publish to Store', () => {
       const itemId = catalog.items[0]!.summary.itemId;
       expect(fileName).toBe(`${itemId}.catalog.json`);
       expect(readInlineHappierCatalogItemV1(catalog, { sourceId: 'team-catalog', kind: 'asset', itemId, fetchedAt: 1 }))
-        .toMatchObject({ summary: { sourceId: 'team-catalog', title: 'Дизайн', description: 'Twelve calm line icons.', category: 'Shapes & icons',
+        .toMatchObject({ summary: { sourceId: 'team-catalog', title: 'Дизайн', description: 'Twelve calm line icons.', category: 'Theme',
           publisher: { name: 'Mika Tanaka' }, license: 'CC BY 4.0', version: '3', assetPackMetadata: { itemType: 'icon', itemCount: 1 } },
         payload: pack });
       expect(posts).toEqual([]);

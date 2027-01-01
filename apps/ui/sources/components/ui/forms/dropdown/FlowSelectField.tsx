@@ -21,6 +21,8 @@ export const FlowSelectField = React.memo(function FlowSelectField(
   props: Readonly<{
     testID: string;
     label: string;
+    /** The row the field opens in already names it: the label is spoken, not drawn again. */
+    unlabelled?: boolean;
     items: readonly DropdownMenuItem[];
     selectedId: string | null;
     /** What the box says: the chosen row's title, or what an empty choice asks for. */
@@ -47,8 +49,7 @@ export const FlowSelectField = React.memo(function FlowSelectField(
   const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
   const [open, setOpen] = React.useState(false);
   const fieldColors = resolveFieldBoxColors(theme, open ? 'focused' : 'idle');
-  return (
-    <HappierField testID={props.testID} label={props.label} disabled={props.disabled} readOnly={props.readOnly} theme={pluginTheme}>
+  const menu = (
       <DropdownMenu
         testID={`${props.testID}.menu`}
         open={open}
@@ -95,6 +96,10 @@ export const FlowSelectField = React.memo(function FlowSelectField(
           </HappierPressable>
         )}
       />
+  );
+  return props.unlabelled ? menu : (
+    <HappierField testID={props.testID} label={props.label} disabled={props.disabled} readOnly={props.readOnly} theme={pluginTheme}>
+      {menu}
     </HappierField>
   );
 });

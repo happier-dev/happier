@@ -36,7 +36,6 @@ export type StoreCommunityTranslation = Readonly<{
     /** The words of the same fields when the destination is a catalog file, which is not a listing. */
     file: Readonly<{
       summaryHint: string;
-      categoryHint: string;
       licenceHint: string;
       bylineHint: string;
       previewHint: string;
@@ -44,7 +43,7 @@ export type StoreCommunityTranslation = Readonly<{
       removedNothing: string;
     }>;
     categoryLabel: string;
-    categoryHint: string;
+    categoryNone: string;
     coverLabel: string;
     galleryLabel: string;
     addImages: string;
@@ -223,7 +222,6 @@ const en: StoreCommunityTranslation = {
     saveFile: 'Save file',
     file: {
       summaryHint: 'One or two sentences.',
-      categoryHint: 'Optional category.',
       licenceHint: 'What people may do with their copy.',
       bylineHint: 'How your name appears in the catalog.',
       previewHint: 'How it appears in the catalog',
@@ -231,7 +229,7 @@ const en: StoreCommunityTranslation = {
       removedNothing: 'Nothing to remove.',
     },
     categoryLabel: 'Category',
-    categoryHint: 'Optional category shown in the Store.',
+    categoryNone: 'No category',
     coverLabel: "Cover",
     galleryLabel: "Gallery",
     addImages: "Add images",
@@ -425,7 +423,6 @@ const ca: StoreCommunityTranslation = {
     saveFile: 'Desa el fitxer',
     file: {
       summaryHint: 'Una o dues frases.',
-      categoryHint: 'Categoria opcional.',
       licenceHint: 'Què pot fer la gent amb la seva còpia.',
       bylineHint: 'Com apareix el teu nom al catàleg.',
       previewHint: 'Com es veu al catàleg',
@@ -433,7 +430,7 @@ const ca: StoreCommunityTranslation = {
       removedNothing: 'No cal eliminar res.',
     },
     categoryLabel: 'Categoria',
-    categoryHint: 'Categoria opcional mostrada a la Store.',
+    categoryNone: 'Sense categoria',
     coverLabel: "Portada",
     galleryLabel: "Galeria",
     addImages: "Afegeix imatges",
@@ -626,7 +623,6 @@ const de: StoreCommunityTranslation = {
     saveFile: 'Datei speichern',
     file: {
       summaryHint: 'Ein bis zwei Sätze.',
-      categoryHint: 'Optionale Kategorie.',
       licenceHint: 'Was andere mit ihrer Kopie tun dürfen.',
       bylineHint: 'So erscheint dein Name im Katalog.',
       previewHint: 'So erscheint es im Katalog',
@@ -634,7 +630,7 @@ const de: StoreCommunityTranslation = {
       removedNothing: 'Nichts zu entfernen.',
     },
     categoryLabel: 'Kategorie',
-    categoryHint: 'Optionale Kategorie im Store.',
+    categoryNone: 'Keine Kategorie',
     coverLabel: "Titelbild",
     galleryLabel: "Galerie",
     addImages: "Bilder hinzufügen",
@@ -827,7 +823,6 @@ const es: StoreCommunityTranslation = {
     saveFile: 'Guardar archivo',
     file: {
       summaryHint: 'Una o dos frases.',
-      categoryHint: 'Categoría opcional.',
       licenceHint: 'Lo que otras personas pueden hacer con su copia.',
       bylineHint: 'Cómo aparece tu nombre en el catálogo.',
       previewHint: 'Cómo se ve en el catálogo',
@@ -835,7 +830,7 @@ const es: StoreCommunityTranslation = {
       removedNothing: 'No hay nada que quitar.',
     },
     categoryLabel: 'Categoría',
-    categoryHint: 'Categoría opcional mostrada en la Store.',
+    categoryNone: 'Sin categoría',
     coverLabel: "Portada",
     galleryLabel: "Galería",
     addImages: "Añadir imágenes",
@@ -1028,7 +1023,6 @@ const fr: StoreCommunityTranslation = {
     saveFile: 'Enregistrer le fichier',
     file: {
       summaryHint: 'Une ou deux phrases.',
-      categoryHint: 'Catégorie facultative.',
       licenceHint: 'Ce que les gens peuvent faire de leur copie.',
       bylineHint: 'La façon dont ton nom apparaît dans le catalogue.',
       previewHint: 'Tel qu’il apparaît dans le catalogue',
@@ -1036,7 +1030,7 @@ const fr: StoreCommunityTranslation = {
       removedNothing: 'Rien à retirer.',
     },
     categoryLabel: 'Catégorie',
-    categoryHint: 'Catégorie facultative affichée dans le Store.',
+    categoryNone: 'Aucune catégorie',
     coverLabel: "Couverture",
     galleryLabel: "Galerie",
     addImages: "Ajouter des images",
@@ -1229,7 +1223,6 @@ const it: StoreCommunityTranslation = {
     saveFile: 'Salva file',
     file: {
       summaryHint: 'Una o due frasi.',
-      categoryHint: 'Categoria facoltativa.',
       licenceHint: 'Cosa possono fare le persone con la loro copia.',
       bylineHint: 'Come appare il tuo nome nel catalogo.',
       previewHint: 'Come appare nel catalogo',
@@ -1237,7 +1230,7 @@ const it: StoreCommunityTranslation = {
       removedNothing: 'Niente da rimuovere.',
     },
     categoryLabel: 'Categoria',
-    categoryHint: 'Categoria facoltativa mostrata nello Store.',
+    categoryNone: 'Nessuna categoria',
     coverLabel: "Copertina",
     galleryLabel: "Galleria",
     addImages: "Aggiungi immagini",
@@ -1430,7 +1423,6 @@ const ja: StoreCommunityTranslation = {
     saveFile: 'ファイルを保存',
     file: {
       summaryHint: '1〜2 文で。',
-      categoryHint: '任意のカテゴリ。',
       licenceHint: 'コピーを受け取った人にできることです。',
       bylineHint: 'カタログに表示されるあなたの名前です。',
       previewHint: 'カタログでの見え方',
@@ -1438,7 +1430,7 @@ const ja: StoreCommunityTranslation = {
       removedNothing: '取り除くものはありません。',
     },
     categoryLabel: 'カテゴリ',
-    categoryHint: 'Store に表示される任意のカテゴリ。',
+    categoryNone: 'カテゴリなし',
     coverLabel: "カバー",
     galleryLabel: "ギャラリー",
     addImages: "画像を追加",
@@ -1631,7 +1623,6 @@ const pl: StoreCommunityTranslation = {
     saveFile: 'Zapisz plik',
     file: {
       summaryHint: 'Jedno lub dwa zdania.',
-      categoryHint: 'Opcjonalna kategoria.',
       licenceHint: 'Co inni mogą zrobić ze swoją kopią.',
       bylineHint: 'Jak Twoje imię i nazwisko wyświetla się w katalogu.',
       previewHint: 'Tak wygląda w katalogu',
@@ -1639,7 +1630,7 @@ const pl: StoreCommunityTranslation = {
       removedNothing: 'Nie ma nic do usunięcia.',
     },
     categoryLabel: 'Kategoria',
-    categoryHint: 'Opcjonalna kategoria wyświetlana w Store.',
+    categoryNone: 'Bez kategorii',
     coverLabel: "Okładka",
     galleryLabel: "Galeria",
     addImages: "Dodaj obrazy",
@@ -1860,7 +1851,6 @@ const pt: StoreCommunityTranslation = {
     saveFile: 'Salvar arquivo',
     file: {
       summaryHint: 'Uma ou duas frases.',
-      categoryHint: 'Categoria opcional.',
       licenceHint: 'O que as pessoas podem fazer com a cópia delas.',
       bylineHint: 'Como seu nome aparece no catálogo.',
       previewHint: 'Como aparece no catálogo',
@@ -1868,7 +1858,7 @@ const pt: StoreCommunityTranslation = {
       removedNothing: 'Nada a remover.',
     },
     categoryLabel: 'Categoria',
-    categoryHint: 'Categoria opcional exibida na Store.',
+    categoryNone: 'Sem categoria',
     coverLabel: "Capa",
     galleryLabel: "Galeria",
     addImages: "Adicionar imagens",
@@ -2061,7 +2051,6 @@ const ru: StoreCommunityTranslation = {
     saveFile: 'Сохранить файл',
     file: {
       summaryHint: 'Одно-два предложения.',
-      categoryHint: 'Необязательная категория.',
       licenceHint: 'Что люди могут делать со своей копией.',
       bylineHint: 'Как ваше имя отображается в каталоге.',
       previewHint: 'Как это выглядит в каталоге',
@@ -2069,7 +2058,7 @@ const ru: StoreCommunityTranslation = {
       removedNothing: 'Удалять нечего.',
     },
     categoryLabel: 'Категория',
-    categoryHint: 'Необязательная категория в Store.',
+    categoryNone: 'Без категории',
     coverLabel: "Обложка",
     galleryLabel: "Галерея",
     addImages: "Добавить изображения",
@@ -2285,7 +2274,6 @@ const zhHans: StoreCommunityTranslation = {
     saveFile: '保存文件',
     file: {
       summaryHint: '一两句话。',
-      categoryHint: '可选分类。',
       licenceHint: '别人可以怎样使用他们的副本。',
       bylineHint: '你的名字在目录中的显示方式。',
       previewHint: '在目录中的显示效果',
@@ -2293,7 +2281,7 @@ const zhHans: StoreCommunityTranslation = {
       removedNothing: '没有需要移除的内容。',
     },
     categoryLabel: '分类',
-    categoryHint: '在 Store 中显示的可选分类。',
+    categoryNone: '无分类',
     coverLabel: "封面",
     galleryLabel: "图库",
     addImages: "添加图片",
@@ -2476,7 +2464,6 @@ const zhHant: StoreCommunityTranslation = {
     saveFile: '儲存檔案',
     file: {
       summaryHint: '一兩句話。',
-      categoryHint: '可選分類。',
       licenceHint: '別人可以如何使用他們的副本。',
       bylineHint: '你的名字在目錄中的顯示方式。',
       previewHint: '在目錄中的顯示效果',
@@ -2484,7 +2471,7 @@ const zhHant: StoreCommunityTranslation = {
       removedNothing: '沒有需要移除的內容。',
     },
     categoryLabel: '分類',
-    categoryHint: '在 Store 中顯示的可選分類。',
+    categoryNone: '無分類',
     coverLabel: "封面",
     galleryLabel: "圖庫",
     addImages: "新增圖片",
