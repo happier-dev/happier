@@ -2256,6 +2256,8 @@ it('carries real library revisions into Layers and matching tiles, focuses child
   type Row = { header: { kind: string; title: string }; revision: { headerVersion: number; bodyVersion: number }; body: string | { mime: string; blobId: string; sha256: string; sizeBytes: number }; bytes?: Uint8Array };
   const rows = new Map<string, Row>();
   let refuseWorkSave = false;
+  let failListAfterPublish = false;
+  let refuseSystemRead = false;
   let refuseWorkReopen = false;
   const showStatus = vi.fn<Parameters<typeof mountDesignEditor>[0]['onStatus']>();
   const listeners = new Set<(event: 'invalidated') => void>();
@@ -2271,6 +2273,10 @@ it('carries real library revisions into Layers and matching tiles, focuses child
     }) {
       if (id === 'artifact.get') {
         const { artifactId } = ArtifactActionInputSchemasV1['artifact.get'].parse(value);
+        if (artifactId === 'acme' && refuseSystemRead) {
+          refuseSystemRead = false;
+          throw new PluginError({ code: 'network_error' });
+        }
         const row = rows.get(artifactId);
         if (row?.bytes) options?.artifactBinaryTransfer?.opened?.(artifactId, row.bytes);
         return { artifact: row ? { artifactId, ownerAccountId: 'designer', access: 'owner', publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: row.revision.bodyVersion, header: row.header, body: row.body, revision: row.revision } : null };
@@ -2293,7 +2299,11 @@ it('carries real library revisions into Layers and matching tiles, focuses child
         delete row.bytes;
       }
       row.revision = { ...row.revision, bodyVersion: row.revision.bodyVersion + 1 };
-      if (update.artifactId === 'acme') for (const listener of listeners) listener('invalidated');
+      if (update.artifactId === 'acme') {
+        refuseSystemRead = failListAfterPublish;
+        failListAfterPublish = false;
+        for (const listener of listeners) listener('invalidated');
+      }
       return { artifactId: update.artifactId, revision: row.revision };
     } } },
   } as unknown as PluginAccountActionContext;
@@ -2370,7 +2380,13 @@ it('carries real library revisions into Layers and matching tiles, focuses child
     field.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
   });
   await vi.waitFor(async () => expect(text((await read()).work)).toContain('My local headline'));
-  await act(async () => { await publish('Library two'); });
+  await act(async () => {
+    failListAfterPublish = true;
+    await publish('Library two');
+  });
+  const retryRead = showStatus.mock.lastCall?.[1];
+  expect(retryRead?.label).toBe('Retry');
+  await act(async () => retryRead!.run());
   await vi.waitFor(() => expect(host.querySelector('[aria-label="Library update available"]')).not.toBeNull());
   const panel = await openInsertPanel(host, 'components');
   await vi.waitFor(() => expect(insertChoice(panel, 'Call to action')).toBeDefined());

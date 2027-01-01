@@ -2582,10 +2582,26 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   async function readLibraries(systemIds: readonly string[]) {
-    await Promise.allSettled(systemIds.map(readLibrary));
+    const results = await Promise.allSettled(systemIds.map(readLibrary));
     if (!root || input.signal.aborted) return;
     libraryBasis = undefined;
     if (writes === 0) render();
+    const active = designLibrarySystemIds(work);
+    const failed = systemIds.filter((id, index) => results[index]?.status === 'rejected'
+      && active.includes(id) && !libraryReads.has(id));
+    if (failed.length) {
+      input.onStatus(say('plugins.design.ui.theLibraryCouldNotBe', 'The library could not be opened.'), {
+        label: say('plugins.design.ui.retry', 'Retry'),
+        run: async () => {
+          if (stopped()) return;
+          const active = designLibrarySystemIds(work);
+          const unread = failed.filter(id => active.includes(id) && !libraryReads.has(id));
+          if (!unread.length) return;
+          input.onStatus('');
+          return readLibraries(unread);
+        },
+      });
+    }
   }
 
 

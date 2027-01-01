@@ -755,7 +755,7 @@ describe('hosted Design editor mounted observation', () => {
         let packageBytes = encodeDesignPackageV1({ snapshot: JSON.stringify(source), assets: [initialImage] });
         let opened: DesignArtifactEditorOpened = { artifactId: 'work', revision, title: 'Pricing', work: source, canEdit: true,
             media: decodeDesignPackageV1(packageBytes) };
-        const system = { v: 1, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, designMarkdown: '', tokenModes: [], provenance: [], assets: [initialImage.assetId], blocks: [block] };
+        const system = { v: 1, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, designMarkdown: '', tokenModes: [], provenance: [], specimens: [], assets: [initialImage.assetId], blocks: [block] };
         const statuses: string[] = [];
         const boundary = { signal: lifetime.signal, accountScope: { serverId: 'home', accountId: 'owner' },
             services: { actions: { async execute(id: string, value: unknown, options?: { artifactBinaryTransfer?: NonNullable<
