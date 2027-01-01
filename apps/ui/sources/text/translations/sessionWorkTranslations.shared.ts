@@ -271,6 +271,8 @@ export const en = {
         pauseDescription: "Holds new automation runs, Channel messages and new sessions. Running work finishes. Skipped runs don’t replay when you resume.",
         pausePreview: {
             title: ({ name }: { name: string }) => `Pause ${name}?`,
+            titleMany: ({ count }: { count: number }) => `Pause ${count} Bots?`,
+            nothingStops: 'Nothing to stop',
             message: 'Nothing new starts by itself until you resume. Skipped runs aren’t made up for.',
             stops: 'Stops',
             goesOn: 'Goes on',

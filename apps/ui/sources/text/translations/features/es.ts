@@ -20195,6 +20195,8 @@ const es: typeof en = {
         pauseDescription: "Detiene nuevas ejecuciones de automatización, mensajes de canales y sesiones nuevas. El trabajo en curso termina. Las ejecuciones omitidas no se repiten al reanudar.",
         pausePreview: {
             title: ({ name }) => `¿Pausar a ${name}?`,
+            titleMany: ({ count }) => `¿Pausar ${count} bots?`,
+            nothingStops: "Nada que detener",
             message: "Nada nuevo empieza por sí solo hasta que reanudes. Las ejecuciones omitidas no se recuperan.",
             stops: "Se detiene",
             goesOn: "Continúa",

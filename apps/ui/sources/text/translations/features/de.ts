@@ -20299,6 +20299,8 @@ const de: typeof en = {
         pauseDescription: "Hält neue Automatisierungsläufe, Kanalnachrichten und neue Sessions an. Laufende Arbeit wird abgeschlossen. Übersprungene Läufe werden beim Fortsetzen nicht nachgeholt.",
         pausePreview: {
             title: ({ name }) => `${name} pausieren?`,
+            titleMany: ({ count }) => `${count} Bots pausieren?`,
+            nothingStops: "Nichts anzuhalten",
             message: "Bis du fortsetzt, startet nichts Neues von selbst. Übersprungene Läufe werden nicht nachgeholt.",
             stops: "Hält an",
             goesOn: "Läuft weiter",

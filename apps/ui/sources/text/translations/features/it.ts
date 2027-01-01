@@ -20305,6 +20305,8 @@ const it: typeof en = {
         pauseDescription: "Sospende le nuove esecuzioni delle automazioni, i messaggi dei canali e le nuove sessioni. Il lavoro in corso termina. Le esecuzioni saltate non ripartono alla ripresa.",
         pausePreview: {
             title: ({ name }) => `Mettere in pausa ${name}?`,
+            titleMany: ({ count }) => `Mettere in pausa ${count} bot?`,
+            nothingStops: "Niente da fermare",
             message: "Nulla di nuovo parte da solo finché non riprendi. Le esecuzioni saltate non vengono recuperate.",
             stops: "Si ferma",
             goesOn: "Continua",

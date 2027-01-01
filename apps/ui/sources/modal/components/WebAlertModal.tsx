@@ -81,6 +81,21 @@ const stylesheet = StyleSheet.create((theme) => ({
     failure: {
         marginTop: theme.space.s12,
     },
+    factGroup: {
+        marginTop: theme.space.s16,
+        gap: theme.space.s4,
+    },
+    factGroupHeading: {
+        color: theme.colors.text.primary,
+    },
+    factGroupEmpty: {
+        color: theme.colors.text.secondary,
+    },
+    // The choices are full-bleed rows, so the card's footer adds no margin of its own around them.
+    choiceFooter: {
+        paddingHorizontal: 0,
+        paddingVertical: 0,
+    },
     facts: {
         marginTop: theme.space.s12,
     },
@@ -182,6 +197,19 @@ export function WebAlertModal({ config, onClose, onConfirm, showBackdrop = true,
         return `web-modal-button-${index}`;
     };
 
+    // One group per subject has no natural end: the words scroll and the choices stay in reach under them.
+    const wordsScroll = isConfirm && config.factGroups !== undefined;
+    const choices = (invokeChoice: (index: number) => void) => (
+        <ModalChoiceRow choices={buttons.map((button, index) => ({
+            text: button.text,
+            testID: resolveButtonTestId(index),
+            disabled: confirming,
+            role: button.style === 'cancel' || button.style === 'destructive' ? button.style
+                : 'quiet' in button && button.quiet ? 'quiet' : 'default',
+            onPress: () => invokeChoice(index),
+        }))} />
+    );
+
     return <ModalCommands bridge={config.commandBridge} commands={[
         ...buttons.map((button, index) => ({ key: `button:${index}`, title: button.text,
             invoke: () => handleButtonPress(index) })),
@@ -196,8 +224,11 @@ export function WebAlertModal({ config, onClose, onConfirm, showBackdrop = true,
             showBackdrop={showBackdrop}
             zIndexBase={zIndexBase}
             focusReturnRef={config.focusReturnRef}
+            scrollHost={wordsScroll ? 'body' : 'overlay'}
         >
-            <ModalCardFrame dimensions={{ width: HAPPIER_PAGE_METRICS.dialogWidthPx.narrow, maxHeightRatio: 0.48 }}>
+            <ModalCardFrame dimensions={{ width: HAPPIER_PAGE_METRICS.dialogWidthPx.narrow, maxHeightRatio: wordsScroll ? 0.7 : 0.48 }}
+                {...(wordsScroll ? { scrollHost: 'bounded' as const, bodyScroll: 'auto' as const, footerStyle: styles.choiceFooter,
+                    footer: choices(index => { void invoke(`button:${index}`); }) } : {})}>
                 <View style={styles.content}>
                     <Text variant="heading" style={styles.title}>
                         {config.title}
@@ -247,6 +278,13 @@ export function WebAlertModal({ config, onClose, onConfirm, showBackdrop = true,
                     {isConfirm && config.facts && config.facts.length > 0 ? (
                         <FactRows facts={config.facts} values={config.factValues} style={styles.facts} />
                     ) : null}
+                    {isConfirm && config.factGroups?.map(group => (
+                        <View key={group.id} style={styles.factGroup}>
+                            <Text variant="body" emphasis="semiBold" style={styles.factGroupHeading}>{group.heading}</Text>
+                            {group.facts.length > 0 ? <FactRows facts={group.facts} values={config.factValues} />
+                                : <Text variant="body" style={styles.factGroupEmpty}>{group.emptyText}</Text>}
+                        </View>
+                    ))}
                     {isConfirm && config.people && config.people.length > 0 ? (
                         <View style={styles.people}>
                             {config.people.map((group, index) => (
@@ -268,14 +306,7 @@ export function WebAlertModal({ config, onClose, onConfirm, showBackdrop = true,
                     {isConfirm && config.note ? <Text variant="meta" style={styles.note}>{config.note}</Text> : null}
                 </View>
 
-                <ModalChoiceRow choices={buttons.map((button, index) => ({
-                    text: button.text,
-                    testID: resolveButtonTestId(index),
-                    disabled: confirming,
-                    role: button.style === 'cancel' || button.style === 'destructive' ? button.style
-                        : 'quiet' in button && button.quiet ? 'quiet' : 'default',
-                    onPress: () => { void invoke(`button:${index}`); },
-                }))} />
+                {wordsScroll ? null : choices(index => { void invoke(`button:${index}`); })}
             </ModalCardFrame>
         </BaseModal>
     )}</ModalCommands>;

@@ -20181,6 +20181,8 @@ const zhHans: typeof en = {
         pauseDescription: "暂停新的自动化运行、频道消息和新会话。进行中的工作会完成。恢复后不会补跑已跳过的运行。",
         pausePreview: {
             title: ({ name }) => `暂停 ${name}？`,
+            titleMany: ({ count }) => `暂停 ${count} 个机器人？`,
+            nothingStops: "没有需要停止的内容",
             message: "恢复之前，不会自动开始新的工作。跳过的运行不会补跑。",
             stops: "停止",
             goesOn: "继续",

@@ -139,7 +139,7 @@ export type SavedJobPause = Readonly<{ address: TaskResourceAddressV1; title: st
 const NO_JOB_PAUSES: readonly SavedJobPause[] = Object.freeze([]);
 
 /** The saved jobs this chat leads that still have work, and whether their new work is held. Only their owner reads who leads them. */
-export function readSavedJobPauses(taskItems: PresentedSessionTaskItems | null | undefined): readonly SavedJobPause[] {
+export function readSavedJobPauses(taskItems: Pick<PresentedSessionTaskItems, 'items' | 'scope' | 'sessionId'> | null | undefined): readonly SavedJobPause[] {
     if (!taskItems || taskItems.items.linkedRefs.length === 0) return NO_JOB_PAUSES;
     const { items: { items, linkedRefs }, scope, sessionId } = taskItems;
     return linkedRefs.flatMap((ref): SavedJobPause[] => {

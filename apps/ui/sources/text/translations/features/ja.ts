@@ -20241,6 +20241,8 @@ const ja: typeof en = {
         pauseDescription: "新しい自動実行、チャンネルのメッセージ、新しいセッションを停止します。進行中の作業は完了まで続きます。再開しても、スキップした実行はやり直しません。",
         pausePreview: {
             title: ({ name }) => `${name} を一時停止しますか？`,
+            titleMany: ({ count }) => `${count} 件のボットを一時停止しますか？`,
+            nothingStops: "停止するものはありません",
             message: "再開するまで、新しい作業は自動で始まりません。スキップした実行はやり直しません。",
             stops: "停止",
             goesOn: "継続",

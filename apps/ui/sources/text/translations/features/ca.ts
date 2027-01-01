@@ -20296,6 +20296,8 @@ const ca: typeof en = {
         pauseDescription: "Atura les noves execucions automàtiques, els missatges de canals i les sessions noves. La feina en curs acaba. Les execucions omeses no es repeteixen quan ho reprens.",
         pausePreview: {
             title: ({ name }) => `Vols posar ${name} en pausa?`,
+            titleMany: ({ count }) => `Vols posar ${count} bots en pausa?`,
+            nothingStops: "No hi ha res per aturar",
             message: "Res de nou no comença sol fins que ho reprenguis. Les execucions omeses no es recuperen.",
             stops: "S’atura",
             goesOn: "Continua",

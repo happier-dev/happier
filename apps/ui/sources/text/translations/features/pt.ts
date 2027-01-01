@@ -20290,6 +20290,8 @@ const pt: typeof en = {
         pauseDescription: "Pausa novas execuções de automação, mensagens de canais e novas sessões. O trabalho em andamento termina. Execuções ignoradas não são repetidas ao retomar.",
         pausePreview: {
             title: ({ name }) => `Pausar ${name}?`,
+            titleMany: ({ count }) => `Pausar ${count} bots?`,
+            nothingStops: "Nada para parar",
             message: "Nada novo começa sozinho até você retomar. Execuções ignoradas não são recuperadas.",
             stops: "Para",
             goesOn: "Continua",

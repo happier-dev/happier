@@ -20333,6 +20333,8 @@ const fr: typeof en = {
         pauseDescription: "Suspend les nouvelles exécutions d’automatisations, les messages des canaux et les nouvelles sessions. Le travail en cours se termine. Les exécutions ignorées ne sont pas relancées à la reprise.",
         pausePreview: {
             title: ({ name }) => `Mettre ${name} en pause ?`,
+            titleMany: ({ count }) => `Mettre ${count} bots en pause ?`,
+            nothingStops: "Rien à arrêter",
             message: "Rien de nouveau ne démarre tout seul avant la reprise. Les exécutions ignorées ne sont pas rattrapées.",
             stops: "S’arrête",
             goesOn: "Continue",

@@ -9,7 +9,7 @@ import { PaneHeaderSlotProvider, PaneHeaderSlotScope, usePublishedPaneHeaderCont
 import { SessionCapabilitiesContent } from '@/components/sessions/capabilities/SessionCapabilitiesContent';
 import type { SessionCapabilitiesModel, SessionCapabilityRowModel } from '@/components/sessions/capabilities/sessionCapabilitiesModel';
 import { SessionAutomationsPaneContent } from '@/components/sessions/panes/SessionAutomationsPane';
-import { confirmBotPause, type BotPauseNames } from '@/components/sessions/work/useBotPause';
+import { confirmBotPause, confirmBotPauseBatch, type BotPauseGroup, type BotPauseNames } from '@/components/sessions/work/useBotPause';
 import { WaysToHelpRow } from '@/components/sessions/ways/WaysToHelpRow';
 import { SessionConnectionAccountsContent } from '@/components/sessions/panes/SessionConnectionAccounts';
 import { SessionConnectionsHeader, SessionConnectionsPaneContent } from '@/components/sessions/panes/SessionConnectionsPane';
@@ -50,12 +50,22 @@ const PAUSES: Readonly<Record<string, BotPauseNames>> = {
     unread: { stops: ['Release readiness', 'Nightly smoke test'], goesOn: null, alreadyOff: ['Tidy the changelog weekly'], alreadyHeld: [] },
 };
 
+/** `?pause=all`: what Pause all on the Runs page says first, for a Bot that works, one with nothing to stop and one partly unread. */
+const PAUSE_ALL: readonly BotPauseGroup[] = [
+    { sessionId: 'captain', name: 'Release captain', preview: PAUSES.off! },
+    { sessionId: 'reader', name: 'Issue reader', preview: { stops: [], goesOn: [], alreadyOff: [], alreadyHeld: [] } },
+    { sessionId: 'keeper', name: 'Docs keeper', preview: { stops: ['Check the links', 'Weekly tidy'], goesOn: null, alreadyOff: [], alreadyHeld: [] } },
+];
+
 /** The live pane's composition: the shared automations section through the host's own bindings and rows. */
 function AutomationsSpecimen() {
     const params = useLocalSearchParams<{ pause?: string }>();
     const [paused, setPaused] = React.useState(false);
     const changePause = async (next: boolean) => {
-        if (!next || await confirmBotPause('Release captain', PAUSES[params.pause ?? ''] ?? PAUSES.several!)) setPaused(next);
+        const ask = () => params.pause === 'all'
+            ? confirmBotPauseBatch({ groups: PAUSE_ALL, confirmText: t('workflows.destination.now.botsPauseAll'), signal: new AbortController().signal })
+            : confirmBotPause('Release captain', PAUSES[params.pause ?? ''] ?? PAUSES.several!);
+        if (!next || await ask()) setPaused(next);
     };
     const [suggestions, setSuggestions] = React.useState(false);
     return <SessionAutomationsPaneContent summary={{ enabledCount: 4, failedCount: 1 }}

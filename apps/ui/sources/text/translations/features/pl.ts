@@ -20328,6 +20328,8 @@ const pl: typeof en = {
         pauseDescription: "Wstrzymuje nowe uruchomienia automatyzacji, wiadomości z kanałów i nowe sesje. Trwające zadania dobiegną końca. Pominięte uruchomienia nie powtórzą się po wznowieniu.",
         pausePreview: {
             title: ({ name }) => `Wstrzymać bota ${name}?`,
+            titleMany: ({ count }) => `Wstrzymać boty (${count})?`,
+            nothingStops: "Nie ma czego zatrzymywać",
             message: "Do wznowienia nic nowego nie zacznie się samo. Pominięte uruchomienia nie zostaną nadrobione.",
             stops: "Zatrzyma się",
             goesOn: "Trwa dalej",

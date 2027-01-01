@@ -163,6 +163,8 @@ export type AppShellPluginUiProjectionValue = Readonly<{
     /** Re-read Connected Account descriptors for the active Account scope. */
     reloadConnectedAccountProjection(): void;
     clientExecutableActivation: AppShellClientExecutableActivationState;
+    /** Consumer demand included in the published activation basis. */
+    clientExecutableActivationDemand?: ReadonlySet<string>;
     reloadClientExecutables(): void;
     getVoiceProviderActivation?: (providerId: string) => Promise<void> | null;
 }>;
@@ -1038,10 +1040,11 @@ export function AppShellPluginUiProjectionProvider(props: Readonly<{
         connectedAccountProjectionRevision,
         connectedAccountProjectionState,
         clientExecutableActivation,
+        clientExecutableActivationDemand: consumerDemand,
         getVoiceProviderActivation,
         reloadClientExecutables,
         reloadConnectedAccountProjection,
-    }), [accountCensusPending, accountLifetime, getVoiceProviderActivation, clientExecutableActivation, connectedAccountProjectionRevision, connectedAccountProjectionState, destinationSurfacePlacements, establishingExecutionTargetsByPluginId, hasEstablishingMembers, interactionEnabled, phase, platform, pluginBrowserProjection, pluginUiProjection, mountedActionProjections, projectionUnion.machineId, registrySourcesPending, registrySourcesPendingTargets, projectionUnion.serverId, reloadClientExecutables, reloadConnectedAccountProjection, unavailableReasonCode]);
+    }), [accountCensusPending, accountLifetime, getVoiceProviderActivation, clientExecutableActivation, connectedAccountProjectionRevision, connectedAccountProjectionState, consumerDemand, destinationSurfacePlacements, establishingExecutionTargetsByPluginId, hasEstablishingMembers, interactionEnabled, phase, platform, pluginBrowserProjection, pluginUiProjection, mountedActionProjections, projectionUnion.machineId, registrySourcesPending, registrySourcesPendingTargets, projectionUnion.serverId, reloadClientExecutables, reloadConnectedAccountProjection, unavailableReasonCode]);
     return (
         <AppShellPluginUiProjectionValueProvider value={value} declarationReady={declarationReady} publication={projectionPublication}>
             <PluginUiProjectionMachineObservers accountLifetime={accountLifetime} serverId={activeServer.serverId}
