@@ -2005,7 +2005,7 @@ it('keeps an existing SSH server without delivering sign-in when Broker custody 
         expect(ssh.steps).not.toContain('enroll-remote');
         const priorSshSteps = [...ssh.steps];
 
-        vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', 'https://broker.example.test');
+        vi.stubEnv('HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY', 'broker');
         ssh.state.onCommand = undefined;
         worker = startWorker();
         worker.wake();
