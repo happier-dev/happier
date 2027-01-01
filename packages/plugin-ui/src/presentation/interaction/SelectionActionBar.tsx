@@ -59,6 +59,8 @@ export type HappierSelectionActionBarAction = Readonly<{
    * primary fill and is announced as the checked radio. Options of one choice are all `secondary`.
    */
   selected?: boolean;
+  /** What the verb opens beside the bar: whether it is open now. The verb looks pressed meanwhile. */
+  expanded?: boolean;
   /** Under ⋯, a rule sets this row apart from the verbs above it: the bar's own setting (Customize bar…), not a verb. */
   separated?: boolean;
   /**
@@ -289,6 +291,7 @@ const CARDS = { maxWidth: 760, radius: 20, inset: 14, gap: 9 } as const;
 /** A bar on two lines on a phone: its verbs with words stand where a decision's buttons stand, and share the line by their words. */
 const STACKED = { radius: 14, inset: 12, labelInset: 8, gap: 8, actionRadius: 10, actionInset: 6 } as const;
 const DIVIDER_OPACITY = 0.16;
+const EXPANDED_OPACITY = 0.06;
 const LABEL_PADDING = 8;
 const ENTER_OFFSET_Y = 8;
 
@@ -493,6 +496,8 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
     return <>
       {filled(action) ? (
         <View pointerEvents="none" style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, borderRadius: stacked ? STACKED.actionRadius : geometry.actionRadius, backgroundColor: primary.background }} />
+      ) : action.expanded ? (
+        <View pointerEvents="none" style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, borderRadius: geometry.actionRadius, backgroundColor: foreground, opacity: EXPANDED_OPACITY }} />
       ) : stacked && labels === 'shown' ? (
         <View pointerEvents="none" style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, borderRadius: STACKED.actionRadius, borderWidth: 1, borderColor: foreground, opacity: DIVIDER_OPACITY }} />
       ) : null}
@@ -607,7 +612,7 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
         // One option of the bar's choice: announced as a radio, checked when chosen.
         {...(action.selected === undefined ? {} : { accessibilityRole: 'radio' as const, checked: action.selected })}
         hitReach={{ top: 0, bottom: 0, left: 0, right: 0 }}
-        {...(menu ? { expanded: menu.isOpen, hasPopup: 'menu' as const, onPress: menu.open } : { onPress: action.onPress })}
+        {...(menu ? { expanded: menu.isOpen, hasPopup: 'menu' as const, onPress: menu.open } : { expanded: action.expanded, onPress: action.onPress })}
         {...(action.onLongPress ? {
           onLongPress: () => action.onLongPress?.(verbAnchor(action.id)),
           onContextMenu: (event: unknown) => {

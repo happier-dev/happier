@@ -76,6 +76,15 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
             : null;
     }
 
+    /** A shape may reach past the slide; what is pointed at ends where the slide does. */
+    function onSlide(rect: OfficeRect): OfficeRect {
+        const { clientWidth, clientHeight } = container;
+        if (rect.x >= 0 && rect.y >= 0 && rect.x + rect.width <= clientWidth && rect.y + rect.height <= clientHeight) return rect;
+        const x = Math.max(0, rect.x), y = Math.max(0, rect.y);
+        return { x, y, width: Math.max(0, Math.min(clientWidth, rect.x + rect.width) - x),
+            height: Math.max(0, Math.min(clientHeight, rect.y + rect.height) - y) };
+    }
+
     function select(id?: string) {
         // The edition before can only be looked at while the next one opens.
         selected = api && id;
@@ -86,7 +95,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
             // The logo of every slide sits in the layout, and people call it the logo.
             kind: part.kind === 'picture' && isInheritedPptxShape(part.id) && /\blogo/i.test(part.label) ? 'logo' : part.kind,
             place: { format: 'pptx', slide: current, shapeId: part.id, ...(part.text ? { text: part.text } : {}) },
-            rects: rect ? [rect] : [],
+            rects: rect ? [onSlide(rect)] : [],
             ...(part.look && rect && zoom !== undefined ? { look: screenLook(part.look, rect, zoom) } : {}),
             ...(isInheritedPptxShape(part.id) ? { readOnlyReason: 'layout' } : {}),
         } : null;

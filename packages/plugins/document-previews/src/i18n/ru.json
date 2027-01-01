@@ -15,6 +15,8 @@
   "plugins.documentPreviews.officePage.wordsNotSaved": "Этих слов ещё нет в файле.",
   "plugins.documentPreviews.officePage.croppedSame": "Обрезано под то же место.",
   "plugins.documentPreviews.officePage.mayRemain": "Прежнее изображение, возможно, осталось в этом файле.",
+  "plugins.documentPreviews.officePage.stillOnSlide": "Прежнее изображение ещё есть в файле, на слайде {slides}.",
+  "plugins.documentPreviews.officePage.stillOnSlides": "Прежнее изображение ещё есть в файле, на слайдах {slides}.",
   "plugins.documentPreviews.officePage.effectsGone": "Эффектов прежнего изображения на этом нет.",
   "plugins.documentPreviews.officePage.pictureNotTaken": "Не удалось использовать это изображение. Слайд остался прежним.",
   "plugins.documentPreviews.officePage.noAnswer": "Этот компьютер не ответил.",

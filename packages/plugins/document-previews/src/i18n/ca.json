@@ -15,6 +15,8 @@
   "plugins.documentPreviews.officePage.wordsNotSaved": "Aquestes paraules encara no són al fitxer.",
   "plugins.documentPreviews.officePage.croppedSame": "Retallada al mateix lloc.",
   "plugins.documentPreviews.officePage.mayRemain": "És possible que la imatge anterior encara sigui dins d’aquest fitxer.",
+  "plugins.documentPreviews.officePage.stillOnSlide": "La imatge d’abans encara és al fitxer, a la diapositiva {slides}.",
+  "plugins.documentPreviews.officePage.stillOnSlides": "La imatge d’abans encara és al fitxer, a les diapositives {slides}.",
   "plugins.documentPreviews.officePage.effectsGone": "Els efectes de la imatge d’abans no són en aquesta.",
   "plugins.documentPreviews.officePage.pictureNotTaken": "No s’ha pogut fer servir aquesta imatge. La diapositiva és com era.",
   "plugins.documentPreviews.officePage.noAnswer": "Aquest ordinador no ha respost.",

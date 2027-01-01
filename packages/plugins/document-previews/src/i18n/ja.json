@@ -15,6 +15,8 @@
   "plugins.documentPreviews.officePage.wordsNotSaved": "この説明はまだファイルに入っていません。",
   "plugins.documentPreviews.officePage.croppedSame": "同じ枠に合わせて切り抜きました。",
   "plugins.documentPreviews.officePage.mayRemain": "前の画像がこのファイルに残っている可能性があります。",
+  "plugins.documentPreviews.officePage.stillOnSlide": "前の画像はまだこのファイルのスライド {slides} にあります。",
+  "plugins.documentPreviews.officePage.stillOnSlides": "前の画像はまだこのファイルのスライド {slides} にあります。",
   "plugins.documentPreviews.officePage.effectsGone": "前の画像の効果は、この画像にはありません。",
   "plugins.documentPreviews.officePage.pictureNotTaken": "この画像は使えませんでした。スライドは元のままです。",
   "plugins.documentPreviews.officePage.noAnswer": "このコンピューターから応答がありませんでした。",

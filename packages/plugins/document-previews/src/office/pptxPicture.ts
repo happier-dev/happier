@@ -271,7 +271,7 @@ function shapeAt(root: XmlNode, indexes: string) {
     return node;
 }
 
-export async function locatePptxShape(bytes: Uint8Array, place: PptxPicturePlace) {
+async function openDeck(bytes: Uint8Array) {
     if (isPasswordProtectedOffice(bytes)) refuse('encryptedFile');
     const archive = new DocumentArchive(bytes);
     if (archive.entries.some(entry => (entry.flags & 1) !== 0)) refuse('encryptedFile');
@@ -287,17 +287,65 @@ export async function locatePptxShape(bytes: Uint8Array, place: PptxPicturePlace
     const presentationPart = packagePath('', value(main, 'PartName') ?? '');
     if (!presentationPart) refuse('unreadableFile');
     const deck = await readXml(read, presentationPart);
+    const slideIds = child(deck.root, 'sldIdLst', presentation)?.children.filter(node => is(node, 'sldId', presentation)) ?? [];
+    return { archive, find, read, types, presentationPart, deck, slideIds };
+}
+
+type Deck = Awaited<ReturnType<typeof openDeck>>;
+
+async function deckRelations({ read, presentationPart }: Deck) {
+    return relations(await readXml(read, relPart(presentationPart)));
+}
+
+function slidePart({ presentationPart }: Deck, deckRels: XmlNode[], slideId: XmlNode) {
+    const slideRel = deckRels.find(node => relationKind(node, 'slide')
+        && value(node, 'Id') === value(slideId, 'id', officeRels));
+    return slideRel && internalTarget(presentationPart, slideRel);
+}
+
+/** The slides, counted from 1, that show each of these pictures. A file that can't be read names none. */
+export async function slidesWithPictures(bytes: Uint8Array, parts: readonly string[]): Promise<ReadonlyMap<string, number[]>> {
+    const showing = new Map<string, number[]>();
+    if (!parts.length) return showing;
+    try {
+        const opened = await openDeck(bytes);
+        const { find, read, slideIds } = opened;
+        const held = [...new Set(parts)].filter(part => find(part));
+        if (!held.length) return showing;
+        const deckRels = await deckRelations(opened);
+        for (const [index, slideId] of slideIds.entries()) {
+            const owner = slidePart(opened, deckRels, slideId);
+            if (!owner || !find(relPart(owner))) continue;
+            const images = new Map<string, string[]>();
+            for (const relation of relations(await readXml(read, relPart(owner)))) {
+                const target = relationKind(relation, 'image') && internalTarget(owner, relation);
+                const part = target && held.find(name => partNameKey(name) === partNameKey(target));
+                if (part) images.set(part, [...images.get(part) ?? [], value(relation, 'Id') ?? '']);
+            }
+            if (!images.size) continue;
+            // A relationship can be left over. The slide shows the picture only where it uses it.
+            const used = new Set<string>();
+            for (const node of tree((await readXml(read, owner)).root)) {
+                for (const attribute of Object.values(node.tag.attributes)) if (officeRels.includes(attribute.uri)) used.add(attribute.value);
+            }
+            for (const [part, ids] of images) if (ids.some(id => used.has(id))) showing.set(part, [...showing.get(part) ?? [], index + 1]);
+        }
+        return showing;
+    } catch {
+        return new Map();
+    }
+}
+
+export async function locatePptxShape(bytes: Uint8Array, place: PptxPicturePlace) {
+    const opened = await openDeck(bytes);
+    const { archive, find, read, types, deck, slideIds } = opened;
     const selection = /^slide:(\d+):(\d+):shape:(\d+(?:\.\d+)*)$/u.exec(place.shapeId);
     const inherited = /^(layout|master):(.+):(\d+(?:\.\d+)*)$/u.exec(place.shapeId);
-    const slideId = child(deck.root, 'sldIdLst', presentation)?.children
-        .filter(node => is(node, 'sldId', presentation))[place.slide];
+    const slideId = slideIds[place.slide];
     if (!slideId || (!inherited && (!selection || Number(selection[1]) !== place.slide
         || selection[2] !== value(slideId, 'id')))) refuse('placeNotFound');
 
-    const deckRels = relations(await readXml(read, relPart(presentationPart)));
-    const slideRel = deckRels.find(node => relationKind(node, 'slide')
-        && value(node, 'Id') === value(slideId, 'id', officeRels));
-    let owner = slideRel && internalTarget(presentationPart, slideRel);
+    let owner = slidePart(opened, await deckRelations(opened), slideId);
     if (!owner) refuse('unreadableFile');
     if (inherited) {
         const slideRels = relations(await readXml(read, relPart(owner)));

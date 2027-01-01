@@ -301,6 +301,16 @@ test.each(['mounted deck-groups', 'mounted a', 'mounted picture', 'adapter'] as 
                 await mounted.getByTestId('office-another-picture').waitFor();
                 await page.waitForTimeout(500);
                 await look('bar');
+                // The bar stands in the room above the slide. The slide doesn't move for it.
+                const free = await shown('office-selection-bar');
+                const slide = await shown('pptx-slide-canvas');
+                expect(free.y).toBeGreaterThanOrEqual(0);
+                expect(free.y + free.height).toBeLessThanOrEqual(slide.y);
+                await page.keyboard.press('Escape');
+                await expect.poll(() => mounted.getByTestId('office-another-picture').count()).toBe(0);
+                expect(await shown('pptx-slide-canvas')).toEqual(slide);
+                await page.mouse.click(picture.x + picture.width / 2, picture.y + picture.height / 2);
+                await mounted.getByTestId('office-another-picture').waitFor();
                 // A phone shows the place and all that can be done there, each press whole.
                 await page.setViewportSize({ width: 360, height: 800 });
                 await page.waitForTimeout(500);

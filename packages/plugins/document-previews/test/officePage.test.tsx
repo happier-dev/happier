@@ -467,6 +467,29 @@ it('shows the picture before once while a change waits, and takes it away with t
     expect(shown('office-slide-before')).toBe(0);
 });
 
+it.each([
+    [[4], 'The one before is still in the file, on slide 4.'],
+    [[2, 4], 'The one before is still in the file, on slides 2 and 4.'],
+    [undefined, 'The previous picture may still be inside this file.'],
+])('says where the picture before still stands: %j', async (slides, sentence) => {
+    const page = await setup();
+    window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} }) as MediaQueryList);
+    const source = { kind: 'workspaceFile', workspaceId: 'ws1', machineId: 'machine1', path: 'open-day.pptx' } as const;
+    page.action.mockImplementation(async (_ref, input) => input && typeof input === 'object' && 'pictureBefore' in input ? null
+        : { kind: 'review', state: 'prepared', previousPictureMayRemain: true, change: { ...change, source, changes: [{
+            place: { format: 'pptx' as const, slide: 0, shapeId: 'slide:0:256:shape:1' }, label: 'Slide 1, the picture', part: 'picture' as const,
+            before: 'A plate', after: 'A plate', pictureBefore: { part: 'ppt/media/image1.jpg', ...(slides ? { slides } : {}) } }] } });
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    mounted.push(root);
+    await act(async () => root.render(officeSurface({ loadAdapter: page.loadAdapter, file: { ...file, source, format: 'pptx' } })({
+        surface: createSurfaceContextFixture({ target: { kind: 'project', projectKey: 'kiln' } }),
+        plugin: { id: 'com.acme.fixture', version: '1' }, signal: new AbortController().signal,
+        hostApi: { ...page.options.host, readResource: vi.fn<PluginUiHostApi['readResource']>() } as RenderContext['hostApi'],
+    })));
+    await settle(() => expect(container.querySelector('[data-testid="office-notice:previousPictureMayRemain"]')?.textContent).toBe(sentence));
+});
+
 it('says that the text of a slide is new and the other slides are not, for one change', async () => {
     const page = await setup();
     window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} }) as MediaQueryList);
@@ -538,8 +561,10 @@ it.each([
         expect(control('office-picture-from-files')?.querySelector('small')?.textContent).toBe('little-kiln');
         expect(control('office-another-picture') === null).toBe(narrow);
         if (!narrow) {
+            expect(control('office-another-picture')?.getAttribute('aria-expanded')).toBe('true');
             await act(async () => { control('office-another-picture')!.click(); });
             expect(control('office-picture-choice')).toBeNull();
+            expect(control('office-another-picture')?.getAttribute('aria-expanded')).toBe('false');
             await act(async () => { control('office-another-picture')!.click(); });
         }
         const input = control('office-picture-input') as HTMLInputElement;

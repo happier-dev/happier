@@ -14,7 +14,7 @@ import {
 import { editDocx, inspectDocx } from './docx.js';
 import { DOCX_TRACKED_MARKS_PRESENT, inspectDocxNotices } from './docxNotices.js';
 import { rejectPassword } from './password.js';
-import { editPptx, inspectPptx, mergePptxChanges, type PptxOperation } from './pptx.js';
+import { editPptx, inspectPptx, mergePptxChanges, namePictureSlides, type PptxOperation } from './pptx.js';
 import { exactPptxShape, inspectPptxPicture, type PptxPictureEdition } from './pptxPicture.js';
 import { otherPresentContent } from './refusal.js';
 import { compareXlsx, editXlsx, inspectXlsx, rejectMacros } from './xlsx.js';
@@ -209,7 +209,7 @@ async function readWordCopyPair(
 async function prepareDeck(
     context: PluginInvocationContext, bytes: Uint8Array, beforePath: string, afterPath: string,
     address: OfficeAddress, operations: readonly OfficeEditOperation[], readImage: (path: string) => Promise<Uint8Array>,
-    openedEdition?: PptxPictureEdition,
+    openedEdition?: PptxPictureEdition, previous?: OfficeChange,
 ) {
     const slides: PptxOperation[] = operations.map(operation => {
         if (operation.kind === 'setCells') throw new PluginError({ code: 'office_format_unsupported' });
@@ -229,7 +229,10 @@ async function prepareDeck(
         if (operation.kind === 'replaceText' ? held.kind !== 'text' || held.text !== operation.place.text
             : held.kind !== 'picture' || held.name !== operation.place.picture) throw new PluginError({ code: 'STALE_TARGET', message: otherPresentContent });
     }
-    return { bytes: await readFile(afterPath), comparison, notices, edition };
+    const edited = await readFile(afterPath);
+    const changes = await namePictureSlides<OfficeChange['changes'][number]>(edited,
+        previous ? mergePptxChanges<OfficeChange['changes'][number]>(previous.changes, comparison.changes) : comparison.changes);
+    return { bytes: edited, comparison: { ...comparison, changes }, notices, edition };
 }
 
 function openedDeckEdition(
@@ -251,7 +254,7 @@ function joinDeckChange(
     const { previousPictureParts: _previousParts, ...review } = previous;
     const parts = prepared.edition?.previousPictureParts;
     return {
-        ...review, after, changes: mergePptxChanges<OfficeChange['changes'][number]>(previous.changes, prepared.comparison.changes),
+        ...review, after, changes: prepared.comparison.changes,
         notices: [...new Set([...previous.notices.filter(notice => notice !== 'previousPictureMayRemain'), ...prepared.notices])],
         ...(parts ? { previousPictureParts: [...parts] } : {}),
     };
@@ -302,7 +305,7 @@ async function editKeptArtifact(
             );
             return prepareDeck(context, opened.bytes, beforePath, afterPath, input.address, operations, async () => {
                 throw new PluginError({ code: 'office_source_unsupported' });
-            }, openedEdition);
+            }, openedEdition, previous);
         })();
         const after = { sha256: sha256(prepared.bytes) };
         if (previous && after.sha256 === input.address.sha256) return { kind: 'edited', change: previous };
@@ -788,7 +791,7 @@ export async function editOffice(input: OfficeEditInput, context: PluginInvocati
                     const [image] = await checkout.readFiles([path]);
                     if (!image) throw new PluginError({ code: 'expected_file_missing' });
                     return image;
-                }, edition);
+                }, edition, previous);
             }
             if (format === 'docx') return prepareWord(context, opened.bytes, beforePath, afterPath, operations);
             return prepareWorkbook(context, opened.bytes, beforePath, afterPath, operations);

@@ -15,6 +15,8 @@
   "plugins.documentPreviews.officePage.wordsNotSaved": "這些文字還沒有寫入檔案。",
   "plugins.documentPreviews.officePage.croppedSame": "已裁切到相同位置。",
   "plugins.documentPreviews.officePage.mayRemain": "先前的圖片可能仍在此檔案中。",
+  "plugins.documentPreviews.officePage.stillOnSlide": "先前的圖片仍在此檔案中，位於第 {slides} 張投影片。",
+  "plugins.documentPreviews.officePage.stillOnSlides": "先前的圖片仍在此檔案中，位於第 {slides} 張投影片。",
   "plugins.documentPreviews.officePage.effectsGone": "先前圖片的效果不在這張圖片上。",
   "plugins.documentPreviews.officePage.pictureNotTaken": "無法使用這張圖片。投影片保持原樣。",
   "plugins.documentPreviews.officePage.noAnswer": "這台電腦沒有回應。",

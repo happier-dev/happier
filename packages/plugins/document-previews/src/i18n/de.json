@@ -15,6 +15,8 @@
   "plugins.documentPreviews.officePage.wordsNotSaved": "Diese Worte stehen noch nicht in der Datei.",
   "plugins.documentPreviews.officePage.croppedSame": "Auf denselben Platz zugeschnitten.",
   "plugins.documentPreviews.officePage.mayRemain": "Das vorherige Bild ist vielleicht noch in dieser Datei enthalten.",
+  "plugins.documentPreviews.officePage.stillOnSlide": "Das Bild davor ist noch in der Datei, auf Folie {slides}.",
+  "plugins.documentPreviews.officePage.stillOnSlides": "Das Bild davor ist noch in der Datei, auf den Folien {slides}.",
   "plugins.documentPreviews.officePage.effectsGone": "Die Effekte des vorherigen Bildes hat dieses nicht.",
   "plugins.documentPreviews.officePage.pictureNotTaken": "Dieses Bild konnte nicht verwendet werden. Die Folie ist, wie sie war.",
   "plugins.documentPreviews.officePage.noAnswer": "Dieser Computer hat nicht geantwortet.",

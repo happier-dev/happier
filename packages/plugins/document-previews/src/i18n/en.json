@@ -150,6 +150,8 @@
   "plugins.documentPreviews.officePage.wordsNotSaved": "These words aren’t in the file yet.",
   "plugins.documentPreviews.officePage.croppedSame": "Cropped to the same place.",
   "plugins.documentPreviews.officePage.mayRemain": "The previous picture may still be inside this file.",
+  "plugins.documentPreviews.officePage.stillOnSlide": "The one before is still in the file, on slide {slides}.",
+  "plugins.documentPreviews.officePage.stillOnSlides": "The one before is still in the file, on slides {slides}.",
   "plugins.documentPreviews.officePage.effectsGone": "The effects on the picture before aren’t on this one.",
   "plugins.documentPreviews.officePage.pictureNotTaken": "Couldn’t use this picture. The slide is as it was.",
   "plugins.documentPreviews.officePage.noAnswer": "This computer didn’t answer.",

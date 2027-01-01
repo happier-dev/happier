@@ -15,6 +15,8 @@
   "plugins.documentPreviews.officePage.wordsNotSaved": "Estas palavras ainda não estão no arquivo.",
   "plugins.documentPreviews.officePage.croppedSame": "Recortada para o mesmo espaço.",
   "plugins.documentPreviews.officePage.mayRemain": "A imagem anterior ainda pode estar dentro deste arquivo.",
+  "plugins.documentPreviews.officePage.stillOnSlide": "A imagem anterior ainda está no arquivo, no slide {slides}.",
+  "plugins.documentPreviews.officePage.stillOnSlides": "A imagem anterior ainda está no arquivo, nos slides {slides}.",
   "plugins.documentPreviews.officePage.effectsGone": "Os efeitos da imagem anterior não estão nesta.",
   "plugins.documentPreviews.officePage.pictureNotTaken": "Não foi possível usar esta imagem. O slide está como estava.",
   "plugins.documentPreviews.officePage.noAnswer": "Este computador não respondeu.",

@@ -44,6 +44,16 @@ function selectionSeat(selection: OfficeSelection, container: HTMLElement) {
     const rect = selection.rects[0];
     if (!rect) return undefined;
     const gap = 10, bar = 44;
+    if (selection.place.format === 'pptx') {
+        // A slide stays free: the bar stands in the room above it, and under it for what its layout holds at the lower edge.
+        const free = 6;
+        const room = container.getBoundingClientRect().top - bar - free;
+        const stands = selection.readOnlyReason === 'layout' && rect.y > container.clientHeight / 2 ? { top: container.clientHeight + free, bottom: 'auto' }
+            // Scrolled down, the room above is out of sight.
+            : room < 0 ? { top: free - container.getBoundingClientRect().top, bottom: 'auto' } : { top: 'auto', bottom: container.clientHeight + free };
+        const seat = { ...stands, left: 0, right: 0, '--office-selection-x': `${Math.max(0, rect.x)}px` };
+        return seat as CSSProperties;
+    }
     const under = rect.y + rect.height + gap;
     const above = rect.y - bar - gap;
     // Over a paragraph, whose further lines stand below; under cells, whose names stand above.
@@ -185,6 +195,7 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
     const [wording, setWording] = useState<OfficeSelection | null>(null);
     const pictureDelta = delta && (delta.part === 'picture' || delta.part === 'pictureDescription') ? delta : null;
     const notices = review?.change?.notices ?? [];
+    const stillOn = pictureDelta?.part === 'picture' ? pictureDelta.pictureBefore?.slides ?? [] : [];
     const fromLayout = deck && pointed?.readOnlyReason ? copy('typing.whyLayout') : null;
     const picturePointed = deck && pointed?.kind === 'picture' && !pointed.readOnlyReason ? pointed : null;
     const pictureWaits = picturePointed !== null && pictures.waitsAt(picturePointed.place);
@@ -198,7 +209,7 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
     // A phone's bar holds the sentence and the one press that helps.
     const onePress = narrow && pictureSaid !== null;
     if (!pictureWaits || !narrow) pictureActions.push(
-        { id: 'picture', label: `${copy('officePage.anotherPicture')}…`, busy: pictures.busy, testID: 'office-another-picture',
+        { id: 'picture', label: `${copy('officePage.anotherPicture')}…`, busy: pictures.busy, testID: 'office-another-picture', expanded: choosing !== null && choosing === picturePointed,
             renderIcon: (color, size) => narrow ? null : <OfficeGlyph name="picture" color={color} size={size} />, onPress: () => setChoosing(now => now === picturePointed ? null : picturePointed) });
     if (!onePress) pictureActions[narrow ? 'unshift' : 'push'](
         { id: 'words', label: copy('officePage.pictureShows'), presentation: 'glyph', testID: 'office-picture-describe',
@@ -392,7 +403,8 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
                 ...keptFrom ? [copy(earlierInCopy ? 'word.keepReturnsAll' : 'word.keepReturns')] : [],
             ] : pictureDelta ? [
                 ...pictureDelta.part === 'picture' ? [copy('officePage.croppedSame')] : [],
-                ...office.previousPictureMayRemain ? [{ code: 'previousPictureMayRemain' as const, text: copy('officePage.mayRemain') }] : [],
+                ...office.previousPictureMayRemain ? [{ code: 'previousPictureMayRemain' as const, text: stillOn.length === 0 ? copy('officePage.mayRemain')
+                    : copy(stillOn.length === 1 ? 'officePage.stillOnSlide' : 'officePage.stillOnSlides', { slides: new Intl.ListFormat(locale).format(stillOn.map(String)) }) }] : [],
                 ...notices.includes('pictureEffectsRemoved') ? [copy('officePage.effectsGone')] : [],
             ] : newSlideText && !earlierInCopy ? [copy('officePage.otherSlidesAsWere')] : []}
             head={paragraph ? paragraphNamed ? copy('officePage.paragraphNew', { paragraph: paragraphNamed }) : copy('officePage.newWords') : pictureDelta ? copy(pictureDelta.part === 'picture' ? 'officePage.anotherPicture' : 'officePage.pictureShows')

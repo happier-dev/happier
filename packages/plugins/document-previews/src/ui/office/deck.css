@@ -1,7 +1,8 @@
 /* A deck: the slide, what was there under it, then every slide as a small picture. */
 /* Whatever stands below, a question too, the slide stays large enough to read. */
 .office-page[data-format=pptx] { overflow-y: auto; --office-slide-seat: min(max(100dvh - 240px, 200px), (100vw - 44px) / var(--office-slide-shape, 1.7778)); }
-.office-page[data-format=pptx] .office-document[data-slide] { flex: none; margin: 22px 22px 0; height: var(--office-slide-seat); }
+.office-page[data-format=pptx] .office-document[data-slide] { flex: none; margin: 62px 22px 0; height: var(--office-slide-seat); overflow: visible; }
+/* The room above the slide is the bar's, and stays when the bar is gone, so nothing moves. */
 /* The viewer opens at the size it keeps, so nothing moves under the finger once the slide shows. */
 .office-page[data-format=pptx] .office-viewer { inset: 0 22px auto; height: var(--office-slide-seat); }
 .office-page[data-format=pptx] .office-document[data-slide] .office-viewer { inset: 0 0 auto; }
@@ -53,7 +54,7 @@
 
 @media (max-width: 480px) {
     .office-page[data-format=pptx] { --office-slide-seat: min(max(100dvh - 220px, 170px), 100vw / var(--office-slide-shape, 1.7778)); }
-    .office-page[data-format=pptx] .office-document[data-slide] { margin: 0; }
+    .office-page[data-format=pptx] .office-document[data-slide] { margin: 0; overflow: hidden; }
     .office-page[data-format=pptx] .office-viewer { inset: 0 0 auto; }
     .office-picture-before img { height: 56px; max-width: 84px; }
     .office-page[data-format=pptx] .office-selection-place:not([data-floating]) { position: fixed; }

@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { expect, test } from 'vitest';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -55,7 +56,8 @@ test('batches pictures without exposing image bytes in the deltas', async ({ onT
 
     const change = await edit(picture.shapeId);
     expect(change).toEqual({
-        changes: [{ place: picture, label: 'Selected picture', part: 'picture', before: old.description, after: 'Final description' }],
+        changes: [{ place: picture, label: 'Selected picture', part: 'picture', before: old.description, after: 'Final description',
+            pictureBefore: { part: 'ppt/media/image1.jpg' } }],
         consequences: [],
         notices: ['previousPictureMayRemain'],
         edition: { previousPictureMayRemain: true, previousPictureParts: ['ppt/media/image1.jpg'] },
@@ -75,8 +77,8 @@ const betterOfficePorts = {
     } },
 };
 
-async function workspaceDeck(onCleanup: (callback: () => Promise<void>) => void, name = 'b.pptx') {
-    const original = await fixture(name);
+async function workspaceDeck(onCleanup: (callback: () => Promise<void>) => void, deck: string | Buffer = 'b.pptx') {
+    const original = typeof deck === 'string' ? await fixture(deck) : deck;
     let opened = original;
     let loseReply = false;
     let writes = 0;
@@ -209,6 +211,51 @@ test('joins a workspace picture change, keeps the first before, and guards pictu
     expect(standalone).toMatchObject({ kind: 'edited', change: { before: { sha256: digest(original) },
         changes: [{ place: picture, part: 'pictureDescription', after: 'Standalone description' }], notices: [],
     } });
+});
+
+/** The picture of the slide also stands in the slide's layout. */
+async function pictureInLayout() {
+    const parts = unzipSync(await fixture('a.pptx'));
+    const inherited = unzipSync(await fixture('d-layout.pptx'));
+    for (const part of ['ppt/slideLayouts/slideLayout7.xml', 'ppt/slideLayouts/_rels/slideLayout7.xml.rels']) parts[part] = inherited[part]!;
+    return Buffer.from(zipSync(parts));
+}
+
+/** The slide no longer shows the picture, but still holds a relationship to it. */
+async function pictureLeftOver() {
+    const parts = unzipSync(await fixture('b.pptx'));
+    const slide = 'ppt/slides/slide2.xml';
+    parts[slide] = strToU8(strFromU8(parts[slide]!).replace(/<p:pic>.*?<\/p:pic>/gsu, ''));
+    return Buffer.from(zipSync(parts));
+}
+
+test.for([
+    { name: 'on two slides', deck: () => fixture('b.pptx'), slides: [1, 2], mayRemain: true },
+    { name: 'nowhere else', deck: () => fixture('a.pptx'), slides: undefined, mayRemain: undefined },
+    { name: 'only in a layout', deck: pictureInLayout, slides: undefined, mayRemain: true },
+    { name: 'on its own slide, with a relationship left over on another', deck: pictureLeftOver, slides: [1], mayRemain: true },
+])('names the slides that still show the replaced picture: $name', async ({ deck, slides, mayRemain }, { onTestFinished }) => {
+    const { kit, source, person, address, opened } = await workspaceDeck(onTestFinished, await deck());
+    await editDeck(kit, { address: address(), operations: [{ kind: 'replacePicture', place: picture, image: { path: 'image.png' } }] }, person);
+    const review = await kit.invokeAction(OFFICE_ACTION_IDS.inspect, { source, observedSha256: digest(opened()) }, person) as {
+        previousPictureMayRemain?: true; change: { changes: { pictureBefore?: { slides?: number[] } }[] } };
+    expect(review.previousPictureMayRemain).toBe(mayRemain);
+    expect(review.change.changes).toHaveLength(1);
+    expect(review.change.changes[0]!.pictureBefore?.slides).toEqual(slides);
+});
+
+test('names the slides again when more pictures are replaced in the same change', async ({ onTestFinished }) => {
+    const { kit, person, address } = await workspaceDeck(onTestFinished);
+    const changeId = randomUUID();
+    const slides = async (input: object) => {
+        const { change } = await editDeck(kit, { address: address(), ...input }, person) as { change: { changes: { pictureBefore?: { slides?: number[] } }[] } };
+        return change.changes.map(delta => delta.pictureBefore?.slides);
+    };
+    const replace = (place: object) => [{ kind: 'replacePicture', place, image: { path: 'image.png' } }];
+    expect(await slides({ changeId, operations: replace(picture) })).toEqual([[1, 2]]);
+    expect(await slides({ joins: changeId, operations: replace({ ...picture, shapeId: 'slide:0:256:shape:2' }) })).toEqual([[2], [2]]);
+    expect(await slides({ joins: changeId, operations: [{ kind: 'replacePicture', place: picture, description: 'The new one' }] })).toEqual([[2], [2]]);
+    expect(await slides({ joins: changeId, operations: replace({ ...picture, slide: 1, shapeId: 'slide:1:257:shape:1' }) })).toEqual([undefined, undefined, undefined]);
 });
 
 test('a deck change is over once somebody puts the original back, also after another picture was joined to it', async ({ onTestFinished }) => {

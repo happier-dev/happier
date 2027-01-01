@@ -15,6 +15,8 @@
   "plugins.documentPreviews.officePage.wordsNotSaved": "Ces mots ne sont pas encore dans le fichier.",
   "plugins.documentPreviews.officePage.croppedSame": "Recadrée au même endroit.",
   "plugins.documentPreviews.officePage.mayRemain": "L’image précédente est peut-être encore dans ce fichier.",
+  "plugins.documentPreviews.officePage.stillOnSlide": "L’image d’avant est encore dans le fichier, sur la diapositive {slides}.",
+  "plugins.documentPreviews.officePage.stillOnSlides": "L’image d’avant est encore dans le fichier, sur les diapositives {slides}.",
   "plugins.documentPreviews.officePage.effectsGone": "Les effets de l’image d’avant ne sont pas sur celle-ci.",
   "plugins.documentPreviews.officePage.pictureNotTaken": "Impossible d’utiliser cette image. La diapositive est comme avant.",
   "plugins.documentPreviews.officePage.noAnswer": "Cet ordinateur n’a pas répondu.",

@@ -27,6 +27,8 @@ const delta = object({
     place: OfficePlaceSchema, label: nonempty, before: value, after: value,
     name: nonempty.optional(), beforeText: string().optional(), afterText: string().optional(),
     part: union([literal('picture'), literal('pictureDescription')]).optional(),
+    // The picture that was replaced, and the slides, counted from 1, that still show it.
+    pictureBefore: object({ part: nonempty, slides: array(number({ integer: true, minimum: 1 }), { minItems: 1 }).optional() }, closed).optional(),
 }, closed);
 const version = object({ sha256: OfficeHashSchema, revision: nonempty.optional() }, closed);
 

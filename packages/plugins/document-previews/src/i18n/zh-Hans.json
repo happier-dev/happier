@@ -15,6 +15,8 @@
   "plugins.documentPreviews.officePage.wordsNotSaved": "这些文字还没有写入文件。",
   "plugins.documentPreviews.officePage.croppedSame": "已裁剪到相同位置。",
   "plugins.documentPreviews.officePage.mayRemain": "之前的图片可能仍在此文件中。",
+  "plugins.documentPreviews.officePage.stillOnSlide": "之前的图片仍在此文件中，位于第 {slides} 张幻灯片。",
+  "plugins.documentPreviews.officePage.stillOnSlides": "之前的图片仍在此文件中，位于第 {slides} 张幻灯片。",
   "plugins.documentPreviews.officePage.effectsGone": "之前图片的效果不在这张图片上。",
   "plugins.documentPreviews.officePage.pictureNotTaken": "无法使用这张图片。幻灯片保持原样。",
   "plugins.documentPreviews.officePage.noAnswer": "这台电脑没有响应。",

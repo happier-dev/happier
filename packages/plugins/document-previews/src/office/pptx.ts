@@ -6,16 +6,17 @@ import { decodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import type { OfficePlace } from './address.js';
 import type { BetterOffice } from './betterOffice.js';
 import { rejectPassword } from './password.js';
-import { inspectPptxPicture, PptxPictureError, pptxReplacementImageMime, readPptxPictureEdition, replacePptxPicture, type PptxPictureEdition, type PptxPictureNotice, type PptxPicturePlace } from './pptxPicture.js';
+import { inspectPptxPicture, PptxPictureError, pptxReplacementImageMime, readPptxPictureEdition, replacePptxPicture, slidesWithPictures, type PptxPictureEdition, type PptxPictureNotice, type PptxPicturePlace } from './pptxPicture.js';
 import { editPptxText, inspectPptxText, type PptxTextOperation } from './pptxText.js';
 
 export type PptxOperation =
     | ({ kind: 'replaceText' } & PptxTextOperation)
     | { kind: 'replacePicture'; place: PptxPicturePlace; image?: { path: string } | { kind: 'sent'; base64: string }; description?: string };
 
-type PptxChange = { place: PptxPicturePlace; label: string; before: string; after: string; part?: 'picture' | 'pictureDescription' };
+type PptxChange = { place: PptxPicturePlace; label: string; before: string; after: string; part?: 'picture' | 'pictureDescription';
+    pictureBefore?: Readonly<{ part: string; slides?: readonly number[] }> };
 
-export function mergePptxChanges<T extends { place: OfficePlace; after: unknown; part?: PptxChange['part'] }>(previous: readonly T[], next: readonly T[]): T[] {
+export function mergePptxChanges<T extends { place: OfficePlace; after: unknown; part?: PptxChange['part']; pictureBefore?: PptxChange['pictureBefore'] }>(previous: readonly T[], next: readonly T[]): T[] {
     const changes = new Map<string, T>();
     for (const change of [...previous, ...next]) {
         if (change.place.format !== 'pptx') throw new PluginError({ code: 'office_format_unsupported' });
@@ -26,9 +27,21 @@ export function mergePptxChanges<T extends { place: OfficePlace; after: unknown;
             continue;
         }
         const part = earlier.part === 'picture' ? earlier.part : change.part;
-        changes.set(key, { ...earlier, ...(part ? { part } : {}), after: change.after });
+        const pictureBefore = earlier.pictureBefore ?? change.pictureBefore;
+        changes.set(key, { ...earlier, ...(part ? { part } : {}), ...(pictureBefore ? { pictureBefore } : {}), after: change.after });
     }
     return [...changes.values()];
+}
+
+/** Says of each replaced picture which slides of the changed file still show it. */
+export async function namePictureSlides<T extends { pictureBefore?: PptxChange['pictureBefore'] }>(bytes: Uint8Array, changes: readonly T[]): Promise<T[]> {
+    const showing = await slidesWithPictures(bytes, changes.flatMap(change => change.pictureBefore?.part ?? []));
+    return changes.map(change => {
+        if (!change.pictureBefore) return change;
+        const { part } = change.pictureBefore;
+        const slides = showing.get(part);
+        return { ...change, pictureBefore: { part, ...(slides ? { slides } : {}) } };
+    });
 }
 
 export async function inspectPptx(bytes: Uint8Array, place: PptxPicturePlace) {
@@ -94,6 +107,7 @@ export async function editPptx(input: EditInput) {
             if (result.notices.includes('pictureEffectsRemoved')) notices.add('pictureEffectsRemoved');
             changes.push({
                 place, label, part: image ? 'picture' : 'pictureDescription', before: result.before.description, after: result.after.description,
+                ...(image && result.before.image ? { pictureBefore: { part: result.before.image.part } } : {}),
             });
         }
         input.signal?.throwIfAborted();
