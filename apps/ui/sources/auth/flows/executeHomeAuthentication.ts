@@ -782,7 +782,7 @@ async function runExecutableHomeAuthentication(
                 claim: async code => {
                     const transport = await acquireHomeTransport(resolvedTarget);
                     return await createServerFetchAtEndpoint({
-                        endpointUrl: callbackTarget.serverUrl,
+                        endpointUrl: resolvedTarget.canonicalServerUrl,
                         serverId: callbackTarget.serverId,
                         ...homeTransportFields(transport),
                         credentials: existing,
@@ -911,7 +911,7 @@ async function runExecutableHomeAuthentication(
                 });
                 // The verified Home declares this gateway and the person approved its exact address, but only
                 // their browser can read it. The Home there compares itself before it starts the sign-in.
-                gatewayUnreadable = needsGatewayConfirmation && !options.teamAdmission
+                gatewayUnreadable = needsGatewayConfirmation
                     && identity.kind === 'unavailable' && identity.observation.status === 'error'
                     && (identity.observation.reason === 'network'
                         || (identity.observation.reason === 'response_status' && identity.observation.httpStatus === 400));
@@ -919,6 +919,13 @@ async function runExecutableHomeAuthentication(
                     return { kind: 'certificate_failed', reason: 'destination_unavailable' };
                 }
             }
+            const resolveGatewayStartUrl = (path: string) => {
+                const startUrl = resolveMtlsBrowserStartUrl(path, certificateTarget.applicationUrl);
+                if (!startUrl || !gatewayUnreadable) return startUrl;
+                const url = new URL(startUrl);
+                url.searchParams.set('expectedHomeServerIdentityId', resolvedTarget.serverIdentityId);
+                return url.toString();
+            };
             // A saved Home's return is stored under its own address; its requests still go to the one the person kept.
             const pendingTarget = {
                 serverId: callbackTarget.serverId,
@@ -966,8 +973,7 @@ async function runExecutableHomeAuthentication(
                     };
                     const startQuery = new URLSearchParams({ returnTo: callbackUrl.href, proofHash });
                     if (keyedEnrollment) startQuery.set('purpose', 'mtls_account_enrollment');
-                    if (gatewayUnreadable) startQuery.set('expectedHomeServerIdentityId', resolvedTarget.serverIdentityId);
-                    const startUrl = resolveMtlsBrowserStartUrl(`/v1/auth/mtls/start?${startQuery}`, certificateTarget.applicationUrl);
+                    const startUrl = resolveGatewayStartUrl(`/v1/auth/mtls/start?${startQuery}`);
                     if (!startUrl) throw new Error('Invalid mTLS start URL');
                     await openBrowserHandoff(pending, startUrl);
                     return;
@@ -984,7 +990,8 @@ async function runExecutableHomeAuthentication(
                         if (options.signal?.aborted) return null;
                         const transport = acquiredHome?.transport ?? await acquireHomeTransport(resolvedTarget);
                         const requestAtTarget = createServerFetchAtEndpoint({
-                            endpointUrl: callbackTarget.serverUrl,
+                            // The Home's own address is how a kept HTTP address is compared before a saved sign-in goes there.
+                            endpointUrl: teamConnect ? resolvedTarget.canonicalServerUrl : callbackTarget.serverUrl,
                             serverId: callbackTarget.serverId,
                             ...homeTransportFields(transport),
                             ...(teamConnect ? { credentials: existing, isCurrent: targetIsCurrent } : {}),
@@ -1017,7 +1024,7 @@ async function runExecutableHomeAuthentication(
                 const { response, payload } = preparedHandoff;
                 if (!response.ok) throw createAuthenticationFailure(response.status, payload);
                 const start = parseMtlsBrowserStart(payload);
-                const startUrl = start ? resolveMtlsBrowserStartUrl(start.startUrl, certificateTarget.applicationUrl) : null;
+                const startUrl = start ? resolveGatewayStartUrl(start.startUrl) : null;
                 const teamProof = teamConnect ? { purpose: 'account_identity_connect' as const }
                     : start?.admissionReference ? { purpose: 'team_admission' as const, admissionReference: start.admissionReference } : null;
                 if (!teamProof || !startUrl) throw new Error('Invalid mTLS start response');

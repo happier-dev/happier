@@ -1137,6 +1137,42 @@ describe('MtlsCallbackScreen', () => {
             else Reflect.deleteProperty(globalThis, 'window');
         }
     });
+    it.each(['the Home', 'another Home'] as const)('sends the saved sign-in to the kept address only while %s answers there', async answering => {
+        const kept = 'http://192.168.40.23:9443';
+        const target = { serverId: 'srv_home_a', serverUrl: home.serverUrl };
+        await adoptHomeProfile({
+            descriptor: { v: 1, homeServerIdentityId: 'srv_home_a', revision: 2, canonicalServerUrl: home.serverUrl,
+                endpoints: [{ kind: 'https', url: home.serverUrl }] },
+            source: 'url', descriptorAuthority: 'current_connection_observation',
+            addressSelection: { serverIdentityId: 'srv_home_a', enteredUrl: kept, canonicalServerUrl: home.serverUrl, useCanonical: false },
+        });
+        expect(await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.serverId }, { token })).toBe(true);
+        expect(await TokenStorage.setPendingExternalAuth({ provider: 'mtls', ...target, proof: 'client-held-attempt-proof',
+            teamContinuation: { v: 1, purpose: 'account_identity_connect', teamId: 'team-1', homeServerIdentityId: 'srv_home_a',
+                destination: { kind: 'team_sign_in', teamId: 'team-1' } },
+        }, target)).toBe(true);
+        vi.mocked(Modal.show).mockReturnValueOnce('team-certificate-review');
+        const respond = request.getMockImplementation()!;
+        request.mockImplementation(async (input, init) => {
+            const url = new URL(String(input));
+            if (url.origin !== kept) return await respond(input, init);
+            if (url.pathname === '/v1/features') return json(createRootLayoutFeaturesResponse({ capabilities: {
+                serverIdentity: { serverIdentityId: answering === 'the Home' ? 'srv_home_a' : 'srv_other_home' },
+                server: { canonicalServerUrl: home.serverUrl },
+            } }));
+            if (url.pathname === '/v1/auth/mtls') {
+                return json({ success: true, pending: 'reviewed-code', intent: 'connect', identity: { displayName: 'Maya' } });
+            }
+            return json({ error: 'not-found' }, 404);
+        });
+        await mountRoute();
+        await vi.waitFor(() => expect(answering === 'the Home' ? vi.mocked(Modal.show).mock.calls.length
+            : screen?.findByTestId('mtls-callback-problem') ? 1 : 0).toBe(1));
+        const signedAtKept = request.mock.calls.filter(([input, init]) => new URL(String(input)).origin === kept
+            && new Headers(init?.headers).has('authorization')).map(([input]) => new URL(String(input)).pathname);
+        expect(signedAtKept).toEqual(answering === 'the Home' ? ['/v1/auth/mtls'] : []);
+    });
+
     it('keeps the protected invitation when the matched Account is waiting for a seat', async () => {
         const pending = await seedPending(true);
         const invitation = { v: 1, kind: 'post_auth_invitation', reference: 'mtls_claim_mtls-admission-1', teamId: 'team-1' };

@@ -323,7 +323,8 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                 closeTransport = acquired.close;
                 if (!await ownsContinuation() || currentProfileAddress() !== address) return;
                 const requestAtTarget = createServerFetchAtEndpoint({
-                    endpointUrl: address,
+                    // The Home's own address is how a kept HTTP address is compared before a saved sign-in goes there.
+                    endpointUrl: existing ? carrierTarget.canonicalServerUrl : address,
                     serverId,
                     ...acquired.transport,
                     runtimeOrigin: acquired.transport.runtimeOrigin ?? undefined,
