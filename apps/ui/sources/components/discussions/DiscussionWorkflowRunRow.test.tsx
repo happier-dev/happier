@@ -122,6 +122,21 @@ it.each([
     }
 });
 
+it.each([true, false])('describes an open Workflow question according to the reader’s access (can edit: %s)', async canEdit => {
+    const { t } = await import('@/text');
+    const screen = await renderScreen(<DiscussionWorkflowRunRow
+        run={createWorkflowRunSummaryFixture({ id: 'waiting-run', state: 'waiting_for_review', attentionRequired: true })}
+        metadata={null} supportsAnotherRound={false} canEdit={canEdit}
+        accountLifetime={{ scope: { serverId: 'home-a', accountId: 'reader' }, isCurrent: () => true,
+            onRetire: () => ({ dispose: () => undefined }) }}
+        onStarted={() => undefined} onSaveAsPattern={() => undefined} publishedMessageIds={[]} />);
+    const word = t(canEdit ? 'workflows.runState.waiting_for_review' : 'workStatus.words.waiting');
+    const header = screen.findHostByTestId('discussion-workflow-run:waiting-run');
+    const text = screen.getTextContent(header!);
+    expect(text).toContain(word);
+    if (!canEdit) expect(text).not.toContain(t('workflows.runState.waiting_for_review'));
+});
+
 it('pauses and stops the running inline Pattern through the scoped Run Actions', async () => {
     const serverId = await homes.addHome({ name: 'Pattern Home', serverUrl: 'https://inline-pattern.test', accountId: 'alice' });
     const accountLifetime = { scope: { serverId, accountId: 'alice' }, isCurrent: () => true,

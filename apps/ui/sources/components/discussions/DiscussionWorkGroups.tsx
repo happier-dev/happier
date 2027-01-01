@@ -91,6 +91,9 @@ export const DiscussionWorkGroups = React.memo(function DiscussionWorkGroups(pro
     const asking = useClaimedTaskGroups(serverId, React.useMemo(() => taskSessions.flat().map(({ sessionId }) => ({ id: sessionId, sessionId })), [taskSessions]));
     const viewerId = props.accountLifetime.scope.accountId;
     const { managedRuns } = work;
+    const reviewableRunIds = React.useMemo(() => new Set(work.workflowRuns.flatMap(run =>
+        (managedRuns.callerAccessByRunId?.[run.id]?.canEdit ?? run.ownerAccountId === viewerId) ? [run.id] : [])),
+    [managedRuns.callerAccessByRunId, viewerId, work.workflowRuns]);
     const waitTheme = usePluginUiTheme(theme);
     const waitsByRun = React.useMemo(() => projectWorkflowWaitsByRun(managedRuns.activeWaits), [managedRuns.activeWaits]);
     const runsFailed = managedRuns.phase === 'failed' || managedRuns.refreshFailed === true;
@@ -127,12 +130,12 @@ export const DiscussionWorkGroups = React.memo(function DiscussionWorkGroups(pro
                 </React.Fragment>;
             })}
             {methods.rows.map(method => <DiscussionSavedMethodRow key={method.definitionId} saved={method} icon={mark('tree-structure')}
-                accountLifetime={props.accountLifetime} retryListing={methods.retry} />)}
+                accountLifetime={props.accountLifetime} retryListing={methods.retry} reviewableRunIds={reviewableRunIds} />)}
             {work.workflowRuns.map(run => {
                 const title = formatWorkflowRunDisplayName(resolveWorkflowRunDisplayName(managedRuns.metadataByRunId?.[run.id]));
-                const subtitle = joinHappierFacts(...describeDiscussionWorkflowRun(run, props.publishedByRun?.get(run.id)?.length ?? 0).details);
-                // A Run's question is this person's only where they may act on the Run.
-                const waits = managedRuns.callerAccessByRunId?.[run.id]?.canEdit ?? run.ownerAccountId === viewerId ? waitsByRun.get(run.id) ?? [] : [];
+                const canReview = reviewableRunIds.has(run.id);
+                const subtitle = joinHappierFacts(...describeDiscussionWorkflowRun(run, props.publishedByRun?.get(run.id)?.length ?? 0, { canReview }).details);
+                const waits = canReview ? waitsByRun.get(run.id) ?? [] : [];
                 return <Item key={run.id} testID={`discussion-details-run-${run.id}`} title={title} titleLines={2} contentAlign="center"
                     subtitle={subtitle} icon={mark('tree-structure')}
                     accessibilityLabel={[title, subtitle, props.resolveAccountLabel?.(run.ownerAccountId)].filter(Boolean).join(', ')}

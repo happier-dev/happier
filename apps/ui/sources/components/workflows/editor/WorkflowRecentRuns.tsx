@@ -2,7 +2,7 @@ import * as React from 'react';
 
 import { useWorkRelativeTime } from '@/components/sessions/agents/presentation/agentActivityClock';
 import { Text } from '@/components/ui/text/Text';
-import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
+import { readWorkflowRunWorkStatusFacts, type WorkflowRunWorkStatusContext } from '@/components/work/status/workflowWorkStatusFacts';
 import { t } from '@/text';
 
 import { useWorkflowLibrarySummaries, type WorkflowLibraryRunSummary } from '../library/useWorkflowLibrarySummaries';
@@ -10,9 +10,12 @@ import { workflowEditorStyles } from './workflowEditorStyles';
 
 /** The age observes the shared clock only while the value is shown. */
 /** How a saved workflow's last run ended, and when: "Completed · 42 min ago". */
-export function useWorkflowLastRunWords(run: NonNullable<WorkflowLibraryRunSummary['lastRun']>): string {
+export function useWorkflowLastRunWords(
+    run: NonNullable<WorkflowLibraryRunSummary['lastRun']>,
+    context?: WorkflowRunWorkStatusContext,
+): string {
     const age = useWorkRelativeTime(Date.parse(run.finishedAt ?? run.startedAt));
-    return `${readWorkflowRunWorkStatusFacts(run).word} · ${age}`;
+    return `${readWorkflowRunWorkStatusFacts(run, context).word} · ${age}`;
 }
 
 function LastRunSummary(props: Readonly<{ run: NonNullable<WorkflowLibraryRunSummary['lastRun']> }>) {

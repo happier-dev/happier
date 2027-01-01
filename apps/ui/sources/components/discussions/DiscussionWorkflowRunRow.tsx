@@ -54,12 +54,15 @@ type DiscussionWorkflowRunProps = Readonly<{
 }>;
 
 /** How a Run of this Discussion stands: its state, then its answers once it ended, or how far it is. */
-export function describeDiscussionWorkflowRun(run: WorkflowRunSummaryV1, answerCount: number, cancelRequested?: boolean) {
-  const lifecycle = describeWorkflowRunState(run, { cancelRequested });
+export function describeDiscussionWorkflowRun(
+  run: WorkflowRunSummaryV1,
+  answerCount: number,
+  { canReview, cancelRequested }: Readonly<{ canReview: boolean; cancelRequested?: boolean }>,
+) {
+  const lifecycle = describeWorkflowRunState(run, { cancelRequested, inAttentionWindow: canReview ? undefined : false });
   const progress = describeWorkflowRunProgress(run.stepProgress);
   return {
     lifecycle,
-    // The lifecycle word already says "Needs you" while the Run waits on the person.
     details: [lifecycle.label, ...(isTerminalWorkflowRunState(run.state)
       ? answerCount > 0 ? [t('workflows.start.answerCount', { count: answerCount })] : []
       : progress ? [progress] : [])],
@@ -67,13 +70,13 @@ export function describeDiscussionWorkflowRun(run: WorkflowRunSummaryV1, answerC
 }
 
 /** What the Run is and how it stands, as the header line reads it: the name, its state, then its answers or progress. */
-function useRunLine(props: Pick<DiscussionWorkflowRunProps, 'run' | 'metadata' | 'publishedMessageIds'> & Readonly<{ cancelRequested?: boolean }>) {
+function useRunLine(props: Pick<DiscussionWorkflowRunProps, 'run' | 'metadata' | 'publishedMessageIds' | 'canEdit'> & Readonly<{ cancelRequested?: boolean }>) {
   const { run, metadata } = props;
   const answerCount = props.publishedMessageIds.length;
   return React.useMemo(() => ({
     verb: formatWorkflowRunDisplayName(resolveWorkflowRunDisplayName(metadata)),
-    ...describeDiscussionWorkflowRun(run, answerCount, props.cancelRequested),
-  }), [answerCount, metadata, props.cancelRequested, run]);
+    ...describeDiscussionWorkflowRun(run, answerCount, { canReview: props.canEdit, cancelRequested: props.cancelRequested }),
+  }), [answerCount, metadata, props.canEdit, props.cancelRequested, run]);
 }
 
 /**
