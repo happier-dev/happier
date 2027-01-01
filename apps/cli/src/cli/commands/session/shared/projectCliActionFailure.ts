@@ -1,4 +1,4 @@
-import { PROFILE_UPGRADE_REQUIRED_MESSAGE_V1 } from '@happier-dev/protocol/profiles/read';
+import { PROFILE_UPGRADE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/workflowTargetUnavailableReasonV1';
 import { stripVTControlCharacters } from 'node:util';
 import { EXECUTION_RUN_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { normalizeSpawnSessionErrorDetail, readSpawnSessionRefusalCode } from '@happier-dev/protocol/spawnSession';
@@ -198,7 +198,7 @@ export function resolveActionFailureMessage(
     return formatOfflineActionMachineMessage();
   }
   if (errorCode === 'target_unavailable' && isRecord(details) && details.reason === 'profile_unavailable'
-    && message !== PROFILE_UPGRADE_REQUIRED_MESSAGE_V1
+    && details.errorCode !== PROFILE_UPGRADE_REQUIRED_V1
     && typeof details.presetId === 'string' && typeof details.presetName === 'string') {
     return `The Preset “${details.presetName}” is unavailable. Choose another setup for this Crew member.`;
   }

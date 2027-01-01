@@ -28014,6 +28014,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
             materializationUnavailable: "O Happier não conseguiu preparar este fluxo de trabalho para iniciar.",
             connectedAccountPreparationBlocked: "O Happier não conseguiu preparar a conta conectada para esta execução.",
             profileUnavailable: "A predefinição usada nesta etapa não está mais disponível. Abra o fluxo de trabalho e escolha outra predefinição.",
+            profileUpgradeRequired: "A atualização do Happier ainda não tinha terminado, então isto não foi iniciado. Não é preciso mudar nada: execute novamente ou aguarde a próxima execução.",
             engineUnavailable: "O agente usado nesta etapa não está disponível. Abra o fluxo de trabalho e escolha um agente disponível.",
             savedSecretUnavailable: "Um segredo salvo usado nesta etapa não está disponível. Atualize-o no fluxo de trabalho ou na predefinição.",
         },

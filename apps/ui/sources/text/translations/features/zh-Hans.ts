@@ -27905,6 +27905,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
             materializationUnavailable: "Happier 无法为此工作流做好启动准备。",
             connectedAccountPreparationBlocked: "Happier 无法为此次运行准备已连接账户。",
             profileUnavailable: "此步骤使用的预设已不可用。打开工作流并选择其他预设。",
+            profileUpgradeRequired: "Happier 的升级当时尚未完成，因此没有启动。无需更改任何内容：再次运行，或等待下一次运行。",
             engineUnavailable: "此步骤使用的代理不可用。打开工作流并选择可用的代理。",
             savedSecretUnavailable: "此步骤使用的一个已保存密钥不可用。请在工作流或其预设中更新该密钥。",
         },

@@ -28057,6 +28057,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
             materializationUnavailable: "Happier nie mógł przygotować tego przepływu pracy do uruchomienia.",
             connectedAccountPreparationBlocked: "Happier nie mógł przygotować połączonego konta dla tego uruchomienia.",
             profileUnavailable: "Preset używany w tym kroku nie jest już dostępny. Otwórz przepływ pracy i wybierz inny preset.",
+            profileUpgradeRequired: "Aktualizacja Happier nie była jeszcze ukończona, więc nic się nie uruchomiło. Nie musisz nic zmieniać: uruchom ponownie albo poczekaj na następne uruchomienie.",
             engineUnavailable: "Agent używany w tym kroku jest niedostępny. Otwórz przepływ pracy i wybierz dostępnego agenta.",
             savedSecretUnavailable: "Zapisany sekret używany w tym kroku jest niedostępny. Zaktualizuj go w przepływie pracy lub jego presecie.",
         },

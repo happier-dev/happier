@@ -7,6 +7,7 @@ import { WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '@happier-dev/protocol/actions
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { WorkflowActionFailureV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { actionStartTargetUnavailableV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
+import { readMissingProfileUpgradeRefusalV1 } from '@happier-dev/protocol/profiles/read';
 import { createPqAccountForeignMachineFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { AutomationApiError } from '@/sync/api/automations/apiAutomationHttp';
 import { ExternalActionHttpErrorSchema, projectExternalActionHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
@@ -77,12 +78,25 @@ describe('workflowProblemPresentation', () => {
         ['project_script_not_found', undefined, 'workflows.problem.projectScriptNotFound'],
         ['database_finding_filtered', undefined, 'workflows.problem.databaseFindingFiltered'],
         ['database_finding_trigger_changed', undefined, 'workflows.problem.databaseFindingTriggerChanged'],
+        ['profile_upgrade_required', undefined, 'workflows.problem.preExecution.profileUpgradeRequired'],
     ] as const)('uses the recorded %s / %s cause when it is available', (errorCode, reason, message) => {
         const cause: ActionFailureCauseV1 | undefined = reason === undefined ? undefined : {
             phase: 'workflow.trigger_admission', errorClass: 'Error', errorCode,
             httpStatus: null, diagnostic: { reason },
         };
         expect(resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode }, cause)?.message).toBe(message);
+    });
+
+    it('keeps the unfinished upgrade apart from a Preset that is gone when a start is refused', () => {
+        const refusal = (retained: readonly unknown[]) => readMissingProfileUpgradeRefusalV1('mine', { status: 'ready', source: 'destination',
+            records: [], diagnostics: [] } as unknown as Parameters<typeof readMissingProfileUpgradeRefusalV1>[1], { profiles: retained })
+            ?? actionStartTargetUnavailableV1(undefined, 'agent_start_context', 'profile_unavailable');
+        const said = (retained: readonly unknown[]) => {
+            const failure = WorkflowActionFailureV1Schema.parse(refusal(retained));
+            return resolveWorkflowProblemPresentation(new WorkflowActionError({ message: failure.error, rawCode: failure.errorCode, failure })).message;
+        };
+        expect(said([{ id: 'mine' }])).toBe('workflows.problem.preExecution.profileUpgradeRequired');
+        expect(said([])).toBe('workflows.problem.preExecution.profileUnavailable');
     });
 
     it('names the Role and both installed Agents when schedule admission cannot choose one', () => {

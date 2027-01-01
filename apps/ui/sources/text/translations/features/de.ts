@@ -27537,6 +27537,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
             materializationUnavailable: "Happier konnte diesen Workflow nicht auf den Start vorbereiten.",
             connectedAccountPreparationBlocked: "Happier konnte das verbundene Konto für diesen Lauf nicht vorbereiten.",
             profileUnavailable: "Die Voreinstellung dieses Schritts ist nicht mehr verfügbar. Öffne den Workflow und wähle eine andere Voreinstellung.",
+            profileUpgradeRequired: "Das Upgrade von Happier war noch nicht fertig, deshalb ist das hier nicht gestartet. Du musst nichts ändern: Führe es erneut aus oder warte auf den nächsten Lauf.",
             engineUnavailable: "Der Agent dieses Schritts ist nicht verfügbar. Öffne den Workflow und wähle einen verfügbaren Agenten.",
             savedSecretUnavailable: "Ein gespeichertes Geheimnis dieses Schritts ist nicht verfügbar. Aktualisiere es im Workflow oder in der Voreinstellung.",
         },

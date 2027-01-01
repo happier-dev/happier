@@ -1,6 +1,7 @@
 import { WORK_SPENDING_LIMIT_REACHED_V1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
 import { readWorkflowOperationProblemCopyV1, readWorkflowProjectFilesCopyProblemCopyV1, WORKFLOW_PR_HEAD_UNAVAILABLE_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WORKFLOW_START_FILTERED_V1, WorkflowStartRefusalCodeV1Schema, WORKFLOW_TRIGGER_PREVIEW_SOURCE_PHASE_V1, WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
+import { PROFILE_UPGRADE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/workflowTargetUnavailableReasonV1';
 import { sameAutomationAccountContentIdentityV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { sealAutomationRunFailureDetailStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
 import type { ActionExecuteResult, ActionExecutorContext, ActionId, AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol';
@@ -423,7 +424,9 @@ export async function executeClaimedRun(params: {
             machineId, claimed, claimClient, signal: executionController.signal, isCurrent,
             resolveAutomationAccountEncryption: params.resolveAutomationAccountEncryption,
             endsWithoutKey: params.requesterRun,
-            errorCode: result.reason,
+            // Lists read only the code; the sealed detail stays with the Run's own page.
+            errorCode: failureCause && 'nativeErrorReason' in failureCause && failureCause.nativeErrorReason === PROFILE_UPGRADE_REQUIRED_V1
+              ? PROFILE_UPGRADE_REQUIRED_V1 : result.reason,
             ...(failureCause === undefined ? {} : { failureCause }),
             ...(result.state === 'skipped' ? { terminalState: 'skipped' as const } : {}),
             errorMessage: `${result.message ?? refusalMessage}${result.blockId === undefined ? '' : ` (block ${result.blockId})`}`,

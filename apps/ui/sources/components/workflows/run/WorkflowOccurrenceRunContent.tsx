@@ -9,6 +9,7 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { AutomationRunCause, AutomationV3RunDetail } from '@happier-dev/protocol/automations/automationApiV3';
 import { WORKFLOW_RUN_PRESET_LIMIT_WAIT_V1, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { PROFILE_UPGRADE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/workflowTargetUnavailableReasonV1';
 import type { SessionPlacementSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import { isHomeMonitorTransitionEventV1, readHomeMonitorRemediationV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 
@@ -510,12 +511,16 @@ function AutomationRunDetailPrivateContent(props: Readonly<{
     content: AutomationRunDetailPrivateContentInspection;
     accountLifetime: ServerAccountScopeLifetime | null;
 }>): React.ReactElement {
+    const { failureDetail } = props.content;
+    const cause = failureDetail.kind === 'available' ? failureDetail.failureCause : undefined;
+    // Its recorded detail sends a reader outside the App here, where the upgrade is finished and the page says what happened.
+    const failureSaidAbove = cause !== undefined && 'nativeErrorReason' in cause && cause.nativeErrorReason === PROFILE_UPGRADE_REQUIRED_V1;
     return (
         <ItemGroup title={t('automations.detail.runDetail.title')}>
             <AutomationRunDetailRecipeItems recipe={props.content.recipe} accountLifetime={props.accountLifetime} />
             <WorkflowOccurrenceEventPayload event={props.content.event} scope={props.accountLifetime?.scope} />
             <AutomationRunDetailResultItems result={props.content.result} />
-            <AutomationRunDetailFailureDetailItems failureDetail={props.content.failureDetail} />
+            {failureSaidAbove ? null : <AutomationRunDetailFailureDetailItems failureDetail={failureDetail} />}
         </ItemGroup>
     );
 }

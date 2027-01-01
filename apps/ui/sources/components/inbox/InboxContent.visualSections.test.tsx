@@ -482,6 +482,22 @@ describe('InboxContent rows, attention sources and popover (ORC R-10, lab inbox-
         expect(retry).toHaveBeenCalledOnce();
     });
 
+    it.each([
+        ['profile_upgrade_required', 'workflows.problem.preExecution.profileUpgradeRequired'],
+        // Its cause is sealed in the Run's detail: the row stays with what the list knows.
+        ['target_unavailable', null],
+    ] as const)('says in Updates why a scheduled Run never started (%s)', async (errorCode, reason) => {
+        const { InboxContent } = await import('./InboxContent');
+        const run = createAutomationRunFixture({ id: 'never-started', state: 'failed', errorCode });
+        const model = { ...createModel({ needsYou: false, automationServerId: 'home-b', automationRunRows: [workflowRunRowFromAutomationRun(run)] }), friendRequests: [],
+            automationAttention: { ...EMPTY_WORKFLOW_ATTENTION_SOURCE, available: true, phase: 'loaded' as const, runIds: [run.id], knownAt: NOW },
+        };
+        const screen = await renderScreen(<InboxContent model={model} view="updates" />, { wrapper: PagePresentation });
+        const label = String(screen.findByTestId(`inbox.automation_run.${run.id}`)?.props.accessibilityLabel);
+        if (reason) expect(label).toContain(reason);
+        else expect(label).not.toContain('workflows.problem');
+    });
+
     it('retains a stale Automation row and retries its own source, not Workflows', async () => {
         const { InboxContent } = await import('./InboxContent');
         const run = createAutomationRunFixture({ id: 'known-failure', state: 'failed' });

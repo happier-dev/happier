@@ -27965,6 +27965,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
             materializationUnavailable: "Happier はこのワークフローを開始する準備ができませんでした。",
             connectedAccountPreparationBlocked: "Happier はこの実行に使用する接続済みアカウントを準備できませんでした。",
             profileUnavailable: "このステップで使用するプリセットは利用できなくなりました。ワークフローを開いて、別のプリセットを選択してください。",
+            profileUpgradeRequired: "Happier のアップグレードがまだ完了していなかったため、開始されませんでした。変更は不要です。もう一度実行するか、次の実行をお待ちください。",
             engineUnavailable: "このステップで使用するエージェントは利用できません。ワークフローを開いて、利用可能なエージェントを選択してください。",
             savedSecretUnavailable: "このステップで使用する保存済みシークレットは利用できません。ワークフローまたはプリセットで更新してください。",
         },

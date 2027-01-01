@@ -32,6 +32,7 @@ import {
     type WorkflowReasonDetailsV1,
     type WorkflowRunSummaryV1,
 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { PROFILE_UPGRADE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/workflowTargetUnavailableReasonV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { listWorkflowActionInputIssueFieldsV1 } from '@happier-dev/protocol/workflows/workflowValidationIssueV1';
 import type { WorkflowDefinitionContentUnavailableReasonV1, WorkflowDefinitionMetadataV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
@@ -780,6 +781,7 @@ export function describeWorkflowOperationProblem(code: WorkflowOperationErrorCod
 
 export function describeWorkflowTargetUnavailableProblem(diagnostic?: Readonly<{
     reason: WorkflowTargetUnavailableReasonV1;
+    errorCode?: string;
     platformReason?: 'os' | 'arch';
     agentId?: string;
     settingSource?: WorkflowTargetUnavailableDetailsV1['settingSource'];
@@ -931,6 +933,7 @@ export function describeKnownWorkflowRunFailure(
     if (code === SESSION_TRIGGER_PROJECT_MISMATCH) return present(code, {
         ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.placementRequiresSessionMachine',
     });
+    if (code === PROFILE_UPGRADE_REQUIRED_V1) return describeWorkflowTargetUnavailableProblem({ reason: 'profile_unavailable', errorCode: code });
     if (code === 'invalid_parameters') return present(null, { ...GENERIC_RUN_FAILURE, messageKey: 'pluginRuntime.invalidParameters' });
     if (code === 'claude_sdk_stream_error' || code === 'claude_error_during_execution') return present(null, {
         ...GENERIC_RUN_FAILURE, messageKey: 'errors.agentStoppedWithError',

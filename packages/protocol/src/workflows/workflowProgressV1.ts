@@ -24,7 +24,7 @@ import { NotificationsDataViewOpenV1Schema } from '../account/notifications/noti
 import { WorkflowMetricPeriodV1Schema } from './workflowMetricSeriesV1.js';
 import { WorkflowMetricNoticeCopyV1Schema, WorkflowMetricNoticeCurveV1Schema } from './workflowMetricAnomalyV1.js';
 import { WorkflowAddressedListReadingV1Schema, WorkflowAddressedReadingV1Schema, WorkflowCheckReadingV1Schema } from './workflowReadingV1.js';
-import { WorkflowTargetUnavailableReasonV1Schema } from './workflowTargetUnavailableReasonV1.js';
+import { PROFILE_UPGRADE_REQUIRED_V1, WorkflowTargetUnavailableReasonV1Schema } from './workflowTargetUnavailableReasonV1.js';
 import { WorkflowPaidWorkObservationV1Schema, WorkflowRunReportOutcomeV1Schema } from './workflowRunStorageV1.js';
 import { WorkflowDocumentParseFailureV1Schema } from './workflowDocumentSchemasV1.js';
 import { settlePublishedWorkflowStepImageReceipt } from './workflowResultFieldsV1.js';
@@ -1713,6 +1713,7 @@ export const WORKFLOW_OPERATION_PROBLEM_COPY_V1 = {
 
 const workflowSelectionProblemCopy = {
   profile_unavailable: { key: 'workflows.problem.preExecution.profileUnavailable', text: "The Preset this step uses is no longer available. Open the Workflow and choose another Preset." },
+  profileUpgradeRequired: { key: 'workflows.problem.preExecution.profileUpgradeRequired', text: "Happier’s upgrade wasn’t finished yet, so this didn’t start. Nothing to change: run it again or wait for the next run." },
   engine_unavailable: { key: 'workflows.problem.preExecution.engineUnavailable', text: "The Agent this step uses is unavailable. Open the Workflow and choose an available Agent." },
   selection_unavailable: { key: 'workflows.problem.preExecution.selectionUnavailable', text: "A selection this Workflow needs is unavailable. Open the Workflow and check its step settings." },
   savedSecretUnavailable: { key: 'workflows.problem.preExecution.savedSecretUnavailable', text: "A Saved Secret this step uses is unavailable. Update the Saved Secret in the Workflow or its Preset." },
@@ -1728,6 +1729,7 @@ export function readWorkflowOperationProblemCopyV1(
   if (code === 'saved_secret_unavailable') return workflowSelectionProblemCopy.savedSecretUnavailable;
   if (code === 'plugin_host_access_resource_not_selected') return workflowSelectionProblemCopy.selection_unavailable;
   if (code === 'target_unavailable' && details && typeof details === 'object' && 'reason' in details) {
+    if ('errorCode' in details && details.errorCode === PROFILE_UPGRADE_REQUIRED_V1) return workflowSelectionProblemCopy.profileUpgradeRequired;
     switch (details.reason) {
       case 'profile_unavailable':
       case 'engine_unavailable':

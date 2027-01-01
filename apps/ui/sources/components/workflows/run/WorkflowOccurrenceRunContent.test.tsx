@@ -1438,6 +1438,28 @@ describe('canonical Run page occurrence target', () => {
         expect(screen.findByProps({ title: 'automations.detail.runMeta.historyEvent.run_failed' })?.props.subtitle).toBe(remedy);
     });
 
+    it('says one thing about a Run refused before the upgrade was finished', async () => {
+        const row = run({ state: 'failed', errorCode: 'profile_upgrade_required', updatedAt: 12 });
+        const recorded = 'Open the Happier App once to finish the upgrade. Then this Preset works again.';
+        const screen = await respond(row, {
+            events: [{ at: 11, type: 'run_failed', machineId: null, errorCode: row.errorCode,
+                executionAttempt: null, outcome: null, reason: null }],
+            errorDetailEnvelope: JSON.stringify(sealAutomationRunFailureDetailStoredEnvelopeV1({
+                mode: 'plain', correspondence: { automationId: 'a1', runId: row.id }, detail: recorded,
+                failureCause: { phase: 'agent_start.preset', errorClass: 'Error', errorCode: 'target_unavailable', httpStatus: null,
+                    nativeErrorReason: 'profile_upgrade_required', diagnostic: { reason: 'profile_unavailable' } },
+            })),
+        });
+        const said = 'workflows.problem.preExecution.profileUpgradeRequired';
+        // The recorded result comes from the same private read as the failure detail.
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Final result'));
+        expect(screen.findByProps({ title: said })).toBeTruthy();
+        expect(screen.findByProps({ title: 'automations.detail.runMeta.historyEvent.run_failed' })?.props.subtitle).toBe(said);
+        expect(screen.getTextContent()).not.toContain(recorded);
+        expect(screen.getTextContent()).not.toContain('Failure detail');
+        expect(screen.getTextContent()).not.toContain('choose another Preset');
+    });
+
     it('names whose setting stopped a scheduled start, in the failed Run and its Activity entry', async () => {
         const row = run({ state: 'failed', errorCode: 'target_unavailable', updatedAt: 12 });
         const screen = await respond(row, {

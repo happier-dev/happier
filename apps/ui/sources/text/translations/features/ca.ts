@@ -28046,6 +28046,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
             materializationUnavailable: "Happier no ha pogut preparar l’inici d’aquest flux de treball.",
             connectedAccountPreparationBlocked: "Happier no ha pogut preparar el compte connectat per a aquesta execució.",
             profileUnavailable: "El predefinit que fa servir aquest pas ja no està disponible. Obre el flux de treball i tria’n un altre.",
+            profileUpgradeRequired: "L’actualització de Happier encara no havia acabat i això no s’ha iniciat. No cal canviar res: torna-ho a executar o espera la pròxima execució.",
             engineUnavailable: "L’agent que fa servir aquest pas no està disponible. Obre el flux de treball i tria un agent disponible.",
             savedSecretUnavailable: "Un secret desat que fa servir aquest pas no està disponible. Actualitza’l al flux de treball o al predefinit.",
         },

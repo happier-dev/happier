@@ -2635,7 +2635,9 @@ admission. It merges explicitly authored Session skill exclusions before
 passing the result to launch. A missing Profile is refused before Session birth
 or an approval request. It returns `target_unavailable` with
 `details: { code: 'target_unavailable', reason: 'profile_unavailable' }`, including
-through MCP. Authored Profile lookup uses the current catalog and granted
+through MCP. A Profile saved by 0.2 that the App hasn't converted yet adds
+`errorCode: 'profile_upgrade_required'` to those details; a scheduled Run refused
+for it ends with that error code. Authored Profile lookup uses the current catalog and granted
 Artifacts without reading remembered built-in visibility; built-in lookup retains
 that evidence requirement. Home authorization, currentness and authoritative
 catalog reads still precede this decision, so it is not a local no-read refusal.

@@ -1,7 +1,7 @@
 import { workflowRunPresentedFailureAt } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { InboxWorkItem } from '@/activity/presentation/buildInboxWorkGroups';
 import { isTerminalWorkflowRunState } from '@/components/workflows/presentation/workflowLifecyclePresentation';
-import { resolveWorkflowRunProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { describeKnownWorkflowRunFailure, resolveWorkflowRunProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from '@/components/workflows/presentation/workflowRunDisplayName';
 import { t } from '@/text';
 
@@ -12,6 +12,12 @@ export function readInboxWorkflowRunTitle(row: Extract<InboxWorkItem, { kind: 'w
 
 export function readInboxWorkflowFailureReason(summary: Extract<InboxWorkItem, { kind: 'workflow_run' }>['row']['summary']): string | null {
     return summary && (summary.state === 'failed' || workflowRunPresentedFailureAt(summary) !== null) ? resolveWorkflowRunProblemPresentation(summary)?.message ?? null : null;
+}
+
+/** Why a Run that ended before it started failed. `target_unavailable` keeps its cause in the sealed detail, so its row doesn't guess. */
+export function readInboxAutomationRunFailureReason(run: NonNullable<Extract<InboxWorkItem, { kind: 'automation_run' }>['row']['automation']>): string | null {
+    return run.state === 'failed' && run.errorCode && run.errorCode !== 'target_unavailable'
+        ? describeKnownWorkflowRunFailure(run.errorCode)?.message ?? null : null;
 }
 
 /** The Run's admitted hold, shared by its Inbox row and Brief; never inferred from its title. */

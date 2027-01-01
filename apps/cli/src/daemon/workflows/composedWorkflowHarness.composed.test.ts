@@ -5939,7 +5939,8 @@ describe('composed Automation workflow claim and optional receipt', () => {
     const refused = await claimNextOccurrence('71717171-7171-4171-8171-717171717171', 60_000);
     expect(refused.acceptedEnvelope()).toBeNull();
     expect(started).not.toHaveBeenCalled();
-    expect(failRun).toHaveBeenCalledWith(expect.objectContaining({ errorCode: 'target_unavailable' }));
+    // The Inbox lists the Run by its code alone, so the code already says that no other Preset is needed.
+    expect(failRun).toHaveBeenCalledWith(expect.objectContaining({ errorCode: 'profile_upgrade_required' }));
     expect(openAutomationRunFailureDetailStoredEnvelopeV1({ mode: 'plain',
       envelope: JSON.parse(String(failRun.mock.calls[0]?.[0].errorDetailEnvelope)),
     })).toMatchObject({ kind: 'available',

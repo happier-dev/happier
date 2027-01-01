@@ -53,7 +53,7 @@ import type { InboxItemFocus } from '../inboxItemFocus';
 import { readInboxEntryQuestions } from '../questions/inboxQuestions';
 import { InboxSessionRowMenu } from './InboxSessionRowMenu';
 import { buildInboxSessionContextLine, buildInboxSessionReasonLine, readInboxSessionNeed } from './inboxSessionContextLine';
-import { buildInboxWorkflowReasonFacts, readInboxWorkflowFailureReason, readInboxWorkflowRunTitle } from './inboxWorkflowReason';
+import { buildInboxWorkflowReasonFacts, readInboxAutomationRunFailureReason, readInboxWorkflowFailureReason, readInboxWorkflowRunTitle } from './inboxWorkflowReason';
 import { isWorkflowRunNamedBySource, WorkflowRunSourceName } from '@/components/workflows/presentation/WorkflowRunSourceName';
 import { useOpenResource } from '@/utils/url/openResource';
 import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
@@ -140,7 +140,7 @@ function InboxWorkflowRunRow(props: Readonly<{
 }
 
 function InboxRunUpdateRow(props: Pick<React.ComponentProps<typeof InboxWorkRow>,
-    'testID' | 'selected' | 'showDivider' | 'title' | 'facts' | 'onPress'> & Readonly<{ timestamp: number; failed?: boolean; repeat?: InboxFailureRepeat }>) {
+    'testID' | 'selected' | 'showDivider' | 'title' | 'facts' | 'wrapNoticeCopy' | 'onPress'> & Readonly<{ timestamp: number; failed?: boolean; repeat?: InboxFailureRepeat }>) {
     const { timestamp, failed, repeat, ...row } = props;
     if (repeat?.waiting) return <InboxWorkRow {...row} facts={[repeat.waiting.since, repeat.waiting.detail]} wrapNoticeCopy mark={<Icon name="timer" size={16} />} />;
     if (repeat?.running) return <InboxWorkRow {...row} facts={[t('sessionCompanion.overview.runningNow')]} mark={<ActivitySpinner size="small" />} />;
@@ -167,6 +167,7 @@ function InboxAutomationRunRow(props: Readonly<{
 }>) {
     const run = props.item.row.automation!;
     const state = formatAutomationRunStateLabel(run);
+    const reason = readInboxAutomationRunFailureReason(run);
     const presentation = props.presentation;
     const title = presentation?.source.displayName;
     const open = () => {
@@ -178,7 +179,7 @@ function InboxAutomationRunRow(props: Readonly<{
         props.navigate(createWorkflowRunRoute({ kind: 'occurrence', automationId: run.automationId, runId: run.id }, props.serverId));
     };
     return <InboxRunUpdateRow testID={`inbox.automation_run.${run.id}`} selected={props.focused === true} showDivider={props.showDivider}
-        title={title ?? state} facts={[title ? state : null, presentation?.context]}
+        title={title ?? state} facts={reason ? [reason] : [title ? state : null, presentation?.context]} wrapNoticeCopy={reason ? true : undefined}
         failed={props.failed && run.state === 'failed'} repeat={props.repeat}
         timestamp={run.finishedAt ?? run.startedAt ?? run.createdAt} onPress={open} />;
 }

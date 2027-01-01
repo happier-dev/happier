@@ -6,6 +6,7 @@ import {
     WORKFLOW_PROJECT_FILES_COPY_SOURCE_OFFLINE_PROBLEM_COPY_V1,
     WORKFLOW_PROJECT_FILES_COPY_SOURCE_UNREADABLE_PROBLEM_COPY_V1,
 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { PROFILE_UPGRADE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/workflowTargetUnavailableReasonV1';
 import { describeRoleLeftOutV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
 import { ACCOUNT_ROLE_SETTINGS_START_REFUSAL_COPY_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { workflowBuiltinTranslationsEnglish as workflowBuiltinTranslations } from './workflowBuiltinTranslations.shared';
@@ -56,6 +57,7 @@ const preExecutionProblemCopy = {
     materializationUnavailable: 'Happier couldn’t prepare this workflow to start.',
     connectedAccountPreparationBlocked: "Happier couldn’t prepare the Connected Account for this Run.",
     profileUnavailable: readWorkflowOperationProblemCopyV1('target_unavailable', { reason: 'profile_unavailable' }).text as string,
+    profileUpgradeRequired: readWorkflowOperationProblemCopyV1('target_unavailable', { reason: 'profile_unavailable', errorCode: PROFILE_UPGRADE_REQUIRED_V1 }).text as string,
     engineUnavailable: readWorkflowOperationProblemCopyV1('target_unavailable', { reason: 'engine_unavailable' }).text as string,
     savedSecretUnavailable: readWorkflowOperationProblemCopyV1('saved_secret_unavailable').text as string,
 };

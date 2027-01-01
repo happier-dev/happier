@@ -140,8 +140,8 @@ it('reuses the refreshed Profile catalog for a direct launch-profile lookup', as
 
 it.each([
   { id: 'qa-r37g-no-such-profile', message: 'This Preset is no longer available. Choose another Preset.' },
-  { id: 'work', message: 'Open the Happier App once to finish the upgrade. Then this Preset works again.' },
-])('refuses missing launch Preset $id through real admission and MCP', async ({ id, message }) => {
+  { id: 'work', refined: 'profile_upgrade_required', message: 'Open the Happier App once to finish the upgrade. Then this Preset works again.' },
+])('refuses missing launch Preset $id through real admission and MCP', async ({ id, message, refined }) => {
   const { profiles: releasedProfiles }: { profiles: readonly { id: string; name: string }[] } =
     JSON.parse(readFileSync(new URL(
       '../../../../ui/sources/sync/engine/settings/releasedAccountSettings.v0.2.28.fixture.json', import.meta.url,
@@ -201,9 +201,10 @@ it.each([
       if (text?.type !== 'text') throw new Error('Missing MCP result text');
       expect({ isError: response.isError, result: JSON.parse(text.text) }).toEqual({ isError: true,
         result: { errorCode: 'target_unavailable', error: message,
-          requestId: expect.any(String), details: { code: 'target_unavailable', reason: 'profile_unavailable' },
+          requestId: expect.any(String), details: { code: 'target_unavailable', reason: 'profile_unavailable',
+            ...(refined ? { errorCode: refined } : {}) },
           failureCause: { phase: 'agent_start.preset', errorClass: 'Error', errorCode: 'target_unavailable',
-            httpStatus: null, diagnostic: { reason: 'profile_unavailable' } } } });
+            httpStatus: null, diagnostic: { reason: 'profile_unavailable' }, ...(refined ? { nativeErrorReason: refined } : {}) } } });
       expect(ActionExecuteFailureSchema.safeParse({ ok: false, ...JSON.parse(text.text) }).success).toBe(true);
       expect(reads.some(path => path.includes('/entity-rows/profiles'))).toBe(true);
       expect(reads.filter(path => path.includes('authoring-memory'))).toEqual([]);

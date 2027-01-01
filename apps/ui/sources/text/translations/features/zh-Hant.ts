@@ -27926,6 +27926,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
             materializationUnavailable: "Happier 無法準備啟動此工作流程。",
             connectedAccountPreparationBlocked: "Happier 無法為這次執行準備已連結帳戶。",
             profileUnavailable: "此工作流程選取的預設無法使用。",
+            profileUpgradeRequired: "Happier 的升級當時尚未完成，因此沒有啟動。不需要變更任何內容：再次執行，或等待下一次執行。",
             engineUnavailable: "為此角色選取的代理程式無法使用。",
             savedSecretUnavailable: "此步驟使用的一個已儲存密鑰無法使用。請在工作流程或其預設中更新該密鑰。",
         },
