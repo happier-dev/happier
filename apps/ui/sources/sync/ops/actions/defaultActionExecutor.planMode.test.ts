@@ -774,6 +774,90 @@ describe('default Action executor mode and catalog contracts', () => {
     } finally { daemonAnswer = previousAnswer; }
   });
 
+  it.each(['plain', 'e2ee'] as const)('saves the permission mode of the person’s own running Session on a Full shared Machine (%s)', async mode => {
+    const sessionId = `running-guest-permission-${mode}`;
+    const metadata = { path: '/repo', host: 'bob.local', flavor: 'claude', machineId: 'machine-a',
+      permissionMode: 'default', permissionModeUpdatedAt: 1 } as const;
+    const keys = nacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(41));
+    const plainRow = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: true, metadata });
+    const row = mode === 'e2ee' ? await sealSessionForEncryptedAccount(plainRow, keys) : plainRow;
+    installSession(sessionId, metadata, serverId, 1, row);
+    storage.setState({ sessions: {} });
+    const { sync } = await import('@/sync/sync');
+    await sync.ensureSessionVisibleForMessageRoute(sessionId, { serverId, forceRefresh: true, hydrateMessages: false });
+    expect(storage.getState().sessions[sessionId]).toMatchObject({ active: true, encryptionMode: mode });
+    await publishMachineInventoryForTest({ serverId, accountId: 'alice' }, [createHydratedPlainMachineFixture({
+      id: 'machine-a', accountId: 'bob', machine: { accessClass: 'full', access: {
+        custodian: { accountId: 'bob', displayName: 'Bob' }, role: 'use', resourceMode: 'plain', accessState: 'ready',
+        ...(mode === 'e2ee' ? { sessionStart: 'scoped' } : {}),
+      } },
+    })]);
+    const { ensureSessionDraftRepositoryHydrated } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+    await ensureSessionDraftRepositoryHydrated({ serverId, accountId: 'alice' });
+
+    const actionPath = '/v1/actions/session.permission_mode.set';
+    homes.answer(serverId, actionPath, { body: { v: 1, actionId: 'session.permission_mode.set',
+      execution: { ok: false, errorCode: 'requester_account_context_unavailable', error: 'requester_account_context_unavailable', effectAttempted: false } } });
+    const received: unknown[] = [];
+    if (mode === 'e2ee') {
+      const encryption = await Encryption.createFromContentKeyPair({ publicKey: keys.publicKey, machineKey: keys.secretKey });
+      await encryption.initializeSessions(new Map([[sessionId, new Uint8Array(32).fill(9)]]));
+      const { socketRpcCodec } = await import('@happier-dev/sync-client');
+      const content = { mode: 'e2ee' as const, cipher: encryption.getSessionEncryption(sessionId)! };
+      daemonAnswer = async request => {
+        expect(request.method).toBe(`${sessionId}:${SESSION_RPC_METHODS.SESSION_PERSON_CHOICES_FOLLOW_V1}`);
+        const { params, callId } = await socketRpcCodec.decodeRequestParams(content, request.params, request.method);
+        received.push(params);
+        return socketRpcCodec.encodeResponse(content, { ok: true }, callId);
+      };
+    }
+
+    const result = await createDefaultActionExecutor().execute('session.permission_mode.set', { sessionId, permissionMode: 'read-only' }, context());
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    expect(homes.requestsFor(actionPath)).toEqual([]);
+    if (mode === 'e2ee') await vi.waitFor(() => expect(received).toEqual([{ v: 1, sessionId,
+      permissionMode: { mode: 'read-only', updatedAt: expect.any(Number) } }]));
+    else expect(outgoing).toEqual([]);
+    storage.setState({ sessions: {} });
+    await sync.ensureSessionVisibleForMessageRoute(sessionId, { serverId, forceRefresh: true, hydrateMessages: false });
+    expect(readSessionOwnerMetadataView(storage.getState().sessions[sessionId]!)).toMatchObject({ permissionMode: 'read-only' });
+  });
+
+  it('keeps the Home refusal for a permission change in a Session shared by another person', async () => {
+    const sessionId = 'shared-session-permission';
+    const metadata = { path: '/repo', host: 'bob.local', flavor: 'claude', machineId: 'machine-a' };
+    const access = createSessionAccessFixture('edit');
+    const { ownerMetadata: _private, ...base } = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: true, metadata });
+    const row = SessionCurrentProjectionRecordV1Schema.parse({ ...base, ownerAccountId: 'bob',
+      effectiveAccess: { v: 1, level: 'edit', sources: [{ kind: 'direct', shareId: 'share' }], capabilities: access.capabilities },
+      share: { accessLevel: 'edit', canApprovePermissions: false },
+    });
+    homes.answer(serverId, `/v2/sessions/${sessionId}?accessProjectionVersion=1`, { body: { session: row } });
+    storage.getState().applySessions([createSessionFixture({ id: sessionId, serverId, active: true, access,
+      accessLevel: 'edit', metadataLayoutVersion: 1, metadata, ownerMetadataView: null })]);
+    await publishMachineInventoryForTest({ serverId, accountId: 'alice' }, [createHydratedPlainMachineFixture({
+      id: 'machine-a', accountId: 'bob', machine: { accessClass: 'full', access: {
+        custodian: { accountId: 'bob', displayName: 'Bob' }, role: 'use', resourceMode: 'plain', accessState: 'ready',
+      } },
+    })]);
+    const actionId = 'session.permission_mode.set';
+    const path = `/v1/actions/${actionId}`;
+    homes.answer(serverId, path, { select: body => {
+      const request = ExternalActionRequestEnvelopeV1Schema.parse(body);
+      return { body: { v: 1, actionId, requestId: request.requestId,
+        execution: { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false } } };
+    } });
+    const { ensureSessionDraftRepositoryHydrated } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+    await ensureSessionDraftRepositoryHydrated({ serverId, accountId: 'alice' });
+
+    const result = await createDefaultActionExecutor().execute(actionId, { sessionId, permissionMode: 'read-only' }, context());
+    expect(result).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+    expect(homes.requestsFor(path)).toHaveLength(1);
+    expect(homes.requestsFor(`/v2/sessions/${sessionId}`)).toEqual([]);
+    expect(outgoing).toEqual([]);
+    expect(storage.getState().sessions[sessionId]?.permissionMode).toBe('default');
+  });
+
   it('tells a scoped Session about a permission mode edit made before it starts', async () => {
     const sessionId = 'starting-encrypted-session-mode';
     const metadata = { path: '/repo', host: 'bob.local', flavor: 'claude', machineId: 'machine-a' };

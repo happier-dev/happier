@@ -179,6 +179,7 @@ import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/op
 import { readPluginInstallApprovalPendingReview } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import type { Machine, Session } from '@/sync/domains/state/storageTypes';
 import type { CopiedConversation } from '@/sync/domains/sessionHandoff/moveSessionByRecap';
+import { readForeignMachineRole } from '@/sync/domains/machines/canManageMachine';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { isMachineRevoked } from '@/sync/domains/machines/identity/resolveReplacementAwareMachineRpcTarget';
 import { isMachineStartedByWaitingInput } from '@/sync/domains/session/input/pendingActivationWakeDecision';
@@ -4691,8 +4692,10 @@ function deferActionPort<T>(create: () => T): () => T {
       // Another person's computer can't write this Session's record: this device saves its person's own choice and tells the Session.
       const editsOwnChoice = session && context?.surface === 'ui' && context.authority === 'present_user'
         && isSessionAccessOwner(session.access, session.accessLevel);
+      const machineId = editsOwnChoice ? readSessionOwnerMetadataView(session)?.machineId : undefined;
+      const machine = machineId ? resolveServerScopedMachine(storage.getState(), accountContext.serverId, machineId) : undefined;
       const savesOwnChoice = session?.active === true && editsOwnChoice
-        && isMachineStartedByWaitingInput(resolveServerScopedMachine(storage.getState(), accountContext.serverId, readSessionOwnerMetadataView(session)?.machineId ?? ''));
+        && (isMachineStartedByWaitingInput(machine) || readForeignMachineRole(machine, scope.accountId) !== undefined);
       if (session?.active && !savesOwnChoice) {
         const authentication = readOriginalAccountActionAuthentication(accountContext.credentials.token);
         const homeId = accountContext.serverIdentityId;
