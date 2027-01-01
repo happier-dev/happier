@@ -611,7 +611,7 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
       inputCompleted: observed.kind === 'completed',
       observation: reviewObservation,
     }) === 'waiting_for_review';
-    const observation = !stopped && personStopped && !reviewRequired
+    const observation: WorkflowInvocationRecoveryObservation = !stopped && personStopped && !reviewRequired
       ? { ...observed, ...workflowPersonStoppedStepOutcome(step?.kind === 'step' ? step : undefined, !mayEnterReview) }
       : reviewObservation;
     const lostActionOperation = observation.kind === 'outcome_uncertain'

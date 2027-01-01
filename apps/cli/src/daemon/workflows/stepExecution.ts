@@ -45,8 +45,8 @@ import type { MentionRefV1, PortableComposerAttachmentV1, ExecutionRunResultCont
 
 export function workflowPersonStoppedStepOutcome(step: WorkflowStep | undefined, workflowStopping: boolean) {
   if (workflowStopping) return { kind: 'cancelled', code: 'session_input_cancelled' } as const;
-  return { kind: step?.onFailure?.then === 'continue' ? 'failed' : 'needs_attention',
-    code: WORKFLOW_STEP_STOPPED_BY_PERSON } as const;
+  if (step?.onFailure?.then === 'continue') return { kind: 'failed', code: WORKFLOW_STEP_STOPPED_BY_PERSON } as const;
+  return { kind: 'needs_attention', code: WORKFLOW_STEP_STOPPED_BY_PERSON } as const;
 }
 
 export type WorkflowSessionInputObservation = (
