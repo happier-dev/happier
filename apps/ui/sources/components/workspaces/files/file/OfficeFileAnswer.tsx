@@ -142,7 +142,8 @@ export function useOfficeFileAnswer({ sessionId, serverId, accountServerId, path
             const location = question && transcript ? resolvePermissionToolCallLocations({
                 permissionIds: [question], messageIdsOldestFirst: transcript.messageIdsOldestFirst, messagesById: transcript.messagesById,
             }).get(question) ?? null : null;
-            router.pushRetainingCurrent(location ? buildPermissionToolCallRoute({ sessionId, serverId, location }) as Href : conversation);
+            if (location) router.pushRetainingCurrent(buildPermissionToolCallRoute({ sessionId, serverId, location }) as Href);
+            else router.pushRetainingCurrent(conversation);
         }} /> });
     // "Waiting for you" under this file would say something untrue about it; the question stands at its own.
     if (asks === 'elsewhere') return NOTHING;
