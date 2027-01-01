@@ -526,6 +526,11 @@ function OAuthProviderReturnBody() {
                     returnTo: admitOpaqueInternalReturnPath(ctx.returnTo) ?? '/',
                 } } : {}) });
             };
+            // The Home has usually not seen the provider's answer yet, so Retry can finish with it; it refuses a used one.
+            const finishAgain = () => {
+                setExternalFailure(null);
+                void finalizeAuth(params);
+            };
             try {
                 if (!await ownsContinuation()) return;
                 if (params.mode === 'plain' && !ctx.proof) {
@@ -595,7 +600,8 @@ function OAuthProviderReturnBody() {
                     } catch (error) {
                         if (signal?.aborted) return;
                         // Asking another Home again can't help, so its card leads back to choosing how to sign in.
-                        await showFinalizeFailure(isHomeIdentityMismatch(error) ? describeHomeIdentityMismatch(base) : describeHomeSilence(base));
+                        if (isHomeIdentityMismatch(error)) await showFinalizeFailure(describeHomeIdentityMismatch(base));
+                        else await showFinalizeFailure(describeHomeSilence(base), finishAgain);
                         return;
                     }
                 }
@@ -862,8 +868,7 @@ function OAuthProviderReturnBody() {
                     await showFinalizeFailure(describeUnconfirmedHome(homeUrl));
                     return;
                 }
-                const carrierFailure = transportFailure || certificateFailure;
-                if (!carrierFailure && !readHomeTransportFailure(error) && !(error instanceof ServerFetchWriteTimeoutError)) throw error;
+                if (!transportFailure && !certificateFailure && !readHomeTransportFailure(error) && !(error instanceof ServerFetchWriteTimeoutError)) throw error;
                 const silence = ctx.accountContinuation
                     ? describeOAuthSignInFailure({ source: 'oauth_callback', code: 'service_unavailable' })
                     : describeHomeSilence(homeUrl);
@@ -872,11 +877,8 @@ function OAuthProviderReturnBody() {
                     ...(certificateFailure ? describeHomeCertificateFailure(certificateFailure.code) : null),
                     ...(transportFailure === 'relays_missing' ? { body: t('connect.browserHomeUnreachable') } : {}),
                 };
-                // The Home has usually not seen the provider's answer yet, so Retry can finish with it; it refuses a used one.
-                await showFinalizeFailure(presentation, carrierFailure ? () => {
-                    setExternalFailure(null);
-                    void finalizeAuth(params);
-                } : undefined);
+                // Once the sign-in is saved only opening the Home failed, and there is nothing left to finish.
+                await showFinalizeFailure(presentation, pendingAuthContextRef.current ? finishAgain : undefined);
             } finally {
                 await closeHomeAuthenticationTransport(closeTransport);
                 credentialCommitStartedRef.current = false;
@@ -944,15 +946,23 @@ function OAuthProviderReturnBody() {
         safeRouterBack({ router, fallbackHref: '/' });
     }, [router]);
 
+    /** Leaves for good: a sign-in that could still be finished is dropped, so its return address can't finish it later. */
+    const leaveHomeAuthentication = React.useCallback(async (destination: Href) => {
+        const ctx = pendingAuthContextRef.current;
+        if (ctx) {
+            ctx.controller.abort('home-oauth-cancelled');
+            pendingAuthContextRef.current = null;
+            await clearReturnedExternalAuth(ctx.continuationCustody);
+        }
+        router.replace(destination);
+    }, [router]);
+
     const cancelHomeAuthentication = React.useCallback(async () => {
         if (credentialCommitStartedRef.current) return;
         const ctx = pendingAuthContextRef.current;
         if (!ctx) return handleBack();
-        ctx.controller.abort('home-oauth-cancelled');
-        pendingAuthContextRef.current = null;
-        await clearReturnedExternalAuth(ctx.continuationCustody);
-        router.replace(admitInternalRouteHref(admitOpaqueInternalReturnPath(ctx.returnTo) ?? '/'));
-    }, [handleBack, router]);
+        await leaveHomeAuthentication(admitInternalRouteHref(admitOpaqueInternalReturnPath(ctx.returnTo) ?? '/'));
+    }, [handleBack, leaveHomeAuthentication]);
 
     const chooseProvisioningMode = React.useCallback(async (mode: ProvisioningMode) => {
         const directoryAttempt = accountDirectoryAttemptRef.current;
@@ -2369,7 +2379,7 @@ function OAuthProviderReturnBody() {
         <AuthRouteStepFrame testID="oauth-external-failure" status
             mark={<StepMark iconName={externalFailure.iconName} />}
             title={externalFailure.presentation.title} subtitle={externalFailure.presentation.body}
-            onBack={() => router.replace(externalFailure.restart)}
+            onBack={() => { void leaveHomeAuthentication(externalFailure.restart); }}
             primary={{ testID: 'oauth-external-start-again', label: externalFailure.presentation.action.label,
                 onPress: externalFailure.retryFinalize ?? (() => {
                     if (externalFailure.presentation.action.kind === 'restart' && externalFailure.retry) {

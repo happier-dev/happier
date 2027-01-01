@@ -36,6 +36,7 @@ import { setActiveServerAndSwitch } from '@/sync/domains/server/activeServerSwit
 import { getTempData, storeTempData } from '@/utils/sessions/tempDataStore';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { UNAUTH_BACK_TEST_ID } from '@/components/onboarding/unauthShell/stepBack';
+import { buildHomeRecoveryHref } from '@/components/settings/server/navigation/serverSettingsRouteParams';
 import { buildNewSessionDraftContinueRoute } from '@/components/sessions/drafts/newSessionDraftNavigation';
 
 installTokenStorageWebPlatformMocks();
@@ -1167,6 +1168,162 @@ it('offers exact Home recovery when the provider callback POST loses its connect
     expect(router.replace).toHaveBeenCalledWith({
         pathname: '/server', params: { recoveryProfile: home.id, recoveryReturnTo: '/restore' },
     });
+});
+
+it.each([
+    { silentAt: 'the finishing request', reason: 'unreachable' },
+    { silentAt: 'the question who answers', reason: 'unreachable' },
+    { silentAt: 'the question who answers', reason: 'outage' },
+] as const)('finishes with the same provider answer after Retry when the Home was silent at $silentAt ($reason)', async ({ silentAt, reason }) => {
+    const { home, keptAddress } = await adoptHomeAtKeptAddress();
+    const target = { serverUrl: home.serverUrl, serverId: 'srv_kept_home' };
+    createdCredentialTarget = target;
+    const pending = { provider: 'github', proof: 'one-time-proof', returnTo: '/setup/wizard', ...target };
+    expect(await TokenStorage.setPendingExternalAuth(pending, target)).toBe(true);
+    const answer = boundary.request.getMockImplementation()!;
+    let silent = true;
+    const finalized: unknown[] = [];
+    boundary.request.mockImplementation(async (origin: string, path: string, init?: RequestInit) => {
+        const finishing = path === '/v1/auth/external/github/finalize-keyless';
+        if (silent && (finishing || silentAt === 'the question who answers')) {
+            if (reason === 'outage') return new Response('', { status: 503 });
+            throw new TypeError('Failed to fetch');
+        }
+        if (!finishing) return await answer(origin, path, init);
+        finalized.push({ origin, body: JSON.parse(String(init?.body)) });
+        return Response.json({ token: createAccountTokenForTests('silent-home-account') });
+    });
+    screen = await renderScreen(<AuthProvider initialCredentials={null}><OAuthProviderReturn /></AuthProvider>);
+    await vi.waitFor(() => expect(screen?.findByTestId('oauth-external-failure')).toBeTruthy());
+    expect(screen.getTextContent()).toContain(t('welcome.serverUnavailableTitle'));
+    expect(finalized).toEqual([]);
+
+    silent = false;
+    await screen.pressByTestIdAsync('oauth-external-start-again');
+    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith('/setup/wizard'));
+    expect(finalized).toEqual([{ origin: keptAddress, body: expect.objectContaining({ pending: 'provider-handle', proof: 'one-time-proof' }) }]);
+    expect((await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: 'srv_kept_home' }))?.token).toBeTruthy();
+});
+
+/** A Home reached only over the phone's private connection, which opens while `opens()` says so. */
+async function adoptPrivateHome(target: Readonly<{ serverUrl: string; serverId: string }>, opens: () => boolean) {
+    const { Platform } = await import('react-native');
+    const previousPlatform = Platform.OS;
+    Platform.OS = 'ios';
+    onTestFinished(async () => {
+        Platform.OS = previousPlatform;
+        await disposeIrohHomeTunnelRuntime();
+    });
+    await disposeIrohHomeTunnelRuntime();
+    createdCredentialTarget = target;
+    const runtimeOrigin = 'http://127.0.0.1:43125';
+    getIrohHomeTunnelRuntime({ native: {
+        ensureHomeTunnel: async () => {
+            if (!opens()) throw new IrohError('unavailable', 'The private connection does not open');
+            return { homeServerIdentityId: target.serverId, homeEndpointId: 'a'.repeat(64), leaseId: 'private-home',
+                runtimeOrigin, carrier: 'iroh', observedPath: 'relay', startedAtMs: 1 };
+        },
+        releaseHomeTunnel: async () => {},
+    } });
+    const home = await adoptHomeProfile({
+        descriptor: { v: 1, homeServerIdentityId: target.serverId, canonicalServerUrl: target.serverUrl, revision: 1,
+            endpoints: [{ kind: 'iroh', endpointId: 'a'.repeat(64), relayUrls: ['https://relay.example.test/'] }] },
+        source: 'manual',
+    });
+    const features = createRootLayoutFeaturesResponse({ capabilities: { server: { canonicalServerUrl: target.serverUrl },
+        serverIdentity: { serverIdentityId: target.serverId } } });
+    return { home, runtimeOrigin, features };
+}
+
+it.each(['address', 'private connection'] as const)('ends the sign-in when the person goes Back after no answer over the %s', async (connection) => {
+    const finalizePath = '/v1/auth/external/github/finalize-keyless';
+    const answerFinalize = vi.fn(() => Response.json({ token: createAccountTokenForTests('left-sign-in') }));
+    let silent = true;
+    let home: Awaited<ReturnType<typeof adoptHomeProfile>>;
+    let target: Readonly<{ serverUrl: string; serverId: string }>;
+    if (connection === 'address') {
+        home = (await adoptHomeAtKeptAddress()).home;
+        target = { serverUrl: home.serverUrl, serverId: 'srv_kept_home' };
+        const answer = boundary.request.getMockImplementation()!;
+        boundary.request.mockImplementation(async (origin: string, path: string, init?: RequestInit) => {
+            if (path !== finalizePath) return await answer(origin, path, init);
+            if (silent) throw new TypeError('Failed to fetch');
+            return answerFinalize();
+        });
+    } else {
+        target = { serverUrl: 'https://oauth-left-home.example.test', serverId: 'srv_oauth_left_home' };
+        const privateHome = await adoptPrivateHome(target, () => !silent);
+        home = privateHome.home;
+        await setActiveServerId(home.id, { scope: 'device' });
+        boundary.request.mockImplementation(async (_origin: string, path: string) => path === finalizePath ? answerFinalize()
+            : Response.json(path.startsWith('/v1/features') ? privateHome.features : {}));
+    }
+    const pending = { provider: 'github', proof: 'one-time-proof', returnTo: '/setup/wizard', ...target };
+    expect(await TokenStorage.setPendingExternalAuth(pending, target)).toBe(true);
+    screen = await renderScreen(<AuthProvider initialCredentials={null}><OAuthProviderReturn /></AuthProvider>);
+    await vi.waitFor(() => expect(screen?.findByTestId('oauth-external-failure')).toBeTruthy());
+    expect(screen.getTextContent()).toContain(t('common.retry'));
+    expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toMatchObject(pending);
+
+    await screen.pressByTestIdAsync(UNAUTH_BACK_TEST_ID);
+    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith(buildHomeRecoveryHref({ profileRef: home.id, returnTo: '/setup/wizard' })));
+    expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();
+
+    // The Home answers again, and the same return address is opened once more.
+    await screen.unmount();
+    silent = false;
+    screen = await renderScreen(<AuthProvider initialCredentials={null}><OAuthProviderReturn /></AuthProvider>);
+    await vi.waitFor(() => expect(screen?.findByTestId('oauth-external-failure')).toBeTruthy());
+    expect(answerFinalize).not.toHaveBeenCalled();
+    expect(await TokenStorage.getCredentialsForServerUrl(target.serverUrl, { serverId: target.serverId })).toBeNull();
+});
+
+it('leads to the signed-in Home, not to another try, when only opening it fails after the sign-in is saved', async () => {
+    const { home: focused } = await adoptHomeAtKeptAddress();
+    const target = { serverUrl: 'https://oauth-opening-home.example.test', serverId: 'srv_oauth_opening_home' };
+    let finalized = 0;
+    const { home, runtimeOrigin, features } = await adoptPrivateHome(target, () => finalized === 0);
+    await setActiveServerId(focused.id, { scope: 'device' });
+    expect(await TokenStorage.setPendingExternalAuth({ provider: 'github', proof: 'one-time-proof', returnTo: '/setup/wizard', ...target }, target)).toBe(true);
+    const answer = boundary.request.getMockImplementation()!;
+    boundary.request.mockImplementation(async (origin: string, path: string, init?: RequestInit) => {
+        if (origin !== runtimeOrigin) return await answer(origin, path, init);
+        if (finalized > 0) throw new TypeError('Failed to fetch');
+        if (path.startsWith('/v1/features')) return Response.json(features);
+        if (path !== '/v1/auth/external/github/finalize-keyless') return Response.json({});
+        finalized += 1;
+        return Response.json({ token: createAccountTokenForTests('opening-account') });
+    });
+    screen = await renderScreen(<AuthProvider initialCredentials={null}><OAuthProviderReturn /></AuthProvider>);
+    await vi.waitFor(() => expect(screen?.findByTestId('oauth-external-failure')).toBeTruthy(), { timeout: 10_000 });
+    expect((await TokenStorage.getCredentialsForServerUrl(target.serverUrl, { serverId: target.serverId }))?.token).toBeTruthy();
+    await screen.pressByTestIdAsync('oauth-external-start-again');
+    expect(router.replace).toHaveBeenLastCalledWith(buildHomeRecoveryHref({ profileRef: home.id, returnTo: '/setup/wizard' }));
+    expect(finalized).toBe(1);
+}, 20_000);
+
+it('shows the ordinary refusal when the Home had already used the provider answer before Retry', async () => {
+    const { home } = await adoptHomeAtKeptAddress();
+    const target = { serverUrl: home.serverUrl, serverId: 'srv_kept_home' };
+    expect(await TokenStorage.setPendingExternalAuth({ provider: 'github', proof: 'one-time-proof', returnTo: '/restore', ...target }, target)).toBe(true);
+    const answer = boundary.request.getMockImplementation()!;
+    let finishing = 0;
+    boundary.request.mockImplementation(async (origin: string, path: string, init?: RequestInit) => {
+        if (path !== '/v1/auth/external/github/finalize-keyless') return await answer(origin, path, init);
+        finishing += 1;
+        if (finishing === 1) throw new TypeError('Failed to fetch');
+        return Response.json({ error: 'invalid-pending' }, { status: 400 });
+    });
+    screen = await renderScreen(<AuthProvider initialCredentials={null}><OAuthProviderReturn /></AuthProvider>);
+    await vi.waitFor(() => expect(screen?.findByTestId('oauth-external-failure')).toBeTruthy());
+    await screen.pressByTestIdAsync('oauth-external-start-again');
+    await vi.waitFor(() => expect(finishing).toBe(2));
+    await vi.waitFor(() => expect(screen?.findByTestId('oauth-external-failure')).toBeTruthy());
+    expect(screen.getTextContent()).not.toContain(t('welcome.serverUnavailableTitle'));
+    // The spent answer is not sent a third time.
+    await screen.pressByTestIdAsync('oauth-external-start-again');
+    expect(finishing).toBe(2);
+    expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();
 });
 
 it('finishes saved Iroh Home returns directly and after Retry', async () => {
