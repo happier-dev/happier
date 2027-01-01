@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import * as React from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import type { JsonObject, JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ReviewTryItReportV1, ReviewTryItStepResultV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 import { captureWorkflowReviewV1, readReviewReplayOperand, type ReviewCapturedRequest } from '@happier-dev/protocol/workflows/workflowReviewCaptureV1';
@@ -192,9 +194,10 @@ async function tryThem(screen: Screen) {
   await vi.waitFor(() => expect(screen.findHostByTestId('review-test:stop')).toBeNull());
 }
 /** A value is still to be given: the start form asks for it in the modal host. The person closes it unanswered, or starts. */
-async function answerStartForm(screen: Screen, answer: 'close' | Readonly<Record<string, JsonValue>>, then?: 'refused' | 'running') {
+async function answerStartForm(screen: Screen, answer: 'close' | Readonly<Record<string, JsonValue>>, then?: 'refused' | 'running',
+  trigger: 'review-test:try' | 'review-test:again' = 'review-test:try') {
   const form = vi.spyOn(Modal, 'show').mockReturnValue('start-form');
-  await screen.pressByTestIdAsync('review-test:try');
+  await screen.pressByTestIdAsync(trigger);
   await vi.waitFor(() => expect(form).toHaveBeenCalled());
   const shown = form.mock.calls[0]![0] as unknown as { onRequestClose: () => void; props: Pick<WorkflowRunComposerModalProps, 'onRun'> };
   await act(async () => { if (answer === 'close') shown.onRequestClose(); else shown.props.onRun(answer); });
@@ -984,6 +987,38 @@ it.each([
       new Map(texts.map((text, index) => [typed.actions[index]!, foundAgain(kind, kind === 'type' ? { locator: 'label=Name', text } : { key: text })]))) };
   const { screen } = await open([{ ...TESTER, report }], CHECKOUT, 'rename');
   expect(screen.getTextContent().replace(/\s+/g, ' ')).toContain(`${t('reviewTests.types')} ${shown} `);
+  await screen.unmount();
+});
+
+it('keeps the selected references of protected fields from the latest trial through Save', async () => {
+  const pin = PIN('protected');
+  const protectedStep = (stepId: string, title: string, locator: string) => ({
+    ...pin, scenarioId: 'sign-in', stepId, title,
+    actions: pin.actions.map((action, index) => index < PIN_KEYS.length
+      ? { ...action, requestId: `${stepId}-${index}`, withheldOperand: { protection: 'protected' as const, locator } }
+      : action),
+  });
+  const report = { ...REPORT, steps: [protectedStep('password', 'Enter password', '#password'),
+    protectedStep('pin', 'Enter PIN', '#pin')] };
+  const first = { ref: formatSharedSavedSecretRefV1('first-password-fixture'), resourceRevision: 4 };
+  const secret = { ref: formatSharedSavedSecretRefV1('second-password-fixture'), resourceRevision: 5 };
+  const other = { ref: formatSharedSavedSecretRefV1('pin-fixture'), resourceRevision: 7 };
+  actions.answer = (actionId, input) => home(actionId, input, report);
+  const { screen } = await open([{ ...TESTER, report }], CHECKOUT, 'sign-in');
+  await screen.pressByTestIdAsync('review-test:decide:password:secret');
+  await screen.pressByTestIdAsync('review-test:decide:pin:secret');
+  await answerStartForm(screen, { saved_secret: first, saved_secret_2: other });
+  await answerStartForm(screen, { saved_secret: secret, saved_secret_2: other }, undefined, 'review-test:again');
+  expect(starts().map(input => (input.inputs as Record<string, unknown>).saved_secret)).toEqual([first, secret]);
+  await screen.pressByTestIdAsync('review-test:save');
+  await vi.waitFor(() => expect(writes()).toHaveLength(1));
+  const saved = writes()[0]!.definition as WorkflowDefinitionV1;
+  expect(saved.inputs.filter(item => item.inputType && 'hostType' in item.inputType && item.inputType.hostType === 'savedSecretReference'))
+    .toMatchObject([{ name: 'saved_secret', default: secret }, { name: 'saved_secret_2', default: other }]);
+  expect(saved.blocks.filter(block => block.kind === 'action' && block.actionId === BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1))
+    .toMatchObject([{ input: { locator: { kind: 'literal', value: '#password' }, savedSecretReference: { kind: 'input', name: 'saved_secret' } } },
+      { input: { locator: { kind: 'literal', value: '#pin' }, savedSecretReference: { kind: 'input', name: 'saved_secret_2' } } }]);
+  expect(JSON.stringify(saved)).not.toContain('withheldOperand');
   await screen.unmount();
 });
 

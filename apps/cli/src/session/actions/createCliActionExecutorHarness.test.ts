@@ -2,6 +2,8 @@ import { AutomationRunCauseSchema, deriveAutomationOccurrenceKeyV1 } from '@happ
 import { BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { parseWorkflowDocumentYamlIngressV1, serializeWorkflowDocumentYamlV1 } from '@happier-dev/protocol/workflows/workflowDocumentV1';
 import { formatSharedSavedSecretRefV1, SharedSavedSecretReferenceSelectionV1Schema } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { resolveWorkflowRunStartInputsV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
+import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { ReviewTryItStepResultV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 import { buildReviewTest, readReviewTestSteps } from '../../../../ui/sources/components/reviews/keepTest/reviewTestDraft';
 import { WorkflowBrowserSecretFillInputV1Schema } from '@happier-dev/protocol/browser/automation/v1';
@@ -74,7 +76,7 @@ import { createAutomaticApprovalContinuation } from '@happier-dev/protocol/actio
 import type { ActionSettlementV1 } from '@happier-dev/protocol/actions/executor/actionSettlement';
 import { bindPresentUserActionConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
 import { OpenProjectInputV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
-import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -406,30 +408,6 @@ it.each(['account-one-secret', 'account-two-secret', 'stop', 'shared-selection']
     delivered.push(choice.value);
     return { status: 'filled', code: 'filled' };
   } });
-  const store = createInMemoryWorkflowCoordinatorStore();
-  const controller = new AbortController();
-  const runId = `saved-browser-run-${reference}`;
-  let ask: string | undefined;
-  const agentCalls: string[] = [];
-  const coordinator = createTestWorkflowCoordinator({ store, browserAccountId: 'account',
-    resolveWorkspace: async () => ({ ok: true, workspace: { machineId, directory: '/repo', checkoutRootPath: '/repo' } }),
-    executeStep: async () => { agentCalls.push('agent'); return { kind: 'failed', code: 'provider_unavailable' }; },
-    action: { executor: harness.executor, buildContext: async input => ({ ...buildWorkflowActionContext(input),
-      serverId: 'home', serverIdentityId, runtimeAccountId: 'account', defaultSessionMachineId: machineId }),
-      resolveBrowserFill: async (input, invocationRecordId) => {
-        const { locator, savedSecretReference } = WorkflowBrowserSecretFillInputV1Schema.parse(input);
-        return { serverId: serverIdentityId, machineId, purpose: locator, browserSessionId: 'browser', viewId: 'view',
-          tabId: 'tab', origin: 'https://example.test', frameId: 'frame', documentId: 'document', navigationGeneration: 1,
-          field: { locator, focusId: 'focus', fieldId: 'password' }, savedSecretReference,
-          executionOrigin: { kind: 'run', runId, invocationRecordId } };
-      },
-      observeApproval: ({ artifactId, actionRequestId, actionId, signal }) => {
-        ask = artifactId;
-        return harness.observeRecordedApprovalExecution({ artifactId, signal, shouldWithdrawOnAbort: () => stopsWorkflowOwnedWork(signal),
-          expectedOrigin: { actionId: actionId!, requestId: actionRequestId, accountId: 'account', serverIdentityId, machineId } });
-      },
-      observeRun: async () => { throw new Error('Unexpected native Run'); } },
-  });
   const step = {
     scenarioId: 'sign-in', stepId: 'enter-password', targetId: 'desktop', occurrence: 1, attempt: 1,
     title: 'Enter the password', verdict: 'passed', moments: [],
@@ -450,53 +428,98 @@ it.each(['account-one-secret', 'account-two-secret', 'stop', 'shared-selection']
     ? SharedSavedSecretReferenceSelectionV1Schema.parse({ ref: formatSharedSavedSecretRefV1('team-login'), resourceRevision: 7 })
     : { ref: reference };
   const expectedReference = 'resourceRevision' in selection ? { ref: selection.ref, revision: selection.resourceRevision } : selection;
-  const saved = await serializeWorkflowDocumentYamlV1({ kind: 'happier.workflow', version: 1, title: 'Saved fill', definition });
-  const reopened = await parseWorkflowDocumentYamlIngressV1(saved);
-  if (!reopened.ok) throw new Error(JSON.stringify(reopened));
-  const pending = runWithServerHttpBaseUrl(home, () => coordinator.run({ runId, definition: reopened.document.definition,
-    inputs: { saved_secret: selection }, executionTarget: { kind: 'detached_run' }, signal: controller.signal,
-    ...(reference === 'account-one-secret' ? { automationCause: AutomationRunCauseSchema.parse({
-      kind: 'trigger', triggerId: 'nightly', triggerKind: 'schedule', triggerRevision: 0, occurredAt: 1,
-      evidence: { scheduledFor: 1 },
-      occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: 'nightly', evidence: { v: 1, kind: 'schedule', scheduledFor: 1 } }),
-    }) } : {}),
-    origin: { kind: 'direct', authenticatedStarterV1: { requestRef: 'browser-start',
-      requester: { serverId: serverIdentityId, accountId: 'account' } } },
-    authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } }));
-  void pending.catch(() => undefined);
-  try {
-    await vi.waitFor(() => {
-      const row = store.list().find(row => row.blockId === 'fill_1_1');
-      expect(row?.lifecycle, JSON.stringify(row?.failureCause ?? row?.reason)).toBe('waiting_for_approval');
-      expect(ask).toBeDefined();
+  const runFrom = async (runId: string, startedDefinition: WorkflowDefinitionV1,
+    supplied?: Readonly<Record<string, import('@happier-dev/protocol').JsonValue>>) => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const controller = new AbortController();
+    let ask: string | undefined;
+    const agentCalls: string[] = [];
+    const coordinator = createTestWorkflowCoordinator({ store, browserAccountId: 'account',
+      resolveWorkspace: async () => ({ ok: true, workspace: { machineId, directory: '/repo', checkoutRootPath: '/repo' } }),
+      executeStep: async () => { agentCalls.push('agent'); return { kind: 'failed', code: 'provider_unavailable' }; },
+      action: { executor: harness.executor, buildContext: async input => ({ ...buildWorkflowActionContext(input),
+        serverId: 'home', serverIdentityId, runtimeAccountId: 'account', defaultSessionMachineId: machineId }),
+        resolveBrowserFill: async (input, invocationRecordId) => {
+          const { locator, savedSecretReference } = WorkflowBrowserSecretFillInputV1Schema.parse(input);
+          return { serverId: serverIdentityId, machineId, purpose: locator, browserSessionId: 'browser', viewId: 'view',
+            tabId: 'tab', origin: 'https://example.test', frameId: 'frame', documentId: 'document', navigationGeneration: 1,
+            field: { locator, focusId: 'focus', fieldId: 'password' }, savedSecretReference,
+            executionOrigin: { kind: 'run', runId, invocationRecordId } };
+        },
+        observeApproval: ({ artifactId, actionRequestId, actionId, signal }) => {
+          ask = artifactId;
+          return harness.observeRecordedApprovalExecution({ artifactId, signal, shouldWithdrawOnAbort: () => stopsWorkflowOwnedWork(signal),
+            expectedOrigin: { actionId: actionId!, requestId: actionRequestId, accountId: 'account', serverIdentityId, machineId } });
+        },
+        observeRun: async () => { throw new Error('Unexpected native Run'); } },
     });
-    const readQuestion = () => runWithServerHttpBaseUrl(home, () => harness.deps.approvalsGet?.({ artifactId: ask!, serverId: 'home' }));
-    const question = ApprovalRequestV2Schema.parse(await readQuestion());
-    expect(question).toMatchObject({ status: 'open', actionArgs: { executionOrigin: { kind: 'run', runId },
-    } });
-    expect(question.actionArgs).toHaveProperty('savedSecretReference', expectedReference);
-    if (reference === 'stop' || shared) {
-      controller.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+    const pending = runWithServerHttpBaseUrl(home, () => coordinator.run({ runId, definition: startedDefinition,
+      inputs: resolveWorkflowRunStartInputsV1(startedDefinition, supplied), executionTarget: { kind: 'detached_run' }, signal: controller.signal,
+      ...(reference === 'account-one-secret' ? { automationCause: AutomationRunCauseSchema.parse({
+        kind: 'trigger', triggerId: 'nightly', triggerKind: 'schedule', triggerRevision: 0, occurredAt: 1,
+        evidence: { scheduledFor: 1 },
+        occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: 'nightly', evidence: { v: 1, kind: 'schedule', scheduledFor: 1 } }),
+      }) } : {}),
+      origin: { kind: 'direct', authenticatedStarterV1: { requestRef: 'browser-start',
+        requester: { serverId: serverIdentityId, accountId: 'account' } } },
+      authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } }));
+    void pending.catch(() => undefined);
+    try {
+      await vi.waitFor(() => {
+        const row = store.list().find(row => row.blockId === 'fill_1_1');
+        expect(row?.lifecycle, JSON.stringify(row?.failureCause ?? row?.reason)).toBe('waiting_for_approval');
+        expect(ask).toBeDefined();
+      });
+      const readQuestion = () => runWithServerHttpBaseUrl(home, () => harness.deps.approvalsGet?.({ artifactId: ask!, serverId: 'home' }));
+      const question = ApprovalRequestV2Schema.parse(await readQuestion());
+      expect(question).toMatchObject({ status: 'open', actionArgs: { executionOrigin: { kind: 'run', runId },
+      } });
+      expect(question.actionArgs).toHaveProperty('savedSecretReference', expectedReference);
+      if (reference === 'stop' || shared) {
+        controller.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+        await pending.catch(() => undefined);
+        expect(await readQuestion()).toMatchObject({ status: 'canceled' });
+        expect(delivered).toEqual([]);
+      } else {
+        const value = `fixture-value-for-${reference}`;
+        const answered = await runWithServerHttpBaseUrl(home, () => harness.executor.continueConfidentialApprovalRequest({
+          v: 1, actionId: BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1, artifactId: ask!, requestId: question.executionOriginV1.requestId,
+          request: question.actionArgs, accountEncryptionMode: 'plain', submit: false, choice: { kind: 'once', value },
+        }, { surface: 'rpc', authority: 'present_user', serverId: 'home', serverIdentityId, runtimeAccountId: 'account',
+          verifiedRunSecretAnswer: true }));
+        expect(answered, JSON.stringify(answered)).toMatchObject({ ok: true, result: { status: 'filled' } });
+        for (const socket of wire.sockets) socket.wake();
+        await expect(pending).resolves.toMatchObject({ state: 'succeeded' });
+        expect(delivered).toEqual([value]);
+        expect(JSON.stringify([startedDefinition, store.list(), await readQuestion()])).not.toContain(value);
+      }
+      expect(agentCalls).toEqual([]);
+    } finally {
+      controller.abort();
       await pending.catch(() => undefined);
-      expect(await readQuestion()).toMatchObject({ status: 'canceled' });
-      expect(delivered).toEqual([]);
-    } else {
-      const value = `fixture-value-for-${reference}`;
-      const answered = await runWithServerHttpBaseUrl(home, () => harness.executor.continueConfidentialApprovalRequest({
-        v: 1, actionId: BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1, artifactId: ask!, requestId: question.executionOriginV1.requestId,
-        request: question.actionArgs, accountEncryptionMode: 'plain', submit: false, choice: { kind: 'once', value },
-      }, { surface: 'rpc', authority: 'present_user', serverId: 'home', serverIdentityId, runtimeAccountId: 'account',
-        verifiedRunSecretAnswer: true }));
-      expect(answered, JSON.stringify(answered)).toMatchObject({ ok: true, result: { status: 'filled' } });
-      for (const socket of wire.sockets) socket.wake();
-      await expect(pending).resolves.toMatchObject({ state: 'succeeded' });
-      expect(delivered).toEqual([value]);
-      expect(JSON.stringify([saved, reopened, store.list(), await readQuestion()])).not.toContain(value);
     }
-    expect(agentCalls).toEqual([]);
+  };
+  const runId = `saved-browser-run-${reference}`;
+  try {
+    await runFrom(runId, definition, { saved_secret: selection });
+    if ('resourceRevision' in selection) {
+      const repository = await mkdtemp(join(tmpdir(), 'kept-review-test-'));
+      try {
+        const path = join(repository, 'sign-in.yaml');
+        const kept = buildReviewTest({ definition: capture.definition, steps: readReviewTestSteps(capture, [step]),
+          decisions: { [step.stepId]: 'secret' }, address: 'https://example.test', agentId: null,
+          savedSecrets: new Map([['saved_secret', selection]]) });
+        await writeFile(path, await serializeWorkflowDocumentYamlV1({
+          kind: 'happier.workflow', version: 1, title: 'Saved fill', definition: kept.definition,
+        }));
+        const reopened = await parseWorkflowDocumentYamlIngressV1(await readFile(path, 'utf8'));
+        if (!reopened.ok) throw new Error('Could not reopen the saved Review test');
+        await runFrom(`${runId}-from-file`, reopened.document.definition);
+      } finally {
+        await rm(repository, { recursive: true, force: true });
+      }
+    }
   } finally {
-    controller.abort();
-    await pending.catch(() => undefined);
     wire.sockets.length = 0;
     restoreHttp();
     await app.close();

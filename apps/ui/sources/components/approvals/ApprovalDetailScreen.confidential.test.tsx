@@ -55,6 +55,7 @@ import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeatu
 import type { SavedSecret } from '@/sync/domains/settings/savedSecretTypes';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
+import { BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { buildInboxWorkGroups } from '@/activity/presentation/buildInboxWorkGroups';
@@ -570,6 +571,27 @@ describe('confidential approval human continuation', () => {
         expect(deliveries).toEqual([expect.objectContaining({ choice: { kind: 'saved', ref: savedResourceRef, fingerprint: `shared:${savedResourceRef}:1`, revision: 1 } })]);
         expect(JSON.stringify(deliveries)).not.toContain(personal[0].encryptedValue.value);
         expect(writes).toEqual([]);
+    });
+
+    it.each([1, 2])('preselects a saved Run reference at revision %i only if it matches the catalog', async revision => {
+        savedResourceForChoice = true;
+        const { ConfidentialSecretApproval } = await import('./ConfidentialSecretApproval');
+        const serverId = resolveServerProfileScopeIdForIdentifier(connection!.home.id);
+        const screen = await renderScreen(<ConfidentialSecretApproval artifactId="approval-1" serverId={serverId}
+            isOpen isDeciding={false} blocked={null} onDecision={async () => {}}
+            approval={{ actionId: BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1, requestId: 'approval-operation-1',
+                expectedServerIdentityId: 'srv_confidential-home',
+                request: { serverId, machineId: 'machine-1', purpose: '#password',
+                    browserSessionId: 'browser-1', viewId: 'view-1', tabId: 'tab-1', frameId: 'frame-1',
+                    documentId: 'document-1', navigationGeneration: 1, origin: 'https://example.com',
+                    field: { fieldId: 'password', focusId: 'focus-1', locator: '#password' },
+                    executionOrigin: { kind: 'run', runId: 'saved-test', invocationRecordId: 'fill-1' },
+                    savedSecretReference: { ref: savedResourceRef, revision } } }} />);
+        const choice = 'approvals.secret-continue';
+        await vi.waitFor(() => expect(screen.findByTestId(`saved-secret:${savedResourceRef}`)).toBeTruthy());
+        await vi.waitFor(() => expect(screen.findByTestId(choice)?.props.disabled).toBe(revision !== 1));
+        expect(deliveries).toEqual([]);
+        expect(materialReads).toBe(0);
     });
 
     it('does not replay an issued uncertain delivery and clears its value without exposing the network error', async () => {

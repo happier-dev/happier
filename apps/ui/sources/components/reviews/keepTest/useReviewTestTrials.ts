@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { SharedSavedSecretReferenceSelectionV1Schema, type SharedSavedSecretReferenceSelectionV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowRunStateV1 } from '@happier-dev/protocol/workflows/workflowRunStateV1';
 import { isWorkflowNotSetUpCodeV1 } from '@happier-dev/protocol/workflows/workflowOperationErrorCodeV1';
@@ -39,6 +40,7 @@ export type ReviewTestTryStep = Readonly<{ mark: ReviewTestTryMark; ms: number }
 /** What trying a test's steps came to. */
 export type ReviewTestTrial = Readonly<{
   runId: string;
+  savedSecrets?: ReadonlyMap<string, SharedSavedSecretReferenceSelectionV1>;
   /** `unfinished`: the steps couldn't be tried, which says nothing about the app. Absent while they run. */
   outcome: 'passed' | 'failed' | 'unfinished' | null;
   steps: ReadonlyMap<string, ReviewTestTryStep>;
@@ -133,7 +135,7 @@ export function projectReviewTestTrial(params: Readonly<{
   };
 }
 
-type Work = Readonly<{ tries: readonly ReviewTestTry[]; runId: string | null }>;
+type Work = Readonly<{ tries: readonly ReviewTestTry[]; runId: string | null; savedSecrets?: ReviewTestTrial['savedSecrets'] }>;
 const NOBODY: ReadonlySet<string> = new Set();
 /** A value the test asks for at each run; its start form asks for it, as it will later. */
 const asks = (definition: WorkflowDefinitionV1) => definition.inputs.some(input => input.required && input.default === undefined);
@@ -150,7 +152,15 @@ export function useReviewTestTrials(params: Readonly<{ project: WorkflowProjectT
   const [stopProblem, setStopProblem] = React.useState<WorkflowProblemPresentation | null>(null);
   const runNow = useWorkflowRunNowController(lifetime);
   const composer = useWorkflowComposerStart({ project: project ?? undefined, accountLifetime: lifetime, testRun: true,
-    onStarted: result => setWork(current => current && { ...current, runId: result.run.id }) });
+    onStarted: (result, _serverId, definition, _testStep, inputs) => {
+      const savedSecrets = new Map<string, SharedSavedSecretReferenceSelectionV1>();
+      for (const { name, inputType } of definition.inputs) {
+        if (!inputType || !('hostType' in inputType) || inputType.hostType !== 'savedSecretReference') continue;
+        const selected = SharedSavedSecretReferenceSelectionV1Schema.safeParse(inputs?.[name]);
+        if (selected.success) savedSecrets.set(name, selected.data);
+      }
+      setWork(current => current && { ...current, runId: result.run.id, savedSecrets });
+    } });
   const asking = composer.composerProps !== null;
   useWorkflowRunComposerModal({ open: asking, props: composer.composerProps, accountLifetime: lifetime, waitForStart: true });
   // The start form was closed without starting: nothing is being tried.
@@ -201,7 +211,7 @@ export function useReviewTestTrials(params: Readonly<{ project: WorkflowProjectT
   React.useEffect(() => {
     if (cancelled) { setWork(null); return; }
     if (!live?.outcome || !work || !tried) return;
-    setResults(current => new Map(current).set(tried.id, live));
+    setResults(current => new Map(current).set(tried.id, { ...live, savedSecrets: work.savedSecrets }));
     void begin(work.tries.slice(1));
   }, [begin, cancelled, live, tried, work]);
 

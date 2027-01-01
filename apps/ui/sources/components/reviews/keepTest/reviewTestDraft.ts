@@ -1,3 +1,4 @@
+import type { SharedSavedSecretReferenceSelectionV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 import { isBundledAgentId } from '@happier-dev/agents';
 import { BROWSER_AUTOMATION_CHECK_ACTION_ID_V1, BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1, readBrowserVoiceActionBindingV1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
@@ -262,6 +263,7 @@ export function buildReviewTest(params: Readonly<{
   /** The app's address (a whole URL); empty asks for it at each run. */
   address: string;
   agentId: AgentId | null;
+  savedSecrets?: ReadonlyMap<string, SharedSavedSecretReferenceSelectionV1>;
 }>): Readonly<{ definition: WorkflowDefinitionV1;
   /** The step of the report that each block replays, by the block's id. */
   stepOf: ReadonlyMap<string, string>;
@@ -299,7 +301,9 @@ export function buildReviewTest(params: Readonly<{
       const secret = task === 'secret' ? item.secretInputs.get(at!) ?? freeSecretName() : null;
       if (secret) {
         entered += 1;
-        secrets.push({ name: secret, valueType: 'json', required: true, inputType: { hostType: 'savedSecretReference' },
+        const reference = params.savedSecrets?.get(secret);
+        secrets.push({ name: secret, valueType: 'json', required: reference === undefined, inputType: { hostType: 'savedSecretReference' },
+          ...(reference === undefined ? {} : { default: reference }),
           presentation: { title: entered === 1 ? item.step.title : `${item.step.title} (${entered})` } });
       }
       stepOf.set(id, item.key);

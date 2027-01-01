@@ -68,7 +68,8 @@ export function useWorkflowComposerStart(params: Readonly<{
     intentKey?: string;
     prepareOrigin?: PendingStart['prepareOrigin'];
     testRun?: true;
-    onStarted: (result: WorkflowRunStartResultV1, serverId: string, definition: PendingStart['entry']['definition'], testStep?: WorkflowTestStepSource) => void;
+    onStarted: (result: WorkflowRunStartResultV1, serverId: string, definition: PendingStart['entry']['definition'],
+        testStep?: WorkflowTestStepSource, inputs?: Readonly<Record<string, JsonValue>>) => void;
 }>) {
     const [pending, setPending] = React.useState<PendingStart | null>(null);
     const pendingRef = React.useRef(pending);
@@ -142,7 +143,7 @@ export function useWorkflowComposerStart(params: Readonly<{
             ...(testStep.eventSourceRunId === undefined ? {} : { eventSourceRunId: testStep.eventSourceRunId }),
             ...(testStep.lastResults === undefined ? {} : { lastResults: testStep.lastResults }),
             ...(testStep.sourceInputs === undefined ? {} : { sourceInputs: testStep.sourceInputs }), ...(inputs === undefined ? {} : { sourceInputs: { ...inputs } }),
-        });
+        }, inputs);
     }, [mounted, params.intentKey, params.project, runNow]);
 
     const start = React.useCallback((

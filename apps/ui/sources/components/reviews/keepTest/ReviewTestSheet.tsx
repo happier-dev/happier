@@ -145,10 +145,9 @@ const addressUrl = (draft: TestDraft) => readAppAddress(draft.address)?.replace(
 const addressWrong = (draft: TestDraft) => draft.address.trim() !== '' && addressUrl(draft) === null;
 const keptSteps = (draft: TestDraft) => draft.steps.filter(step => draft.decisions[step.key] !== 'leave_out');
 const filePath = (draft: TestDraft) => `${WORKFLOW_REPOSITORY_DIRECTORY_V1}/${draft.fileName}`;
-const testOf = (draft: TestDraft) => buildReviewTest({ definition: draft.captured.definition!, steps: draft.steps,
-  decisions: draft.decisions, address: addressUrl(draft) ?? '', agentId: draft.result.tester.agentId });
-const definitionOf = (draft: TestDraft): WorkflowDefinitionV1 => testOf(draft).definition;
-const agentSteps = (draft: TestDraft) => definitionOf(draft).blocks.filter(block => block.kind === 'step').length;
+const testOf = (draft: TestDraft, savedSecrets?: ReviewTestTrial['savedSecrets']) => buildReviewTest({ definition: draft.captured.definition!, steps: draft.steps,
+  decisions: draft.decisions, address: addressUrl(draft) ?? '', agentId: draft.result.tester.agentId, savedSecrets });
+const agentSteps = (draft: TestDraft) => testOf(draft).definition.blocks.filter(block => block.kind === 'step').length;
 /** What each run of the test measures. */
 const checksOf = (draft: TestDraft) => draft.keepable ? testOf(draft).checks : 0;
 /** The tester saw it fail, and the test says so for as long as it does: a check covers every step that failed. */
@@ -274,6 +273,7 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
   const { folder, needsProject, project, setTarget, target } = useTestProject(props.checkout, lifetime.scope);
   const { useTrials } = client;
   const trials = useTrials({ project: project ?? folder, lifetime });
+  const definitionOf = (draft: TestDraft): WorkflowDefinitionV1 => testOf(draft, trials.of(draft.id)?.savedSecrets).definition;
   const [chosenPlace, setPlace] = React.useState<Place | null>(null);
   const place: Place = chosenPlace ?? (props.checkout && !needsProject ? 'repository' : 'account');
   const [opened, setOpened] = React.useState<string | null>(null);
