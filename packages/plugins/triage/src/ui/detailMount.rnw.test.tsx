@@ -6117,6 +6117,7 @@ ${pullRequestUrl}`);
             expect.soft(editor.isConnected).toBe(true);
             expect.soft(editor.value).toBe('Keep this unsent comment');
             expect.soft(document.body.textContent).toContain('Last read');
+            expect.soft(document.body.textContent).not.toContain('These details could not be read');
             expect(document.body.textContent).not.toContain('they may be out of date');
             const readsBeforeRetry = exactReads;
             await act(async () => { await shell.press(retry); });
@@ -6128,7 +6129,8 @@ ${pullRequestUrl}`);
             expect(editor.isConnected).toBe(false);
         }
         await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Details' })); });
-        await expect(shell.getByText(code)).resolves.toBeDefined();
+        expect(document.body.textContent).toContain(code);
+        if (status === 503) expect(document.body.textContent).toContain('read-17');
     });
 
     it('shows authorized work when the reader’s own GitHub connection gets an issue HTTP 404', async () => {
@@ -6428,13 +6430,18 @@ it('keeps already-read Task notes and Retry after a Home HTTP 503', async () => 
     let published: PluginUiContextEnrichmentV1 | null = null;
     const notes = 'Already read Task notes before Home HTTP 503';
     try {
-        graph.rows.get('todo.old')!.value = { ...graph.readStored('old'), notes };
-        const page = await openGraphPage(graph, 'old', { hostedDetail: true, activeSurface: true,
+        graph.rows.get('todo.destination')!.value = { ...graph.readStored('destination'), notes };
+        const page = await openGraphPage(graph, 'destination', { hostedDetail: true, activeSurface: true,
             publishCurrentUiContext: context => { published = context; } });
         await vi.waitFor(() => expect(document.body.textContent).toContain(notes));
+        const entityLabel = () => published?.entity?.label;
+        expect(entityLabel()).toBe('Destination job');
         graph.network.readStatus = 503;
         await act(async () => { await refreshMountedShell(page, published); });
         await expect(page.findByRole('button', { name: 'Retry' })).resolves.toBeDefined();
+        // The tab keeps the Task's name, and the failure is one line, not a page that denies the details.
+        expect.soft(entityLabel()).toBe('Destination job');
+        expect.soft(document.body.textContent).not.toContain('These details could not be read');
         expect.soft(document.body.textContent).toContain('Last read');
         expect.soft(document.body.textContent).toContain(notes);
         expect(document.body.textContent).not.toContain('they may be out of date');

@@ -406,6 +406,9 @@ export function createTriageListWindowStore(deps: ListWindowDependencies) {
             sourceMachineReadiness = readiness;
             for (const view of views()) view.setSourceMachineReadiness(readiness);
         },
+        getRow(key: string): TriageListRowV1 | null {
+            return allEntries.getRow(key) ?? tasks?.view.getRow(key) ?? null;
+        },
         publishObservation(...args: Parameters<TriageListWindowStoreV1['publishObservation']>) {
             const row = allEntries.publishObservation(...args);
             const taskRow = tasks?.view.publishObservation(...args);

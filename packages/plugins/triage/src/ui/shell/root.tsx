@@ -2334,7 +2334,8 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     search: { query: surface.search.query },
   }), [surface.selection, surface.order, surface.sort, surface.smartPolicy, surface.filters, surface.selectedViewId, surface.search.query]);
   const openTaskRef = openEntry !== null && isInternalTaskReferenceV1(openEntry) ? openEntry : null;
-  const taskDetailRow = openTaskRef === null || readFailed ? null : selectedRow;
+  // A failed refresh keeps the read the page still shows, and so its name.
+  const taskDetailRow = openTaskRef === null || (readFailed && exactReadFailure?.stale !== true) ? null : selectedRow;
   const projectCurrentContext = React.useCallback((
     visibleRows: readonly TriageListRowV1[], currentSelectedRow?: TriageListRowV1,
   ) => projectTriageCurrentUiContextV1({

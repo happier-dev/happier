@@ -693,6 +693,7 @@ async function openTaskWindow(records: readonly ReturnType<typeof createTodoItem
     return { dispose() {} };
   } };
   const reads: string[] = [];
+  const home = { unreachable: false };
   const host: TriageListWindowHostV1 = { async executeAction(action, input) {
     const context = {
       signal: new AbortController().signal,
@@ -713,6 +714,7 @@ async function openTaskWindow(records: readonly ReturnType<typeof createTodoItem
           execute: async (id: string, address: { parent?: unknown }) => {
             if (id === 'tasks.internal.read') reads.push('exact');
             if (id === 'tasks.internal.list') reads.push(address.parent === undefined ? 'whole' : 'children');
+            if (home.unreachable) return { status: 'failed', reason: 'server_unreachable' };
             return tasks.execute(id, address);
           },
         },
@@ -727,8 +729,27 @@ async function openTaskWindow(records: readonly ReturnType<typeof createTodoItem
   const row = (id: string) => readTriageListWindowSnapshot(host, scope).window?.rows.find(value => value.entryRef.entryId === id);
   const push = (taskId: string) => listener?.({ kind: 'internalTasks', accountId: inheritedTaskScope.accountId,
     tasks: [{ ownerAccountId: inheritedTaskScope.accountId, taskId }] });
-  return { scope, host, lease, tasks, reads, row, push };
+  return { scope, host, lease, tasks, reads, home, row, push };
 }
+
+it('keeps a listed Task as it was read when the read after a push fails, and takes the next answer', async () => {
+  const { scope, host, lease, tasks, reads, home, row, push } = await openTaskWindow([inheritedTask('jam')]);
+  const outcome = () => row('jam')?.observations[0]?.outcome;
+  try {
+    await refreshTriageListWindow('view', host, scope);
+    expect(outcome()).toMatchObject({ kind: 'present', snapshot: { title: 'jam' } });
+    expect(await tasks.execute('tasks.internal.edit', { taskId: 'jam', fields: { title: 'Tall jars' } })).toMatchObject({ status: 'applied' });
+    reads.length = 0;
+    home.unreachable = true;
+    push('jam');
+    await vi.waitFor(() => expect(reads).toEqual(['exact', 'children']));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(outcome()).toMatchObject({ kind: 'present', snapshot: { title: 'jam' } });
+    home.unreachable = false;
+    push('jam');
+    await vi.waitFor(() => expect(outcome()).toMatchObject({ kind: 'present', snapshot: { title: 'Tall jars' } }));
+  } finally { lease.release(); await tasks.kit.dispose(); }
+});
 
 it('reconciles inherited Task readiness and relations on single remote pushes', async () => {
   const records = [

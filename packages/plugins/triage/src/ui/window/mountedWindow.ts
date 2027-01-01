@@ -395,7 +395,8 @@ export function acquireTriageListWindow(
             const readSignal = observation?.signal;
             const missed = () => { tasksChangedWhileIdle = true; };
             readSignal?.addEventListener('abort', missed, { once: true });
-            void reobserveTriagePostMutationRow(client, { entryRef }, snapshot.window?.lanes ?? [], source.sourceInstanceId, {
+            // The held row goes along, so a read that fails has something to keep.
+            void reobserveTriagePostMutationRow(client, store.getRow(triageEntryRowKey(entryRef)) ?? { entryRef }, snapshot.window?.lanes ?? [], source.sourceInstanceId, {
               // The retained window outlives its creator's mount facade.
               // Exact reads borrow the same live client's scope as transport.
               signal: readSignal, sharedScope: clientScope,

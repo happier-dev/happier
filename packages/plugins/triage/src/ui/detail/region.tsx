@@ -1239,6 +1239,8 @@ export function TriageDetailReadFailure(props: Readonly<{
   manageSources?: () => void;
   /** The page already says what can't be read: only the way back and the reason's details follow. */
   brief?: true;
+  /** The page still shows what it read before: one line above it, never a page state in its place. */
+  retained?: true;
 }>): React.ReactElement {
   const text = usePluginTranslation();
   const { locale, accountEncryptionMode } = useSurfaceContext();
@@ -1246,16 +1248,17 @@ export function TriageDetailReadFailure(props: Readonly<{
   const code = sourceFailure?.code ?? failure?.code ?? rosterFailure?.code;
   // One message per failure code, from the one presenter: never a second, later read that rewords it (N29).
   const connectionFailure = presentTriageSourceConnectionFailure(code, text);
+  const layout = props.retained === true ? 'line' : undefined;
+  const details = [...new Set([
+    code,
+    ...(failure?.diagnostics ?? []).map(diagnostic => diagnostic.code),
+    ...(rosterFailure?.diagnostics ?? []),
+    sourceFailure?.requestId ?? (failure === undefined ? rosterFailure?.requestId : readPluginErrorRequestIdV1(failure)),
+    sourceFailure?.detail ?? failure?.data.message,
+  ].filter(Boolean))].join('\n');
   if (connectionFailure !== undefined) {
-    const details = [
-      code,
-      ...(failure?.diagnostics ?? []).map(diagnostic => diagnostic.code),
-      ...(rosterFailure?.diagnostics ?? []),
-      sourceFailure?.requestId ?? (failure === undefined ? rosterFailure?.requestId : readPluginErrorRequestIdV1(failure)),
-      sourceFailure?.detail ?? failure?.data.message,
-    ];
-    return <ErrorState testID="triage-detail-read-failure" kind="unavailable" {...connectionFailure}
-      details={[...new Set(details.filter(Boolean))].join('\n')}
+    return <ErrorState testID="triage-detail-read-failure" kind="unavailable" layout={layout} {...connectionFailure}
+      details={details}
       action={renderManageSourcesAction(props.manageSources)} />;
   }
   const refusal = presentInternalTaskReadFailure(code, text, accountEncryptionMode);
@@ -1272,6 +1275,12 @@ export function TriageDetailReadFailure(props: Readonly<{
   const age = lastReadAtMs == null ? null : text('plugins.triage.surface.detail.lastRead', 'Last read {age}.', {
     age: formatTriageTimestampV1(locale, lastReadAtMs, 'relative', Date.now()),
   });
+  if (props.retained === true) {
+    const named = machineNotice?.title ?? refusal?.title;
+    return <ErrorState testID="triage-detail-read-failure" kind="unavailable" layout={layout} title={named ?? age ?? description}
+      description={named !== undefined ? refusal?.description : age === null ? undefined : description}
+      details={details} onRetry={canRetry ? props.retry : undefined} />;
+  }
   const retry = canRetry ? <Button titleKey="plugins.triage.surface.actions.retry" title="Retry" variant="secondary" onPress={props.retry} /> : undefined;
   return <Stack gap="small">
     {props.brief === true ? retry === undefined ? null : <Row>{retry}</Row> : <ErrorState
@@ -1302,7 +1311,7 @@ export function TriageRetainedDetailReadFailure(props: Readonly<{
     return <Status tone="warning" labelKey="plugins.triage.surface.detail.lastKnown" label="These are the last facts this page held for this entry, and they may be out of date." />;
   }
   return <TriageDetailReadFailure failure={readFailure.failure} sourceFailure={readFailure.sourceFailure}
-    lastReadAtMs={lastReadAtMs} retry={retry} manageSources={manageSources} />;
+    lastReadAtMs={lastReadAtMs} retry={retry} manageSources={manageSources} retained />;
 }
 
 /** One identity/action presentation, consumed by both inline and host-owned detail containers. */
