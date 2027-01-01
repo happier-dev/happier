@@ -123,7 +123,8 @@ export async function openCodeModeMcpFixture(input: Readonly<{
     enqueueSessionEventCommitted: input.session?.enqueueSessionEventCommitted
       ?? (async () => ({ persisted: true, delivered: true })),
   };
-  const profile = await runWithServerHttpBaseUrl(serverUrl, async () => {
+  const binding = session.getServerBinding();
+  const profile = await runWithServerHttpBaseUrl({ serverId: binding.serverId, serverApiUrl: binding.serverUrl }, async () => {
     const snapshot: ActiveAccountSettingsSnapshot = {
       source: 'network', settings: accountSettingsParse({ mcpServersStrictMode: input.strictMode ?? false }), rawSettings: {}, settingsVersion: 1,
       loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials),
