@@ -370,7 +370,7 @@ function ChecksStrip({ checks, run, busy }: { checks?: DesignLintChecksV1; run?:
 }
 
 export function DesignExport({ work, placement, modeForFrame, revision, readCode, presentFailure, rasterMedia, repoTokenModes, resolveAsset, fonts,
-  renderExports, nodeId, implement, onIssue, canFixAlt, onFixAlt, onUndo }: {
+  renderExports, nodeId, implement, olderVersion, onIssue, canFixAlt, onFixAlt, onUndo }: {
   work: DesignWorkV1;
   placement: DesignFramePlacement;
   modeForFrame(savedModeId?: string): string | undefined;
@@ -384,6 +384,8 @@ export function DesignExport({ work, placement, modeForFrame, revision, readCode
   fonts?: DesignCanvasEditorProps['fonts'];
   renderExports?: DesignRenderExports;
   implement?: ReactNode;
+  /** Set while an older version is shown in History. */
+  olderVersion?: number;
   onIssue?(item: DesignExportIssue): void;
   canFixAlt?(frameId: string): boolean;
   onFixAlt?(item: DesignExportIssue, alt: string): void;
@@ -713,7 +715,8 @@ export function DesignExport({ work, placement, modeForFrame, revision, readCode
         <ChecksStrip checks={checks} run={runChecks} busy={checking} />
       </>,
       <>
-        <span className="dim">{say('plugins.design.ui.currentRevision', 'Current version')}</span>
+        <span className="dim">{olderVersion === undefined ? say('plugins.design.ui.currentRevision', 'Current version')
+          : say('plugins.design.ui.version', 'Version {version}', { version: olderVersion })}</span>
         <span className="sp" />
         {renderExports?.canSaveImage ? <button type="button" className="dce-btn secondary sm" disabled={checking}
           onClick={() => void run(say('plugins.design.ui.savingImage', 'Saving image…'), (_scene, prepared) => prepared!.saveImage!(targetOf(frameId, viewport.id)), say('plugins.design.ui.imageSavedToArtifacts', 'Image saved to Artifacts.'))}>{say('plugins.design.ui.saveAsImage', 'Save as image')}</button> : null}

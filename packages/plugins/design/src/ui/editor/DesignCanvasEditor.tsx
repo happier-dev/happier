@@ -1659,7 +1659,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     ? retainedPlacements.find(placement => placement.frameId === activeFrameId) ?? retainedPlacements[0]
     : exportPlacement;
   const exportBody = (close: () => void) => shownExportPlacement && (
-    <DesignExport key={historical?.revision.bodyVersion} work={exportWork} placement={shownExportPlacement} readCode={historical?.readCode ?? props.readCode} presentFailure={props.presentExportFailure} revision={historical?.revision.bodyVersion ?? props.exportRevision}
+    <DesignExport key={historical?.revision.bodyVersion} work={exportWork} placement={shownExportPlacement} readCode={historical?.readCode ?? props.readCode} presentFailure={props.presentExportFailure} revision={historical?.revision.bodyVersion ?? props.exportRevision} olderVersion={historical?.revision.bodyVersion}
       modeForFrame={historical ? () => exportWork.themeModes.find(mode => mode.id === modeId)?.id ?? exportWork.themeModes[0]?.id : modeForFrame}
       rasterMedia={historical ? historical.rasterMedia : props.rasterMedia} repoTokenModes={historical ? undefined : props.repoTokenModes}
       resolveAsset={historical ? historical.preview.resolveAsset : props.resolveAsset} fonts={historical ? historical.preview.fonts : props.fonts}

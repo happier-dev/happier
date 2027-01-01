@@ -4050,6 +4050,12 @@ describe('hosted Studio parity', () => {
             expectCode(oldCode, 1);
             await act(async () => button('Copy', exportDialog()).click());
             expect(writeText).toHaveBeenLastCalledWith(oldCode);
+            const format = (name: string) => [...exportDialog().querySelectorAll<HTMLButtonElement>('button')]
+                .find(({ textContent }) => textContent?.startsWith(name))!;
+            await act(async () => format('Image').click());
+            expect(exportDialog().textContent).toContain('Version 1');
+            expect(exportDialog().textContent).not.toContain('Current version');
+            await act(async () => format('Code').click());
             await act(async () => button('Build this', exportDialog()).click());
             expect(onImplement).toHaveBeenLastCalledWith(expect.objectContaining({ revision: prior, work: oldWork }), frameId);
             expect(retainedCanvas()).not.toBeNull();
