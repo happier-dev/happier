@@ -301,10 +301,12 @@ const measureResult = {
     unversionedEvents: z.optional(positive),
 };
 const cohortEvidence = z.enum(['known', 'unavailable']);
+const versionComparisonCase = z.enum(['collecting', 'last-visitors', 'one-winner', 'several-winners', 'too-close', 'too-few',
+        'limit-uncertain', 'limit-exceeded', 'stopped', 'uneven', 'display-gap', 'missing-evidence', 'in-order', 'exploratory']);
+export const AnalyticsVersionComparisonCaseV1Schema = projectZodProtocolSchema(versionComparisonCase);
 const comparisonResult = z.strictObject({
     testId: text, round: integer, allocationRevision: integer, readAt: integer,
-    case: z.enum(['collecting', 'last-visitors', 'one-winner', 'several-winners', 'too-close', 'too-few',
-        'limit-uncertain', 'limit-exceeded', 'stopped', 'uneven', 'display-gap', 'missing-evidence', 'in-order', 'exploratory']),
+    case: versionComparisonCase,
     keepVersion: z.nullable(text), qualifyingVersions: z.array(text), gaps: z.array(AnalyticsVersionComparisonGapV1Schema),
     versions: z.array(z.strictObject(versionCounts)),
     arrival: z.array(z.strictObject({ version: text, pValue: z.number(), threshold: z.number() })),

@@ -50,6 +50,8 @@ export const experimentVisitors: ExperimentVisitorsCopy = {
   },
   now: {
     round: ({ count }) => `ラウンド${count}`,
+    stillToday: "訪問者には引き続き今のバージョンが表示されています。",
+    still: ({ name }) => `訪問者には引き続き「${name}」が表示されています。`,
     making: "これまでの最良のものから、新しいバージョンを作成中",
     keeps: ({ date }) => `すでにバージョンを見ている人は、次のラウンドが始まるまで、遅くとも${date}まで同じものを見ます。新しい訪問者には今のバージョンが表示されます。`,
     checking: "確認中：読み込めるか、スマートフォンで動くか",
@@ -71,6 +73,7 @@ export const experimentVisitors: ExperimentVisitorsCopy = {
     ready: ({ count }) => `${tsugi(count)}の準備ができました。訪問者に表示しますか？`,
     numbers: ({ value, before, visitors }) => `${before}から${value}へ、訪問者${visitors}人。`,
     nothingBetter: "今回は良くなったものがありませんでした。",
+    notShown: "割り当てられた全員に表示されなかったバージョンがあるため、数値を公平に比べられません。",
     wouldSee: ({ share, count, date }) => `${share === "50" ? "訪問者の半分" : `訪問者100人中${share}人`}に${tsugi(count)}が${date}まで表示されます。`,
     keeps: ({ date }) => `すでにバージョンを見ている人は、回答するまで、遅くとも${date}まで同じものを見ます。新しい訪問者には今のバージョンが表示されます。`,
     leaveOut: "外す",
@@ -91,6 +94,7 @@ export const experimentVisitors: ExperimentVisitorsCopy = {
     tryAgain: "もう一度試す",
     look: "もう一度確認",
     done: "全員に今のバージョンが再び表示されています",
+    doneBest: ({ best }) => `全員に今のバージョンが再び表示されています。これまでの最高は${best}です。`,
     nobody: "まだ誰も別のバージョンを見ていません",
     released: "その後、別のバージョンがリリースされました",
     releasedLine: "そのため何も変更していません。訪問者にはそのバージョンが見えています。",
@@ -110,6 +114,10 @@ export const experimentVisitors: ExperimentVisitorsCopy = {
     inCodeLine: "取り除くのは、ほかと同じ通常の変更です。",
     outOfCode: "他のバージョンはコードから取り除かれました",
     bringBack: "元のバージョンに戻す",
+    old: "元のバージョン",
+    goingBack: "訪問者を元のバージョンに戻しています",
+    goneBack: "全員に元のバージョンが再び表示されています",
+    goneBackLine: "試した内容はここに残ります。",
   },
   outcome: {
     did_better: "改善しました",
@@ -136,6 +144,7 @@ export const experimentVisitors: ExperimentVisitorsCopy = {
     : helped === count ? (count === 1 ? "1ラウンド、改善しました。" : `${count}ラウンド、すべてで改善しました。`)
     : `${count}ラウンドのうち、${helped}ラウンドで改善しました。`,
   runAgain: "もう一度実行",
+  missingEarlier: "このブランチには、訪問者にすでに表示されているバージョンがありません。先に前の実験のプルリクエストをマージしてから、もう一度開始してください。",
   tallyOpen: ({ count }) => `${count}ラウンド。`,
   tallyLeftOut: "1ラウンド、あなたが除外しました。",
   round: {

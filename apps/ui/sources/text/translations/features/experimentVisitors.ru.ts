@@ -55,6 +55,8 @@ export const experimentVisitors: ExperimentVisitorsCopy = {
   },
   now: {
     round: ({ count }) => `Раунд ${count}`,
+    stillToday: "Ваши посетители по-прежнему видят сегодняшнюю версию.",
+    still: ({ name }) => `Ваши посетители по-прежнему видят «${name}».`,
     making: "Создаёт новые версии, каждую из лучшей на данный момент",
     keeps: ({ date }) => `У кого есть версия, тот сохраняет её до начала следующего раунда, самое позднее до ${date}. Новые посетители получают сегодняшнюю версию.`,
     checking: "Проверяет их: загружаются ли, работают ли на телефоне",
@@ -76,6 +78,7 @@ export const experimentVisitors: ExperimentVisitorsCopy = {
     ready: ({ count }) => count === 1 ? "Следующая готова. Показать её посетителям?" : `${count === 2 ? "Следующие две" : `Следующие ${count}`} готовы. Показать их посетителям?`,
     numbers: ({ value, before, count, visitors }) => `${value} вместо ${before}, ${posetiteli(count, visitors)}.`,
     nothingBetter: "На этот раз ничего не оказалось лучше.",
+    notShown: "Одна версия показалась не всем, кто её получил, поэтому честно сравнить числа нельзя.",
     wouldSee: ({ share, count, date }) => `${share === "50" ? "Половина посетителей увидит" : `${share} из 100 посетителей увидят`} ${sleduyushchie(count)}, до ${date}.`,
     keeps: ({ date }) => `У кого есть версия, тот сохраняет её до вашего ответа, самое позднее до ${date}. Новые посетители получают сегодняшнюю версию.`,
     leaveOut: "Отказаться",
@@ -96,6 +99,7 @@ export const experimentVisitors: ExperimentVisitorsCopy = {
     tryAgain: "Попробовать ещё раз",
     look: "Проверить ещё раз",
     done: "Все снова видят сегодняшнюю версию",
+    doneBest: ({ best }) => `Все снова видят сегодняшнюю версию. Лучший результат пока: ${best}.`,
     nobody: "Никто ещё не видел другой версии",
     released: "С тех пор вышла другая версия",
     releasedLine: "Поэтому ничего не изменено. Посетители видят её.",
@@ -115,6 +119,10 @@ export const experimentVisitors: ExperimentVisitorsCopy = {
     inCodeLine: "Убрать их — такое же изменение, как любое другое.",
     outOfCode: "Других версий в коде больше нет",
     bringBack: "Вернуть старую версию",
+    old: "Старая версия",
+    goingBack: "Посетители возвращаются к старой версии",
+    goneBack: "Все снова видят старую версию",
+    goneBackLine: "Всё, что пробовали, хранится здесь.",
   },
   outcome: {
     did_better: "Показала себя лучше",
@@ -142,6 +150,7 @@ export const experimentVisitors: ExperimentVisitorsCopy = {
     : helped === count ? `${count} ${form(count, "раунд", "раунда", "раундов")}, и все помогли.`
     : `${count} ${form(count, "раунд", "раунда", "раундов")}, из них ${form(helped, "помог", "помогли", "помогли")} ${helped}.`,
   runAgain: "Запустить снова",
+  missingEarlier: "В этой ветке нет версий, которые ваши посетители уже получают. Сначала слейте pull request предыдущего эксперимента, затем начните снова.",
   tallyOpen: ({ count }) => count === 1 ? "Один раунд." : `${count} ${form(count, "раунд", "раунда", "раундов")}.`,
   tallyLeftOut: "Один раунд, и вы его исключили.",
   round: {

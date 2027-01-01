@@ -53,6 +53,8 @@ export const experimentVisitors: ExperimentVisitorsCopy = {
   },
   now: {
     round: ({ count }) => `Runda ${count}`,
+    stillToday: "Twoi odwiedzający nadal widzą dzisiejszą wersję.",
+    still: ({ name }) => `Twoi odwiedzający nadal widzą „${name}”.`,
     making: "Tworzy nowe wersje, każdą z najlepszej dotychczas",
     keeps: ({ date }) => `Kto ma wersję, zachowuje ją do początku następnej rundy, najpóźniej do ${date}. Nowi odwiedzający dostają dzisiejszą wersję.`,
     checking: "Sprawdza je: czy się ładują, czy działają na telefonie",
@@ -74,6 +76,7 @@ export const experimentVisitors: ExperimentVisitorsCopy = {
     ready: ({ count }) => count === 1 ? "Następna jest gotowa. Pokazać ją odwiedzającym?" : `Gotowe: ${nastepne(count)}. Pokazać je odwiedzającym?`,
     numbers: ({ value, before, count, visitors }) => `${value} zamiast ${before}, ${osoby(count, visitors)}.`,
     nothingBetter: "Tym razem nic nie było lepsze.",
+    notShown: "Jedna wersja nie pokazała się wszystkim, którzy ją dostali, więc liczb nie da się uczciwie porównać.",
     wouldSee: ({ share, count, date }) => `${share === "50" ? "Połowa odwiedzających zobaczyłaby" : `${share} na 100 odwiedzających zobaczyłoby`} ${nastepne(count)}, do ${date}.`,
     keeps: ({ date }) => `Kto ma wersję, zachowuje ją do Twojej odpowiedzi, najpóźniej do ${date}. Nowi odwiedzający dostają dzisiejszą wersję.`,
     leaveOut: "Odrzuć",
@@ -94,6 +97,7 @@ export const experimentVisitors: ExperimentVisitorsCopy = {
     tryAgain: "Spróbuj ponownie",
     look: "Sprawdź ponownie",
     done: "Wszyscy znów widzą dzisiejszą wersję",
+    doneBest: ({ best }) => `Wszyscy znów widzą dzisiejszą wersję. Najlepszy wynik do tej pory: ${best}.`,
     nobody: "Nikt jeszcze nie widział innej wersji",
     released: "Od tego czasu wydano inną wersję",
     releasedLine: "Dlatego nic nie zmieniono. Odwiedzający widzą tamtą.",
@@ -113,6 +117,10 @@ export const experimentVisitors: ExperimentVisitorsCopy = {
     inCodeLine: "Usunięcie ich to zmiana jak każda inna.",
     outOfCode: "Innych wersji nie ma już w kodzie",
     bringBack: "Przywróć starą wersję",
+    old: "Stara wersja",
+    goingBack: "Odwiedzający wracają do starej wersji",
+    goneBack: "Wszyscy znów widzą starą wersję",
+    goneBackLine: "To, czego próbowano, zostaje tutaj.",
   },
   outcome: {
     did_better: "Wypadła lepiej",
@@ -140,6 +148,7 @@ export const experimentVisitors: ExperimentVisitorsCopy = {
     : helped === count ? `${count} ${pluralPl(count, "runda", "rundy", "rund")}, i wszystkie pomogły.`
     : `${count} ${pluralPl(count, "runda", "rundy", "rund")}, z tego ${helped} ${pluralPl(helped, "pomogła", "pomogły", "pomogło")}.`,
   runAgain: "Uruchom ponownie",
+  missingEarlier: "W tej gałęzi brakuje wersji, które twoi odwiedzający już dostają. Najpierw scal pull request wcześniejszego eksperymentu, a potem zacznij od nowa.",
   tallyOpen: ({ count }) => count === 1 ? "Jedna runda." : `${count} ${pluralPl(count, "runda", "rundy", "rund")}.`,
   tallyLeftOut: "Jedna runda, pominięta przez Ciebie.",
   round: {

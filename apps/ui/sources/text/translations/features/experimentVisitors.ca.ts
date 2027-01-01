@@ -51,6 +51,8 @@ export const experimentVisitors: ExperimentVisitorsCopy = {
   },
   now: {
     round: ({ count }) => `Ronda ${count}`,
+    stillToday: "Els teus visitants encara veuen la versió d’avui.",
+    still: ({ name }) => `Els teus visitants encara veuen «${name}».`,
     making: "Crea versions noves, cadascuna a partir de la millor fins ara",
     keeps: ({ date }) => `Qui té una versió la conserva fins que comença la ronda següent, com a molt tard fins al ${date}. Els visitants nous reben la versió d’avui.`,
     checking: "Les comprova: si es carreguen, si funcionen en un mòbil",
@@ -72,6 +74,7 @@ export const experimentVisitors: ExperimentVisitorsCopy = {
     ready: ({ count }) => count === 1 ? "La següent és a punt. La mostres als teus visitants?" : `${count === 2 ? "Les dues següents" : `Les ${count} següents`} són a punt. Les mostres als teus visitants?`,
     numbers: ({ value, before, count, visitors }) => `${value} en lloc de ${before}, amb ${visitants(count, visitors)}.`,
     nothingBetter: "Aquesta vegada res no ha estat millor.",
+    notShown: "Una versió no es va mostrar a tothom qui la va rebre, així que els números no es poden comparar de manera justa.",
     wouldSee: ({ share, count, date }) => `${share === "50" ? "La meitat dels teus visitants veuria" : `${share} de cada 100 visitants veurien`} ${seguents(count)}, fins al ${date}.`,
     keeps: ({ date }) => `Qui té una versió la conserva fins que responguis, com a molt tard fins al ${date}. Els visitants nous reben la versió d’avui.`,
     leaveOut: "Descarta-la",
@@ -92,6 +95,7 @@ export const experimentVisitors: ExperimentVisitorsCopy = {
     tryAgain: "Torna-ho a provar",
     look: "Torna a mirar",
     done: "Tothom torna a veure la versió d’avui",
+    doneBest: ({ best }) => `Tothom torna a veure la versió d’avui. El millor fins ara: ${best}.`,
     nobody: "Ningú no ha vist encara cap altra versió",
     released: "Des de llavors s’ha publicat una altra versió",
     releasedLine: "Per això no s’ha canviat res. Els teus visitants veuen aquella.",
@@ -111,6 +115,10 @@ export const experimentVisitors: ExperimentVisitorsCopy = {
     inCodeLine: "Treure-les és un canvi com qualsevol altre.",
     outOfCode: "Les altres versions ja no són al codi",
     bringBack: "Recupera la versió antiga",
+    old: "La versió antiga",
+    goingBack: "Els visitants tornen a la versió antiga",
+    goneBack: "Tothom torna a veure la versió antiga",
+    goneBackLine: "El que s’ha provat es conserva aquí.",
   },
   outcome: {
     did_better: "Ha anat millor",
@@ -138,6 +146,7 @@ export const experimentVisitors: ExperimentVisitorsCopy = {
     : helped === count ? `${count} rondes, i totes han ajudat.`
     : `${count} rondes, ${helped} de les quals ${helped === 1 ? "ha ajudat" : "han ajudat"}.`,
   runAgain: "Torna a executar",
+  missingEarlier: "A aquesta branca li falten versions que els teus visitants ja reben. Fusiona primer la pull request de l’experiment anterior i torna a començar.",
   tallyOpen: ({ count }) => count === 1 ? "Una ronda." : `${count} rondes.`,
   tallyLeftOut: "Una ronda, i l’has descartada.",
   round: {

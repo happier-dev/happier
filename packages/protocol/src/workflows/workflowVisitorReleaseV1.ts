@@ -12,7 +12,7 @@ import {
     resolveDeploymentVersionTestRuleV1,
     DeploymentVersionWriteResultV1Schema,
 } from '../deployments/deploymentVersionsV1.js';
-import { AnalyticsVersionComparisonMeasureV1Schema } from '../deployments/telemetryAnalyticsV1.js';
+import { AnalyticsVersionComparisonMeasureV1Schema, AnalyticsVersionComparisonCaseV1Schema } from '../deployments/telemetryAnalyticsV1.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { readVersionedArtifactReportV1 } from '../sessions/relations/workerUpdateV1.js';
@@ -146,8 +146,10 @@ const visitorResult = lazyZodSchema(() => z.object({
 const visitorReading = lazyZodSchema(() => z.object({
     state: name, split: z.optional(z.object({ round: z.number() })), tries: z.optional(z.array(visitorResult)),
     readingRefusal: z.optional(name),
+    readingCase: z.optional(asProtocolZod(AnalyticsVersionComparisonCaseV1Schema)),
+    favouredVersionId: z.optional(name),
 }));
-const visitorPreviews = z.object({ ideas: z.array(idea) });
+const visitorPreviews = z.object({ ideas: z.array(idea), reason: z.optional(z.enum(['fallback_unverified', 'no_checked_versions'])) });
 const visitorQuestion = z.object({
     asks: z.array(z.enum(['winner', 'next_round'])), favouredVersionId: z.optional(name),
     nextVersionIds: z.array(name), nextResultOnMs: z.optional(z.number()), answerUntilMs: z.number(),
@@ -158,6 +160,7 @@ export const WorkflowVisitorViewInputV1Schema = lazyZodSchema(() => z.strictObje
     phase: z.literal('visitor_view'), address, list: DeploymentVersionListResultV1Schema,
     started,
     ideas: z.array(idea),
+    baselinePreviews: z.optional(z.array(checked)),
 }));
 
 export const WorkflowVisitorReadInputV1Schema = lazyZodSchema(() => z.strictObject({
@@ -264,7 +267,7 @@ export function recordWorkflowVisitorRoundsV1(rows: readonly WorkflowVisitorRoun
     const versions = new Map<string, z.infer<typeof visitorView>['versions'][number]>();
     const names = new Map<string, string>();
     const roundViews = new Map<number, z.infer<typeof visitorView> | { round: number; ideas: z.infer<typeof idea>[] }>();
-    const readings = new Map<number, NonNullable<z.infer<typeof visitorReading>['tries']>>();
+    const readings = new Map<number, z.infer<typeof visitorReading>>();
     let keep: WorkflowVisitorRoundRecordV1['keep'] = null;
     let restore: WorkflowVisitorRoundRecordV1['restore'];
     let question: WorkflowVisitorRoundRecordV1['question'];
@@ -285,18 +288,18 @@ export function recordWorkflowVisitorRoundsV1(rows: readonly WorkflowVisitorRoun
             roundViews.set(row.round, view ? { ...view, round: row.round } : { round: row.round, ideas });
         }
         // A later round shows the kept version again without having made it.
-        for (const version of view?.versions ?? []) versions.set(version.id, { ...version, name: names.get(version.id) ?? version.name });
+        for (const version of view?.versions ?? []) versions.set(version.id, { ...versions.get(version.id), ...version, name: names.get(version.id) ?? version.name });
         if (row.reading) {
             stage = 'reading';
             readingProblem = row.reading.readingRefusal;
             // The starter reads the preceding iteration's live allocation before making this iteration's previews.
-            if (row.reading.split && row.reading.tries) readings.set(row.round - 1, row.reading.tries);
+            if (row.reading.split && row.reading.tries) readings.set(row.round - 1, row.reading);
         }
         if (view && (!row.reading || (row.reading.split?.round ?? view.round) < view.round)) {
             stage = view.stage;
             readingProblem = undefined;
         }
-        if (row.startRefusal !== undefined) startRefusal = row.startRefusal;
+        startRefusal = row.startRefusal ?? row.previews?.reason ?? startRefusal;
         if (row.keep) keep = row.keep;
         if (row.restore) restore = row.restore;
         if (row.question !== undefined) question = row.question;
@@ -305,8 +308,13 @@ export function recordWorkflowVisitorRoundsV1(rows: readonly WorkflowVisitorRoun
     const rounds = [...roundViews.values()].map(view => {
         const { versions: _versions, stage: _stage, ...round } = 'split' in view
             ? view : { ...view, versions: undefined, stage: undefined };
-        const results = readings.get(round.round);
-        return { ...round, ...(results === undefined ? {} : { results }) };
+        const reading = readings.get(round.round);
+        return {
+            ...round,
+            ...(reading?.tries === undefined ? {} : { results: reading.tries }),
+            ...(reading?.readingCase === undefined ? {} : { readingCase: reading.readingCase }),
+            ...(reading?.favouredVersionId === undefined ? {} : { favouredVersionId: reading.favouredVersionId }),
+        };
     });
     const keptVersionId = keep?.state === 'confirmed' ? keep.versionId : undefined;
     const report = keptVersionId === undefined ? undefined : readVersionedArtifactReportV1(
@@ -435,8 +443,13 @@ export async function executeWorkflowVisitorPhaseV1(
         case 'visitor_view': {
             const row = getExactListedVersion(input);
             if (!row?.mayChange) return refuse('allocation_unavailable');
-            return projectWorkflowVisitorRoundV1(getExactSplit(input), row, input.ideas, context.nowMs)
-                ?? refuse('allocation_unavailable');
+            const view = projectWorkflowVisitorRoundV1(getExactSplit(input), row, input.ideas, context.nowMs);
+            if (!view) return refuse('allocation_unavailable');
+            const picture = input.baselinePreviews?.find(preview => preview.available && preview.versionId === view.bestVersionId)?.picture;
+            return picture === undefined ? view : {
+                ...view,
+                versions: view.versions.map(version => version.id === view.bestVersionId ? { ...version, picture } : version),
+            };
         }
         case 'visitor_read': {
             const row = getExactListedVersion(input);
@@ -450,7 +463,7 @@ export async function executeWorkflowVisitorPhaseV1(
             const { result, choice } = reading.reading;
             const goalMet = visitorGoalMet(input.goodEnough, reading.reading, input.baselineVersionId);
             return {
-                state: reading.state, split, ...(goalMet === undefined ? {} : { goalMet }),
+                state: reading.state, split, readingCase: result.case, ...(goalMet === undefined ? {} : { goalMet }),
                 limitReached: result.limits.some(limit => limit.contrasts.some(contrast => contrast.judgment === 'worse')), ...(reading.revision === undefined ? {} : { revision: reading.revision }),
                 tries: projectWorkflowVisitorTriesV1(split, row, input.baselineVersionId, input.comparison),
                 ...(result.keepVersion === null ? {} : { favouredVersionId: result.keepVersion }),
@@ -514,11 +527,12 @@ export async function executeWorkflowVisitorPhaseV1(
             const reports = input.reports?.filter(({ versionId }) => input.planned?.some(candidate => candidate.id === versionId));
             const restore = input.stopRequested === undefined ? undefined
                 : { state: input.restored ? 'confirmed' as const : 'unconfirmed' as const };
+            const startRefusal = input.startRefusal ?? input.previews?.reason;
             return { round: input.round, keep,
                 ...(restore === undefined ? {} : { restore }),
                 ...(input.endsAtMs === undefined ? {} : { endsAtMs: input.endsAtMs }),
                 ...(reports?.length ? { reports } : {}),
-                ...(input.startRefusal === undefined ? {} : { startRefusal: input.startRefusal }),
+                ...(startRefusal === undefined ? {} : { startRefusal }),
                 ...(input.previews === undefined ? {} : { previews: input.previews }),
                 ...(input.view === undefined ? {} : { view: input.view }),
                 ...(input.release === undefined ? {} : { release: input.release }),

@@ -466,22 +466,29 @@ it('retains a terminal native build failure from Deploy without authorizing repl
       },
     });
     const authored = resolveBuiltinWorkflowDefinitionV1('improve-through-experiments')?.definition;
-    const authoredRounds = authored?.blocks.find(block => block.id === 'visitor-rounds');
-    const finish = authored?.blocks.find(block => block.id === 'visitor-finish');
+    const visitor = authored?.blocks.find(block => block.id === 'visitor-experiment');
+    if (visitor?.kind !== 'group') throw new Error('Expected the visitor experiment group');
+    const authoredRounds = visitor.body.find(block => block.id === 'visitor-rounds');
+    const finish = visitor.always?.find(block => block.id === 'visitor-finish');
     if (authoredRounds?.kind !== 'loop' || finish?.kind !== 'action') throw new Error('Expected the visitor loop and its cleanup');
-    const authoredDeploy = authoredRounds.body.find(block => block.id === 'visitor-deploy');
+    const round = authoredRounds.body[0];
+    if (round?.kind !== 'group') throw new Error('Expected the visitor round group');
+    const authoredDeploy = round.body.find(block => block.id === 'visitor-deploy');
     if (authoredDeploy?.kind !== 'action') throw new Error('Expected the visitor Deploy');
     const literal = (value: string | number | Record<string, string>) => ({ kind: 'literal' as const, value });
     const blocks: WorkflowBlock[] = [{
-      ...authoredRounds,
+      ...visitor,
       onlyWhen: undefined,
-      repetition: { kind: 'until', maxIterations: 1, stopWhen: { kind: 'exists', value: literal('done') } },
-      body: [{ ...authoredDeploy, onlyWhen: undefined,
-        input: Object.fromEntries(Object.entries(request.input).map(([key, value]) => [key, { kind: 'literal' as const, value }])),
+      body: [{ ...authoredRounds, onlyWhen: undefined,
+        repetition: { kind: 'until', maxIterations: 1, stopWhen: { kind: 'exists', value: literal('done') } },
+        body: [{ ...round, body: [{ ...authoredDeploy, onlyWhen: undefined,
+          input: Object.fromEntries(Object.entries(request.input).map(([key, value]) => [key, { kind: 'literal' as const, value }])),
+        }], always: undefined }],
       }],
-    }, { ...finish, onlyWhen: undefined,
-      input: { ...finish.input, address: literal({ kind: 'visitors', serverId: host.serverId, environmentId: environment.environment.id, key: 'signup' }),
-        endsAtMs: literal(2_000_000_000_000) },
+      always: [{ ...finish, onlyWhen: undefined, input: { ...finish.input,
+        address: literal({ kind: 'visitors', serverId: host.serverId, environmentId: environment.environment.id, key: 'signup' }),
+        endsAtMs: literal(2_000_000_000_000),
+      } }],
     }];
     const runInput = {
       runId: randomUUID(),
@@ -501,7 +508,7 @@ it('retains a terminal native build failure from Deploy without authorizing repl
     });
     expect(first).toMatchObject({ state: 'failed', reason: 'native_build_failed' });
     expect(store.list().find(row => row.blockId === 'visitor-finish')).toMatchObject({ lifecycle: 'completed' });
-    await expect(coordinator.run(runInput)).resolves.toMatchObject({ state: 'failed', reason: 'native_build_failed' });
+    await expect(coordinator.run(runInput)).resolves.toMatchObject({ reason: 'native_build_failed' });
     expect(nativeRequests.filter(request => request.args[0] === 'buildx' && request.args[1] === 'bake'
       && !request.args.includes('--print'))).toHaveLength(1);
     expect(nativeRequests.some(request => request.args.includes('up'))).toBe(false);

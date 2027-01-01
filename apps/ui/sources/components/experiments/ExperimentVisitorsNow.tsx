@@ -14,7 +14,7 @@ import { ExperimentVisitorDays } from './ExperimentVisitorDays';
 import { ExperimentVisitorDots } from './ExperimentVisitorDots';
 import { ExperimentVisitorFacts } from './ExperimentVisitorFacts';
 import { ExperimentVisitorQuestion, type ExperimentVisitorAnswering } from './ExperimentVisitorQuestion';
-import type { ExperimentVisitorNow } from './experimentVisitorView';
+import type { ExperimentGoBack, ExperimentVisitorNow } from './experimentVisitorView';
 
 const DAY_MS = 86_400_000;
 
@@ -27,10 +27,13 @@ export function ExperimentVisitorsNow(props: Readonly<{
     /** Only for a picture of a known day. */
     nowMs?: number;
     answering?: ExperimentVisitorAnswering;
+    stopped?: boolean;
+    /** The best so far, after what visitors see again. */
+    best?: string;
     /** Bring the visitors back once more, and nothing else. */
     onTryAgain?: () => void;
     onLook?: () => void;
-    onBringBack?: () => void;
+    goBack?: ExperimentGoBack;
     codeAction?: React.ReactNode;
 }>) {
     const { now } = props;
@@ -62,23 +65,52 @@ export function ExperimentVisitorsNow(props: Readonly<{
             return <ExperimentNowLine icon={mark('clock')} title={t('experimentVisitors.question.late')} line={t('experimentVisitors.question.lateLine')} />;
         case 'back': return <BackLine {...props} now={now} />;
         case 'kept':
+            if (now.state === 'confirmed' && props.goBack && props.goBack.state !== 'offered') return <OldVersionLine goBack={props.goBack} />;
             return (
                 <View style={styles.kept}>
-                    <ExperimentVisitorFacts kept={now} codeAction={props.codeAction} />
-                    {now.state === 'confirmed' && props.onBringBack ? <View style={styles.buttons}><RoundButton testID="experiment-visitor-bring-back" size="small" display="secondary" title={t('experimentVisitors.kept.bringBack')} onPress={props.onBringBack} /></View> : null}
+                    <ExperimentVisitorFacts kept={now} codeAction={props.codeAction} plain={!beside && props.dock !== true} />
+                    {now.state === 'confirmed' && props.goBack ? <ExperimentGoBackControl goBack={props.goBack} /> : null}
                 </View>
             );
     }
 }
 
+/** The way back to the old version, for everybody. */
+export function ExperimentGoBackControl(props: Readonly<{ goBack: ExperimentGoBack }>) {
+    const { goBack } = props;
+    return (
+        <>
+            {goBack.onPress ? <View style={styles.buttons}><RoundButton testID="experiment-visitor-bring-back" size="small" display="secondary" title={t('experimentVisitors.kept.bringBack')} onPress={goBack.onPress} /></View> : null}
+            {goBack.note ? <View style={styles.note}>{goBack.note}</View> : null}
+        </>
+    );
+}
+
+/** Everybody goes back to the old version, or is there. */
+function OldVersionLine(props: Readonly<{ goBack: ExperimentGoBack }>) {
+    const { theme } = useUnistyles();
+    const going = props.goBack.state === 'going';
+    return (
+        <ExperimentNowLine testID="experiment-visitor-old-version" icon={going ? <ActivitySpinner size={ICON_SIZE.xs} color={theme.colors.text.secondary} /> : <Icon name="check-circle" size={ICON_SIZE.sm} color={theme.colors.state.success.foreground} />}
+            title={t(going ? 'experimentVisitors.kept.goingBack' : 'experimentVisitors.kept.goneBack')} line={!going ? t('experimentVisitors.kept.goneBackLine') : props.goBack.place === undefined ? undefined : t('experimentVisitors.back.waits', { place: props.goBack.place })}>
+            <ExperimentVisitorDots state={going ? 'going' : 'back'} old />
+        </ExperimentNowLine>
+    );
+}
+
 /** Stopping is one thing, bringing the visitors back another: it says so only once that is confirmed. */
-function BackLine(props: Readonly<{ now: Extract<ExperimentVisitorNow, { kind: 'back' }>; onTryAgain?: () => void; onLook?: () => void }>) {
+function BackLine(props: Readonly<{ now: Extract<ExperimentVisitorNow, { kind: 'back' }>; stopped?: boolean; best?: string; onTryAgain?: () => void; onLook?: () => void }>) {
     const { now } = props;
     const { theme } = useUnistyles();
     const stopped = <Icon name="stop" size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />;
     switch (now.state) {
         case 'asked': return <ExperimentNowLine icon={<ActivitySpinner size={ICON_SIZE.xs} color={theme.colors.text.secondary} />} title={t(now.again ? 'experimentVisitors.back.again' : 'experimentVisitors.back.stopping')} line={now.place === undefined ? undefined : t('experimentVisitors.back.waits', { place: now.place })}><ExperimentVisitorDots state={now.again ? 'unknown' : 'going'} /></ExperimentNowLine>;
-        case 'confirmed': return <ExperimentNowLine icon={stopped} title={t('experiments.endStopped')} line={t('experimentVisitors.back.done')}><ExperimentVisitorDots state="back" /></ExperimentNowLine>;
+        case 'confirmed': {
+            const restored = t('experimentVisitors.back.done');
+            return <ExperimentNowLine icon={props.stopped === false ? <Icon name="check-circle" size={ICON_SIZE.sm} color={theme.colors.state.success.foreground} /> : stopped}
+                title={props.stopped === false ? restored : t('experiments.endStopped')}
+                line={props.stopped === false ? undefined : props.best === undefined ? restored : t('experimentVisitors.back.doneBest', { best: props.best })}><ExperimentVisitorDots state="back" /></ExperimentNowLine>;
+        }
         case 'not_needed': return <ExperimentNowLine icon={stopped} title={t('experiments.endStopped')} line={t('experimentVisitors.back.nobody')} />;
         case 'superseded': return <ExperimentNowLine icon={<Icon name="minus-circle" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />} title={t('experimentVisitors.back.released')} line={t('experimentVisitors.back.releasedLine')} />;
         case 'unconfirmed': return (
@@ -99,4 +131,5 @@ function BackLine(props: Readonly<{ now: Extract<ExperimentVisitorNow, { kind: '
 const styles = StyleSheet.create((theme) => ({
     buttons: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8, marginTop: theme.space.s12 },
     kept: { width: '100%' },
+    note: { marginTop: theme.space.s12 },
 }));

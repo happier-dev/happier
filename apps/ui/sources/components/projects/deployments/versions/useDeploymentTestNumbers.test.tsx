@@ -78,8 +78,19 @@ it('shows who stands behind the numbers and the way to the goal, reads another k
         await shown(() => expect(screen.findByTestId('visitor-test.part.devices.row.a browser')).not.toBeNull());
         await screen.pressByTestIdAsync('visitor-test.part.devices.row.a browser');
         const href = String(router.spies.push.mock.lastCall?.[0]);
-        expect(JSON.parse(new URL(href, 'https://app.test').searchParams.get('productFilters')!)).toEqual([
+        const product = new URL(href, 'https://app.test');
+        expect(JSON.parse(product.searchParams.get('productFilters')!)).toEqual([
             { dimension: 'test', operator: 'is', value: four.test!.id }, { dimension: 'browser', operator: 'is', value: 'a browser' }]);
+        const { WorkspaceRouteBody } = await import('@/app/(app)/deployments/[projectSourceId]');
+        const { DestinationInstanceContext } = await import('@/components/appShell/workspace/destinationInstanceContext');
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const { AccountNoticeInvestigationBoundary } = await import('@/hooks/inbox/AccountNoticeInvestigationProvider');
+        await screen.update(<AccountNoticeInvestigationBoundary><AppPaneProvider><DestinationInstanceContext.Provider value={{
+            tabId: 'deployments', pathname: product.pathname, focused: true, visible: true, isFocused: () => true,
+            navigation: { push: () => {}, replace: () => {}, back: () => {} },
+            ref: { kind: 'route', params: { projectSourceId: 'site', ...Object.fromEntries(product.searchParams) } },
+        }}><WorkspaceRouteBody /></DestinationInstanceContext.Provider></AppPaneProvider></AccountNoticeInvestigationBoundary>);
+        await shown(() => expect(screen.findByTestId('project-deployments.telemetry.product'), screen.getTextContent()).not.toBeNull());
     } finally {
         await screen.unmount();
         account.dispose();

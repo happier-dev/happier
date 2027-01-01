@@ -43,11 +43,14 @@ export function readExperimentVisitorView(view: ExperimentView, record: Experime
     };
     show(EXPERIMENT_BEFORE_ID, record.rounds[0]?.bestVersionId);
     const { question } = record;
-    /** The numbers favour it, and the person hasn’t said yet whether it stays. */
-    const undecided = (result: ExperimentVisitorRecordResult) => result.outcome === undefined && result.versionId === question?.favouredVersionId;
     const asked = question && !question.expired && view.end === null ? question : undefined;
+    const baselineVersionId = record.failedBuild?.baselineVersionId;
+    const serving = baselineVersionId === undefined ? undefined : versions.get(baselineVersionId);
+    // The version from before every round needs no name: it is today’s.
+    const online = baselineVersionId === undefined ? undefined : serving === undefined || baselineVersionId === record.rounds[0]?.bestVersionId ? {} : { name: serving.name };
     const visitors = {
         pictures, now: readNow(view, record, versions, words),
+        ...(record.failedBuild ? { failedBuild: { ...record.failedBuild, ...(online === undefined ? {} : { online }) } } : {}),
         rounds: record.rounds.flatMap((round) => {
             const drawn = readRound(view, round, versions);
             // The next round is made before anybody is asked: nobody has seen it, so it belongs to the ones that wait.
@@ -60,17 +63,25 @@ export function readExperimentVisitorView(view: ExperimentView, record: Experime
     const tries: ExperimentTry[] = [];
     for (const round of record.rounds) {
         const baseId = round.bestVersionId === undefined ? null : keptAt.get(round.bestVersionId) ?? null;
-        for (const result of round.results ?? []) {
+        // Stopping before the reading still leaves the versions people were shown.
+        const results: readonly ExperimentVisitorRecordResult[] = round.results
+            ?? (view.end === 'stopped' ? (round.shown ?? []).map(versionId => ({ versionId })) : []);
+        for (const result of results) {
             const id = tryId(round.round, result.versionId);
             const version = versions.get(result.versionId);
             if (version === undefined) continue;
             const { outcome } = result;
             show(id, version.id);
-            const better = outcome === 'kept' || undecided(result);
+            // Accepting the answer closes the question before Keep finishes. The counted result still stands.
+            const favoured = outcome === undefined && view.end === null && (result.versionId === question?.favouredVersionId
+                || record.keep?.state !== 'refused' && result.versionId === round.favouredVersionId);
+            const better = outcome === 'kept' || favoured;
             const word = better && outcome === undefined ? 'did_better' : outcome === 'too_close' || outcome === 'too_few' || outcome === 'better_not_best' ? outcome : undefined;
             if (better) keptAt.set(version.id, id);
             tries.push({
-                id, order: round.round, name: version.name, baseId, value: outcome === 'unmeasured' ? null : result.value ?? null, outcome: better ? 'kept' : outcome === undefined ? 'unresolved' : OUTCOMES[outcome], readings: [],
+                id, order: round.round, name: version.name, baseId,
+                comparisonBase: result.baseValue ?? null, improved: round.favouredVersionId === result.versionId,
+                value: outcome === 'unmeasured' ? null : result.value ?? null, outcome: better ? 'kept' : outcome === undefined ? 'unresolved' : OUTCOMES[outcome], readings: [],
                 ...(version.change ? { change: version.change } : {}), ...(word === undefined ? {} : readVerdict(view, result, word, asked?.asks.includes('winner') === true, words)), ...readLimits(result),
             });
         }
@@ -91,6 +102,7 @@ export function readExperimentVisitorView(view: ExperimentView, record: Experime
     return {
         ...view, before: { ...view.before, value: before }, tries, bestId: findLast(tries, (item) => item.outcome === 'kept')?.id ?? null, confirmed: null,
         current, visitors,
+        ...(view.end !== null && record.startRefusal ? { end: 'failed' as const, endReason: words.refused(record.startRefusal, record.place) } : {}),
     };
 }
 
@@ -169,7 +181,8 @@ function readNow(view: ExperimentView, record: ExperimentVisitorRecord, versions
         if (!asksWinner && next.length === 0) return null;
         const shares = findLast(record.rounds, (round) => round.shares !== undefined)?.shares;
         return {
-            kind: 'question', asks, nothingBetter: lastRead?.results?.every((result) => result.outcome !== undefined && result.outcome !== 'kept') === true, favoured: favoured ? { ...draw(favoured), numbers: numbers(favoured.id) } : null, ...(choices.length > 0 ? { choices, ...(drawn?.best ? { beforeId: drawn.best.id } : {}) } : {}), next: next.map(draw),
+            kind: 'question', asks, nothingBetter: lastRead?.results?.every((result) => result.outcome !== undefined && result.outcome !== 'kept') === true, favoured: favoured ? { ...draw(favoured), numbers: numbers(favoured.id) } : null, ...(choices.length > 0 ? { choices, ...(drawn?.best && drawn.best.id === record.rounds[0]?.bestVersionId ? { beforeId: drawn.best.id } : {}) } : {}), next: next.map(draw),
+            ...(drawn && lastRead?.readingCase ? { readingCase: lastRead.readingCase } : {}),
             nextPercent: shares?.[0] === undefined ? null : 100 - shares[0], nextResultOnMs: question.nextResultOnMs ?? null, answerUntilMs: question.answerUntilMs,
         };
     }

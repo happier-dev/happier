@@ -206,7 +206,7 @@ function InsightsInventory({ lifetime, demand, location, picker, column, autoOpe
     />;
 }
 
-function InsightsEnvironment({ lifetime, demand, location }: InsightsScope & Readonly<{ location: EnvironmentLocation }>) {
+export function DeploymentInsightsEnvironment({ lifetime, demand, location }: InsightsScope & Readonly<{ location: EnvironmentLocation }>) {
     const project = useDeploymentProject(lifetime, location.projectSourceId, demand);
     const environment = useDeploymentEnvironmentRecord(project.controller, location.environmentId, demand);
     const detail = environment.snapshot.value;
@@ -278,7 +278,7 @@ export function DeploymentInsights({ lifetime, placement, subPath, columnVisible
         </React.Suspense>;
     }
     if (placement === 'page' && location.kind === 'environment') {
-        return <InsightsEnvironment key={`${location.projectSourceId}/${location.environmentId}`} lifetime={lifetime} demand={demand} location={location} />;
+        return <DeploymentInsightsEnvironment key={`${location.projectSourceId}/${location.environmentId}`} lifetime={lifetime} demand={demand} location={location} />;
     }
     return <InsightsInventory lifetime={lifetime} demand={demand} location={location} open={open}
         picker={placement === 'page' && location.kind === 'enable'} column={placement === 'column'}

@@ -14,7 +14,8 @@ import { ExperimentStartWindow, type ExperimentStartWindowInput } from '@/compon
 import { readExperimentVisitorView } from '@/components/experiments/experimentVisitorRun';
 import type { ExperimentView } from '@/components/experiments/experimentView';
 import { initialExperimentVisitorDraft } from '@/components/experiments/experimentVisitorDraft';
-import type { ExperimentVisitorAnswer, ExperimentVisitorNow, ExperimentVisitorRound, ExperimentVisitorVersion } from '@/components/experiments/experimentVisitorView';
+import type { ExperimentGoBack, ExperimentVisitorAnswer, ExperimentVisitorNow, ExperimentVisitorRound, ExperimentVisitorVersion } from '@/components/experiments/experimentVisitorView';
+import { VersionEffectLine } from '@/components/projects/deployments/versions/VersionNotes';
 import { describeWorkflowStepStop } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Text } from '@/components/ui/text/Text';
@@ -73,13 +74,19 @@ const VIEW: ExperimentView = {
     before: { value: 3, readings: [] }, tries: [], current: null, bestId: null, maxTries: null, reached: false, paused: false, end: null, confirmed: null, spending: '€3.60 of €30',
 };
 /** What a Run would record, read by the same function as a real one. */
-const STEPS = ['waiting', 'question', 'open', 'choose', 'choose_next', 'nobody', 'kept', 'left_out', 'ended', 'unfinished', 'refused', 'approval', 'plain', 'plain_asked', 'undecided', 'broke', 'broke_next', 'stopped'] as const;
+const STEPS = ['waiting', 'question', 'open', 'choose', 'choose_next', 'nobody', 'kept', 'left_out', 'ended', 'unfinished', 'refused', 'approval', 'plain', 'plain_asked', 'undecided', 'broke', 'broke_next', 'stopped',
+    'going', 'gone', 'waits', 'stopped_kept', 'stopped_back', 'restored', 'build', 'build_next', 'earlier', 'uneven', 'wide', 'wide_unit'] as const;
+const offered = { state: 'offered', onPress: () => {} } as const;
+const GO_BACK: Partial<Record<(typeof STEPS)[number], ExperimentGoBack>> = {
+    kept: offered, stopped_kept: offered, build_next: offered, going: { state: 'going', place: PLACE }, gone: { state: 'gone' },
+    waits: { state: 'offered', get note() { return <VersionEffectLine note={{ tone: 'waits', text: t('visitorVersions.asksFirst'), approvalId: 'approval' }} onOpenApproval={() => {}} />; } },
+};
 const record = (step: (typeof STEPS)[number]): ExperimentVisitorRecord => {
     const start = Date.now() - 3 * DAY_MS;
     const days = { enrollmentStartsAtMs: start, newVisitorsUntilMs: start + 7 * DAY_MS, resultOnMs: start + 7 * DAY_MS };
     const ideas = IDEAS!.map((idea) => ({ versionId: idea.id, picture: idea.picture!, fate: idea.fate }));
     const first = { round: 1, bestVersionId: 'now', shown: ['what', 'field'], shares: [50, 25, 25], made: 12, dropped: ['didn’t fit on a phone', 'loaded too slowly', 'two said the same', 'two said the same'].map((reason, index) => ({ name: `${index}`, reason })), ideas, ...days };
-    const read = { ...first, results: [{ versionId: 'what', ...(step === 'kept' || step === 'left_out' ? { outcome: step } : step === 'ended' ? { outcome: 'kept' as const } : {}), value: 5, baseValue: 3, assigned: 1851, baseAssigned: 3712 }, { versionId: 'field', outcome: 'too_close' as const, value: 4, baseValue: 3, assigned: 1844, baseAssigned: 3712 }] };
+    const read = { ...first, ...(step === 'left_out' ? {} : { favouredVersionId: 'what' }), results: [{ versionId: 'what', ...(step === 'kept' || step === 'left_out' ? { outcome: step } : step === 'ended' ? { outcome: 'kept' as const } : {}), value: 5, baseValue: 3, assigned: 1851, baseAssigned: 3712 }, { versionId: 'field', outcome: 'too_close' as const, value: 4, baseValue: 3, assigned: 1844, baseAssigned: 3712 }] };
     const versions = [TODAYS, { ...PIECES, change: 'The page asked for things. Now it promises one.' }, ADDRESS, FOUR, SAY].map((item) => ({ ...item, picture: item.picture! }));
     // Nobody has judged every idea, one has no picture, and the numbers favour none of the two.
     if (step === 'open') return { versions: [...versions, { id: 'plain', name: 'Sold out', value: { kind: 'text', text: 'Almost sold out' } }], rounds: [{ ...first, ideas: ideas.slice(0, 6).map(({ versionId, picture, fate }, index) => index === 2 ? { versionId: 'plain' } : fate === 'shown' ? { versionId, picture, fate } : { versionId, picture }),
@@ -87,6 +94,19 @@ const record = (step: (typeof STEPS)[number]): ExperimentVisitorRecord => {
         question: { asks: ['next_round'], nextVersionIds: ['shelf', 'others'], nextResultOnMs: Date.now() + 7 * DAY_MS, answerUntilMs: Date.now() + 40 * DAY_MS } };
     if (step === 'choose' || step === 'choose_next') return { versions, rounds: [{ ...first, results: [{ versionId: 'what', outcome: 'too_close', value: 4, baseValue: 3, assigned: 1851, baseAssigned: 3712 }, { versionId: 'field', outcome: 'too_close', value: 4, baseValue: 3, assigned: 1844, baseAssigned: 3712 }] }],
         question: { asks: step === 'choose' ? ['winner'] : ['winner', 'next_round'], nextVersionIds: step === 'choose' ? [] : ['shelf', 'others'], nextResultOnMs: Date.now() + 7 * DAY_MS, answerUntilMs: Date.now() + 40 * DAY_MS } };
+    const counted = (outcome: 'kept' | 'left_out') => ({ ...first, favouredVersionId: 'what', results: [{ versionId: 'what', outcome, value: 5, baseValue: 3, assigned: 1851, baseAssigned: 3712 }, { versionId: 'field', outcome: 'too_close' as const, value: 4, baseValue: 3, assigned: 1844, baseAssigned: 3712 }] });
+    const keep = { by: 'person', versionId: 'what', state: 'confirmed' } as const;
+    if (step === 'going' || step === 'gone' || step === 'waits') return { versions, rounds: [counted('kept')], keep: { ...keep, by: 'results' }, place: PLACE };
+    if (step === 'stopped_kept') return { versions, rounds: [counted('kept'), { round: 2, bestVersionId: 'what', made: 8 }], keep };
+    if (step === 'stopped_back') return { versions, rounds: [counted('kept'), { ...first, round: 2, bestVersionId: 'what', shown: ['shelf'] }], restore: { state: 'confirmed' } };
+    if (step === 'restored') return { versions, rounds: [counted('left_out')], restore: { state: 'confirmed' } };
+    const build = { serverId: 'home', projectSourceId: 'shop', environmentId: 'site', deploymentId: 'failed' };
+    if (step === 'build') return { versions, rounds: [{ round: 1, bestVersionId: 'now', made: 12, dropped: first.dropped, ideas }], failedBuild: { ...build, baselineVersionId: 'now' } };
+    if (step === 'build_next') return { versions, rounds: [counted('kept'), { round: 2, bestVersionId: 'what', made: 8, ideas: ideas.slice(0, 8) }], keep, failedBuild: { ...build, baselineVersionId: 'what' } };
+    if (step === 'earlier') return { versions, rounds: [{ round: 1, made: 12, dropped: first.dropped, ideas }], startRefusal: 'fallback_unverified' };
+    if (step === 'uneven') return { versions, rounds: [{ ...first, readingCase: 'uneven', results: [{ versionId: 'what', outcome: 'too_close', value: 4, baseValue: 3, assigned: 1851, baseAssigned: 3712 }, { versionId: 'field', outcome: 'too_close', value: 4, baseValue: 3, assigned: 844, baseAssigned: 3712 }] }], question: { asks: ['winner'], nextVersionIds: [], answerUntilMs: Date.now() + 40 * DAY_MS } };
+    if (step === 'wide' || step === 'wide_unit') return { versions, keep, rounds: [{ ...first, favouredVersionId: 'what', results: [{ versionId: 'what', outcome: 'kept', value: 65.45, baseValue: 6.67, assigned: 55, baseAssigned: 60 }, { versionId: 'field', outcome: 'too_close', value: 8.12, baseValue: 6.67, assigned: 57, baseAssigned: 60 }] },
+        ...(step === 'wide_unit' ? [2, 3, 4].map((round) => ({ ...first, round, bestVersionId: 'what', shown: ['shelf', 'others'], results: ['shelf', 'others'].map((versionId) => ({ versionId, outcome: 'too_close' as const, value: 66, baseValue: 65.45, assigned: 55, baseAssigned: 60 })) })) : [])] };
     if (step === 'approval') return { versions, rounds: [{ round: 1, made: 12, dropped: first.dropped, ideas }], stage: 'publishing' };
     // The first round never got online; or a later one didn't, and what was kept stays there.
     if (step === 'broke') return { versions, rounds: [{ round: 1, made: 12, dropped: first.dropped, ideas }] };
@@ -113,18 +133,20 @@ const record = (step: (typeof STEPS)[number]): ExperimentVisitorRecord => {
     return { versions, rounds: [read, { round: 2, bestVersionId: 'what', made: 8, dropped: [{ name: '1', reason: 'didn’t fit on a phone' }, { name: '2', reason: 'loaded too slowly' }], ideas: ideas.slice(0, 8) }], question: { asks: ['winner', 'next_round'], favouredVersionId: 'what', nextVersionIds: ['shelf', 'others'], nextResultOnMs: Date.now() + 7 * DAY_MS, answerUntilMs: Date.now() + 40 * DAY_MS } };
 };
 
-/** Dev-only: the whole page. `?visitors=page&options=waiting|question|open|choose|choose_next|nobody|kept|left_out|ended|unfinished|refused|approval|plain|plain_asked|undecided|broke|broke_next|stopped`. */
+/** Dev-only: the whole page. `?visitors=page&options=waiting|question|open|choose|choose_next|nobody|kept|left_out|ended|unfinished|refused|approval|plain|plain_asked|undecided|broke|broke_next|stopped|going|gone|waits|stopped_kept|stopped_back|restored|build|build_next|earlier|uneven|wide|wide_unit`. */
 function VisitorsPage(props: Readonly<{ option?: string }>) {
     const step = STEPS.find((name) => name === props.option) ?? 'question';
     const [answer, setAnswer] = React.useState<ExperimentVisitorAnswer | null>(null);
     const [chosenId, onChoose] = React.useState<string | null>(null);
     const [words, setWords] = React.useState('');
-    const view = React.useMemo(() => readExperimentVisitorView(step === 'kept' || step === 'left_out' || step === 'ended' || step === 'stopped' ? { ...VIEW, end: 'stopped' } : step === 'nobody' || step.startsWith('plain') ? { ...VIEW, before: { value: null, readings: [] } }
-        : step === 'broke' || step === 'broke_next' ? { ...VIEW, ...(step === 'broke' ? { before: { value: null, readings: [] } } : {}), end: 'failed', endReason: describeWorkflowStepStop({ code: step === 'broke' ? 'native_build_failed' : 'effect_in_progress' }, null) }
-        : step === 'unfinished' || step === 'refused' ? { ...VIEW, end: 'failed', endReason: describeWorkflowStepStop({ code: step === 'refused' ? 'deployment_invalid' : 'invalid_condition' }, 'Open the pull request') } : VIEW, record(step), EXPERIMENT_VISITOR_WORDS), [step]);
+    const view = React.useMemo(() => readExperimentVisitorView(step === 'left_out' || step === 'ended' || step === 'stopped' || step.startsWith('stopped_') ? { ...VIEW, end: 'stopped' }
+        : step === 'kept' || step === 'going' || step === 'gone' || step === 'waits' || step === 'restored' || step.startsWith('wide') ? { ...VIEW, end: 'reached', ...(step === 'wide_unit' ? { measure: { ...VIEW.measure, target: null, format: (value: number) => `${value} sign-ups`, formatChange: (from: number, to: number) => `+${(to - from).toFixed(2)} sign-ups a week` } } : step === 'wide' ? { measure: { ...VIEW.measure, target: null, formatChange: (from: number, to: number) => `+${(to - from).toFixed(2)}` } } : {}) }
+        : step === 'nobody' || step.startsWith('plain') ? { ...VIEW, before: { value: null, readings: [] } }
+        : step === 'broke' || step === 'broke_next' || step === 'build' || step === 'build_next' ? { ...VIEW, ...(step === 'broke' ? { before: { value: null, readings: [] } } : {}), end: 'failed', endReason: describeWorkflowStepStop({ code: step !== 'broke_next' ? 'native_build_failed' : 'effect_in_progress' }, null) }
+        : step === 'unfinished' || step === 'refused' || step === 'earlier' ? { ...VIEW, end: 'failed', endReason: describeWorkflowStepStop({ code: step === 'refused' ? 'deployment_invalid' : 'invalid_condition' }, 'Open the pull request') } : VIEW, record(step), EXPERIMENT_VISITOR_WORDS), [step]);
     return (
         <ExperimentPage view={view} steps={(lead) => <View>{lead}</View>} onOpenExperiments={() => {}} onBack={() => {}} onOpenSession={() => {}} initialOpenId={useWindowDimensions().width >= 820 ? view.current?.id : undefined}
-            visitorQuestion={{ onAnswer: setAnswer, answering: answer, problem: null, chosenId, onChoose }}
+            goBack={GO_BACK[step]} visitorQuestion={{ onAnswer: setAnswer, answering: answer, problem: null, chosenId, onChoose }}
             approval={step === 'approval' ? <ActionApprovalPendingNotice testID="experiment-approval" message={t('approvals.waitingForYou')} summary={`Start a test at ${PLACE}`} openLabel={t('inbox.work.detail.openApproval')} onOpenApproval={() => {}} /> : undefined}
             messageField={<ExperimentMessageBox value={words} onChangeText={setWords} placeholder={describeExperimentMessagePlaceholder(view, 'claude')} agentId="claude" onSend={() => setWords('')} />}
             {...(view.end === null ? { onPause: () => {}, onResume: () => {}, onStop: () => {} } : { onRunAgain: () => {} })} />
@@ -162,7 +184,7 @@ export function ExperimentVisitorsSpecimen(props: Readonly<{ part: string; optio
             {names.map((name) => (
                 <View key={name} testID={`experiment-visitors-${name}`} style={beside ? styles.dock : styles.card}>
                     <ExperimentVisitorsNow now={EXPERIMENT_VISITOR_STATES[name]!} beside={beside} nowMs={TODAY} answering={{ onAnswer: setAnswer, answering: answer, problem: null, chosenId, onChoose }}
-                        onTryAgain={() => {}} onLook={() => {}} onBringBack={() => {}} codeAction={<RoundButton size="small" display="secondary" title="Merge" onPress={() => {}} />} />
+                        onTryAgain={() => {}} onLook={() => {}} goBack={{ state: 'offered', onPress: () => {} }} codeAction={<RoundButton size="small" display="secondary" title="Merge" onPress={() => {}} />} />
                 </View>
             ))}
             {props.part === 'start' ? (

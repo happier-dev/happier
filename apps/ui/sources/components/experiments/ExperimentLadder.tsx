@@ -111,5 +111,6 @@ const styles = StyleSheet.create((theme) => ({
     picture: { width: 50, borderRadius: theme.borderRadius.sm, overflow: 'hidden' },
     words: { flex: 1, minWidth: 0 },
     quiet: { color: theme.colors.text.secondary, fontVariant: ['tabular-nums'] },
-    figure: { fontVariant: ['tabular-nums'] },
+    /** A long one goes on in a second line; the name keeps half of the row. */
+    figure: { fontVariant: ['tabular-nums'], flexShrink: 1, maxWidth: '50%', textAlign: 'right' },
 }));

@@ -50,6 +50,8 @@ export const experimentVisitors: ExperimentVisitorsCopy = {
   },
   now: {
     round: ({ count }) => `第 ${count} 轮`,
+    stillToday: "你的访客仍然看到今天的版本。",
+    still: ({ name }) => `你的访客仍然看到“${name}”。`,
     making: "正在从目前最好的版本制作新版本",
     keeps: ({ date }) => `已有某个版本的人会保留它，直到下一轮开始，最晚到${date}。新访客看到今天的版本。`,
     checking: "正在检查：能否加载，能否在手机上使用",
@@ -71,6 +73,7 @@ export const experimentVisitors: ExperimentVisitorsCopy = {
     ready: ({ count }) => `${xia(count)}已准备好。展示给访客吗？`,
     numbers: ({ value, before, visitors }) => `从 ${before} 变为 ${value}，共 ${visitors} 位访客。`,
     nothingBetter: "这次没有更好的。",
+    notShown: "有一个版本没有对所有分到它的人显示，所以这些数字无法公平比较。",
     wouldSee: ({ share, count, date }) => `${share === "50" ? "一半访客" : `每 100 位访客中有 ${share} 位`}会看到${xia(count)}，直到${date}。`,
     keeps: ({ date }) => `已有某个版本的人会保留它，直到你回答，最晚到${date}。新访客看到今天的版本。`,
     leaveOut: "不要它",
@@ -91,6 +94,7 @@ export const experimentVisitors: ExperimentVisitorsCopy = {
     tryAgain: "重试",
     look: "再看一次",
     done: "所有人又看到今天的版本",
+    doneBest: ({ best }) => `所有人又看到今天的版本。目前最好的是 ${best}。`,
     nobody: "还没有人看到其他版本",
     released: "此后已发布了另一个版本",
     releasedLine: "所以没有更改任何内容。访客看到的是那个版本。",
@@ -110,6 +114,10 @@ export const experimentVisitors: ExperimentVisitorsCopy = {
     inCodeLine: "移除它们和其他更改一样。",
     outOfCode: "其他版本已从代码中移除",
     bringBack: "恢复旧版本",
+    old: "旧版本",
+    goingBack: "访客正在回到旧版本",
+    goneBack: "所有人又看到旧版本",
+    goneBackLine: "试过的内容保留在这里。",
   },
   outcome: {
     did_better: "表现更好",
@@ -136,6 +144,7 @@ export const experimentVisitors: ExperimentVisitorsCopy = {
     : helped === count ? `共 ${count} 轮，${count === 1 ? "有改善" : "都有改善"}。`
     : `共 ${count} 轮，其中 ${helped} 轮有改善。`,
   runAgain: "再次运行",
+  missingEarlier: "这个分支缺少访客已经在使用的版本。请先合并之前实验的拉取请求，再重新开始。",
   tallyOpen: ({ count }) => `共 ${count} 轮。`,
   tallyLeftOut: "共 1 轮，你已排除。",
   round: {

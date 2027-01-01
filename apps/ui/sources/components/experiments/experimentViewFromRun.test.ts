@@ -344,7 +344,7 @@ describe('experiment Run page evidence', () => {
         });
         await run.trial(samples(speed, 1.8));
         const view = run.view();
-        expect(view).toMatchObject({ bestId: null, tries: [{ outcome: 'broke', value: 1.8 }] });
+        expect(view).toMatchObject({ bestId: null, tries: [{ outcome: 'unresolved', value: 1.8 }] });
         expect(describeExperimentReason(view.tries[0]!, view)).toBe(t('experiments.measurementChanged'));
     });
 

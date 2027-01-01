@@ -68,7 +68,7 @@ import {
   consumeDeploymentProposedServiceEditDraft,
   readDeploymentProposedServiceEditDraft,
 } from './deploymentNavigation';
-import { buildDeploymentInsightsHref, isDeploymentVersionInsightsLocation, readDeploymentInsightsPath, type DeploymentVersionInsightsLocation } from './deploymentInsightsNavigation';
+import { buildDeploymentInsightsHref, isDeploymentProjectInsightsLocation, readDeploymentInsightsPath, type DeploymentProjectInsightsLocation, type DeploymentVersionInsightsLocation } from './deploymentInsightsNavigation';
 import { useDeploymentProjectRoute, type useDeploymentProject } from './useDeploymentProject';
 import { useDeploymentCollection } from './useDeploymentReads';
 import { useOpenDeploymentRecoveryDestination } from './deploymentRecoveryNavigation';
@@ -97,7 +97,8 @@ const DeploymentVersionsPage = React.lazy(() => import('./versions/DeploymentVer
   .then(module => ({ default: module.DeploymentVersionsPage })));
 const DeploymentNewChangePage = React.lazy(() => import('./versions/DeploymentNewChangePage')
   .then(module => ({ default: module.DeploymentNewChangePage })));
-type TestInsightsLocation = DeploymentVersionInsightsLocation;
+const DeploymentInsightsEnvironment = React.lazy(() => import('./DeploymentInsights')
+  .then(module => ({ default: module.DeploymentInsightsEnvironment })));
 
 
 /**
@@ -111,7 +112,7 @@ export const ProjectDeploymentsBody = React.memo(
       /** The hosting page's Project header; the page leaves it out beside the Services column (one title). */
       header?: React.ReactNode } & (
       { workspaceRef: WorkspaceRefV1 }
-      | { serverId: string | null; projectSourceId: string | null; testInsights?: TestInsightsLocation }
+      | { serverId: string | null; projectSourceId: string | null; insights?: DeploymentProjectInsightsLocation }
     )>,
   ) {
     const serverId = 'workspaceRef' in props ? props.workspaceRef.serverId : props.serverId;
@@ -136,8 +137,13 @@ export const ProjectDeploymentsBody = React.memo(
         <PageLoadingRows testID="project-deployments.loading" header /></>
       );
     }
-    if (lifetime && 'testInsights' in props && props.testInsights) {
-      return <ProjectDeploymentTestInsights lifetime={lifetime} demand={demand} location={props.testInsights} />;
+    const insights = 'insights' in props ? props.insights : undefined;
+    if (lifetime && insights) {
+      return insights.lens === 'product'
+        ? <React.Suspense fallback={<PageLoadingRows testID="project-deployments.loading" header />}>
+            <DeploymentInsightsEnvironment lifetime={lifetime} demand={demand} location={insights} />
+          </React.Suspense>
+        : <ProjectDeploymentTestInsights lifetime={lifetime} demand={demand} location={insights} />;
     }
     return (
       <ProjectDeploymentsView
@@ -158,7 +164,7 @@ export const ProjectDeploymentsBody = React.memo(
 function ProjectDeploymentTestInsights({ lifetime, demand, location }: Readonly<{
   lifetime: ServerAccountScopeLifetime;
   demand: DeploymentReadDemandV1;
-  location: TestInsightsLocation;
+  location: DeploymentVersionInsightsLocation;
 }>) {
   const router = useRouter();
   const { projectSourceId, environmentId, lens } = location;
@@ -166,7 +172,7 @@ function ProjectDeploymentTestInsights({ lifetime, demand, location }: Readonly<
   const open = React.useCallback((subPath: string) => {
     const environment = { serverId, projectSourceId, environmentId };
     const next = readDeploymentInsightsPath(subPath);
-    router.replace(isDeploymentVersionInsightsLocation(next) && next.projectSourceId === projectSourceId && next.environmentId === environmentId
+    router.replace(isDeploymentProjectInsightsLocation(next) && next.projectSourceId === projectSourceId && next.environmentId === environmentId
       ? buildDeploymentInsightsHref(environment, subPath)
       : buildDeploymentEnvironmentHref(environment));
   }, [router, serverId, projectSourceId, environmentId]);

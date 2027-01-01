@@ -227,11 +227,15 @@ function readVisitorTryOutcome(
     result: DeploymentVersionCountedResultV1['result'],
     versionId: string,
     keptVersionId: string | null,
+    goal: DeploymentVersionCountedResultV1['result']['goals'][number] | undefined,
 ): VisitorTryOutcome | undefined {
     if (versionId === keptVersionId) return 'kept';
     if (result.limits.some(limit => limit.contrasts.some(contrast =>
         contrast.version === versionId && contrast.judgment === 'worse'))) return 'broke';
-    if (result.case === 'too-close') return 'too_close';
+    if (result.case === 'too-close') {
+        const range = goal?.contrasts.find(contrast => contrast.version === versionId)?.range;
+        return range && (goal?.direction === 'higher' ? range.upper < 0 : range.lower > 0) ? 'worse' : 'too_close';
+    }
     if (result.case === 'too-few') return 'too_few';
     if (result.keepVersion !== null && result.keepVersion !== versionId) {
         return result.qualifyingVersions.includes(versionId) ? 'better_not_best' : 'worse';
@@ -257,7 +261,7 @@ export function projectWorkflowVisitorTriesV1(
 
     return result.versions.filter(counts => counts.version !== baselineVersionId).map(({ version: versionId, assigned }) => {
         const estimate = goal?.versions.find(candidate => candidate.version === versionId);
-        const outcome = readVisitorTryOutcome(result, versionId, keptVersionId);
+        const outcome = readVisitorTryOutcome(result, versionId, keptVersionId, goal);
         const limits = result.limits.flatMap(limit => {
             const contrast = limit.contrasts.find(entry => entry.version === versionId);
             const name = limitNames.get(limit.id);

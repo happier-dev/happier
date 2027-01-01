@@ -1,4 +1,4 @@
-import type { VersionComparisonInputV1 } from '@happier-dev/database-protocol';
+import type { VersionComparisonInputV1, VersionComparisonResultV1 } from '@happier-dev/database-protocol';
 
 import { t } from '@/text';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
@@ -21,8 +21,7 @@ type Measured = Readonly<{
 /** What this page reads of the one finished result (`VersionComparisonResultV1`). */
 export type TestComparison = Readonly<{
     readAt: number;
-    case: 'collecting' | 'last-visitors' | 'one-winner' | 'several-winners' | 'too-close' | 'too-few' | 'limit-uncertain' | 'limit-exceeded'
-        | 'stopped' | 'uneven' | 'display-gap' | 'missing-evidence' | 'in-order' | 'exploratory';
+    case: VersionComparisonResultV1['case'];
     keepVersion: string | null;
     qualifyingVersions: readonly string[];
     gaps: readonly Readonly<{ reason: 'retention' | 'monthly-allowance' | 'collector-away' | 'rollback' | 'move' | 'answer-refused'; since: number; until?: number }>[];
@@ -167,6 +166,19 @@ export function sharesAreEven(shares: TestShares): boolean {
     return Math.max(...percents) - Math.min(...percents) <= 1;
 }
 
+/** The part of a reading's explanation that needs no measured values. */
+export function describeTestReadingCase(readingCase: TestComparison['case'] | undefined): string | undefined {
+    switch (readingCase) {
+        case 'too-close': return t('visitorVersions.resClose');
+        case 'too-few': return t('visitorVersions.resFew');
+        case 'uneven': return t('visitorVersions.descUneven');
+        case 'display-gap': return t('visitorVersions.descDisplay');
+        case 'missing-evidence': return t('visitorVersions.descMissing');
+        case 'in-order': return t('visitorVersions.descOrder');
+        default: return undefined;
+    }
+}
+
 /** What the test brought back, in one sentence and what it stands on. Null while it is still collecting. */
 export function testAnswer(reading: DeploymentTestReading, choices: readonly DeploymentVersionChoiceView[], day: (atMs: number) => string, shares: TestShares = []): TestAnswer | null {
     const { comparison } = reading;
@@ -206,18 +218,18 @@ export function testAnswer(reading: DeploymentTestReading, choices: readonly Dep
         }
         case 'limit-uncertain': return answer(t('visitorVersions.resLimitOpen', { version: name }), t('visitorVersions.descLimitOpen', { limit: limit('uncertain') }), { keep: 'anyway' });
         case 'limit-exceeded': return answer(t('visitorVersions.resLimitBroken', { version: name }), t('visitorVersions.descLimitBroken', { limit: limit('worse') }), { keep: 'anyway' });
-        case 'uneven': return answer(t('visitorVersions.resUneven'), t('visitorVersions.descUneven'));
+        case 'uneven': return answer(t('visitorVersions.resUneven'), describeTestReadingCase('uneven') ?? '');
         case 'display-gap': {
             const hidden = [...comparison.versions].sort((a, b) => b.couldntShow / Math.max(1, b.assigned) - a.couldntShow / Math.max(1, a.assigned))[0]?.version ?? best;
-            return answer(t('visitorVersions.resDisplay', { version: hidden === null || hidden === originalId ? t('visitorVersions.today') : letter(hidden) }), t('visitorVersions.descDisplay'), { versionId: hidden });
+            return answer(t('visitorVersions.resDisplay', { version: hidden === null || hidden === originalId ? t('visitorVersions.today') : letter(hidden) }), describeTestReadingCase('display-gap') ?? '', { versionId: hidden });
         }
         case 'missing-evidence': {
             const gap = comparison.gaps[0];
             const uncounted = [...(goal ? [goal] : []), ...comparison.limits].find(({ unversionedEvents }) => unversionedEvents);
             return answer(t('visitorVersions.resMissing'), gap ? t(GAP_WORDS[gap.reason], { since: day(gap.since) })
-                : uncounted ? t('visitorVersions.unversionedAnswer', { event: measureOf(reading, uncounted.id).title, count: uncounted.unversionedEvents! }) : t('visitorVersions.descMissing'));
+                : uncounted ? t('visitorVersions.unversionedAnswer', { event: measureOf(reading, uncounted.id).title, count: uncounted.unversionedEvents! }) : describeTestReadingCase('missing-evidence') ?? '');
         }
-        case 'in-order': return answer(t('visitorVersions.resOrder'), t('visitorVersions.descOrder'), { keep: best === null ? null : 'anyway' });
+        case 'in-order': return answer(t('visitorVersions.resOrder'), describeTestReadingCase('in-order') ?? '', { keep: best === null ? null : 'anyway' });
         case 'stopped': return { title: t('visitorVersions.stoppedTitle'), description: '', versionId: null, winner: false, keep: null, next: 'again' };
         default: return null;
     }

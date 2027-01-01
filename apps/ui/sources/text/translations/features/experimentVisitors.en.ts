@@ -58,6 +58,8 @@ export const experimentVisitors = {
   },
   now: {
     round: ({ count }: Count) => `Round ${count}`,
+    stillToday: "Your visitors still see today’s version.",
+    still: ({ name }: Name) => `Your visitors still see “${name}”.`,
     making: "Making new versions, each from the best one so far",
     keeps: ({ date }: Day) => `Whoever has a version keeps it until the next round begins, at the latest until ${date}. New visitors get today’s version.`,
     checking: "Checking them: do they load, do they work on a phone",
@@ -79,6 +81,7 @@ export const experimentVisitors = {
     ready: ({ count }: Count) => count === 1 ? "The next one is ready. Show it to your visitors?" : `${count === 2 ? "The next two" : `The next ${count}`} are ready. Show them to your visitors?`,
     numbers: ({ value, before, count, visitors }: Readonly<{ value: string; before: string; count: number; visitors: string }>) => `${value} instead of ${before}, with ${people(count, visitors)}.`,
     nothingBetter: "Nothing was better this time.",
+    notShown: "One version didn’t show for everybody who got it, so the numbers can’t be compared fairly.",
     wouldSee: ({ share, count, date }: Readonly<{ share: string; count: number; date: string }>) => `${share === "50" ? "Half" : `${share} of 100`} of your visitors would see ${nextOnes(count)}, until ${date}.`,
     keeps: ({ date }: Day) => `Whoever has a version keeps it until you answer, at the latest until ${date}. New visitors get today’s version.`,
     leaveOut: "Leave it out",
@@ -99,6 +102,7 @@ export const experimentVisitors = {
     tryAgain: "Try again",
     look: "Look again",
     done: "Everybody sees today’s version again",
+    doneBest: ({ best }: Readonly<{ best: string }>) => `Everybody sees today’s version again. ${best} is the best so far.`,
     nobody: "Nobody saw another version yet",
     released: "Another version was released since",
     releasedLine: "So nothing was changed. Your visitors see that one.",
@@ -118,6 +122,10 @@ export const experimentVisitors = {
     inCodeLine: "Taking them out is a change like any other.",
     outOfCode: "The other versions are out of the code",
     bringBack: "Bring the old version back",
+    old: "The old version",
+    goingBack: "Visitors go back to the old version",
+    goneBack: "Everybody sees the old version again",
+    goneBackLine: "What was tried is kept here.",
   },
   outcome: {
     did_better: "Did better",
@@ -146,6 +154,8 @@ export const experimentVisitors = {
     : `${word(count)} rounds, ${word(helped).toLowerCase()} of them helped.`,
   /** Rounds nobody could count or has decided yet. */
   runAgain: "Run again",
+  /** A new experiment began on a branch without what an earlier one shows. */
+  missingEarlier: "This branch is missing versions your visitors already get. Merge the earlier experiment’s pull request first, then start again.",
   tallyOpen: ({ count }: Count): string => count === 1 ? "One round." : `${word(count)} rounds.`,
   tallyLeftOut: "One round, and you left it out.",
   round: {

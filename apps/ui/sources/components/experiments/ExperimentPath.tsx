@@ -82,7 +82,7 @@ export const ExperimentPath = React.memo(function ExperimentPath(props: Readonly
                     <View style={[styles.pending, layout && place ? { bottom: size.height - layout.groundY, borderBottomWidth: 0 } : { bottom: small ? 2 : M.captionsHeight }]}>
                         <HappierPressable testID={`experiment-step-${EXPERIMENT_BEFORE_ID}`} accessibilityRole="button" selected={openId === EXPERIMENT_BEFORE_ID}
                             accessibilityLabel={`${beforeName}, ${describeExperimentUnmeasuredBefore(view)}`} onPress={() => onOpen(EXPERIMENT_BEFORE_ID)}
-                            style={[styles.pendingStep, place ? { width: place.width } : null, layout?.current && place && layout.current.x === place.x + place.width ? styles.pendingBeside : null, openId === EXPERIMENT_BEFORE_ID ? styles.pendingOpen : null]}>
+                            style={[styles.pendingStep, place ? { width: place.width, height: layout!.wordsHeight } : null, layout?.current && place && layout.current.x === place.x + place.width ? styles.pendingBeside : null, openId === EXPERIMENT_BEFORE_ID ? styles.pendingOpen : null]}>
                             <Text variant="body" emphasis="medium">{beforeName}</Text>
                             <Text variant="meta" style={styles.quiet}>{describeExperimentUnmeasuredBefore(view)}</Text>
                         </HappierPressable>
@@ -172,7 +172,7 @@ export const ExperimentPath = React.memo(function ExperimentPath(props: Readonly
                                 accessibilityLabel={[name, change, value].filter(Boolean).join(', ')} selected={openId === step.id}
                                 onPress={() => onOpen(item?.id ?? EXPERIMENT_BEFORE_ID)}
                                 style={[styles.words, { left: step.x, top: step.y, width: step.ownWidth, height: layout.groundY - step.y }]}>
-                                <Text variant={small ? 'label' : 'title'} emphasis={small ? 'semiBold' : undefined} numberOfLines={1} style={[styles.figure, change && !small && item?.outcome === 'kept' && isExperimentGain(view, from, item.value) && (!view.chosen || item.improved) ? { color: reached } : null]}>{small ? measure.formatBare(item?.value ?? view.before.value!) : change ?? value}</Text>
+                                <Text variant={small ? 'label' : 'title'} emphasis={small ? 'semiBold' : undefined} numberOfLines={small ? 1 : 2} style={[styles.figure, change && !small && item?.outcome === 'kept' && isExperimentGain(view, from, item.value) && (!view.chosen || item.improved) ? { color: reached } : null]}>{small ? measure.formatBare(item?.value ?? view.before.value!) : change ?? value}</Text>
                                 {small && step.ownWidth < SMALL_NAME_MIN_PX ? null : <Text variant="body" emphasis={small ? undefined : 'medium'} numberOfLines={small ? 1 : 2} style={small ? styles.quiet : undefined}>{name}</Text>}
                                 {change && !small ? <Text variant="meta" style={styles.quiet}>{value}</Text> : null}
                             </HappierPressable>

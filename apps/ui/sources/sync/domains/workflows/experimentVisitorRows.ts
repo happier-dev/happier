@@ -45,10 +45,14 @@ const ran = (row: Row | undefined) => row !== undefined && row.index.lifecycle !
 export function readExperimentVisitorRows(run: WorkflowRunSummaryV1, rows: readonly Row[], stop?: ExperimentVisitorStop): Readonly<{ visitors?: ExperimentVisitorRecord; visitorAnswer?: ExperimentVisitorWait; endReason?: NonNullable<WorkflowProgressEnvelopeV1['reason']>; endBlockId?: string }> {
     const byRound = new Map<number, Steps>();
     let about = false;
+    let environment: Json | undefined;
     for (const row of rows) {
         const { blockId, scope } = row.progress.invocationPath;
         if (!blockId.startsWith('visitor-') || row.index.lifecycle === 'skipped' && scope.length === 0) continue;
         about = true;
+        if (scope.length === 0 && blockId === 'visitor-environment' && row.index.lifecycle === 'completed') {
+            environment = object(object(row.progress.result)?.environment);
+        }
         const at = scope.find((entry) => entry.blockId === ROUNDS);
         if (at?.kind !== 'iteration') continue;
         const steps = byRound.get(at.index) ?? new Map<string, Row>();
@@ -69,12 +73,14 @@ export function readExperimentVisitorRows(run: WorkflowRunSummaryV1, rows: reado
     const recorded = recordWorkflowVisitorRoundsV1(rounds.flatMap(({ round, steps }) => readRound(round, steps) ?? []));
 
     const decided = new Map<string, ExperimentVisitorOutcome>();
+    let currentKeep: ExperimentVisitorRecord['keep'];
     let keep: ExperimentVisitorRecord['keep'];
     let endsAtMs: number | undefined;
     let goal: ExperimentVisitorGoal | undefined;
     for (const { steps } of rounds) {
         goal = readGoal(steps) ?? goal;
         const kept = readKeep(steps);
+        currentKeep = kept;
         if (kept) keep = kept;
         if (kept?.by === 'person' && kept.state === 'confirmed') decided.set(kept.versionId, 'kept');
         const favoured = text(object(result(steps, 'visitor-question')?.question)?.favouredVersionId);
@@ -93,6 +99,11 @@ export function readExperimentVisitorRows(run: WorkflowRunSummaryV1, rows: reado
         ?? (goBack?.index.lifecycle === 'failed' ? restoreRefusal(text(object(goBack.progress.result)?.reason) ?? goBack.progress.reason?.code) : recorded.restore);
     const { place, unnamedPlaceId } = readPlace(rounds.map(({ steps }) => steps), recorded.rounds.flatMap((round) => 'split' in round ? [round.split.environmentId] : [])[0]);
     const makes = last !== undefined && (stage === 'making' || stage === 'checking' || stage === 'publishing') && !recorded.rounds.some(({ round }) => round === last.round);
+    const visibleKeep = ended ? keep : wait === undefined && (now === 'visitor-record' || step === 'decided') ? currentKeep : undefined;
+    const projectSourceId = text(environment?.projectSourceId);
+    const failedBuild = last && failed?.invocationPath.blockId === 'visitor-deploy'
+        ? readFailedBuild(last.round, last.steps, environment, currentKeep)
+        : undefined;
     return {
         visitors: {
             ...(goal === undefined ? {} : { goal }),
@@ -100,11 +111,13 @@ export function readExperimentVisitorRows(run: WorkflowRunSummaryV1, rows: reado
             rounds: [...recorded.rounds.map((round) => 'results' in round && round.results !== undefined
                 ? { ...round, results: round.results.map((entry) => ({ ...entry, ...(decided.has(entry.versionId) ? { outcome: decided.get(entry.versionId) } : {}) })) } : round),
             ...(makes ? [{ round: last.round }] : [])],
-            ...(place === undefined ? {} : { place }), ...(unnamedPlaceId === undefined ? {} : { unnamedPlaceId }), ...(endsAtMs === undefined ? {} : { endsAtMs }), ...(stage ? { stage } : {}),
+            ...(place === undefined ? {} : { place }), ...(projectSourceId === undefined ? {} : { projectSourceId }), ...(unnamedPlaceId === undefined ? {} : { unnamedPlaceId }), ...(endsAtMs === undefined ? {} : { endsAtMs }), ...(stage ? { stage } : {}),
             ...(recorded.readingProblem === undefined ? {} : { readingProblem: recorded.readingProblem }),
             ...(question ? { question } : {}),
+            ...(failedBuild ? { failedBuild } : {}),
+            ...(recorded.startRefusal === 'fallback_unverified' ? { startRefusal: recorded.startRefusal } : {}),
             // While the next round is made or shown, that is the news; what was kept before stands in the path.
-            ...(keep && (ended || now === 'visitor-record' || step === 'decided' && wait === undefined) ? { keep } : {}),
+            ...(visibleKeep ? { keep: visibleKeep } : {}),
             ...(restore ? { restore } : {}),
         },
         ...(wait ? { visitorAnswer: wait } : {}),
@@ -112,10 +125,39 @@ export function readExperimentVisitorRows(run: WorkflowRunSummaryV1, rows: reado
     };
 }
 
+function readFailedBuild(round: number, steps: Steps, environment: Json | undefined, keep: ExperimentVisitorRecord['keep']): ExperimentVisitorRecord['failedBuild'] {
+    const row = steps.get('visitor-deploy');
+    const receipt = row?.index.lifecycle === 'failed' ? object(row.progress.result) : undefined;
+    if (object(receipt?.failure)?.phase !== 'build') return undefined;
+    const deploymentId = text(receipt?.deploymentId);
+    const serverId = text(environment?.serverId);
+    const projectSourceId = text(environment?.projectSourceId);
+    const environmentId = text(environment?.id);
+    if (!deploymentId || !serverId || !projectSourceId || !environmentId) return undefined;
+    // A failed image build has not replaced the serving deployment. A later round
+    // may still have a split unless its own Keep was confirmed.
+    const baselineVersionId = keep?.state === 'confirmed' ? keep.versionId
+        : round === 1 ? text(result(steps, 'visitor-plan')?.baselineVersionId) : undefined;
+    return { deploymentId, serverId, projectSourceId, environmentId, ...(baselineVersionId ? { baselineVersionId } : {}) };
+}
+
 function readRound(round: number, steps: Steps): WorkflowVisitorRoundRecordV1 | undefined {
-    return WorkflowVisitorRoundRecordV1Schema.safeParse(result(steps, 'visitor-record') ?? {
+    const recorded = result(steps, 'visitor-record');
+    const reading = result(steps, 'visitor-read');
+    const previews = result(steps, 'visitor-previews');
+    if (recorded) {
+        const savedReading = object(recorded.reading);
+        const savedPreviews = object(recorded.previews);
+        // Older round records omit facts that the underlying steps already saved.
+        return WorkflowVisitorRoundRecordV1Schema.safeParse({
+            ...recorded,
+            ...(savedReading && { reading: { favouredVersionId: reading?.favouredVersionId, ...savedReading } }),
+            ...(savedPreviews && { previews: { reason: previews?.reason, ...savedPreviews } }),
+        }).data;
+    }
+    return WorkflowVisitorRoundRecordV1Schema.safeParse({
         round, keep: null,
-        ...Object.fromEntries(([['reading', result(steps, 'visitor-read')], ['previews', result(steps, 'visitor-previews')], ['view', result(steps, 'visitor-view')],
+        ...Object.fromEntries(([['reading', reading], ['previews', previews], ['view', result(steps, 'visitor-view')],
             ['question', result(steps, 'visitor-question')?.question]] as const).filter(([, value]) => value !== undefined)),
     }).data;
 }

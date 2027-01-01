@@ -1,4 +1,5 @@
 import type { DeploymentVersionValueV1 } from '@happier-dev/protocol';
+import type { VersionComparisonResultV1 } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
 
 /**
  * What a Run records about visitors, by the names agreed for the screens. Everything the Run doesn't say stays out:
@@ -41,6 +42,8 @@ export type ExperimentVisitorRecordRound = Readonly<{
     newVisitorsUntilMs?: number;
     resultOnMs?: number;
     results?: readonly ExperimentVisitorRecordResult[];
+    readingCase?: VersionComparisonResultV1['case'];
+    favouredVersionId?: string;
 }>;
 
 /** What the site counts, in its own terms; what is good enough only where the Run judges by it. */
@@ -58,6 +61,10 @@ export type ExperimentVisitorRecord = Readonly<{
     stage?: 'making' | 'checking' | 'comparing' | 'publishing' | 'visitors' | 'reading';
     /** Why the numbers of a finished round can't be read, by the site's own code. */
     readingProblem?: string;
+    /** The Project the site belongs to: its versions are changed there. */
+    projectSourceId?: string;
+    startRefusal?: 'fallback_unverified';
+    failedBuild?: Readonly<{ serverId: string; projectSourceId: string; environmentId: string; deploymentId: string; baselineVersionId?: string }>;
     question?: Readonly<{
         asks: readonly ('winner' | 'next_round')[];
         /** Missing when the numbers favour none. */

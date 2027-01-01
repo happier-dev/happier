@@ -3,7 +3,7 @@ import { describeVersionFailure } from '@/components/projects/deployments/versio
 import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { readExperimentAim, readExperimentAimTimes, type ExperimentStartDraft, type ExperimentStartSubject } from './experimentStartDraft';
-import { hasUnkeptBetterVersion, isBeforeFirstVisitors, readExperimentBestValue, readExperimentNotHeld, type ExperimentCurrentTry, type ExperimentEnd, type ExperimentTry, type ExperimentView } from './experimentView';
+import { hasUnkeptBetterVersion, isBeforeFirstVisitors, isExperimentGain, readExperimentBestValue, readExperimentTryBase, readExperimentNotHeld, type ExperimentCurrentTry, type ExperimentEnd, type ExperimentTry, type ExperimentView } from './experimentView';
 import type { ExperimentReadingProblem } from './experimentViewFromRun';
 import type { ExperimentVisitorWords } from './experimentVisitorRun';
 
@@ -63,7 +63,9 @@ export const EXPERIMENT_VISITOR_WORDS: ExperimentVisitorWords = {
     outcome: (outcome) => t(`experimentVisitors.outcome.${outcome}`), short: (kind) => t(`experimentVisitors.short.${kind}`), said: (kind) => t(`experimentVisitors.said.${kind}`),
     numbers: (numbers) => t('experimentVisitors.question.numbers', numbers), few: (numbers) => t('experimentVisitors.said.few', numbers),
     before: () => t('experiments.before'),
-    refused: describeVersionFailure,
+    refused: (code, place) => code === 'fallback_unverified'
+        ? t('experimentVisitors.missingEarlier')
+        : describeVersionFailure(code, place),
 };
 
 /** Where an experiment with visitors is, in the few words beside a name: its round, or that it waits for an answer. */
@@ -117,17 +119,23 @@ export function describeExperimentConfirmation(confirmed: 'held' | 'did_not_hold
 /** Where it stands in one sentence, and what it took. The sentence is missing while nothing was measured and nothing is. */
 export function describeExperimentHeadline(view: ExperimentView): Readonly<{ sentence: string | null; tally: string }> {
     const { measure } = view;
-    const best = readExperimentBestValue(view);
-    const before = view.before.value;
-    const bestName = view.tries.find((item) => item.id === view.bestId)?.name ?? null;
+    const bestTry = view.tries.find((item) => item.id === view.bestId);
+    const best = view.visitors && bestTry ? bestTry.value : readExperimentBestValue(view);
+    const before = view.visitors && bestTry ? readExperimentTryBase(view, bestTry) : view.before.value;
+    const bestName = bestTry?.name ?? null;
     if (view.chosen && view.end !== null && bestName !== null && view.confirmed && view.confirmed !== 'held') {
         return { sentence: describeExperimentConfirmation(view.confirmed, false), tally: t('experiments.chosenTally', { name: bestName }) };
     }
     const visitorFailure = view.visitors !== undefined && view.end === 'failed';
-    if (!visitorFailure && before === null && (view.end !== null || view.before.problem !== undefined)) {
+    /** Stopped before the visitors of any round were counted. */
+    const uncounted = view.visitors !== undefined && view.end === 'stopped' && view.tries.every((item) => item.outcome === 'unresolved' && item.value === null && item.verdict === undefined);
+    if (!visitorFailure && !(uncounted && view.tries.length > 0) && before === null && (view.end !== null || view.before.problem !== undefined)) {
         return { sentence: t('experiments.headlineUnmeasured'), tally: t('experiments.tallyUnmeasured', { count: view.tries.length }) };
     }
-    const helped = view.tries.filter((item) => item.outcome === 'kept' && (!view.visitors || item.value !== null)).length;
+    const kept = view.tries.filter((item) => item.outcome === 'kept');
+    const helped = view.visitors
+        ? new Set(kept.filter((item) => item.improved && isExperimentGain(view, readExperimentTryBase(view, item), item.value)).map((item) => item.order)).size
+        : kept.length;
     /** Nobody was counted, or nobody has decided: then no round is said to have helped or not. */
     const undecided = helped === 0 && view.tries.some((item) => item.outcome === 'unresolved' ? item.value === null || item.verdict === undefined : item.value === null && (item.outcome === 'kept' || item.outcome === 'unmeasured'));
     // A round is over once its versions were read.
@@ -135,7 +143,7 @@ export function describeExperimentHeadline(view: ExperimentView): Readonly<{ sen
     return {
         // Once a round was read without a number, nothing measures it any more.
         // What broke or was stopped before its first round was read, or broke without a gain, says nothing about the number.
-        sentence: view.visitors && (before === null || best === before) && (visitorFailure || view.end === 'stopped' && rounds === 0) || isBeforeFirstVisitors(view) || view.visitors && before === null && rounds > 0 ? null : before === null || best === null ? t('experiments.headlineMeasuring')
+        sentence: view.visitors && (before === null || best === before) && (visitorFailure || uncounted) || isBeforeFirstVisitors(view) || view.visitors && before === null && rounds > 0 ? null : before === null || best === null ? t('experiments.headlineMeasuring')
             : best !== before ? t(view.end ? 'experiments.headlineBetter' : 'experiments.headlineBetterSoFar', { now: measure.formatBare(best), before: measure.formatSpelled(before) })
             : view.end ? t('experiments.headlineStays', { value: measure.formatSpelled(before) }) : t('experiments.headlineSame', { value: measure.formatSpelled(before) }),
         tally: view.visitors ? rounds === 1 && helped === 0 && view.tries.some((item) => item.outcome === 'left_out' && item.verdict === undefined) ? t('experimentVisitors.tallyLeftOut')

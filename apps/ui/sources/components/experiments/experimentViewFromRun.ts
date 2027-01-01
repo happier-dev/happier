@@ -141,7 +141,8 @@ function createMeasure(rule: Rule | undefined, primary: Condition | undefined, u
         target: visitors ? toNumber(visitors.target) : rule ? toNumber(primary?.target) : null,
         targetIncluded: comparator === 'lte' || comparator === 'gte',
         aim: toNumber(rule?.aimFor),
-        formatChange: (from, to) => `${to < from ? '−' : '+'}${format(Math.abs(to - from))}`,
+        // Beside "5 of 100" the change is only its number.
+        formatChange: (from, to) => `${to < from ? '−' : '+'}${(visitors?.share ? formatBare : format)(Math.abs(to - from))}`,
         formatTarget: (value) => labels.target(comparator, format(value)),
     };
 }
@@ -169,7 +170,8 @@ function readOutcome(candidate: Candidate | undefined, kept: boolean, value: num
     if (kept) return 'kept';
     // It has its number, and what should have judged it broke off.
     if (!candidate && value !== null && baseValue !== null) return 'unresolved';
-    if (candidate?.reason === 'guard_failed' || candidate?.reason === 'measurement_changed') return 'broke';
+    if (candidate?.reason === 'guard_failed') return 'broke';
+    if (candidate?.reason === 'measurement_changed') return 'unresolved';
     if (value !== null && candidate?.reason === 'guard_unresolved') return 'unresolved';
     if (value !== null && candidate?.comparison === 'worse') return 'worse';
     if (value !== null && candidate?.comparison === 'tie') return 'tie';

@@ -225,6 +225,7 @@ function visitorRound(): Extract<WorkflowBlock, { kind: 'group' }> {
       list('visitor-running-list', exists(result('visitor-switch'))),
       phase('visitor-view', 'Record the visitor round', {
         list: result('visitor-running-list'), started: result('visitor-switch'), ideas: result('visitor-site-previews', ['ideas']),
+        baselinePreviews: optional(result('visitor-check', ['previews'])),
       }, exists(result('visitor-running-list'))),
     ],
     always: [

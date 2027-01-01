@@ -1,3 +1,4 @@
+import { createElement } from 'react';
 import { describe, expect, it } from 'vitest';
 
 import { DeploymentVersionReadableItemV1Schema, DeploymentVersionWriteResultV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
@@ -5,16 +6,20 @@ import { executeWorkflowVisitorPhaseV1 } from '@happier-dev/protocol/workflows/w
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { WorkflowProgressEnvelopeV1Schema, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
+import { renderScreen } from '@/dev/testkit';
 import { createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { projectExperimentRun, type ExperimentInvocation, type ExperimentRun } from '@/sync/domains/workflows/experimentRun';
 import type { ExperimentVisitorStop } from '@/sync/domains/workflows/experimentVisitorRows';
 import { t } from '@/text';
 
+import { compareVersions } from '../../../../../packages/plugins/telemetry/src/analytics/versionComparison';
+
+import { ExperimentNow } from './ExperimentNow';
 import { describeExperimentHeadline, EXPERIMENT_VISITOR_WORDS } from './experimentCopy';
 import { readExperimentStart, writeExperimentStartInputs } from './experimentStartInputs';
 import { readExperimentView } from './experimentViewFromRun';
 import { readExperimentVisitorView } from './experimentVisitorRun';
-import type { ExperimentView } from './experimentView';
+import { EXPERIMENT_BEFORE_ID, readExperimentTryBase, type ExperimentView } from './experimentView';
 
 const DAY = 86_400_000;
 const END = 20 * DAY;
@@ -62,31 +67,35 @@ function visitorRun(winner: Winner = 'person', environmentName = 'Shop, live') {
     let item = site(null, []);
     let started: { serverId: string; environmentId: string; key: string; revision: number; testId: string; round: number; allocationRevision: number } | undefined;
     let shown: string[] = [];
-    put('visitor-environment', null, { ok: true });
+    let baseline = 'original';
+    put('visitor-environment', null, { ok: true, environment: { id: address.environmentId, serverId: address.serverId, projectSourceId: 'shop-project' } });
 
     async function plan(nowMs: number, round: number, reading?: { state: string; revision?: number }) {
         const list = { items: [item] };
         put('visitor-admission-list', round, list);
         return phase(nowMs, 'visitor-plan', round, { phase: 'visitor_plan', address, round, shares, maxRounds: 5, timing, list, ...(started ? { previous: started as never } : {}), ...(reading ? { reading } : {}) });
     }
-    async function make(nowMs: number, round: number, reading?: { state: string; revision?: number }) {
+    async function make(nowMs: number, round: number, reading?: { state: string; revision?: number }, fallback = true) {
         const planned = await plan(nowMs, round, reading);
         put('visitor-build', round, {});
-        put('visitor-check', round, {});
-        const previews = await phase(nowMs, 'visitor-previews', round, { phase: 'visitor_previews', planned: planned.versions, baselineShare: 50, fallback: true,
-            previews: planned.versions.map(({ id }: { id: string }) => ({ versionId: id, available: true, picture: { uri: `https://site.test/${id}.png` } })) });
-        return { planned, previews };
+        const checked = { fallback, previews: [baseline, ...planned.versions.map(({ id }: { id: string }) => id)].map((id) =>
+            ({ versionId: id, available: id !== baseline || fallback, picture: { uri: `https://site.test/${id}.png` } })) };
+        put('visitor-check', round, checked);
+        const previews = await phase(nowMs, 'visitor-previews', round, { phase: 'visitor_previews', planned: planned.versions, baselineShare: 50,
+            ...checked });
+        return { planned, previews, checked };
     }
-    async function show(nowMs: number, round: number, made: Awaited<ReturnType<typeof make>>) {
+    async function show(nowMs: number, round: number, made: Awaited<ReturnType<typeof make>>, nextBaseline = 'original') {
+        baseline = nextBaseline;
         put('visitor-push', round, {});
         shown = made.planned.versions.map(({ id }: { id: string }) => id);
         revision += 2;
         started = { serverId: 'home', environmentId: 'site', key: 'signup', revision, testId: 'test', round, allocationRevision: revision };
         item = site({ id: 'test', ruleId: 'ordinary', round, allocationRevision: revision, state: 'running', startedAtMs: nowMs, newVisitorsUntilMs: made.planned.newVisitorsUntilMs, resultOnMs: made.planned.resultOnMs, endsAtMs: END,
-            endedAtMs: null, keptVersionId: null, shares: ['original', ...shown].map((versionId, index) => ({ versionId, percent: shares[index]! })) }, shown);
+            endedAtMs: null, keptVersionId: null, shares: [baseline, ...shown].map((versionId, index) => ({ versionId, percent: shares[index]! })) }, [...new Set([...(baseline === 'original' ? [] : [baseline]), ...shown])]);
         put('visitor-switch', round, started);
         put('visitor-running-list', round, { items: [item] });
-        const view = await phase(nowMs, 'visitor-view', round, { phase: 'visitor_view', address, list: { items: [item] }, started: started as never, ideas: made.previews.ideas });
+        const view = await phase(nowMs, 'visitor-view', round, { phase: 'visitor_view', address, list: { items: [item] }, started: started as never, ideas: made.previews.ideas, baselinePreviews: made.checked.previews });
         return view;
     }
     const record = (nowMs: number, round: number, input: object) => phase(nowMs, 'visitor-record', round, { phase: 'visitor_record', address, round, endsAtMs: END, ...input } as Phase);
@@ -98,21 +107,31 @@ function visitorRun(winner: Winner = 'person', environmentName = 'Shop, live') {
         return made;
     }
     /** The site’s own finished reading: one clear winner, or versions nobody can tell apart. */
-    async function read(nowMs: number, outcome: 'winner' | 'close' | 'refused' = 'winner', value = 0.09, goodEnough: unknown = GOOD_ENOUGH) {
+    async function read(nowMs: number, outcome: 'winner' | 'close' | 'refused' | 'walk' | 'clear-loss' = 'winner', value = 0.09, goodEnough: unknown = GOOD_ENOUGH, baseValue = 0.03) {
         const { testId, round, allocationRevision } = started!;
         const best = outcome === 'winner' ? shown[0]! : null;
         const counted = { choice: winner === 'results' && best ? { kind: 'keep', versionId: best } : { kind: 'ask' }, result: {
             testId, round, allocationRevision, readAt: nowMs, case: best ? 'one-winner' : 'too-close', keepVersion: best, qualifyingVersions: best ? [best] : [], gaps: [],
-            versions: ['original', ...shown].map((version) => ({ version, assigned: 100 })), arrival: [], display: [], limits: [], cohorts: [],
-            goals: [{ id: 'signup', unit: 'rate', purpose: 'main', versions: ['original', ...shown].map((version, index) => ({ version, value: index === 1 ? value : 0.03, n: 100, range: null })), contrasts: [] }],
+            versions: [baseline, ...shown].map((version) => ({ version, assigned: 100 })), arrival: [], display: [], limits: [], cohorts: [],
+            goals: [{ id: 'signup', unit: 'rate', purpose: 'main', versions: [baseline, ...shown].map((version, index) => ({ version, value: index === 1 ? value : baseValue, n: 100, range: null })), contrasts: [] }],
         } };
-        const listed = { ...item, ...(outcome === 'refused' ? { countedCloseRefusal: 'analytics_store_unavailable' } : { countedResults: [counted] }) };
+        const walkCounts = outcome === 'clear-loss' ? [[98, 71], [45, 4], [50, 36]] as const : [[76, 7], [54, 37], [25, 2]] as const;
+        const walk = outcome === 'walk' || outcome === 'clear-loss' ? compareVersions({
+            partition: 'shop', testId, round, allocationRevision, readAt: nowMs, state: 'running', mode: 'concurrent',
+            enrollmentStartsAt: nowMs - 3 * DAY, enrollmentEndsAt: nowMs - 2 * DAY, evidenceEndsAt: nowMs - DAY,
+            ...comparison, versions: [baseline, ...shown].map((version, index) => ({ version, share: shares[index]! * 100 })), gaps: [],
+        }, [baseline, ...shown].map((version, index) => {
+            const [assigned, sum] = walkCounts[index]!;
+            return { at: nowMs - 3 * DAY, version, assigned, displayed: assigned, couldntShow: 0, waiting: 0, measures: [{ n: assigned, sum, squares: sum, missing: 0 }] };
+        })) : undefined;
+        if (walk) expect(walk).toMatchObject({ case: outcome === 'clear-loss' ? 'too-close' : 'uneven', keepVersion: null });
+        const listed = { ...item, ...(outcome === 'refused' ? { countedCloseRefusal: 'analytics_store_unavailable' } : { countedResults: [walk ? { choice: { kind: 'ask' }, result: walk } : counted] }) };
         const inner = [{ kind: 'iteration' as const, blockId: 'visitor-reading', index: 0 }];
         put('visitor-reading-list', round + 1, { items: [listed] }, 'completed', undefined, inner);
-        return phase(nowMs, 'visitor-read', round + 1, { phase: 'visitor_read', address, list: { items: [listed] } as never, started: started as never, baselineVersionId: 'original', endsAtMs: END, comparison, goodEnough: goodEnough as never }, inner);
+        return phase(nowMs, 'visitor-read', round + 1, { phase: 'visitor_read', address, list: { items: [listed] } as never, started: started as never, baselineVersionId: baseline, endsAtMs: END, comparison, goodEnough: goodEnough as never }, inner);
     }
     async function ask(nowMs: number, round: number, reading: Awaited<ReturnType<typeof read>>, made: Awaited<ReturnType<typeof make>>, nextRound: 'ask' | 'continue' = 'ask') {
-        const question = await phase(nowMs, 'visitor-question', round, { phase: 'visitor_question', address, winner, nextRound, endsAtMs: END, versions: shown.map((id) => ({ id, branch: id, share: 25 })), baselineVersionId: 'original',
+        const question = await phase(nowMs, 'visitor-question', round, { phase: 'visitor_question', address, winner, nextRound, endsAtMs: END, versions: shown.map((id) => ({ id, branch: id, share: 25 })), baselineVersionId: baseline,
             ...(reading.favouredVersionId ? { favouredVersionId: reading.favouredVersionId } : {}), ...(reading.autoKeptVersionId ? { autoKeptVersionId: reading.autoKeptVersionId } : {}),
             revision: reading.revision, nextVersions: made.previews.checkedVersions, nextResultOnMs: made.planned.resultOnMs });
         return question;
@@ -167,6 +186,155 @@ describe('an experiment read from the rows its visitors’ rounds leave behind',
         const recorded = visitorRun();
         await recorded.first();
         expect(recorded.look().now).toEqual(waiting);
+    });
+
+    it('keeps the versions shown before Stop even if no visitor results were counted', async () => {
+        const run = visitorRun();
+        const { planned } = await run.first();
+        const ids = planned.versions.map(({ id }) => id);
+        expect(ids).toHaveLength(2);
+        expect(drawn(run.look().experiment).tries).toEqual([]);
+
+        const reopened = drawn(run.look('cancelled', false).experiment);
+        expect(reopened.current).toBeNull();
+        expect(reopened.tries).toEqual(ids.map(id => expect.objectContaining({
+            id: `round:1:${id}`, order: 1, outcome: 'unresolved', value: null, comparisonBase: null,
+        })));
+        for (const id of ids) {
+            expect(reopened.visitors?.pictures[`round:1:${id}`]?.picture).toEqual({
+                uri: `https://site.test/${id}.png`,
+            });
+        }
+    });
+
+    async function secondRound(retainedReading: 'current' | 'legacy' = 'current') {
+        const run = visitorRun();
+        const first = await run.first();
+        const reading = await run.read(5 * DAY, 'winner', 0.70);
+        const next = await run.make(5 * DAY, 2, { state: 'settled', revision: reading.revision });
+        const question = await run.ask(5 * DAY, 2, reading, next);
+        const version = first.planned.versions[0].id;
+        const choice = { choice: 'keep_and_show', versionId: version };
+        run.answer(2, 'completed', choice);
+        const decision = await run.decide(5 * DAY, 2, question, choice, reading);
+        const kept = DeploymentVersionWriteResultV1Schema.parse({ environmentId: address.environmentId, key: address.key, revision: decision.keep.expectedRevision + 1 });
+        run.put('visitor-keep', 2, kept);
+        const view = await run.show(5 * DAY, 2, next, version);
+        const record = await run.record(5 * DAY, 2, { reading, view, previews: next.previews, keepRequested: version, keep: kept });
+        if (retainedReading === 'legacy') {
+            // The older record omitted these fields even though the reading step retained the favourite.
+            const { favouredVersionId: _favoured, readingCase: _case, ...legacyReading } = record.reading;
+            run.put('visitor-record', 2, { ...record, reading: legacyReading });
+        }
+        return { run, version, next };
+    }
+
+    it('does not present the first Keep as the answer to the second question', async () => {
+        const { run, next } = await secondRound();
+        const reading = await run.read(10 * DAY, 'close', 0.6852, GOOD_ENOUGH, 0.0921);
+        const more = await run.make(10 * DAY, 3, { state: 'settled', revision: reading.revision });
+        const question = await run.ask(10 * DAY, 3, reading, more);
+        run.answer(3, 'waiting_for_review');
+        expect(run.look().now?.kind).toBe('question');
+        const choice = { choice: 'keep', versionId: next.planned.versions[0].id };
+        run.answer(3, 'completed', choice);
+        expect(run.look().now).toBeNull();
+        await run.decide(10 * DAY, 3, question, choice, reading);
+        expect(run.look().now).toMatchObject({ kind: 'kept', state: 'asked', name: choice.versionId });
+    });
+
+    it('keeps the measured result visible while Only keep it is being applied', async () => {
+        const run = visitorRun();
+        const first = await run.first();
+        const reading = await run.read(5 * DAY);
+        const next = await run.make(5 * DAY, 2, { state: 'settled', revision: reading.revision });
+        await run.ask(5 * DAY, 2, reading, next);
+        run.answer(2, 'waiting_for_review');
+        const before = describeExperimentHeadline(drawn(run.look().experiment)).sentence;
+        expect(before).toContain('instead of');
+        run.answer(2, 'completed', { choice: 'keep', versionId: first.planned.versions[0].id });
+        expect(run.look().now).toBeNull();
+        expect(describeExperimentHeadline(drawn(run.look().experiment)).sentence).toBe(before);
+    });
+
+    it.each(['current', 'legacy'] as const)('compares a later kept version within its own round using a %s record', async (retainedReading) => {
+        const { run, next } = await secondRound(retainedReading);
+        const reading = await run.read(10 * DAY, 'close', 0.6852, GOOD_ENOUGH, 0.0921);
+        const more = await run.make(10 * DAY, 3, { state: 'settled', revision: reading.revision });
+        const question = await run.ask(10 * DAY, 3, reading, more);
+        const choice = { choice: 'keep', versionId: next.planned.versions[0].id };
+        run.answer(3, 'completed', choice);
+        const decision = await run.decide(10 * DAY, 3, question, choice, reading);
+        run.put('visitor-keep', 3, DeploymentVersionWriteResultV1Schema.parse({ environmentId: address.environmentId, key: address.key, revision: decision.keep.expectedRevision + 1 }));
+        await run.record(10 * DAY, 3, { reading });
+        const view = drawn(run.look('succeeded').experiment);
+        const kept = view.tries.find(({ name }) => name === choice.versionId)!;
+        expect(readExperimentTryBase(view, kept)).toBe(0.0921);
+        expect(describeExperimentHeadline(view)).toMatchObject({
+            sentence: t('experiments.headlineBetter', { now: view.measure.formatBare(0.6852), before: view.measure.formatSpelled(0.0921) }),
+            tally: t('experimentVisitors.tally', { count: 2, helped: 1 }),
+        });
+    });
+
+    it('carries the uneven split verdict from the evaluator into the question', async () => {
+        const { run } = await secondRound();
+        const reading = await run.read(10 * DAY, 'walk');
+        const more = await run.make(10 * DAY, 3, { state: 'settled', revision: reading.revision });
+        await run.ask(10 * DAY, 3, reading, more);
+        run.answer(3, 'waiting_for_review');
+        const { experiment } = run.look();
+        expect(experiment.visitors?.rounds[1]).toMatchObject({ readingCase: 'uneven' });
+        const view = drawn(experiment);
+        expect(view.visitors?.now).toMatchObject({ kind: 'question', favoured: null, readingCase: 'uneven' });
+        const screen = await renderScreen(createElement(ExperimentNow, { view }));
+        expect(screen.getTextContent()).toContain(t('visitorVersions.descUneven'));
+    });
+
+    it('shows a clearly worse version as worse even when the evaluator names no winner', async () => {
+        const run = visitorRun();
+        const first = await run.first();
+        const reading = await run.read(5 * DAY, 'clear-loss');
+        const next = await run.make(5 * DAY, 2, { state: 'settled', revision: reading.revision });
+        await run.ask(5 * DAY, 2, reading, next);
+        run.answer(2, 'waiting_for_review');
+        const { tries } = drawn(run.look().experiment);
+        expect(tries).toEqual(expect.arrayContaining([
+            expect.objectContaining({ name: first.planned.versions[0].id, outcome: 'worse' }),
+            expect.objectContaining({ name: first.planned.versions[1].id, outcome: 'unresolved' }),
+        ]));
+    });
+
+    it('keeps the previous version’s name when it is offered as a choice in the next round', async () => {
+        const { run, version } = await secondRound();
+        const reading = await run.read(10 * DAY, 'close');
+        const more = await run.make(10 * DAY, 3, { state: 'settled', revision: reading.revision });
+        await run.ask(10 * DAY, 3, reading, more);
+        run.answer(3, 'waiting_for_review');
+        expect(run.look().now).toMatchObject({ kind: 'question', choices: [{ id: version, name: version }, expect.anything(), expect.anything()] });
+        expect(run.look().now).not.toHaveProperty('beforeId', version);
+    });
+
+    it('shows the checked baseline picture and keeps the selected picture after Stop', async () => {
+        const { run, version } = await secondRound();
+        const view = drawn(run.look('cancelled', false).experiment);
+        const retained = view.tries.find(({ name }) => name === version)!;
+        expect(view.visitors?.pictures[EXPERIMENT_BEFORE_ID]?.picture).toEqual({ uri: 'https://site.test/original.png' });
+        expect(view.visitors?.pictures[retained.id]?.picture).toEqual({ uri: `https://site.test/${version}.png` });
+        expect(view.visitors?.rounds[1]?.best?.picture).toEqual({ uri: `https://site.test/${version}.png` });
+    });
+
+    it('preserves the fallback refusal when a second experiment cannot show its versions', async () => {
+        const run = visitorRun();
+        const made = await run.make(DAY, 1, undefined, false);
+        expect(made.previews.reason).toBe('fallback_unverified');
+        const record = await run.record(DAY, 1, { previews: made.previews });
+        expect(record.startRefusal).toBe('fallback_unverified');
+        const { experiment } = run.look('succeeded');
+        expect(experiment.visitors).toMatchObject({ startRefusal: 'fallback_unverified' });
+        const view = drawn(experiment);
+        expect(describeExperimentHeadline(view).sentence).toBeNull();
+        run.put('visitor-record', 1, { ...record, startRefusal: undefined, previews: { ideas: made.previews.ideas } });
+        expect(run.look('succeeded').experiment.visitors).toMatchObject({ startRefusal: 'fallback_unverified' });
     });
 
     it('says the site’s shares as visitors of 100, with the aim, and which side of them is better', async () => {
@@ -341,7 +509,17 @@ describe('an experiment read from the rows its visitors’ rounds leave behind',
         if (stop === 'refused a newer allocation') run.put('visitor-restore', 2, undefined, 'failed', { code: 'deployment_conflict' });
         const row = await run.record(5 * DAY, 2, { reading, stopRequested: decision.stop.allocationRevision, restored });
         expect(row.restore).toEqual({ state });
-        expect(run.look('succeeded').now).toMatchObject({ kind: 'back', state, place: 'Shop, live' });
+        const reopened = run.look('succeeded');
+        expect(reopened.now).toMatchObject({ kind: 'back', state, place: 'Shop, live' });
+        if (state === 'confirmed') {
+            const screen = await renderScreen(createElement(ExperimentNow, { view: reopened.view! }));
+            try {
+                expect(screen.getTextContent()).toContain(t('experimentVisitors.back.done'));
+                expect(screen.getTextContent()).not.toContain(t('experiments.endStopped'));
+            } finally {
+                await screen.unmount();
+            }
+        }
     });
 
     it('says why the site didn’t keep the version', async () => {
@@ -413,17 +591,39 @@ describe('an experiment read from the rows its visitors’ rounds leave behind',
         const decision = await run.decide(5 * DAY, 2, question, choice, reading);
         const kept = DeploymentVersionWriteResultV1Schema.parse({ environmentId: address.environmentId, key: address.key, revision: decision.keep.expectedRevision + 1 });
         run.put('visitor-keep', 2, kept);
-        await run.show(5 * DAY, 2, next);
-        const reopened = run.look('cancelled', false).now;
+        await run.show(5 * DAY, 2, next, choice.versionId);
+        const { now: reopened, experiment } = run.look('cancelled', false);
         expect(reopened).toMatchObject({ kind: 'kept', state: 'confirmed', name: choice.versionId });
         expect(run.look('cancelled', false, {
             pending: false, answer: { status: 'confirmed', actionId: 'deployment.version.stop', result: DeploymentVersionWriteResultV1Schema.parse({ ...kept, revision: kept.revision + 2 }) },
         }).now).toEqual(reopened);
+        const screen = await renderScreen(createElement(ExperimentNow, { view: drawn(experiment) }));
+        // It says what visitors see, never the number of the round that was running.
+        expect(screen.getTextContent()).toContain(t('experiments.endStopped'));
+        expect(screen.getTextContent()).toContain(t('experimentVisitors.now.still', { name: choice.versionId }));
+        expect(screen.getTextContent()).not.toContain(t('experimentVisitors.now.round', { count: 2 }));
         const reason = { code: 'effect_in_progress' };
         run.put('visitor-deploy', 3, undefined, 'failed', reason);
         const refused = run.look('interrupted', true);
         expect(refused.now).toEqual(reopened);
         expect(refused.experiment.endReason).toEqual(reason);
+    });
+
+    it('shows the serving version and the saved build receipt when deployment fails at build', async () => {
+        const run = visitorRun();
+        await run.make(DAY, 1);
+        const reason = { code: 'native_build_failed', failureCause: { phase: 'deployment.native.build.build_failed', errorClass: 'Error' as const, errorCode: 'native_build_failed', httpStatus: null } };
+        run.put('visitor-deploy', 1, { deploymentId: 'failed-build', failure: { phase: 'build' } }, 'failed', reason);
+        const { experiment } = run.look('failed');
+        expect(experiment.visitors?.failedBuild).toEqual({ deploymentId: 'failed-build', serverId: 'home', environmentId: 'site', projectSourceId: 'shop-project', baselineVersionId: 'original' });
+        const view = drawn(experiment);
+        expect(view.visitors?.failedBuild?.online).toEqual({});
+        const screen = await renderScreen(createElement(ExperimentNow, { view }));
+        expect(screen.getTextContent()).toContain(t('experimentVisitors.now.stillToday'));
+        const receipt = screen.findAll((node) => typeof node.props.href === 'string').find((node) => node.props.href.includes('deployment=failed-build'));
+        expect(receipt?.props.href).toContain('/deployments/shop-project?');
+        expect(receipt?.props.href).toContain('deploymentEnvironment=site');
+        expect(receipt?.props.href).toContain('deploymentTab=history');
     });
 
     it('shows the versions made and retains the typed cause of a deploy with uncertain lifecycle', async () => {

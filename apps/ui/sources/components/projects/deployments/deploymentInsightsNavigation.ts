@@ -24,6 +24,13 @@ export function isDeploymentVersionInsightsLocation(location: DeploymentInsights
     return location.kind === 'environment' && (location.lens === 'tests' || location.lens === 'flags' || location.lens === 'newTest' || location.lens === 'newFlag');
 }
 
+export type DeploymentProjectInsightsLocation = DeploymentVersionInsightsLocation
+    | Extract<DeploymentInsightsLocation, { kind: 'environment' }> & { lens: 'product' };
+
+export function isDeploymentProjectInsightsLocation(location: DeploymentInsightsLocation): location is DeploymentProjectInsightsLocation {
+    return isDeploymentVersionInsightsLocation(location) || (location.kind === 'environment' && location.lens === 'product');
+}
+
 export function deploymentInsightsPath(environment: EnvironmentAddress, lens: DeploymentInsightsLens): string;
 export function deploymentInsightsPath(environment: EnvironmentAddress, lens: KeyedLens | 'newTest', key: string | undefined): string;
 export function deploymentInsightsPath(environment: EnvironmentAddress, lens: 'tests', key: string, suffix: number | Readonly<{ fromEvent: string }>): string;

@@ -28,6 +28,8 @@ export type ExperimentTry = ExperimentTryRevision & Readonly<{
     lesson?: string;
     /** The best version it was built from and compared with; null is where it started. */
     baseId: string | null;
+    /** The baseline measured alongside this try, when it has its own comparison. */
+    comparisonBase?: number | null;
     /** Null when there is no valid measurement: it then has a reason and no height. */
     value: number | null;
     outcome: ExperimentTryOutcome;
@@ -181,6 +183,7 @@ export function readExperimentBaseValue(view: ExperimentView, baseId: string | n
 
 /** What a try was judged against: the best one as it counted then, whatever measuring that one again said later. */
 export function readExperimentTryBase(view: ExperimentView, item: ExperimentTry): number | null {
+    if (item.comparisonBase !== undefined) return item.comparisonBase;
     return item.readings.find((entry) => entry.label === 'before')?.value ?? readExperimentBaseValue(view, item.baseId);
 }
 

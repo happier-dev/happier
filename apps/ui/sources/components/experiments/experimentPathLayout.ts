@@ -43,6 +43,8 @@ export type ExperimentPathLayout = Readonly<{
     pictures: readonly Readonly<{ id: string; x: number; y: number; width: number; height: number }>[];
     /** Too many tries for words below the ground: they stay in the list and in the open try. */
     dense: boolean;
+    /** The room of a step's own words: a figure that needs two lines has them. */
+    wordsHeight: number;
 }>;
 
 export const EXPERIMENT_PATH_METRICS = Object.freeze({
@@ -72,6 +74,8 @@ const MINIMUM_CAPTION_PX = 60;
 const FIGURE_CHARACTER_PX = 14;
 const FIGURE_ROOM_PX = 14;
 const LONGEST_FIGURE = 10;
+/** A longer figure goes on in a second line. */
+const FIGURE_LINE_PX = 28;
 /** What words keep free before a hanging mark: half of it and a gap. */
 const HANGING_MARK_ROOM_PX = 12;
 /** Beside a mark stands its number: how far from the middle of the mark, and how wide it is. */
@@ -99,7 +103,7 @@ const PICTURE_LIFT_PX = 4;
 const markValue = (item: ExperimentTry) => readExperimentNotHeld(item)?.first ?? item.value;
 const valueWidth = (text: string) => VALUE_INSETS_PX + VALUE_CHARACTER_PX * text.length;
 /** The line of a number that hangs far enough down stands below the words of its step. */
-const isBelowWords = (y: number, stepY: number) => y - VALUE_LINE_PX / 2 >= stepY + EXPERIMENT_PATH_METRICS.wordsHeight;
+const isBelowWords = (y: number, stepY: number, wordsHeight: number) => y - VALUE_LINE_PX / 2 >= stepY + wordsHeight;
 const valueReach = (text: string) => EXPERIMENT_PATH_METRICS.markRadius + VALUE_GAP_PX + valueWidth(text);
 
 export function layoutExperimentPath(view: ExperimentView, size: Readonly<{ width: number; height: number; topRoom: number; small?: boolean; pictureIds?: readonly string[] }>): ExperimentPathLayout | null {
@@ -145,14 +149,16 @@ export function layoutExperimentPath(view: ExperimentView, size: Readonly<{ widt
         const from = item ? readExperimentTryBase(view, item) : null;
         return from === null ? view.measure.format(value) : view.measure.formatChange(from, value);
     });
-    const figureWidth = FIGURE_ROOM_PX + FIGURE_CHARACTER_PX * Math.min(LONGEST_FIGURE, Math.max(...figures.map((figure) => figure.length)));
+    const longest = Math.max(...figures.map((figure) => figure.length));
+    const figureWidth = FIGURE_ROOM_PX + FIGURE_CHARACTER_PX * Math.min(LONGEST_FIGURE, longest);
     const narrow = !size.small && postCount > 0 && STEP_UNITS * evenUnit < figureWidth;
     const narrowPost = (size.width - depthX - stepCount * figureWidth) / Math.max(1, postCount);
     const keepsFigures = narrow && narrowPost >= MINIMUM_POST_PX;
     const stepWidth = keepsFigures ? figureWidth : STEP_UNITS * evenUnit;
     const unit = keepsFigures ? narrowPost : evenUnit;
     const dense = size.small === true || (postCount > 0 && unit < MINIMUM_CAPTION_PX);
-    const { wordsHeight, captionsHeight } = size.small ? SMALL : EXPERIMENT_PATH_METRICS;
+    const { captionsHeight } = size.small ? SMALL : EXPERIMENT_PATH_METRICS;
+    const wordsHeight = size.small ? SMALL.wordsHeight : EXPERIMENT_PATH_METRICS.wordsHeight + (FIGURE_ROOM_PX + FIGURE_CHARACTER_PX * longest > stepWidth ? FIGURE_LINE_PX : 0);
     const groundY = size.height - (size.small || (!dense && postCount > 0) ? captionsHeight : BARE_GROUND_PX);
     const room = Math.max(0, groundY - wordsHeight - size.topRoom);
     const yOf = (value: number) => groundY - wordsHeight - room * Math.min(1, Math.max(0, (gain(value) - lowest) / span));
@@ -186,7 +192,7 @@ export function layoutExperimentPath(view: ExperimentView, size: Readonly<{ widt
                 // Above the step there is air on both sides: over its own words, and after the last one to the edge.
                 const above = mark.y < fromY;
                 const free = next ? next.center - EXPERIMENT_PATH_METRICS.markRadius : above && last ? size.width : startX + items.length * unit;
-                const taken = before ? before.center + (beforeValue?.side === 'right' ? valueReach(beforeValue.text) : EXPERIMENT_PATH_METRICS.markRadius) : above || isBelowWords(mark.y, fromY) ? startX - stepWidth : startX;
+                const taken = before ? before.center + (beforeValue?.side === 'right' ? valueReach(beforeValue.text) : EXPERIMENT_PATH_METRICS.markRadius) : above || isBelowWords(mark.y, fromY, wordsHeight) ? startX - stepWidth : startX;
                 const reach = valueReach(text);
                 if (mark.center + reach <= free) value = { text, width: valueWidth(text), side: 'right' };
                 else if (mark.center - reach >= taken) value = { text, width: valueWidth(text), side: 'left' };
@@ -206,7 +212,7 @@ export function layoutExperimentPath(view: ExperimentView, size: Readonly<{ widt
         const y = isUnmeasured ? groundY - wordsHeight : placeOf(group.value, group.item?.order);
         const own = placePosts(group.posts, x + stepWidth, y, group === groups.at(-1) && !view.current);
         const hanging = own.find((post) => post.y !== null && post.y > y + 1);
-        const wordsEnd = hanging ? hanging.x + hanging.width / 2 - (hanging.value?.side === 'left' && !isBelowWords(hanging.y!, y) ? valueReach(hanging.value.text) : HANGING_MARK_ROOM_PX) - x : width;
+        const wordsEnd = hanging ? hanging.x + hanging.width / 2 - (hanging.value?.side === 'left' && !isBelowWords(hanging.y!, y, wordsHeight) ? valueReach(hanging.value.text) : HANGING_MARK_ROOM_PX) - x : width;
         const step: ExperimentPathStep = { id: group.id, x, width, ownWidth: hanging ? Math.max(stepWidth, wordsEnd) : width, y, item: group.item,
             best: view.bestId === null ? group.item === null : group.id === view.bestId };
         if (isUnmeasured) unmeasured = step;
@@ -269,5 +275,6 @@ export function layoutExperimentPath(view: ExperimentView, size: Readonly<{ widt
         targetReached: target !== null && view.reached,
         earlier,
         dense,
+        wordsHeight,
     };
 }

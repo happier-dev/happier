@@ -113,7 +113,7 @@ describe('an experiment whose visitors decide, from its window to its page', () 
     it('says how many rounds helped in words, and on a phone the number only of a version that was worse', async () => {
         const { ExperimentLadder } = await import('./ExperimentLadder');
         const view = readExperimentVisitorView(BARE, { versions: ['now', 'a', 'b', 'c', 'd'].map((id) => ({ id, name: `Version ${id}`, value: { kind: 'text', text: id } })), rounds: [
-            { round: 1, bestVersionId: 'now', shown: ['a', 'b'], results: [{ versionId: 'a', outcome: 'kept', value: 5, baseValue: 3, assigned: 1851 }, { versionId: 'b', outcome: 'worse', value: 2, baseValue: 3, assigned: 1844 }] },
+            { round: 1, bestVersionId: 'now', shown: ['a', 'b'], favouredVersionId: 'a', results: [{ versionId: 'a', outcome: 'kept', value: 5, baseValue: 3, assigned: 1851 }, { versionId: 'b', outcome: 'worse', value: 2, baseValue: 3, assigned: 1844 }] },
             { round: 2, bestVersionId: 'a', shown: ['c', 'd'], results: [{ versionId: 'c', outcome: 'too_close', value: 6, baseValue: 5, assigned: 1838 }, { versionId: 'd', outcome: 'too_few', value: 8, baseValue: 5, assigned: 84 }] },
         ] }, EXPERIMENT_VISITOR_WORDS);
         expect(describeExperimentHeadline(view).tally).toBe('Two rounds, one of them helped.');
@@ -214,8 +214,9 @@ describe('an experiment whose visitors decide, from its window to its page', () 
         const { ExperimentPage } = await import('./ExperimentPage');
         const versions = ['now', 'a'].map((id) => ({ id, name: `Version ${id}`, value: { kind: 'text' as const, text: id } }));
         const ended = (end: 'failed' | 'stopped', results?: Parameters<typeof readExperimentVisitorView>[1]['rounds'][number]['results']) => readExperimentVisitorView({ ...BARE, before: { value: 3, readings: [] }, end, endReason: 'The image build failed.' },
-            { versions, rounds: [{ round: 1, bestVersionId: 'now', shown: ['a'], ...(results ? { results } : {}) }], ...(results ? { keep: { by: 'person', versionId: 'a', state: 'confirmed' } } : {}) }, EXPERIMENT_VISITOR_WORDS);
+            { versions, rounds: [{ round: 1, bestVersionId: 'now', shown: ['a'], ...(results ? { favouredVersionId: 'a', results } : {}) }], ...(results ? { keep: { by: 'person', versionId: 'a', state: 'confirmed' } } : {}) }, EXPERIMENT_VISITOR_WORDS);
         expect(describeExperimentHeadline(ended('stopped')).sentence).toBeNull();
+        expect(describeExperimentHeadline({ ...ended('stopped'), before: { value: null, readings: [] } })).toEqual({ sentence: null, tally: 'One round.' });
         expect(describeExperimentHeadline(ended('failed')).sentence).toBeNull();
         const kept = ended('failed', [{ versionId: 'a', outcome: 'kept', value: 5, baseValue: 3 }]);
         expect(describeExperimentHeadline(kept)).toEqual({ sentence: expect.stringMatching(/5.*3/), tally: 'One round, and it helped.' });

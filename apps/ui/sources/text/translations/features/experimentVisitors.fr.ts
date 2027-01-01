@@ -51,6 +51,8 @@ export const experimentVisitors: ExperimentVisitorsCopy = {
   },
   now: {
     round: ({ count }) => `Manche ${count}`,
+    stillToday: "Vos visiteurs voient toujours la version d’aujourd’hui.",
+    still: ({ name }) => `Vos visiteurs voient toujours « ${name} ».`,
     making: "Crée de nouvelles versions, chacune à partir de la meilleure",
     keeps: ({ date }) => `Qui a une version la garde jusqu’au début de la manche suivante, au plus tard jusqu’au ${date}. Les nouveaux visiteurs reçoivent la version d’aujourd’hui.`,
     checking: "Les vérifie : se chargent-elles, fonctionnent-elles sur un téléphone",
@@ -72,6 +74,7 @@ export const experimentVisitors: ExperimentVisitorsCopy = {
     ready: ({ count }) => count === 1 ? "La suivante est prête. La montrer à vos visiteurs ?" : `${count === 2 ? "Les deux suivantes" : `Les ${count} suivantes`} sont prêtes. Les montrer à vos visiteurs ?`,
     numbers: ({ value, before, count, visitors }) => `${value} au lieu de ${before}, avec ${visiteurs(count, visitors)}.`,
     nothingBetter: "Rien n’a été meilleur cette fois.",
+    notShown: "Une version ne s’est pas affichée pour tous ceux qui l’ont reçue, donc les chiffres ne sont pas comparables équitablement.",
     wouldSee: ({ share, count, date }) => `${share === "50" ? "La moitié de vos visiteurs verrait" : `${share} visiteurs sur 100 verraient`} ${suivantes(count)}, jusqu’au ${date}.`,
     keeps: ({ date }) => `Qui a une version la garde jusqu’à votre réponse, au plus tard jusqu’au ${date}. Les nouveaux visiteurs reçoivent la version d’aujourd’hui.`,
     leaveOut: "L’écarter",
@@ -92,6 +95,7 @@ export const experimentVisitors: ExperimentVisitorsCopy = {
     tryAgain: "Réessayer",
     look: "Regarder à nouveau",
     done: "Tout le monde voit à nouveau la version d’aujourd’hui",
+    doneBest: ({ best }) => `Tout le monde voit à nouveau la version d’aujourd’hui. Le meilleur résultat jusqu’ici : ${best}.`,
     nobody: "Personne n’a encore vu une autre version",
     released: "Une autre version a été mise en ligne depuis",
     releasedLine: "Rien n’a donc été changé. Vos visiteurs voient celle-là.",
@@ -111,6 +115,10 @@ export const experimentVisitors: ExperimentVisitorsCopy = {
     inCodeLine: "Les retirer est un changement comme un autre.",
     outOfCode: "Les autres versions ne sont plus dans le code",
     bringBack: "Remettre l’ancienne version",
+    old: "L’ancienne version",
+    goingBack: "Les visiteurs reviennent à l’ancienne version",
+    goneBack: "Tout le monde voit à nouveau l’ancienne version",
+    goneBackLine: "Ce qui a été essayé reste ici.",
   },
   outcome: {
     did_better: "A fait mieux",
@@ -138,6 +146,7 @@ export const experimentVisitors: ExperimentVisitorsCopy = {
     : helped === count ? `${count} manches, et toutes ont aidé.`
     : `${count} manches, dont ${helped} ${helped === 1 ? "a aidé" : "ont aidé"}.`,
   runAgain: "Relancer",
+  missingEarlier: "Il manque à cette branche des versions que vos visiteurs reçoivent déjà. Fusionnez d’abord la pull request de l’expérience précédente, puis relancez.",
   tallyOpen: ({ count }) => count === 1 ? "Une manche." : `${count} manches.`,
   tallyLeftOut: "Une manche, et vous l’avez écartée.",
   round: {

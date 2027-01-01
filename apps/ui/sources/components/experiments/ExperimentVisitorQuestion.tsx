@@ -4,6 +4,7 @@ import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { VersionPicture } from '@/components/projects/deployments/versions/VersionPicture';
+import { describeTestReadingCase } from '@/components/projects/deployments/versions/testReading';
 import { testDayWords } from '@/components/projects/deployments/versions/testNow';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { FieldErrorText } from '@/components/ui/forms/FieldTextInput';
@@ -32,7 +33,8 @@ export function ExperimentVisitorQuestion(props: ExperimentVisitorAnswering & Re
     const title = favoured
         ? showsNext ? t('experimentVisitors.question.favoursAndNext', { name: favoured.name, next: next.length }) : t('experimentVisitors.question.favours', { name: favoured.name })
         : asksWinner ? t('experimentVisitors.question.noWinner') : t('experimentVisitors.question.ready', { count: next.length });
-    const brought = favoured ? favoured.numbers : choosing ? undefined : question.nothingBetter ? t('experimentVisitors.question.nothingBetter') : undefined;
+    const brought = favoured ? favoured.numbers : asksWinner ? describeUnfair(question.readingCase)
+        ?? (!choosing && question.nothingBetter ? t('experimentVisitors.question.nothingBetter') : undefined) : undefined;
     const then = next.length > 0 && question.nextResultOnMs !== null && question.nextPercent !== null
         ? t('experimentVisitors.question.wouldSee', { share: formatWithCachedNumberFormatter(question.nextPercent), count: next.length, date: testDayWords(question.nextResultOnMs) }) : null;
     const button = (answer: ExperimentVisitorAnswer, words: string, display: 'default' | 'secondary' | 'ghost') => (
@@ -80,6 +82,15 @@ export function ExperimentVisitorQuestion(props: ExperimentVisitorAnswering & Re
                 : <View style={styles.answersNear}>{yes}{out || other ? <View style={styles.answers}>{out}{other}</View> : null}</View>}
         </View>
     );
+}
+
+/** Why the numbers can’t be compared. That it was too close, or too few came, the title and the versions say already. */
+function describeUnfair(readingCase: Parameters<typeof describeTestReadingCase>[0]) {
+    switch (readingCase) {
+        case 'too-close': case 'too-few': return undefined;
+        case 'display-gap': return t('experimentVisitors.question.notShown');
+        default: return describeTestReadingCase(readingCase);
+    }
 }
 
 function Choice(props: Readonly<{ version: ExperimentVisitorShown; name: string; beside: boolean; chosen: boolean; disabled: boolean; onChoose: () => void }>) {

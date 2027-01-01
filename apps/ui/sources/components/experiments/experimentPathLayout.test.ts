@@ -150,4 +150,13 @@ describe('layoutExperimentPath', () => {
         expect(Math.min(...layout.targetLines.map(([from]) => from))).toBeGreaterThanOrEqual(layout.earlier!.until);
         expect(layoutExperimentPath(view(tries, 'two', { current, measure: measure({ target: 7 }) }), size)!.earlier).toBeNull();
     });
+
+    it('gives a figure that is too long for its step a second line, and every other word its room below it', () => {
+        const draw = (change: string) => layoutExperimentPath(view([attempt('better', 8, 'kept')], 'better', { end: 'reached', measure: measure({ formatChange: () => change }) }), { ...size, width: 500 })!;
+        const short = draw('+58.78'), long = draw('+58.78 sign-ups a week');
+        const words = (layout: typeof short) => layout.groundY - layout.steps[0]!.y;
+        expect(words(short)).toBe(EXPERIMENT_PATH_METRICS.wordsHeight);
+        expect(words(long)).toBeGreaterThan(words(short));
+        expect(long.steps.at(-1)!.y).toBeGreaterThanOrEqual(size.topRoom);
+    });
 });

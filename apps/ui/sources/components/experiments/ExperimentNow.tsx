@@ -3,20 +3,24 @@ import { View } from 'react-native';
 import { HappierBodyEdgeContext } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { Link } from '@/components/appShell/workspace/destinationRoute';
+import { buildDeploymentEnvironmentHref } from '@/components/projects/deployments/deploymentNavigation';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 
 import { capitalizeExperimentWords, describeExperimentConfirmation, describeExperimentEnd, describeExperimentStage } from './experimentCopy';
 import { ExperimentNowLine } from './ExperimentNowLine';
 import { ExperimentQuestion } from './ExperimentQuestion';
 import type { ExperimentVisitorAnswering } from './ExperimentVisitorQuestion';
-import { ExperimentVisitorsNow } from './ExperimentVisitorsNow';
+import { ExperimentGoBackControl, ExperimentVisitorsNow } from './ExperimentVisitorsNow';
+import type { ExperimentGoBack } from './experimentVisitorView';
 import { hasUnkeptBetterVersion, isExperimentStartUnmeasured, type ExperimentView } from './experimentView';
 import type { ExperimentAnswering } from './useExperimentAnswer';
 
 /** What happens now: the running try, the question after one, the pause, or why it ended. */
-export function ExperimentNow(props: Readonly<{ view: ExperimentView; beside?: boolean; dock?: boolean; question?: ExperimentAnswering; visitorQuestion?: ExperimentVisitorAnswering; onTryAgain?: () => void;
+export function ExperimentNow(props: Readonly<{ view: ExperimentView; beside?: boolean; dock?: boolean; question?: ExperimentAnswering; visitorQuestion?: ExperimentVisitorAnswering; goBack?: ExperimentGoBack; onTryAgain?: () => void;
     /** What the Run waits for the person to approve, with the way there. */
     approval?: React.ReactNode }>) {
     const { view } = props;
@@ -26,19 +30,33 @@ export function ExperimentNow(props: Readonly<{ view: ExperimentView; beside?: b
     // Its step is only on its way once the person said yes.
     if (end === null && props.approval) return <HappierBodyEdgeContext.Provider value={true}><View style={styles.approval}>{props.approval}</View></HappierBodyEdgeContext.Provider>;
     if (visitors) {
-        const online = visitors.now ? <ExperimentVisitorsNow now={visitors.now} beside={props.beside} dock={props.dock} answering={props.visitorQuestion} onTryAgain={props.onTryAgain} /> : null;
+        const best = view.tries.find((item) => item.id === view.bestId);
+        const online = visitors.now ? <ExperimentVisitorsNow now={visitors.now} stopped={end === 'stopped'} goBack={props.goBack} best={best && best.value !== null ? view.measure.format(best.value) : undefined} beside={props.beside} dock={props.dock} answering={props.visitorQuestion} onTryAgain={props.onTryAgain} /> : null;
         if (end === 'failed') {
+            const build = visitors.failedBuild;
+            const kept = visitors.now?.kind === 'kept' && visitors.now.state === 'confirmed';
+            const still = build?.online && !kept ? describeStill(build.online.name) : undefined;
             return (
                 <ExperimentNowLine icon={<Icon name="warning-circle" size={ICON_SIZE.sm} color={theme.colors.state.danger.textForeground} />}
-                    title={describeExperimentEnd(end, view.measure)} line={view.endReason}>
+                    title={describeExperimentEnd(end, view.measure)} line={[view.endReason, still].filter(Boolean).join(' ') || undefined}>
+                    {build ? <View style={styles.link}>
+                        <Link href={buildDeploymentEnvironmentHref({ ...build, tab: 'history' })}>
+                            <Text variant="body" style={{ color: theme.colors.text.link }}>{t('deploymentRecovery.action.native_build_failed')}</Text>
+                        </Link>
+                    </View> : null}
                     {online ? <View style={styles.online}>{online}</View> : null}
                 </ExperimentNowLine>
             );
         }
-        if (online || end === null) return online;
-        if (end === 'stopped') {
-            return <ExperimentNowLine icon={<Icon name="stop" size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />} title={describeExperimentEnd(end, view.measure)} />;
+        if (end === 'stopped' && (!online || visitors.now?.kind === 'kept')) {
+            const kept = visitors.now?.kind === 'kept' && visitors.now.state === 'confirmed' && (!props.goBack || props.goBack.state === 'offered') ? visitors.now : undefined;
+            return <ExperimentNowLine icon={<Icon name="stop" size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />}
+                title={describeExperimentEnd(end, view.measure)}
+                line={kept ? [describeStill(kept.name), kept.line].filter(Boolean).join(' ') : undefined}>
+                {kept ? props.goBack ? <ExperimentGoBackControl goBack={props.goBack} /> : null : online ? <View style={styles.online}>{online}</View> : null}
+            </ExperimentNowLine>;
         }
+        if (online || end === null) return online;
     }
     if (end !== null) {
         if (view.before.problem !== undefined) {
@@ -90,6 +108,11 @@ export function ExperimentNow(props: Readonly<{ view: ExperimentView; beside?: b
     );
 }
 
+/** What visitors get although it ended early: the version that was kept, or today’s. */
+function describeStill(name: string | undefined) {
+    return name === undefined ? t('experimentVisitors.now.stillToday') : t('experimentVisitors.now.still', { name });
+}
+
 /** Between the last try and the end, the best one is measured again; versions side by side go there at once. */
 function readConfirming(view: ExperimentView) {
     const best = view.tries.find((item) => item.id === view.bestId);
@@ -106,6 +129,7 @@ function readNext(view: ExperimentView) {
 
 const styles = StyleSheet.create((theme) => ({
     online: { marginTop: theme.space.s12 },
+    link: { alignSelf: 'flex-start', marginTop: theme.space.s4 },
     approval: { width: '100%' },
     pips: { flexDirection: 'row', gap: theme.space.s4, marginTop: theme.space.s8 },
     pipsBeside: { width: 120, marginTop: 0, alignSelf: 'center' },

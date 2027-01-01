@@ -29,6 +29,7 @@ import { ExperimentRunMovedNote } from './ExperimentMovedNote';
 import { ExperimentPage } from './ExperimentPage';
 import { readExperimentNextOrder, withNextExperimentTarget } from './experimentView';
 import { useExperimentAnswer } from './useExperimentAnswer';
+import { useExperimentGoBack, withServedVersion } from './useExperimentGoBack';
 import { useExperimentVisitorAnswer } from './useExperimentVisitorAnswer';
 import { useExperimentReviews, type ExperimentReviewHref } from './useExperimentReviews';
 import { useExperimentRunView } from './useExperimentRunView';
@@ -82,7 +83,9 @@ export function ExperimentRunPage(props: Readonly<{
     questionInSteps?: boolean;
 }>) {
     const { run, accountLifetime, title, definition, maxTries, spending, originalCommittedRevision, inputs, onMeasure, onAnotherRound, canAnswer, startStatus, project, onOpenSession, onOpenCommit, onOpenReviewHref, onOpenExperiments, steps, stepsUnderTitle, hold, stop, ...page } = props;
-    const { view: read, experiment, failure } = useExperimentRunView({ run, accountLifetime, title, maxTries, spending, originalCommittedRevision, stop, definition });
+    const { view: drawn, experiment, failure } = useExperimentRunView({ run, accountLifetime, title, maxTries, spending, originalCommittedRevision, stop, definition });
+    const goingBack = useExperimentGoBack({ runId: run.id, visitors: experiment?.visitors, ended: drawn !== null && drawn.end !== null, accountLifetime, canChange: canAnswer });
+    const read = withServedVersion(drawn, goingBack.servesOriginal);
     const movedFrom = readExperimentRunMovedFrom(inputs);
     // Another computer has a note of its own that says why the kept version couldn't be measured there.
     const reasoned = read !== null && movedFrom === null && read.moved?.reason !== undefined ? { ...read, endReason: read.endReason ?? read.moved.reason } : read;
@@ -191,7 +194,7 @@ export function ExperimentRunPage(props: Readonly<{
             onOpenSession={sessionId === undefined ? undefined : () => onOpenSession(sessionId)}
             note={view.moved && movedFrom !== null ? <ExperimentRunMovedNote view={view} runId={movedFrom} accountLifetime={accountLifetime} /> : undefined}
             question={question} more={onAnotherRound && !view.visitors && maxTries !== null && typeof inputs.maxElapsedMs === 'number' ? { tries: maxTries, time: describeExperimentTime(inputs.maxElapsedMs / 3_600_000), onStart: onAnotherRound } : undefined}
-            visitorQuestion={visitorQuestion} told={told} onToldClose={() => setTold(null)}
+            visitorQuestion={visitorQuestion} goBack={goingBack.goBack} told={told} onToldClose={() => setTold(null)}
             notAgain={updating === null ? undefined : {
                 agentName, has: (id) => updating.updates.dontTryAgain?.some((item) => item.id === id) === true,
                 ...(mayChange ? { onChange: (id: string, anew: boolean) => { void changeAgain(id, anew); } } : {}),

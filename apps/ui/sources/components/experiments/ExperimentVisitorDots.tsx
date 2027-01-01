@@ -7,8 +7,8 @@ import { t } from '@/text';
 
 const VISITORS = 20;
 
-/** Twenty visitors. Filled sees today's version, a ring still another one, a broken ring nobody knows. */
-export function ExperimentVisitorDots(props: Readonly<{ state: 'going' | 'unknown' | 'back' }>) {
+/** Twenty visitors. Filled sees today's version (`old`: the one from before the experiment), a ring still another one, a broken ring nobody knows. */
+export function ExperimentVisitorDots(props: Readonly<{ state: 'going' | 'unknown' | 'back'; old?: boolean }>) {
     const { state } = props;
     const known = state === 'going' ? VISITORS / 2 : state === 'back' ? VISITORS : 0;
     return (
@@ -17,7 +17,7 @@ export function ExperimentVisitorDots(props: Readonly<{ state: 'going' | 'unknow
                 {Array.from({ length: VISITORS }, (_, index) => <View key={index} style={[styles.dot, index < known ? styles.today : state === 'unknown' ? styles.unknown : null]} />)}
             </View>
             <View style={styles.words}>
-                <Text variant="meta" style={styles.word}>{t(state === 'unknown' ? 'experimentVisitors.back.notKnown' : 'experimentVisitors.back.today')}</Text>
+                <Text variant="meta" style={styles.word}>{t(state === 'unknown' ? 'experimentVisitors.back.notKnown' : props.old ? 'experimentVisitors.kept.old' : 'experimentVisitors.back.today')}</Text>
                 {state === 'going' ? <Text variant="meta" style={styles.word}>{t('experimentVisitors.back.going')}</Text> : null}
             </View>
         </View>

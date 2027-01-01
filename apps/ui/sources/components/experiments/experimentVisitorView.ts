@@ -1,6 +1,7 @@
 import type { DeploymentVersionValueV1 } from '@happier-dev/protocol';
+import type { ReactNode } from 'react';
 
-import type { ExperimentVisitorRecord } from '@/sync/domains/workflows/experimentVisitorRecord';
+import type { ExperimentVisitorRecord, ExperimentVisitorRecordRound } from '@/sync/domains/workflows/experimentVisitorRecord';
 
 /** A version as visitors see it: its picture, or the value itself where there is none. */
 export type ExperimentVisitorVersion = Readonly<{ id: string; name: string; value: DeploymentVersionValueV1; /** Made by the experiment: what the code calls it is an ID. */ codeIsId?: boolean; picture: Readonly<{ uri: string }> | null }>;
@@ -41,6 +42,7 @@ export type ExperimentVisitorNow =
         choices?: readonly ExperimentVisitorShown[];
         /** Which of the choices is the one from before; it is named so, as on the path. */
         beforeId?: string;
+        readingCase?: ExperimentVisitorRecordRound['readingCase'];
         /** The round was read and none of its versions was better. */
         nothingBetter?: boolean;
         /** Ready for the next round; empty after the last one. */
@@ -57,7 +59,11 @@ export type ExperimentVisitorNow =
 export type ExperimentVisitors = Readonly<{
     /** Null when the Run doesn’t say what happens now. */
     now: ExperimentVisitorNow | null;
+    failedBuild?: Omit<NonNullable<ExperimentVisitorRecord['failedBuild']>, 'baselineVersionId'> & Readonly<{ online?: Readonly<{ name?: string }> }>;
     /** By try: the version whose picture stands on its step. */
     pictures: Readonly<Record<string, ExperimentVisitorVersion>>;
     rounds: readonly (ExperimentVisitorRound & Readonly<{ tryIds: readonly string[] }>)[];
 }>;
+
+/** Whether everybody can get the old version back after an experiment kept another one, as the site serves it now. */
+export type ExperimentGoBack = Readonly<{ state: 'offered' | 'going' | 'gone'; /** The site, as its own page names it. */ place?: string; onPress?: () => void; /** What came of a press that didn’t go through at once. */ note?: ReactNode }>;
