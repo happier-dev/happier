@@ -20,6 +20,8 @@ const EXPLORE_PROMPT = 'Go through this app and find out what it can do.';
 const TRY_FEATURE_PROMPT = 'Try this in the running app once and tell me what you saw.';
 const makeTestPrompt = ({ page }: AppFeature) => 'Try this in the running app once and tell me what you saw. When it works, save it as a test of this feature: '
     + 'a Workflow with the purpose test in this repository, so it can run again without you. '
+    // A try whose last step was refused leaves a test that no page names, and the button is still there.
+    + 'If .happier/workflows already has a test of this feature, use that one, changed where it needs to be, and add no second. '
     + `Then name it under "## Tests" in ${APP_FEATURE_PAGE_FOLDER}/${page.name}.md, as "- [its title](/.happier/workflows/its-file.yaml)".`;
 
 function featureWords({ page }: AppFeature): string {
