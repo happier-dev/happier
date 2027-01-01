@@ -5,6 +5,7 @@ import {
   ScrollView,
   View,
   type LayoutChangeEvent,
+  type ViewStyle,
   type TextInput as NativeTextInput,
 } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -735,6 +736,8 @@ export function WorkflowStepIoFrame(props: Readonly<{
   settingsKind?: string;
   /** Where the host's tool band ends; the layer, its dim and the surface start below it. */
   topInsetPx?: number;
+  /** A portalled host supplies its layer positioning and stacking. */
+  layerStyle?: ViewStyle;
 }>): React.ReactElement {
   const { testID: id, label, outputPane, onSelectOutputResult } = props;
   const presented = useLayoutPresentationActive();
@@ -961,7 +964,7 @@ export function WorkflowStepIoFrame(props: Readonly<{
 
   const flush = tabs || expanded;
   return (
-    <View style={[styles.layer, props.topInsetPx ? { top: props.topInsetPx } : null, presented ? null : { display: 'none' }]}
+    <View style={[styles.layer, props.layerStyle, props.topInsetPx ? { top: props.topInsetPx } : null, presented ? null : { display: 'none' }]}
       testID={id} onLayout={onLayout}>
       <FloatingScrim mode="dim" style={styles.fillAbsolute} />
       <Pressable

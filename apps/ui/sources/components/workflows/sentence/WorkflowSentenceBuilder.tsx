@@ -14,7 +14,6 @@ import {
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
-import { OverlayPortalHost, OverlayPortalProvider } from '@/components/ui/popover/OverlayPortal';
 import { Popover } from '@/components/ui/popover/Popover';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -56,6 +55,7 @@ import { useWorkflowAuthoringHost } from '../screens/useWorkflowAuthoringHost';
 import { readWorkflowCommandFacts, validateWorkflowEditorPage } from '../screens/WorkflowEditorBody';
 import { useWorkflowApprovalStarts } from '../triggers/useWorkflowApprovalStarts';
 import { WorkflowTriggerSection } from '../triggers/WorkflowTriggerSection';
+import { WorkflowTriggerInspectorBoundary } from '../triggers/WorkflowTriggerSentenceLines';
 import { WorkflowSentenceRowsContext } from './WorkflowSentenceChip';
 import { WorkflowSentenceView } from './WorkflowSentenceView';
 
@@ -512,12 +512,7 @@ function WorkflowSentenceBuilderBody(
  */
 function BuilderOverlayLayer(props: Readonly<{ own: boolean; children: React.ReactNode }>): React.ReactElement {
   if (!props.own) return <>{props.children}</>;
-  return (
-    <OverlayPortalProvider>
-      {props.children}
-      <OverlayPortalHost />
-    </OverlayPortalProvider>
-  );
+  return <WorkflowTriggerInspectorBoundary>{props.children}</WorkflowTriggerInspectorBoundary>;
 }
 
 /** The host names what it automates; without one the builder says "Automate this". */

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { ScrollView, View } from 'react-native';
+import { Platform, ScrollView, View, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/publicTypes';
@@ -7,6 +7,7 @@ import { Link } from '@/components/appShell/workspace/destinationRoute';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
+import { SCREEN_OVERLAY_Z_INDEX } from '@/components/ui/overlays/overlayLayers';
 import { SEARCHABLE_CANDIDATE_THRESHOLD } from '@/components/ui/forms/dropdown/MultiSelectField';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import {
@@ -14,9 +15,10 @@ import {
   type DropdownMenuItem,
 } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { useLayerOverlayPortal, useOverlayPortal } from '@/components/ui/popover/OverlayPortal';
-import { useNativeOverlayPortalNode } from '@/components/ui/popover/portal';
+import { tryRenderWebPortal, useNativeOverlayPortalNode } from '@/components/ui/popover/portal';
 import { useRetainedPluginSurfaceFocusNode } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { Text } from '@/components/ui/text/Text';
+import { useModalLayerZIndex, useModalPortalTarget } from '@/modal/portal/ModalPortalTarget';
 import { t } from '@/text';
 import { useViewportClass } from '@/utils/platform/useViewportClass';
 
@@ -450,6 +452,27 @@ function TriggerPanel({ folderSetup, retained, ...panel }: TriggerPanelProps & {
     : <WorkflowTriggerInspector {...panel} />;
 }
 
+const TriggerInspectorBoundaryContext = React.createContext<HTMLElement | null>(null);
+
+/** The wide Sentence builder's inspector fills the builder's existing overlay box. */
+export function WorkflowTriggerInspectorBoundary({ children }: React.PropsWithChildren) {
+  const [target, setTarget] = React.useState<HTMLDivElement | null>(null);
+  const attach = React.useCallback((node: HTMLDivElement | null) => {
+    // Activity disconnects refs. The same DOM target remains mounted until the boundary goes away.
+    if (node !== null) setTarget(node);
+  }, []);
+  return <TriggerInspectorBoundaryContext.Provider value={target}>
+    {children}
+    <div ref={attach} style={{ display: 'contents' }} />
+  </TriggerInspectorBoundaryContext.Provider>;
+}
+
+const webWindowInspectorLayer: ViewStyle = {
+  position: 'fixed' as ViewStyle['position'],
+  zIndex: SCREEN_OVERLAY_Z_INDEX,
+};
+const webBuilderInspectorLayer: ViewStyle = { zIndex: SCREEN_OVERLAY_Z_INDEX };
+
 /** Canvas, Sentence and List show the same trigger editor and Input/Output owners. */
 export function WorkflowTriggerInspector(props: Pick<WorkflowTriggerSentenceLine, 'sentence' | 'renderRows' | 'readInputSchema' | 'renderOutput' | 'payloadless' | 'bringsSession'> & Readonly<{
   testID: string;
@@ -460,16 +483,17 @@ export function WorkflowTriggerInspector(props: Pick<WorkflowTriggerSentenceLine
   onClose: () => void;
 }>) {
   const [stepping, setStepping] = React.useState(false);
-  const portalId = React.useId();
-  const layerPortal = useLayerOverlayPortal();
-  const nearestPortal = useOverlayPortal();
-  const portal = nearestPortal ?? layerPortal;
+  const web = Platform.OS === 'web';
+  const boundary = React.useContext(TriggerInspectorBoundaryContext);
+  const modalTarget = useModalPortalTarget();
+  const modalLayer = useModalLayerZIndex();
   // A trigger that declares no fields (a schedule, or one not set up yet) has no Input column to show.
   const fields = !props.payloadless ? listWorkflowEventPayloadFields(props.readInputSchema?.() ?? null) : [];
   const output = props.renderOutput?.() ?? null;
   const overlay = (
     <WorkflowStepIoFrame
       testID={`${props.testID}-step-io`}
+      layerStyle={web ? (boundary ? webBuilderInspectorLayer : webWindowInspectorLayer) : undefined}
       label={stepping ? t('workflows.triggers.popover.configureEvent') : props.sentence ?? props.title}
       glyph={props.glyph}
       kindLine={t('workflows.destination.columns.trigger')}
@@ -504,9 +528,29 @@ export function WorkflowTriggerInspector(props: Pick<WorkflowTriggerSentenceLine
       </ScrollView>}
     />
   );
-  const retainedOverlay = useRetainedPluginSurfaceFocusNode(overlay);
-  useNativeOverlayPortalNode({ overlayPortal: portal, portalId, enabled: true, content: retainedOverlay });
-  return portal === null ? overlay : null;
+  if (!web) return <NativeTriggerInspectorPortal>{overlay}</NativeTriggerInspectorPortal>;
+
+  const body = typeof document === 'undefined' ? null : document.body;
+  // The screen's body-level popover host is above the inspector. Stay inside a dialog's local
+  // host when present so its own popovers and the inspector share the dialog's stacking context.
+  const target = boundary ?? (modalLayer === null ? body : modalTarget ?? body);
+  return tryRenderWebPortal({
+    shouldPortalWeb: true,
+    portalTargetOnWeb: 'boundary',
+    modalPortalTarget: null,
+    getBoundaryDomElement: () => target,
+    content: overlay,
+  }) ?? overlay;
+}
+
+function NativeTriggerInspectorPortal({ children }: React.PropsWithChildren) {
+  const portalId = React.useId();
+  const layerPortal = useLayerOverlayPortal();
+  const nearestPortal = useOverlayPortal();
+  const portal = nearestPortal ?? layerPortal;
+  const content = useRetainedPluginSurfaceFocusNode(children);
+  useNativeOverlayPortalNode({ overlayPortal: portal, portalId, enabled: true, content });
+  return portal === null ? children : null;
 }
 
 function FolderWatchDraftPopover(props: Pick<WorkflowTriggerSentenceLine, 'renderRows'> & Readonly<{
