@@ -317,6 +317,11 @@ describe('connected-service settings errors', () => {
       expect(resolveConnectedServiceSettingsErrorRecovery(error)).toBe('retry');
     });
 
+    it('names the computer when the Home could not reach it while a sign-in loads', () => {
+      expect(resolveConnectedServiceSettingsErrorMessage({ code: 'target_unavailable' }, { phase: 'load', serviceName: 'Anthropic' }))
+        .toBe(t('connectedServices.errors.accountMachineUnavailable'));
+    });
+
     it('keeps a typed computer, service or rejection reason', () => {
       expect(resolveConnectedServiceSettingsErrorMessage({ code: 'connected_account_daemon_unavailable' }, load))
         .toBe(t('connectedServices.errors.accountMachineUnavailable'));

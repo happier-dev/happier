@@ -1,5 +1,6 @@
 import { QuotaFetchError } from '@happier-dev/plugin-sdk/connected-accounts';
 import { buildConnectedAccountListDescriptionCommand } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
+import { isMachineRequestReachabilityFailureV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { projectConnectedAccountFailure } from '@happier-dev/cli-common/connectedAccounts';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -146,7 +147,14 @@ export function createUiConnectedAccountAuthenticationHost(account: LazyActionAc
                 const support = readSignInMachineSupport(machineId, requiresBrowser);
                 if (support !== 'supported') return { description: unavailable(support), accountAuthenticationModes };
             }
-            const description = await nativeControl(machineId, buildConnectedAccountListDescriptionCommand(service));
+            let description: ConnectedAccountDaemonControlResponse;
+            try {
+                description = await nativeControl(machineId, buildConnectedAccountListDescriptionCommand(service));
+            } catch (error) {
+                if (accountAuthenticationModes.status === 'unavailable' || !isMachineRequestReachabilityFailureV1(error)) throw error;
+                // The Machine didn't answer. Which methods need one is still known, so the sign-in can say that and offer another.
+                return { description: unavailableFrom(error), accountAuthenticationModes };
+            }
             return { description, accountAuthenticationModes: description.status === 'described'
                 && !description.descriptor.authentication.account
                 ? { status: 'available', modeIds: Object.freeze([]) } : accountAuthenticationModes };

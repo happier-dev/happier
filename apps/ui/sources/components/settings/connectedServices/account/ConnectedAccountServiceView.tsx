@@ -907,7 +907,8 @@ const ConnectedAccountServiceController = React.memo(
             && account.ref.service.localId === serviceLocalId));
 
     const refreshDescription = React.useCallback(async (signal: AbortSignal = getLifecycleSignal()) => {
-        if (!machineRequired) return accountServiceDescription.refresh();
+        // No usable Machine: Retry asks the chosen one again.
+        if (!machineRequired || !machineId) return accountServiceDescription.refresh();
         if (
             !isControllerCurrent()
             || signal.aborted
@@ -1844,6 +1845,13 @@ const ConnectedAccountServiceController = React.memo(
         testID="connected-account-browser-machine-unavailable"
         size="line" kind={browserMachineUnavailableCode === BROWSER_SIGN_IN_MACHINE_RECONNECTING ? 'loading' : 'unavailable'}
         title={browserMachineRequirementMessage}
+        action={errorCode && errorPhase === 'load' && !hasOnlineBrowserMachine ? {
+            label: t('common.retry'),
+            testID: 'connected-account-browser-machine-unavailable:retry',
+            busy: retryingDescription,
+            disabled: busy || retryingDescription,
+            onPress: () => { void retryDescription(); },
+        } : undefined}
     /> : <ConnectedServiceSetupFlowBody state="chooseMachine" />;
 
     if (controllerProps.panel && !homeSignInUnavailable && !hasAccountDirectSetup && !hasPortableAuthenticationModes

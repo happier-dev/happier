@@ -282,7 +282,7 @@ function PortableSetup(props: Readonly<{ credentials: NonNullable<Awaited<Return
     </InjectedAuthProvider>;
 }
 
-async function restorePortableFixture(requestedService = service, homeClient = false, vendorResponseReady?: Promise<void>, machinePresence: boolean | 'online' | 'legacy' | 'reconnecting' | 'guests' | 'mixed' | 'restricted' | 'restricted_mixed' = false, offlineMachineId?: string, vendorStatus = 503,
+async function restorePortableFixture(requestedService = service, homeClient = false, vendorResponseReady?: Promise<void>, machinePresence: boolean | 'online' | 'legacy' | 'reconnecting' | 'guests' | 'mixed' | 'restricted' | 'restricted_mixed' = false, offlineMachineId?: string | readonly string[], vendorStatus = 503,
     accountsReady?: Promise<void>, rejectVercelToken?: string, machineInventoryReady?: Promise<void>,
     providerRpc?: ProviderSettingsHarness, vercelProjects = false, vercelTeamStatus = 200, accountId = 'portable-controller',
     accountMode: 'plain' | 'e2ee' = 'plain', connectedAccountsHome?: Readonly<{ token: string; request: typeof fetch }>) {
@@ -332,8 +332,9 @@ async function restorePortableFixture(requestedService = service, homeClient = f
     const vendorCredentialMatches: boolean[] = [];
     let finishBootstrap!: () => void;
     const bootstrapped = new Promise<void>(resolve => { finishBootstrap = resolve; });
+    const offlineMachineIds = offlineMachineId === undefined ? [] : [offlineMachineId].flat();
     const machines = typeof machinePresence === 'string' ? ['online-controller-a', 'online-controller-b'].map((id, index) =>
-        createPlainMachineRowFixture({ id, accountId, machine: createMachineFixture({ id, active: id !== offlineMachineId, activeAt: id === offlineMachineId ? 0 : Date.now(),
+        createPlainMachineRowFixture({ id, accountId, machine: createMachineFixture({ id, active: !offlineMachineIds.includes(id), activeAt: offlineMachineIds.includes(id) ? 0 : Date.now(),
             operationProtocolCapabilitiesRevision: 111,
             ...(machinePresence === 'reconnecting' ? { operationProtocolCapabilities: {},
                 metadata: { ...createMachineFixture().metadata!, host: 'reconnecting-controller', happyCliVersion: '0.3.0' } }
@@ -369,6 +370,11 @@ async function restorePortableFixture(requestedService = service, homeClient = f
                             protocolVersion: 1, projection: { v: 2, generation: 1 },
                         }) };
                     }
+                    // The Home's own refusal for a Machine that isn't connected.
+                    if (offlineMachineIds.some(id => payload.method === `${id}:${CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD}`)) return {
+                        ok: false, error: 'RPC target unavailable', errorCode: 'target_unavailable', effectAttempted: false,
+                        machineAvailabilityDiagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' },
+                    };
                     throw new Error('Account setup must not invoke Machine RPC');
                 }
                 return { ok: true };
@@ -2304,6 +2310,49 @@ it.each([
             await flushHookEffects();
             expect(screen.getTextContent()).toContain(words);
         }, { timeout: 10_000 });
+        expect(fixture.creates).toBe(0);
+    } finally { await screen.unmount(); }
+}));
+
+it.each([
+    { others: 'offline', offline: ['online-controller-a', 'online-controller-b'] },
+    { others: 'online', offline: ['online-controller-a'] },
+] as const)('says the chosen Machine is not available when an Anthropic key is replaced (others: $others)', ({ others, offline }) => withPortableSheetBrowser(async () => {
+    const anthropic = { pluginId: claude.pluginId, localId: 'anthropic' };
+    const fixture = await restorePortableFixture(anthropic, false, undefined, 'online', offline);
+    const profile = QualifiedConnectedAccountProfileV4Schema.parse({
+        ref: { service: anthropic, accountId: 'anthropic-2' }, authenticationModeId: 'api-key', accessMode: 'apiKey',
+        revisionSemantics: 'revisioned', status: 'connected', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
+        configurationReady: true, configurationRevision: null,
+    });
+    homes.answer(fixture.serverId, '/v4/connect/qualified/accounts', { body: { service: anthropic, accounts: [profile] } });
+    await publishPortableProfile(fixture.serverId, [profile]);
+    const { getServerProfileById, resolveServerProfileScopeId } = await import('@/sync/domains/server/serverProfiles');
+    const home = getServerProfileById(fixture.serverId);
+    if (!home) throw new Error('Missing fixture Home');
+    const screen = await renderScreen(<PortableSetup credentials={fixture.credentials} service={anthropic} connectSheet
+        initialTarget={{ serverIdentityId: resolveServerProfileScopeId(home), machineId: 'online-controller-a' }}
+        reconnectAccountId="anthropic-2" onCancel={() => {}} />);
+    const describes = () => fixture.machineRpcMethods.filter(method => method.endsWith(CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD)).length;
+    try {
+        await vi.waitFor(async () => {
+            await flushHookEffects();
+            expect(describes()).toBeGreaterThan(0);
+            expect(screen.getTextContent()).toContain(t(others === 'offline'
+                ? 'connectedServices.errors.browserSignInMachineUnavailable' : 'connectedServicesSettings.setupChooseMachine'));
+        }, { timeout: 10_000 });
+        expect(screen.findHostByTestId('connected-account:error')).toBeNull();
+        expect(screen.findHostByTestId('connected-service-setup-target.chip')).not.toBeNull();
+        if (others === 'offline') {
+            const before = describes();
+            await screen.pressByTestIdAsync('connected-account-browser-machine-unavailable:retry');
+            await vi.waitFor(() => expect(describes()).toBeGreaterThan(before));
+        } else {
+            await openMachineChoices(screen);
+            const option = screen.findHostByTestId('connected-service-setup-target.picker-option:online-controller-b');
+            expect(option).not.toBeNull();
+            expect(option?.props.disabled ?? option?.props.accessibilityState?.disabled ?? option?.props['aria-disabled']).not.toBe(true);
+        }
         expect(fixture.creates).toBe(0);
     } finally { await screen.unmount(); }
 }));

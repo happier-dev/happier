@@ -258,6 +258,7 @@ export function resolveConnectedServiceSettingsErrorMessage(error: unknown, cont
         case 'connected_account_producer_result_stale':
             return t('connectedServices.errors.accountRuntimeChanged');
         case MACHINE_RPC_UNREACHABLE_ERROR_CODE:
+        case 'target_unavailable':
         case RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE:
             return context?.phase === 'oauthCompletion'
                 ? t('connectedServices.errors.oauthCompletionNotSent')
