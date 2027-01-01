@@ -809,7 +809,7 @@ export function WorkspaceProvider(props: Readonly<{
             // admits that URL once ready, without lending it to Expo's index.
             runNavigation(() => {
                 if (!canEnter()) return;
-                if (!latest.current.owner.isReady) runtime.browser?.enterHref(href, options?.replace === true);
+                if (!latest.current.owner.isReady) runtime.browser?.enterHref(href, options?.replace === true, true);
                 else {
                     runtime.initialized = true;
                     runtime.adapter.openHref(href, options);

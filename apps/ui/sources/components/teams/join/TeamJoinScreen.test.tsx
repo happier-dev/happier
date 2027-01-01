@@ -75,6 +75,8 @@ import { createWorkspaceNavigationAdapter } from '@/components/appShell/workspac
 import { createWorkspaceState, reduceWorkspaceState } from '@/components/appShell/workspace/workspaceState';
 import { WorkspaceNavigationProvider, type WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { WorkspaceProvider } from '@/components/appShell/workspace/WorkspaceProvider';
+import { WorkspaceAppShellProvider } from '@/components/appShell/workspace/WorkspaceAppShellProvider';
+import { installWorkspaceBrowserHistory } from '@/components/appShell/workspace/workspaceBrowserHistory';
 import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { publishHomeAccountChange, publishHomeAccountChangeWake } from '@/sync/runtime/orchestration/homeAccountChange';
 import { storage } from '@/sync/domains/state/storage';
@@ -953,6 +955,97 @@ describe('TeamJoinScreen', () => {
             expect(getActiveServerId()).toBe('srv_acme_home');
         } finally {
             await rendered?.unmount();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('keeps the first Team destination through workspace restoration after sign-in', async () => {
+        routePathname.current = '/join/invitation';
+        routeParams.current = { token: TOKEN, target: 'srv_acme_home' };
+        const location = {
+            origin: 'https://workspace.test', pathname: routePathname.current, search: '', hash: '',
+            get href() { return this.origin + this.pathname + this.search + this.hash; },
+        };
+        const browserWrites: string[] = [];
+        const history = { state: null as unknown,
+            replaceState(state: unknown, _unused: string, href?: string | URL | null) {
+                this.state = state;
+                if (!href) return;
+                browserWrites.push(String(href));
+                const next = new URL(href, location.origin);
+                location.pathname = next.pathname;
+                location.search = next.search;
+            },
+            pushState(state: unknown, unused: string, href: string) { this.replaceState(state, unused, href); },
+            go() {},
+        };
+        const events = new EventTarget();
+        vi.stubGlobal('window', { location, history, sessionStorage: { getItem: () => 'main' },
+            localStorage: globalThis.localStorage,
+            addEventListener: events.addEventListener.bind(events), removeEventListener: events.removeEventListener.bind(events),
+            dispatchEvent: events.dispatchEvent.bind(events) });
+        installWorkspaceBrowserHistory();
+        let rendered: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        const releaseRestore = createDeferred<void>();
+        try {
+            const origin = 'https://acme-home.example';
+            const home = await homeBoundary.addHome({ name: 'Acme', serverUrl: origin, accountId: null,
+                accountEncryptionMode: 'plain', teamsEnabled: true });
+            await setServerProfileIdentityForUrl(origin, 'srv_acme_home');
+            await setActiveServerId(home, { scope: 'device' });
+            homeBoundary.answer(home, '/v1/account/encryption', {
+                body: { mode: 'plain', updatedAt: 0 }, respondAfter: releaseRestore.promise,
+            });
+            // Expo writes its parent while mounting the requested Settings leaf.
+            routerReplaceSpy.mockImplementation((href: string) => {
+                if (href.startsWith('/settings/teams/')) history.replaceState(history.state, '', '/settings');
+            });
+            runtimeFetchMock.mockImplementation(async (input: string, init?: RequestInit) => {
+                if (input.includes('/v1/team-invitations/preview')) return Response.json(TeamInvitationPreviewResultV1Schema.parse({ outcome: 'ok', preview: teamInvitationPreviewFixture() }));
+                if (!input.includes('/v1/auth/entry')) throw new Error(`Unexpected Team request: ${input}`);
+                const signedIn = new Headers(init?.headers).get('authorization') === `Bearer ${tokenForSub('fresh-account')}`;
+                return Response.json(AuthEntryProjectionV1Schema.parse({ v: 1, state: signedIn ? 'already_member' : 'admission_required',
+                    scope: { kind: 'invitation' },
+                    home: { serverId: 'srv_acme_home', displayName: 'Acme', storageMode: null },
+                    team: { teamId: 'team-1', name: 'Acme Team', logo: null },
+                    ...signedIn ? { account: { firstName: 'Ada', lastName: null, username: 'ada', avatarUrl: null } } : { invitationEmailVerificationRequired: false },
+                    actions: signedIn ? [{ kind: 'continue' }] : [{ kind: 'authenticate', methodId: 'email_password', action: 'login', mode: 'either', origin: 'home', presentation: { displayName: 'Email' } }], autoRedirect: null }));
+            });
+            rendered = await renderScreen(<WorkspaceAppShellProvider>
+                <TeamJoinRoute />
+            </WorkspaceAppShellProvider>);
+            await waitForHomeGovernance(() => {
+                expect(runtimeFetchMock.mock.calls.some(([input]) => String(input).includes('/v1/auth/entry'))).toBe(true);
+                expect(rendered!.findHostByTestId('team-auth-entry-continue')).toBeNull();
+            });
+            // Publish the credential the invitation observes after sign-in.
+            const server = homeBoundary.findByServerUrl(origin)!;
+            server.accountId = 'fresh-account';
+            const token = tokenForSub(server.accountId);
+            server.token = token;
+            await act(async () => {
+                expect(await TokenStorage.setCredentialsForServerUrl(origin, { serverId: home }, { token })).toBe(true);
+                for (const listener of appStateListeners) listener('active');
+            });
+            await waitForHomeGovernance(() => {
+                const button = rendered!.findHostByTestId('team-auth-entry-continue');
+                expect(button, rendered!.getTextContent()).not.toBeNull();
+                expect(button?.props.disabled).not.toBe(true);
+                expect(button?.props.accessibilityState?.disabled).not.toBe(true);
+            });
+            expect(getActiveServerId()).toBe('srv_acme_home');
+            expect(location.pathname).toBe('/join/invitation');
+            await act(async () => rendered!.pressByTestId('team-auth-entry-continue'));
+            await act(async () => releaseRestore.resolve());
+            await waitForHomeGovernance(() => expect(storage.getState().profileScope?.accountId).toBe('fresh-account'));
+            await waitForHomeGovernance(() => {
+                expect(location.pathname, JSON.stringify(browserWrites)).toBe('/settings/teams/srv_acme_home/team-1');
+            });
+        } finally {
+            releaseRestore.resolve();
+            await rendered?.unmount();
+            routerReplaceSpy.mockReset();
+            routeParams.current = {};
             vi.unstubAllGlobals();
         }
     });
