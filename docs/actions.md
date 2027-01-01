@@ -8902,7 +8902,7 @@ editors without an explicit value binding remain unavailable for writes: discove
 reports their access status and unsupported writes return a typed refusal.
 
 In 0.3 development, page-bound leveled settings use the same declaration
-Actions at Me and their supported Project, Team, Group and Home targets.
+Actions at Me and their supported Project, Team, Group, Home and Bot targets.
 `coordination.workAtOnce` accepts `{ limit }`, where a positive integer sets a
 limit and `null` selects unlimited. Reset clears the choice at the addressed
 level. The Team policy also supports making the choice a requirement or freeing

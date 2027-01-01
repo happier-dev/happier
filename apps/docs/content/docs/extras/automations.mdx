@@ -547,6 +547,17 @@ creates a Run in history without saving a reusable Workflow or enabling a trigge
 Review the proposed steps and target when prompted, then follow the Run for
 results and approvals. Ask for a saved Workflow if you plan to use it again.
 
+### Settings for a Workflow or one step (0.3 development)
+
+Under **How and where it runs**, a Workflow can have its own choice for quiet
+helpers, account limits, helpers at the same time, collected messages, **Big work**
+and **Save as tasks**. It counts for every step. A step can choose something else
+in its own settings. A step that runs in the background offers only **Quiet helper** and
+**Account limit**.
+
+Without a choice here, the step takes what counts in its project. See
+[which choice counts](/sessions/session-settings#how-agents-work-and-how-work-starts-03-development).
+
 ### Create or edit with an Agent
 
 In current 0.3 development source, **Create with an agent** and **Edit with an

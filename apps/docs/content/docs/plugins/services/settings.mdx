@@ -22,12 +22,34 @@ Account or daemon scope to report it.
 
 ## Settings that follow work
 
-In unreleased 0.3 development, a non-secret Account field targeting an Agent can declare
-`levels: { scope: 'agent', places: [...] }`. Choose the shared places
-from `home`, `team`, `group` and `project`. The person's own value and supported
-authored work, such as a Preset or Workflow step, are eligible automatically.
-The field's schema, default, title and options apply at each eligible place.
-Secrets, daemon settings and per-server bindings are ineligible.
+In unreleased 0.3 development, a non-secret Account field can declare `levels`.
+People can then choose a value for more than their own Account. The person's own
+value is always eligible; list every other place yourself.
+
+| Field target | Declaration | Places |
+| --- | --- | --- |
+| An Agent | `levels: { scope: 'agent', places: [...] }` | `home`, `team`, `group`, `project`, `preset` |
+| The plugin | `levels: { scope: 'job', places: ['home'] }` | `home` |
+
+```ts
+{
+  id: 'reasoning-summaries',
+  title: 'Reasoning summaries',
+  schema: { type: 'string', enum: ['default', 'on', 'off'] },
+  default: 'default',
+  levels: { scope: 'agent', places: ['home', 'team', 'group', 'project', 'preset'] },
+}
+```
+
+The field's schema, default, title and options apply at each place. The app shows
+the field under **Defaults for members** for a Home, Team or Group and under
+**Session defaults** for a project, in a section with the Agent's or plugin's name.
+A Team can also fix it. A Preset can store a value, but the preset editor doesn't
+show these fields yet. Bots, Workflows and the options for one start don't offer
+them. Secrets, daemon settings and per-server bindings are ineligible.
+
+`buildPluginSettingsFieldQualifiedId` from `@happier-dev/plugin-sdk/settings`
+returns the id under which these places store the value.
 
 An Agent can keep using its Account Settings service. It receives the value
 chosen when its work started, including on reopen. If the deciding level

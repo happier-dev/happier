@@ -256,6 +256,11 @@ app or a headless client. Use the returned `anchor` with `settings.get` or
 `client_unavailable` requires a connected app for the indicated access.
 Settings changes follow the existing approval policy.
 
+For [how agents work and how work starts](/sessions/session-settings#how-agents-work-and-how-work-starts-03-development),
+`settings.get`, `settings.set` and `settings.reset` can also address a project,
+Team, Group, Home or Bot. So you can say “in this project, always show me the plan
+first”, and the agent saves it for that project.
+
 This is the default posture for in-session agents and, in unreleased 0.3
 development, external MCP clients. Happier-managed review, plan, delegate, and
 execution-run launch actions stay discoverable, but they are not promoted into

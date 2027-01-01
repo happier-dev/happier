@@ -432,7 +432,7 @@ export default {
           label: 'Clear default precedence',
           icon: 'plan',
           title: 'Clear default precedence',
-          text: 'Locked policy always wins: what your company or your Team has fixed. Otherwise the closest choice counts: this request → the step or Workflow → the preset → your own for the project (personal project) → the project → you (member) → Group (skipped if Groups disagree) → Team → Home → unlocked policy.',
+          text: 'Locked policy always wins: what your company or your Team has fixed. Otherwise the closest choice counts: this request → the step or Workflow → the Bot → the preset → your own for the project (personal project) → the project → you (member) → Group (skipped if Groups disagree) → Team → Home → unlocked policy.',
           pic: { ...TEAM_DEFAULTS, alt: 'Session defaults for the Acme team showing Machine, Agent, permission mode, model, and the credential each runs through.' },
           cap: 'Every default shows where the choice came from.',
         },

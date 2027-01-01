@@ -30,6 +30,61 @@ The root Session screen keeps the controls that affect how you work day to day:
 
 This keeps the root screen focused on common workflow choices instead of mixing them with large advanced settings groups.
 
+## How agents work and how work starts (0.3 development)
+
+These settings are part of unreleased 0.3 development. Set your own under
+**Settings → Coordination**. A project, a Team or a single start can have
+different ones.
+
+| Setting | What you can choose | Without a choice |
+| --- | --- | --- |
+| **Tell the lead if a helper goes quiet** | After 5, 10, 15, 20 or 30 minutes, or **Never** | After 10 minutes |
+| **If an account reaches its limit** | **Ask me**, **Wait for the reset** or **Use another account** | See [usage limits](/accounts/connected-services#continuing-after-a-usage-limit-in-03-development) |
+| **Helpers at the same time** | **No limit**, two, four or eight | **No limit** |
+| **Collect messages from other sessions** | Off, or for 1, 2, 5 or 10 minutes. What people write never waits. | For 2 minutes |
+| **Rounds of repair** | **None, ask me first**, one round, or up to three or five | Up to three rounds |
+| **Check-in** | After how many turns without you the agents pause, or never | After 5 turns |
+| **Big work** | **Start right away** or **Show me the plan first** | **Start right away** |
+| **Save as tasks** | **When it helps**, **Always** or **Only when I ask** | **When it helps** |
+
+### Where you can set them
+
+- **For yourself:** **Settings → Coordination**. The account limit is also under **Limits and usage**.
+- **For a project:** its [Session defaults](/organize/projects-and-worktrees#session-defaults-03-development), for you or for everyone.
+- **For a Team, a Group or a Home:** [**Defaults for members**](/accounts/teams#managed-session-preferences-03-development).
+- **For a preset:** **Add a setting** in the [preset editor](/agents/profiles#what-the-preset-editor-sets-unreleased-03-development).
+- **For a Bot:** **Add a setting** under **Settings** in the Bot's **Session info**. **Helpers at the same time** isn't offered there.
+- **For a Workflow or one step:** in the [Workflow editor](/extras/automations#settings-for-a-workflow-or-one-step-03-development). **Check-in** and **Rounds of repair** aren't offered there.
+- **For one start:** in New Session, press **+**, then **Options**. **Before it starts** shows what will count and where it comes from. Open **All options** to change something for this start only. A start in the cloud doesn't offer these options.
+
+Plugins and Agents can add settings of their own, such as
+[Reasoning summaries](/agents/codex#reasoning-summaries-unreleased-03-development) for Codex.
+They appear in sections named after the plugin or Agent, at the places it supports.
+
+### Which choice counts
+
+The closest choice counts. From closest to furthest:
+
+1. this start
+2. the Workflow step, then the Workflow
+3. the Bot
+4. the preset, then the Crew or Role
+5. what the lead passed on to a helper
+6. your own choice for the project
+7. the project's choice for everyone
+8. your own choice for all projects
+9. your Group, if your Groups agree
+10. the Team
+11. the Home
+12. what your company suggests
+
+A Team can fix a setting. That value counts before all of these. A value fixed by
+your company's [organization policy](/self-hosting/organization-policy#session-defaults) comes before the Team's.
+
+Every row shows where its value comes from. Remove your choice and the next one
+counts again. Work that is already running keeps the choices it started with.
+**Started with** in a session's **Info** lists them with their source.
+
 ## Session list organization (development integration)
 
 The 0.3 Session-list redesign is being integrated. Its new settings contract is

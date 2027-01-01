@@ -34,6 +34,7 @@ const BY_ITSELF = table('How a big job runs unless you change it', ['', 'From th
   ['Agents write to each other', 'Small messages wait for each other for two minutes. Urgent ones don’t.', 'Another time, or one by one.'],
   ['Two of them get talking', 'After five turns without you, they stop and ask.', 'Another number, or never.'],
   ['A helper goes quiet', 'After ten minutes its lead is told, once. The helper keeps working.', 'Sooner, later or never.'],
+  ['Something doesn’t work', 'Agents try to repair it up to three times. Then they ask you.', 'More rounds, fewer, or be asked right away.'],
   ['Tasks', 'Work is saved as tasks when that helps.', 'Always, or only when you ask.'],
 ]);
 

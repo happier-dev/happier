@@ -619,15 +619,34 @@ administrators manage them for a Team-owned project.
 In New Session, check the suggested values before you start. You can choose
 a different value where policy allows it.
 
-Your explicit choice takes priority over Group and Team preferences. An agreeing
-Group preference comes before the Team preference; conflicting Groups fall back
-to the Team. These preferences do not change your Account settings or grant access
-to a Machine, model or credential.
+Unless a value is fixed, your explicit choice takes priority over Group and Team
+preferences. An agreeing Group preference comes before the Team preference;
+conflicting Groups fall back to the Team. These preferences do not change your
+Account settings or grant access to a Machine, model or credential.
 
 Only a locked [organization policy](/self-hosting/organization-policy) fixes the
 permission value and shows **Managed by** the organization. An unlocked policy
 supplies a fallback below personal, Group and Team choices. The policy file is
 local to the desktop machine; browser and mobile clients do not read it.
+
+#### Settings for how agents work
+
+**Defaults for members** also has **While agents work** and **How work starts**, for
+example for quiet helpers, account limits, repairs and plans. Agents and plugins
+can add a section with their own settings. See
+[all settings and which choice counts](/sessions/session-settings#how-agents-work-and-how-work-starts-03-development).
+
+For each of these settings, the Team chooses:
+
+- **Members can change this**: members start with the value and may choose something else.
+- **Fixed**: the value counts for all work in the Team, also before a member's own choice. Only an organization policy comes before it.
+
+A Group, a project and a Home can suggest a value, but can't fix it.
+
+If a value is fixed, members see **Fixed by** and the Team's name. They can ask
+somebody who may change it. Their own choice is kept and counts again once the
+value is free. A change counts from the next start; running work keeps the choices
+it started with.
 
 ## Archiving a Team
 

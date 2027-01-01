@@ -33,6 +33,11 @@ Actions. Session roles start conversations; background-run roles start runs.
 Review and Plan have their own launch controls, and **Second opinion** starts
 the read-only role. Existing sessions can join the tree through **Put under**.
 
+In unreleased 0.3 development, you can choose how many helpers work at the same
+time, when the lead hears that a helper went quiet, and how long messages from
+other sessions wait for each other. See
+[How agents work and how work starts](/sessions/session-settings#how-agents-work-and-how-work-starts-03-development).
+
 Workers copy the lead's resolved roles and notes when they start. Later edits
 reach existing reporting sessions through `session.roles.apply_to_reports`,
 and only for sessions owned by the same account. Ordinary birth and Apply
