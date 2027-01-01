@@ -6,9 +6,31 @@ import { PluginSourceCustodyV1Schema } from '@happier-dev/protocol/plugins/runti
 import type { PluginMachineMaterializationRefV1 } from '@happier-dev/protocol';
 import type { ActionCaller, ActionPluginCaller } from '@happier-dev/protocol/actions';
 import type { PluginInvocationCaller } from '@happier-dev/plugin-sdk';
+import { buildQualifiedPluginContributionKey, createPluginContributionIdentity } from '@happier-dev/protocol/plugins/contribution-identity';
 import { arePluginMachineExecutionOriginsEqual, getPluginMachineExecutionOriginRef } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import type { PluginMachineExecutionOriginV1 } from '@happier-dev/protocol';
 import { resolvePluginMachineExecutionOrigin } from '@/plugins/runtime/resolvePluginMachineExecutionOrigin';
+
+/** The admitted plugin caller in its SDK shape. Without complete host-stamped provenance there is no plugin caller. */
+export function projectPluginInvocationCaller(
+    caller: ActionCaller | null | undefined,
+): Extract<PluginInvocationCaller, Readonly<{ kind: 'plugin' }>> | undefined {
+    if (caller?.kind !== 'plugin' || !caller.contributionLocalId || !caller.occurrenceId || !caller.sourceCustody) return undefined;
+    return {
+        kind: 'plugin',
+        pluginId: caller.pluginId,
+        contribution: {
+            id: caller.contributionLocalId,
+            qualifiedId: caller.contributionQualifiedId ?? buildQualifiedPluginContributionKey(
+                createPluginContributionIdentity({ pluginId: caller.pluginId, localId: caller.contributionLocalId }),
+            ),
+        },
+        occurrenceId: caller.occurrenceId,
+        sourceCustody: caller.sourceCustody,
+        ...(caller.materialization ? { materialization: caller.materialization } : {}),
+        ...(caller.originSurface ? { originSurface: caller.originSurface } : {}),
+    };
+}
 
 /** Stamp only the current origin that agrees with the already admitted caller custody. */
 export async function resolvePluginInvocationCallerExecutionOrigin(

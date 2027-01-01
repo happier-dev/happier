@@ -41,6 +41,7 @@ import type { AdmittedManagedProviderOperationExecutionRequest } from './managed
 import { projectContributedActionFailure } from './contributedActionFailure';
 import { withActionAutomationNoticesV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectAutomationInvocationCaller } from '@/daemon/workflows/workflowActionAdmission';
+import { projectPluginInvocationCaller } from '../services/actionCaller';
 import { logger } from '@/ui/logger';
 
 const admittedProjectedActionDefinitions = new WeakSet<ActionDefinitionV1>();
@@ -181,7 +182,9 @@ export function createCommittedContributedActionInvoker(input: Readonly<{
     const { mountedSelectedActionInput, ...approvalContext } = context;
     const initiatingCaller = context.actionCaller;
     // Keep Workflow authorization on the host. The plugin receives the Automation occurrence in its existing SDK shape.
-    const caller = input.inheritedInvocation?.caller ?? projectAutomationInvocationCaller(initiatingCaller);
+    // A call relayed from the App arrives with its plugin caller already admitted; the handler sees that same caller.
+    const caller = input.inheritedInvocation?.caller ?? projectAutomationInvocationCaller(initiatingCaller)
+      ?? projectPluginInvocationCaller(initiatingCaller);
     const expectedContributorOccurrenceId = context.expectedContributedActionOccurrenceId;
     // Default-only markers select native confirmation policy; only a bound
     // digest carries Account relay consent for this exact invocation.

@@ -1,8 +1,6 @@
-import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { createPluginContributionIdentity } from '@happier-dev/protocol/plugins/contribution-identity';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
-import { resolvePluginInvocationCallerExecutionOrigin } from '../services/actionCaller';
+import { projectPluginInvocationCaller, resolvePluginInvocationCallerExecutionOrigin } from '../services/actionCaller';
 import { projectContributedActionFailure } from './contributedActionFailure';
 
 import type { InvokeContributedAction } from '../services/actions';
@@ -26,12 +24,8 @@ export function createHostContributedActionInvoker(params: Readonly<{
 }>): NonNullable<ActionExecutorDeps['invokeContributedAction']> {
     return async ({ action, input, context, requiredDangerLevel, signal }) => {
         const caller = context.actionCaller;
-        if (
-            caller?.kind !== 'plugin'
-            || !caller.contributionLocalId
-            || !caller.occurrenceId
-            || !caller.sourceCustody
-        ) {
+        const invocationCaller = projectPluginInvocationCaller(caller);
+        if (caller?.kind !== 'plugin' || !invocationCaller) {
             return {
                 ok: false,
                 errorCode: 'plugin_action_caller_unavailable',
@@ -39,7 +33,7 @@ export function createHostContributedActionInvoker(params: Readonly<{
             };
         }
         const callerMaterialization = caller.materialization;
-        const callerOccurrenceId = caller.occurrenceId;
+        const callerOccurrenceId = invocationCaller.occurrenceId;
         const invocationSignal = signal ?? context.signal ?? new AbortController().signal;
         const resolveCurrentOrigin = params.resolveCurrentPluginExecutionOrigin
             ? (currentSignal?: AbortSignal) => params.resolveCurrentPluginExecutionOrigin!(caller.pluginId, currentSignal)
@@ -97,24 +91,7 @@ export function createHostContributedActionInvoker(params: Readonly<{
                 ...(context.contributedActionExecutionOrigin.expectedExecutionRouting === undefined ? {} : {
                     expectedExecutionRouting: context.contributedActionExecutionOrigin.expectedExecutionRouting }),
             } : {}),
-            caller: {
-                kind: 'plugin',
-                pluginId: caller.pluginId,
-                contribution: {
-                    id: caller.contributionLocalId,
-                    qualifiedId: caller.contributionQualifiedId ?? buildQualifiedPluginContributionKey(
-                        createPluginContributionIdentity({
-                            pluginId: caller.pluginId,
-                            localId: caller.contributionLocalId,
-                        }),
-                    ),
-                },
-                occurrenceId: callerOccurrenceId,
-                sourceCustody: caller.sourceCustody,
-                ...(callerMaterialization ? { materialization: callerMaterialization } : {}),
-                ...(executionOrigin === undefined ? {} : { executionOrigin }),
-                ...(caller.originSurface ? { originSurface: caller.originSurface } : {}),
-            },
+            caller: { ...invocationCaller, ...(executionOrigin === undefined ? {} : { executionOrigin }) },
             ...(context.defaultSessionId ? { sessionId: context.defaultSessionId } : {}),
             signal: invocationSignal,
         });
