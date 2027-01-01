@@ -213,7 +213,7 @@ export type PlanTaskSaveOffer = {
 export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, title, milestones, tasks, visible, answered, changePlanId, deliveryKey, begunTaskIds, selectTasksBeforeSave, trackerDestination: offeredDestination }: OfferedPlan) {
     const home = serverId ?? resolveServerIdForSessionIdFromLocalCache(sessionId);
     const { binding, executeCaptured, executeValue, isCurrent, ready, resolution } = useMountedActionExecution(home);
-    const trackerPress = usePlanTrackerPress(executeCaptured);
+    const trackerPress = usePlanTrackerPress(executeCaptured, sessionId);
     const scope = resolution.kind === 'bound' ? resolution.scope : null;
     const accountId = scope?.accountId;
     const scopedServerId = scope?.serverId;

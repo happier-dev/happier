@@ -6,6 +6,7 @@ import { PluginContributesV2Schema } from '@happier-dev/protocol/plugins/contrib
 import type { PluginJsonValueV2 } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import { computePluginUiArtifactFileSetSha256DigestV1, computePluginUiArtifactSha256DigestV1, PluginUiArtifactsManifestEntryV2Schema } from '@happier-dev/protocol/plugins/ui';
 import type { PluginAccountApi } from '@happier-dev/plugin-sdk';
+import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { TRIAGE_TASKS_COPY_JOB_ACTION_REF_V1 } from '@happier-dev/triage-protocol/v1';
 import { onTestFinished } from 'vitest';
 
@@ -41,7 +42,7 @@ function readPlain(row: KvItem): { t: 'plain'; v: Record<string, unknown> } {
  * The App ships Triage and runs its Account Actions itself. As on a chat page, no plugin page is open.
  * Only the packaged code is replaced: `copyJob` answers the tracker copy.
  */
-export async function installShippedTriage(copyJob: (input: PluginJsonValueV2) => Promise<unknown>) {
+export async function installShippedTriage(copyJob: (input: PluginJsonValueV2, context: PluginAccountActionContext) => Promise<unknown>) {
     const admitted = ingestPluginManifestV2(TRIAGE_MANIFEST);
     if (!admitted.ok) throw new Error('Expected the Triage manifest');
     const { manifest } = admitted;

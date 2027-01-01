@@ -4,6 +4,7 @@ import type { TriageTaskCreationDestinationV1 } from '@happier-dev/protocol/task
 
 import type { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { readMachineTargetForSession } from '@/sync/ops/sessionMachineTarget';
 
 type Press = Readonly<{ account: ServerAccountScopeLifetime; jobTaskId: string; destination: TriageTaskCreationDestinationV1; state: SavedJobTrackerPress }>;
 type Confirmations = readonly { taskId: string; expectedVersion: number }[];
@@ -15,7 +16,7 @@ export function readPlanTrackerPress(press: Press | null, account: ServerAccount
         && areServerAccountScopesEqual(press.account.scope, account?.scope) ? press : undefined;
 }
 
-export function usePlanTrackerPress(execute: ReturnType<typeof useMountedActionExecution>['executeCaptured']) {
+export function usePlanTrackerPress(execute: ReturnType<typeof useMountedActionExecution>['executeCaptured'], sessionId: string) {
     const [press, setPress] = React.useState<Press | null>(null);
     const latest = React.useRef<Press | null>(null);
     const send = React.useCallback((account: ServerAccountScopeLifetime, jobTaskId: string, destination: TriageTaskCreationDestinationV1, selection: Send) => {
@@ -37,12 +38,14 @@ export function usePlanTrackerPress(execute: ReturnType<typeof useMountedActionE
         const settle = (result: TriageCopyJobResultV1) => publish({
             kind: 'settled', result: mergeSavedJobTrackerCopy(previous, result, { jobTaskId, targets }),
         });
+        // The App makes the copy itself, but a tracker is reached through a computer: the one this chat runs on.
+        const machineId = readMachineTargetForSession({ ...account.scope, sessionId })?.machineId;
         void execute(account, 'action.invoke', {
             action: TRIAGE_TASKS_COPY_JOB_ACTION_REF_V1,
             input: { v: 1, jobTaskId, destination, ...('automatic' in selection
                 ? { automaticTasks: selection.automatic }
                 : { taskIds: selection.taskIds, ...(selection.confirmed.length ? { confirmMissingTasks: selection.confirmed } : {}) }) },
-        }, { retainEffectResult: true, onApprovalPending: () => publish({ kind: 'waiting', ...progress }) }).then(result => {
+        }, { retainEffectResult: true, ...(machineId ? { executionRunTargetMachineId: machineId } : {}), onApprovalPending: () => publish({ kind: 'waiting', ...progress }) }).then(result => {
             if (!result.ok) {
                 if (result.effectAttempted === false) settle({ kind: 'refused', reason: result.errorCode ?? 'task_tracker_copy_unavailable' });
                 else publish({ kind: 'unknown', ...progress });
@@ -52,6 +55,6 @@ export function usePlanTrackerPress(execute: ReturnType<typeof useMountedActionE
             if (parsed.success) settle(parsed.data);
             else publish({ kind: 'unknown', ...progress });
         }, () => publish({ kind: 'unknown', ...progress }));
-    }, [execute]);
+    }, [execute, sessionId]);
     return { press, send };
 }

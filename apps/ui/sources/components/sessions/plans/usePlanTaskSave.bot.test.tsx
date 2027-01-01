@@ -40,6 +40,11 @@ afterEach(async () => {
 const botId = 'shop-bot';
 const startAction = { pluginId: 'happier.triage', localId: TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1 };
 const tracker = { source: { pluginId: 'happier.linear', localId: 'issues' }, sourceInstanceId: '199bcf49-ad27-419a-9954-7a2c661b313d', kindId: 'issue' };
+// A tracker makes its issue on a computer. This daemon Action stands in for it.
+const trackerEntry = { entryRef: { source: tracker.source, kindId: 'issue', collisionScope: 'owner', entryId: 'issue' }, sourceInstanceId: tracker.sourceInstanceId,
+    display: { locator: { v: 1, displayPath: 'Issue', routingToken: 'issue' }, scopeLabel: 'Shop', title: 'Issue' } };
+const trackerWrite = { v: 1, workspaceMode: 'reference_only', ...trackerEntry, destination: { kind: 'existing', serverId: 'srv_plan_save', sessionId: botId },
+    delivery: { kind: 'send', configuredText: true, idempotencyKey: 'tracker-write', returnResult: true, attachments: [{ ...trackerEntry, title: 'Issue' }] }, finalOpen: 'suppressed' };
 const giveBuild = new Map([['build', { kind: 'bot' as const, id: botId, name: 'Shop Bot' }]]);
 
 it.each(['ready', 'refused', 'two presses', 'mixed', 'shared writable', 'read-only', 'Bot reply lost', 'all Bot work returned', 'own computer comes back', 'with a tracker'] as const)('starts saved Bot work through the existing Task Start (%s)', async scenario => {
@@ -169,9 +174,12 @@ it.each(['ready', 'refused', 'two presses', 'mixed', 'shared writable', 'read-on
         storage.getState().applyMachines(machines, true, { sourceServerId: serverId, sourceAccountId: 'owner' });
     publishMachines(scenario === 'own computer comes back' ? [] : shared ? [foreignMachine, ownMachine] : [alternative, ownMachine]);
     storage.getState().markMachineListSettled(serverId);
-    await installShippedTriage(async input => {
+    await installShippedTriage(async (input, context) => {
         const copy = TriageCopyJobInputV1Schema.parse(input);
         if (!('jobTaskId' in copy)) throw new Error('Expected the saved job');
+        // A tracker writes on a computer, as this daemon Action does.
+        // Nothing answers it here; what counts is which computer was asked.
+        await context.services.actions.execute(startAction, trackerWrite).catch(() => {});
         copies.push(copy.automaticTasks?.map(({ title }) => title) ?? []);
         return { kind: 'copied', jobTaskId: copy.jobTaskId, items: (copy.automaticTasks ?? []).map(({ taskId }) => ({ taskId, outcome: {
             kind: 'made', entryRef: { source: tracker.source, kindId: 'issue', collisionScope: 'shop', entryId: taskId },
@@ -182,7 +190,8 @@ it.each(['ready', 'refused', 'two presses', 'mixed', 'shared writable', 'read-on
             reader: { readCurrentUiContext: () => null, resolveCurrentUiCommand: () => null, subscribe: () => () => {} } })));
     const tasks = scenario === 'mixed' || scenario === 'with a tracker' ? [{ id: 'build', title: 'Build' }, { id: 'lead-task', title: 'Lead Task' }]
         : [{ id: 'build', title: 'Build' }];
-    if (scenario === 'with a tracker') storage.getState().applySessions([createSessionFixture({ id: home.offer.sessionId, serverId })]);
+    if (scenario === 'with a tracker') storage.getState().applySessions([createSessionFixture({ id: home.offer.sessionId, serverId,
+        metadata: { path: '/shop', host: 'workstation', homeDir: '/home/lead', machineId: 'workstation' } })]);
     const card = await home.mount({ ...home.offer, visible: false, tasks,
         ...(scenario === 'with a tracker' ? { trackerDestination: tracker } : {}) });
 
@@ -248,6 +257,8 @@ it.each(['ready', 'refused', 'two presses', 'mixed', 'shared writable', 'read-on
         await vi.waitFor(() => expect(copies).toHaveLength(1));
         expect(copies[0]).toEqual(expect.arrayContaining(['Build', 'Lead Task']));
         expect(copies[0]).toHaveLength(3);
+        await vi.waitFor(() => expect(rpc.state.requests.filter(request => JSON.stringify(request).includes('tracker-write'))
+            .map(({ machineId }) => machineId)).toEqual(['workstation']));
     } else expect(copies).toEqual([]);
     if (scenario === 'all Bot work returned') {
         const taskId = saved[0]!.taskId;
