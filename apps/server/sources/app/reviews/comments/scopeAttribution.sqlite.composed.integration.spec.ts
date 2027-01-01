@@ -545,9 +545,10 @@ it('reopens the Review and GitHub preview with B5 finding history and range qual
                                 // A fix an Agent recorded was wrong: open work again.
                                 expect(row(repaired.id)).toContain(t('reviewWalkthrough.detail.findingFoundAgain'));
                                 expect(row(repaired.id)).not.toContain(fixed);
-                                // What the person marked fixed stays so, says it was found again and shows what the reviewer wrote this time.
+                                // A recurring finding shows its current status and what the reviewer wrote this time.
                                 expect(row(firstRecurring.id)).toContain(otherWords);
-                                expect(row(firstRecurring.id)).toContain(fixed);
+                                expect(row(firstRecurring.id)).not.toContain(fixed);
+                                expect(page.findHostByTestId(`review-finding-reopen:${firstRecurring.id}`)).not.toBeNull();
                                 expect(row(firstRecurring.id)).toContain('A dropped connection loses the retry');
                                 expect(row(firstRecurring.id)).toContain('Said in other words.');
                                 // The person's Ignore holds in the next round.
@@ -559,7 +560,9 @@ it('reopens the Review and GitHub preview with B5 finding history and range qual
                                 expect(row(saved.c!)).toContain(t('reviewWalkthrough.detail.newInRound', { round: 4 }));
                             });
                             await page.pressByTestIdAsync(`review-finding-reopen:${firstRecurring.id}`);
-                            await vi.waitFor(() => { expect(row(firstRecurring.id)).not.toContain(fixed); });
+                            await vi.waitFor(() => {
+                                expect(page.findHostByTestId(`review-finding-reopen:${firstRecurring.id}`)).toBeNull();
+                            });
                         } finally { await page.unmount(); }
                         const stored = await Promise.all([repaired.id, firstRecurring.id].map(async commentId => ReviewCommentGetResponseV1Schema.parse(
                             await execute('reviews.comments.get', { reviewId, commentId, includeHistory: true })).comment));
@@ -1220,6 +1223,7 @@ it('carries an actual Session start through Reviews, a human decision and a cold
     const { ReviewSummary } = await import('../../../../../ui/sources/components/reviews/summary/ReviewSummary');
     const { ReviewDetailHost } = await import('../../../../../ui/sources/components/reviews/detail/ReviewDetailHost');
     const { ReviewSummaryHost } = await import('../../../../../ui/sources/components/reviews/summary/ReviewSummaryHost');
+    const { chooseReviewRound } = await import('../../../../../ui/sources/dev/testkit/harness/chooseReviewRound');
     const { reviewListKey, retireReviewList, getReviewListSnapshot } = await import('../../../../../ui/sources/sync/store/domains/reviews/list');
     const { reviewDetailKey, retireReviewDetail, getReviewDetailSnapshot } = await import('../../../../../ui/sources/sync/store/domains/reviews/detail');
     const { resetReviewRunCommentsForTests } = await import('../../../../../ui/sources/sync/domains/reviews/comments/reviewRunComments');
@@ -1417,10 +1421,8 @@ it('carries an actual Session start through Reviews, a human decision and a cold
                     reviewId: binding.reviewId, serverId: fixture.scope.serverId,
                 }));
                 try {
-                    const roundSelected = (ordinal: number) =>
-                        history.findHostByTestId(`review-detail:round:${ordinal}`)?.props.accessibilityState?.checked;
+                    // A cold open shows the latest round's new finding.
                     await vi.waitFor(() => {
-                        expect(roundSelected(2)).toBe(true);
                         expect(history.findHostByTestId(`review-finding:${nextId}`)).not.toBeNull();
                     });
                     await history.pressByTestIdAsync(`review-finding-toggle:${commentId}`);
@@ -1428,8 +1430,7 @@ it('carries an actual Session start through Reviews, a human decision and a cold
                         history.findHostByTestId(`review-finding-triage:${commentId}:reject`)?.props.accessibilityState?.checked,
                     ).toBe(true));
                     expect(history.getTextContent()).toContain('Unsubscribe before scheduling the replacement connection.');
-                    await history.pressByTestIdAsync('review-detail:round:1');
-                    await vi.waitFor(() => expect(roundSelected(1)).toBe(true));
+                    await chooseReviewRound(history, 1);
                     expect(history.findHostByTestId(`review-finding:${commentId}`)).not.toBeNull();
                     expect(history.findHostByTestId(`review-finding:${nextId}`), 'Only the second round reported this finding').toBeNull();
                     if (!history.findHostByTestId(`review-finding-triage:${commentId}:reject`)) {

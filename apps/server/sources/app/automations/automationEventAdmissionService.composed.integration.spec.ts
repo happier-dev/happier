@@ -4679,11 +4679,11 @@ describe("Automation Event admission", () => {
         }, undefined, readWorkflowActionFieldTextEncodingV1(action.inputSchema, "handoff"))).toEqual({
             task: "fix", configuredActionId: "fix", sessionChoice: { kind: "new" }, delivery: "send",
             agentChoice: { kind: "target", targetKey },
-            context: { kind: "entry", entry: { sourceInstanceId, entryRef: {
+            context: { kind: "entry", entry: { entryRef: {
                 source: { pluginId: eventRef.pluginId, localId: "github-forge" },
                 collisionScope: "github:77", kindId: "issue", entryId: "12",
             } } },
-            evidence: [{ kind: "entry", entry: { sourceInstanceId, entryRef: {
+            evidence: [{ kind: "entry", entry: { entryRef: {
                 source: { pluginId: eventRef.pluginId, localId: "github-forge" },
                 collisionScope: "github:77", kindId: "issue", entryId: "12",
             } } }],
