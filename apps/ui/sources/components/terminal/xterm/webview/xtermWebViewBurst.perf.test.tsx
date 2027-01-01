@@ -36,12 +36,28 @@ vi.mock('react-native-unistyles', async () => {
 });
 
 vi.mock('./xtermWebViewAssets.generated', () => ({
-    XTERM_WEBVIEW_BUNDLE_JS: '',
     XTERM_WEBVIEW_CSS: '',
+    requireXtermWebViewBundleAsset: () => 'xterm-burst-test-asset',
+}));
+vi.mock('expo-asset', () => ({
+    Asset: {
+        fromModule: (asset: string) => ({
+            localUri: `file:///app/assets/${asset}`,
+            downloadAsync: async () => {},
+        }),
+    },
 }));
 
 const { XtermWebViewSurface } = await import('./XtermWebViewSurface.native');
+const { loadXtermWebViewRuntime } = await import('./xtermWebViewRuntime');
 import type { XtermWebViewSurfaceHandle } from './XtermWebViewSurface.native';
+
+const { File: ExpoFile } = await import('expo-file-system');
+const burstRuntimeFile = new ExpoFile('file:///app/assets/xterm-burst-test-asset');
+if (!burstRuntimeFile.exists) {
+    await burstRuntimeFile.write(new TextEncoder().encode('/* offline xterm burst bundle */'));
+}
+await loadXtermWebViewRuntime();
 
 afterEach(() => {
     standardCleanup();

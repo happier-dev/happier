@@ -1,4 +1,4 @@
-import { XTERM_WEBVIEW_BUNDLE_JS, XTERM_WEBVIEW_CSS } from './xtermWebViewAssets.generated';
+import { XTERM_WEBVIEW_CSS } from './xtermWebViewAssets.generated';
 import { XTERM_READABILITY_OPTIONS } from '../readability';
 import { XTERM_WEBVIEW_HELPERS_JS } from './xtermWebViewHelpers.generated';
 import type { XtermFindColors } from '../findEngine';
@@ -29,6 +29,8 @@ export function buildXtermWebViewHtml(params: Readonly<{
     allowCdnFallback: boolean;
     readOnly?: boolean;
     interactionContract?: TerminalRendererInteractionContract;
+    /** Offline Xterm runtime loaded from its packaged asset; empty uses CDN fallback only when allowCdnFallback=true. */
+    embeddedBundle?: string;
 }>): string {
     const maxChunkBytes = clampNumber(params.maxChunkBytes, 64_000, 8_000, 256_000);
     const fontSizePx = clampNumber(params.fontSizePx, 13, 8, 40);
@@ -40,7 +42,7 @@ export function buildXtermWebViewHtml(params: Readonly<{
         params.interactionContract ?? buildTerminalRendererInteractionContract('xterm-webview'),
     );
 
-    const embeddedBundle = typeof XTERM_WEBVIEW_BUNDLE_JS === 'string' ? XTERM_WEBVIEW_BUNDLE_JS.trim() : '';
+    const embeddedBundle = typeof params.embeddedBundle === 'string' ? params.embeddedBundle.trim() : '';
     const embeddedCss = typeof XTERM_WEBVIEW_CSS === 'string' ? XTERM_WEBVIEW_CSS.trim() : '';
     const hasEmbeddedBundle = embeddedBundle.length > 0;
 

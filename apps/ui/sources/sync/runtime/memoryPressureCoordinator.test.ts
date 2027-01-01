@@ -77,6 +77,7 @@ describe('W55-B H4: unified native memory-pressure owner (native only, preserves
         const pdfjs = await import('@/components/ui/media/pdf/pdfjsWebViewRuntime');
         const codemirror = await import('@/components/ui/code/editor/bridge/codemirrorWebViewRuntime');
         const tiptap = await import('@/components/ui/markdown/editor/bridge/tiptapWebViewRuntime');
+        const xterm = await import('@/components/terminal/xterm/webview/xtermWebViewRuntime');
         const streamHtml = await import('@/components/stream/renderers/webview/html');
 
         // Seed user state that MUST remain 100% intact across memoryWarning and background transitions.
@@ -127,6 +128,7 @@ describe('W55-B H4: unified native memory-pressure owner (native only, preserves
         const clearPdfjsSpy = vi.spyOn(pdfjs, 'clearLoadedPdfjsWebViewRuntime');
         const clearCodeMirrorSpy = vi.spyOn(codemirror, 'clearLoadedCodeMirrorWebViewRuntime');
         const clearTiptapSpy = vi.spyOn(tiptap, 'clearLoadedTiptapWebViewRuntime');
+        const clearXtermSpy = vi.spyOn(xterm, 'clearLoadedXtermWebViewRuntime');
         const clearStreamSpy = vi.spyOn(streamHtml, 'clearLoadedStreamWebViewSource');
         harness.emit('memoryWarning');
         await vi.waitFor(() => {
@@ -135,6 +137,7 @@ describe('W55-B H4: unified native memory-pressure owner (native only, preserves
             expect(clearPdfjsSpy).toHaveBeenCalledTimes(1);
             expect(clearCodeMirrorSpy).toHaveBeenCalledTimes(1);
             expect(clearTiptapSpy).toHaveBeenCalledTimes(1);
+            expect(clearXtermSpy).toHaveBeenCalledTimes(1);
             expect(clearStreamSpy).toHaveBeenCalledTimes(1);
             expect(derivedItems.readTranscriptDerivedItemsCacheEntry('s-active', 16).linearItemsCache).toBeNull();
         });

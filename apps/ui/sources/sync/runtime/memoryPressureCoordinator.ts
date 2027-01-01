@@ -92,7 +92,7 @@ export function registerNativeMemoryPressureShedder(shedder: NativeMemoryPressur
 
 /**
  * Installs the default native refreshable-cache shedders (`expo-image` decoded memory cache,
- * derived transcript list/turn caches, and the reloadable Mermaid, PDF.js, CodeMirror, TipTap, and Stream WebView runtime scripts).
+ * derived transcript list/turn caches, and the reloadable Mermaid, PDF.js, CodeMirror, TipTap, Xterm, and Stream WebView runtime scripts).
  * Never drops drafts, transcript continuity, scroll position, or user state. No-op on web.
  */
 export function installDefaultNativeMemoryPressureShedders(): () => void {
@@ -155,6 +155,14 @@ export function installDefaultNativeMemoryPressureShedders(): () => void {
             shed: async () => {
                 const { clearLoadedTiptapWebViewRuntime } = await import('@/components/ui/markdown/editor/bridge/tiptapWebViewRuntime');
                 clearLoadedTiptapWebViewRuntime();
+            },
+        }),
+        registerNativeMemoryPressureShedder({
+            id: 'xterm-webview-runtime-script',
+            triggers: ['memory_warning', 'background'],
+            shed: async () => {
+                const { clearLoadedXtermWebViewRuntime } = await import('@/components/terminal/xterm/webview/xtermWebViewRuntime');
+                clearLoadedXtermWebViewRuntime();
             },
         }),
         registerNativeMemoryPressureShedder({

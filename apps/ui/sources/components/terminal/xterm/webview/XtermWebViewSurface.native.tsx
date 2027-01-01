@@ -19,6 +19,10 @@ import {
     estimateXtermWebViewTextWriteBytes,
 } from './writeQueue';
 import { buildXtermWebViewHtml } from './xtermWebViewHtml';
+import {
+    loadXtermWebViewRuntime,
+    readLoadedXtermWebViewRuntime,
+} from './xtermWebViewRuntime';
 import type { FindEngine, EmbeddedTerminalWriteOptions } from '../../embedded/embeddedTerminalRendererHandle';
 import { resolveXtermFindColors } from '../findColors';
 import { createWebViewFindEngine } from './findBridge';
@@ -156,13 +160,20 @@ export const XtermWebViewSurface = React.forwardRef<XtermWebViewSurfaceHandle, X
             theme.colors.text.primary, theme.dark, theme.colors.find]);
         const bootOptions = React.useRef({ ...appearance, readOnly: props.readOnly === true });
         bootOptions.current = { ...appearance, readOnly: props.readOnly === true };
+        const [runtime, setRuntime] = React.useState<string | null | undefined>(() => readLoadedXtermWebViewRuntime());
         // Changing the HTML source replaces the guest. Apply live appearance over the bridge.
-        const html = React.useMemo(() => buildXtermWebViewHtml({
-            ...bootOptions.current,
-            maxChunkBytes,
-            allowCdnFallback,
-            interactionContract: buildTerminalRendererInteractionContract('xterm-webview'),
-        }), [allowCdnFallback, maxChunkBytes, reloadNonce]);
+        const html = React.useMemo(
+            () => (runtime === undefined || (runtime === null && !allowCdnFallback)
+                ? ''
+                : buildXtermWebViewHtml({
+                    ...bootOptions.current,
+                    maxChunkBytes,
+                    allowCdnFallback,
+                    interactionContract: buildTerminalRendererInteractionContract('xterm-webview'),
+                    embeddedBundle: runtime ?? '',
+                })),
+            [allowCdnFallback, maxChunkBytes, reloadNonce, runtime],
+        );
 
         const webViewSource = React.useMemo(() => ({ html }), [html]);
         const containerStyle = React.useMemo(
@@ -196,6 +207,7 @@ export const XtermWebViewSurface = React.forwardRef<XtermWebViewSurfaceHandle, X
             readyRef.current = false;
             bootRetryCountRef.current = 0;
             bootFailureReportedRef.current = false;
+            setRuntime((current) => (current === null ? readLoadedXtermWebViewRuntime() : current));
             clearLiveWriteBatch();
             clearBootReadyTimeout();
         }, [allowCdnFallback, clearBootReadyTimeout, clearLiveWriteBatch, maxChunkBytes]);
@@ -258,6 +270,7 @@ export const XtermWebViewSurface = React.forwardRef<XtermWebViewSurfaceHandle, X
         }));
         const onFindEngineRef = React.useRef(props.onFindEngine); onFindEngineRef.current = props.onFindEngine;
         React.useEffect(() => {
+            if (!html) return;
             onFindEngineRef.current?.(null);
             findBridge.retire();
             return () => { onFindEngineRef.current?.(null); findBridge.retire(); };
@@ -336,6 +349,7 @@ export const XtermWebViewSurface = React.forwardRef<XtermWebViewSurfaceHandle, X
             clearBootReadyTimeout();
             if (!wasReady && bootRetryCountRef.current < XTERM_WEBVIEW_BOOT_RETRY_LIMIT) {
                 bootRetryCountRef.current += 1;
+                setRuntime((current) => (current === null ? readLoadedXtermWebViewRuntime() : current));
                 setReloadNonce((value) => value + 1);
                 return;
             }
@@ -343,7 +357,26 @@ export const XtermWebViewSurface = React.forwardRef<XtermWebViewSurfaceHandle, X
         }, [clearBootReadyTimeout, findBridge, reportRendererFailure]);
 
         React.useEffect(() => {
-            if (readyRef.current) return;
+            if (runtime !== undefined) return;
+            let active = true;
+            const generation = activeWebViewGenerationRef.current;
+            void loadXtermWebViewRuntime().then(
+                (script) => {
+                    if (active) setRuntime(script);
+                },
+                () => {
+                    if (!active) return;
+                    setRuntime(null);
+                    if (!allowCdnFallback) {
+                        handleWebViewBootFailure(generation, XTERM_WEBVIEW_LOAD_ERROR_CODE);
+                    }
+                },
+            );
+            return () => { active = false; };
+        }, [allowCdnFallback, handleWebViewBootFailure, reloadNonce, runtime]);
+
+        React.useEffect(() => {
+            if (readyRef.current || !html) return;
             const timeout = setTimeout(() => {
                 handleWebViewBootFailure(reloadNonce, XTERM_WEBVIEW_READY_TIMEOUT_CODE);
             }, XTERM_WEBVIEW_BOOT_READY_TIMEOUT_MS);
@@ -550,17 +583,19 @@ export const XtermWebViewSurface = React.forwardRef<XtermWebViewSurfaceHandle, X
                 testID={props.testID}
                 style={containerStyle}
             >
-                <MemoizedWebView
-                    ref={webViewRef}
-                    source={webViewSource}
-                    style={XTERM_WEBVIEW_STYLE}
-                    keyboardDisplayRequiresUserAction={false}
-                    onMessage={handleMessage}
-                    onError={handleWebViewError}
-                    onContentProcessDidTerminate={handleContentProcessDidTerminate}
-                    onRenderProcessGone={handleRenderProcessGone}
-                    key={`xterm-webview-${reloadNonce}`}
-                />
+                {html.length > 0 && (
+                    <MemoizedWebView
+                        ref={webViewRef}
+                        source={webViewSource}
+                        style={XTERM_WEBVIEW_STYLE}
+                        keyboardDisplayRequiresUserAction={false}
+                        onMessage={handleMessage}
+                        onError={handleWebViewError}
+                        onContentProcessDidTerminate={handleContentProcessDidTerminate}
+                        onRenderProcessGone={handleRenderProcessGone}
+                        key={`xterm-webview-${reloadNonce}`}
+                    />
+                )}
             </View>
         );
     },

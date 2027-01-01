@@ -1,7 +1,14 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { chromium, type Browser, type Page } from 'playwright';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { resolveChromiumExecutable } from '@/dev/testkit/render/measureWebLayout';
 import { buildXtermWebViewHtml } from './xtermWebViewHtml';
+
+const XTERM_WEBVIEW_BUNDLE_JS = readFileSync(
+    fileURLToPath(new URL('./xtermWebViewAssets.generated.bundle', import.meta.url)),
+    'utf8',
+);
 
 type GuestMessage = { type: string; payload: { data?: string; text?: string; url?: string } };
 type HostWindow = Window & { ReactNativeWebView: { postMessage: (value: string) => void }; guestMessages: GuestMessage[] };
@@ -18,6 +25,7 @@ async function withGuest(output: string, run: (page: Page) => Promise<void>) {
             body: buildXtermWebViewHtml({
                 theme: { backgroundColor: '#000', textColor: '#fff', cursorColor: '#fff', selectionBackgroundColor: '#222', isDark: true },
                 fontSizePx: 14, lineHeightPx: 18, maxChunkBytes: 64_000, allowCdnFallback: false,
+                embeddedBundle: XTERM_WEBVIEW_BUNDLE_JS,
             }),
         }));
         await page.addInitScript(() => {

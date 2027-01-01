@@ -85,6 +85,7 @@ describe('W78 Web Cold Bundle & Chunk P1 cost contracts', () => {
         expect(hasDynamicImportOrRequire(src, '@/components/ui/media/pdf/pdfjsWebViewRuntime')).toBe(false);
         expect(hasDynamicImportOrRequire(src, '@/components/ui/code/editor/bridge/codemirrorWebViewRuntime')).toBe(false);
         expect(hasDynamicImportOrRequire(src, '@/components/ui/markdown/editor/bridge/tiptapWebViewRuntime')).toBe(false);
+        expect(hasDynamicImportOrRequire(src, '@/components/terminal/xterm/webview/xtermWebViewRuntime')).toBe(false);
         expect(hasDynamicImportOrRequire(src, '@/components/stream/renderers/webview/html')).toBe(false);
         expect(hasDynamicImportOrRequire(src, 'expo-image')).toBe(false);
         const mod = await import('@/sync/runtime/memoryPressureCoordinator.web');

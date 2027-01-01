@@ -55,7 +55,11 @@ export const generators = [
     { run: ['--input-type=module', '--eval', "const { buildPageEditPreviewBundle } = await import('./apps/ui/scripts/buildPageEditPreviewBundle.mjs'); await buildPageEditPreviewBundle({ uiPackageDir: process.cwd() + '/apps/ui' });"],
       name: 'pageEditPreviewBundle', writes: ['apps/ui/sources/sync/domains/browser/pageEdits/previewBundle.generated.ts'] },
     { run: ['apps/ui/tools/xterm/buildXtermWebViewBundle.mjs'],
-      writes: ['Assets', 'Helpers'].map(part => `apps/ui/sources/components/terminal/xterm/webview/xtermWebView${part}.generated.ts`) },
+      writes: [
+        'apps/ui/sources/components/terminal/xterm/webview/xtermWebViewAssets.generated.ts',
+        'apps/ui/sources/components/terminal/xterm/webview/xtermWebViewAssets.generated.bundle',
+        'apps/ui/sources/components/terminal/xterm/webview/xtermWebViewHelpers.generated.ts',
+      ] },
     { run: ['apps/ui/tools/mermaid/buildMermaidWebViewBundle.mjs'], writes: ['apps/ui/sources/components/markdown/mermaidWebViewBundle.generated'] },
     { run: ['apps/server/scripts/generatePublicProfileFontCoverage.mjs'],
       writes: ['apps/server/sources/app/account/profile/render/publicProfileFontCoverage.generated.ts'] },
