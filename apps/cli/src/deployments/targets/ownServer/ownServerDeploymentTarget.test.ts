@@ -6186,6 +6186,13 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
                     expect(receipt.content.machineResults[0]?.steps).not.toContainEqual(expect.objectContaining({
                         id: 'own-server-candidate-cleanup', state: 'succeeded' }));
                     await docker.setImageInspectionOutput(null);
+                    expect(await docker.readContainerIds()).toEqual([]);
+                    await docker.setNativeInventoryUnavailable(true);
+                    expect(await target.executeMember({ request, machineId: 'machine-a', installationId: 'installation-a',
+                        phase: 'cleanup', selectedDeploymentId: receipt.deployment.id })).toMatchObject({
+                        ok: false, errorCode: 'service_unavailable',
+                    });
+                    await docker.setNativeInventoryUnavailable(false);
                 }
                 if (scenario === 'cleanup_native_candidate') {
                     expect(await target.executeMember({ request, machineId: 'machine-a', installationId: 'installation-a',
@@ -6196,7 +6203,7 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
                 const cleaned = await target.executeMember({ request, machineId: 'machine-a', installationId: 'installation-a',
                     phase: 'cleanup', selectedDeploymentId: receipt.deployment.id });
                 // A failure before generation registration leaves no native generation to remove.
-                expect(cleaned).toMatchObject({ ok: true });
+                expect(cleaned, JSON.stringify(cleaned)).toMatchObject({ ok: true });
                 if (scenario === 'cleanup_without_candidate') expect(runtimeAcquisitions - acquisitionsBeforeCleanup).toBe(0);
                 if (scenario === 'cleanup_native_candidate') expect(runtimeAcquisitions - acquisitionsBeforeCleanup).toBeGreaterThan(0);
                 expect(receipt.content.machineResults[0]?.steps).toContainEqual(expect.objectContaining({

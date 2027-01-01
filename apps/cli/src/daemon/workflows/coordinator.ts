@@ -1385,6 +1385,12 @@ function persistedFailure(record: WorkflowCoordinatorInvocation, automationCause
       return new WorkflowLeafFailure(recoverable ? 'interrupted' : 'outcome_uncertain', code);
     }
     case 'failed': {
+      if (record.blockKind === 'group' || record.blockKind === 'if' || record.blockKind === 'loop'
+        || record.blockKind === 'parallel' || record.blockKind === 'workflow') {
+        // Structural frames already settle the authored failure policy. A
+        // retryable interruption stays in needs_attention.
+        return new WorkflowLeafFailure('failed', code, true, undefined, record.reasonMessage, record.failureCause);
+      }
       if (record.execution?.kind === 'action') {
         const action = ActionIdSchema.safeParse(record.execution.actionId);
         const completion = action.success ? getActionSpec(action.data).completion : undefined;

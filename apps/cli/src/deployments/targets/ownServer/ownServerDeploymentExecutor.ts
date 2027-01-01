@@ -48,6 +48,7 @@ import {
 import { normalizeNativeComposePlatform } from '@/daemon/local/services/launch/nativeComposeImageIdentity';
 import { DeploymentNativeCleanupWarningV1Schema, type DeploymentNativeCleanupWarningV1 } from '@happier-dev/protocol/deployments/deploymentReceiptResultV1';
 import { produceEnvironmentProjectServices } from '@/daemon/local/services/launch/projectDeclarations';
+import { DEPLOYMENT_SERVICE_NOT_RUNNING_REASON_V1 } from '@happier-dev/deployments/projection/deploymentHealthAggregate';
 import { restoreOwnServerDeploymentServices } from './restoreOwnServerDeploymentServices';
 import { machineNativeEffectAdmission, MachineNativeEffectAdmissionError, type MachineNativeEffectContext } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
 import { isProjectNativeProcessUncertain } from '@/plugins/runtime/lifecycle/contributions/targetProjectNativeAdapters';
@@ -1648,12 +1649,13 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     if (handles.some(handle => !handle || handle.deploymentId !== receipt.deployment.id)) {
                         // The native recovery owner distinguishes an absent candidate
                         // from an unobservable generation and restores surviving handles.
-                        const unavailable = await restoreOwnServerDeploymentServices({ serverId: host.serverId,
+                        const recoveryRows = await restoreOwnServerDeploymentServices({ serverId: host.serverId,
                             machineId: host.machineId, installationId: input.installationId, receipt,
                             owner: runtime.projectManagedServices, signal: snapshot.signal,
                             isCurrent: () => !snapshot.signal.aborted });
-                        if (unavailable.length) refuse({ ok: false, errorCode: 'service_unavailable',
-                            error: 'Candidate native inventory is unavailable', failureCause: unavailable[0]?.failureCause });
+                        const unavailable = recoveryRows.find(row => row.health?.reason !== DEPLOYMENT_SERVICE_NOT_RUNNING_REASON_V1);
+                        if (unavailable) refuse({ ok: false, errorCode: 'service_unavailable',
+                            error: 'Candidate native inventory is unavailable', failureCause: unavailable.failureCause });
                         handles = resolveHandles();
                     }
                     for (const handle of handles) {

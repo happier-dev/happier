@@ -508,7 +508,8 @@ it('retains a terminal native build failure from Deploy without authorizing repl
     });
     expect(first).toMatchObject({ state: 'failed', reason: 'native_build_failed' });
     expect(store.list().find(row => row.blockId === 'visitor-finish')).toMatchObject({ lifecycle: 'completed' });
-    await expect(coordinator.run(runInput)).resolves.toMatchObject({ reason: 'native_build_failed' });
+    // The executor can lose its claim after the group is saved and before the Home settles the Run.
+    await expect(coordinator.run(runInput)).resolves.toMatchObject({ state: 'failed', reason: 'native_build_failed' });
     expect(nativeRequests.filter(request => request.args[0] === 'buildx' && request.args[1] === 'bake'
       && !request.args.includes('--print'))).toHaveLength(1);
     expect(nativeRequests.some(request => request.args.includes('up'))).toBe(false);
