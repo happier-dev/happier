@@ -102,6 +102,25 @@ describe('ModalProvider', () => {
         expect(screen.findAllByType(DummyModalB).length).toBe(1);
     });
 
+    it('shows a dialog that a page opens while it mounts together with the provider', async () => {
+        const { ModalProvider } = await import('./ModalProvider');
+        const { Modal } = await import('./ModalManager');
+        let answer: boolean | undefined;
+        function ColdRoute() {
+            React.useEffect(() => {
+                void Modal.confirm('title', 'message').then((value) => { answer = value; });
+            }, []);
+            return null;
+        }
+
+        const screen = await renderProviderWithChildren({ ModalProvider }, React.createElement(ColdRoute));
+
+        const dialogs = screen.findAllByType('WebAlertModal' as never);
+        expect(dialogs).toHaveLength(1);
+        await act(async () => { dialogs[0]!.props.onConfirm(true); });
+        expect(answer).toBe(true);
+    });
+
     it('only enables the backdrop on the top-most modal', async () => {
         const { ModalProvider } = await import('./ModalProvider');
         const { Modal } = await import('./ModalManager');

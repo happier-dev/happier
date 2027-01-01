@@ -10452,6 +10452,9 @@ settingsSession: {
     // Used across connect flows and settings
     authenticateTerminal: "认证终端",
     pasteUrlFromTerminal: "粘贴来自您终端的认证 URL",
+    linkDeviceConfirmTitle: "要链接新设备吗？",
+    linkDeviceConfirmDescription: "新设备将获得对您账户的完全访问权限。仅当您正在设置自己的设备时才继续。",
+    linkDeviceConfirmAction: "链接设备",
     deviceLinkedSuccessfully: "设备链接成功",
     terminalConnectedSuccessfully: "终端连接成功",
     terminalAlreadyConnected: "连接已使用",

@@ -4,6 +4,7 @@ import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-
 import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
 import crypto from "node:crypto";
+import { createAccountContentPublicKeyBindingMessage } from "@happier-dev/protocol";
 
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { registerKeyChallengeAuthRoute } from "./registerKeyChallengeAuthRoute";
@@ -95,6 +96,33 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
             success: true,
             token: expect.any(String),
         });
+
+        await app.close();
+        harness.resetEnv();
+    });
+
+    it("refuses an account's published content key signature as a sign-in", async () => {
+        const app = createTestApp();
+        registerKeyChallengeAuthRoute(app);
+        await app.ready();
+
+        const signing = tweetnacl.sign.keyPair();
+        const contentKey = tweetnacl.box.keyPair();
+        const publishedMessage = createAccountContentPublicKeyBindingMessage(contentKey.publicKey);
+        const publishedSignature = tweetnacl.sign.detached(publishedMessage, signing.secretKey);
+
+        const res = await app.inject({
+            method: "POST",
+            url: "/v1/auth",
+            payload: {
+                publicKey: privacyKit.encodeBase64(new Uint8Array(signing.publicKey)),
+                challenge: privacyKit.encodeBase64(new Uint8Array(publishedMessage)),
+                signature: privacyKit.encodeBase64(new Uint8Array(publishedSignature)),
+            },
+        });
+
+        expect(res.statusCode).toBe(401);
+        expect(res.json()).not.toHaveProperty("token");
 
         await app.close();
         harness.resetEnv();

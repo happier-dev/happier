@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
 import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
+import { createAccountContentPublicKeyBindingMessage } from "@happier-dev/protocol";
 
 import { db } from "@/storage/db";
 import { connectRoutes } from "./connectRoutes";
@@ -294,6 +295,59 @@ describe("connectRoutes (external auth finalize) (integration)", () => {
         });
         expect(identity?.providerUserId).toBe(String(githubProfile.id));
         expect(identity?.providerLogin).toBe("octocat");
+
+        await app.close();
+    });
+
+    it("refuses another account's published content key signature as proof of its key", async () => {
+        applyGithubExternalAuthFinalizeEnv(harness);
+
+        const kp = tweetnacl.sign.keyPair();
+        const publicKeyHex = privacyKit.encodeHex(new Uint8Array(kp.publicKey));
+        const publishedMessage = createAccountContentPublicKeyBindingMessage(tweetnacl.box.keyPair().publicKey);
+        const publishedSignature = tweetnacl.sign.detached(publishedMessage, kp.secretKey);
+        const victim = await db.account.create({ data: { publicKey: publicKeyHex }, select: { id: true } });
+
+        const pending = "oauth_pending_replayPublishedA1";
+        const context = ["auth", "external", "github", "pending", pending, publicKeyHex];
+        await db.repeatKey.create({
+            data: {
+                key: pending,
+                value: JSON.stringify({
+                    flow: "auth",
+                    provider: "github",
+                    publicKeyHex,
+                    profileEnc: privacyKit.encodeBase64(
+                        encryptString([...context, "profile"], JSON.stringify({ id: 666, login: "intruder", name: "Intruder" })),
+                    ),
+                    accessTokenEnc: privacyKit.encodeBase64(encryptString(context, "tok_intruder")),
+                    suggestedUsername: "intruder",
+                    usernameRequired: false,
+                    usernameReason: null,
+                }),
+                expiresAt: new Date(Date.now() + 60_000),
+            },
+        });
+
+        const app = createTestApp();
+        connectRoutes(app as any);
+        await app.ready();
+
+        const res = await app.inject({
+            method: "POST",
+            url: "/v1/auth/external/github/finalize",
+            headers: { "content-type": "application/json" },
+            payload: {
+                pending,
+                publicKey: privacyKit.encodeBase64(new Uint8Array(kp.publicKey)),
+                challenge: privacyKit.encodeBase64(new Uint8Array(publishedMessage)),
+                signature: privacyKit.encodeBase64(new Uint8Array(publishedSignature)),
+            },
+        });
+
+        expect(res.statusCode).toBe(400);
+        expect(res.json()).toEqual({ error: "invalid-signature" });
+        expect(await db.accountIdentity.count({ where: { accountId: victim.id } })).toBe(0);
 
         await app.close();
     });

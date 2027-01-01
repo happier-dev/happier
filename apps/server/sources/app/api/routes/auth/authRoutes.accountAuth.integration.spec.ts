@@ -177,7 +177,7 @@ describe("authRoutes (account auth request) (integration)", () => {
         await app.close();
     });
 
-    it("returns authorized with plaintext token from /v1/auth/account/request", async () => {
+    it("never gives the approved sign-in to someone who only knows the public key from the QR code", async () => {
         const { publicKeyBase64 } = createAccountKeypair();
 
         const account = await db.account.create({
@@ -188,9 +188,6 @@ describe("authRoutes (account auth request) (integration)", () => {
 
         const app = createTestApp();
         authRoutes(app as any);
-        app.get("/_test/whoami", { preHandler: (app as any).authenticate }, async (request: any) => {
-            return { userId: request.userId };
-        });
         await app.ready();
 
         const createRes = await app.inject({
@@ -208,25 +205,13 @@ describe("authRoutes (account auth request) (integration)", () => {
         });
         expect(approveRes.statusCode).toBe(200);
 
-        const authorizedRes = await app.inject({
+        const polledRes = await app.inject({
             method: "POST",
             url: "/v1/auth/account/request",
             payload: { publicKey: publicKeyBase64 },
         });
-        expect(authorizedRes.statusCode).toBe(200);
-        const json = authorizedRes.json() as any;
-        expect(json.state).toBe("authorized");
-        expect(typeof json.token).toBe("string");
-        expect(json.tokenEncrypted).toBeUndefined();
-        expect(typeof json.response).toBe("string");
-
-        const whoamiRes = await app.inject({
-            method: "GET",
-            url: "/_test/whoami",
-            headers: { authorization: `Bearer ${json.token}` },
-        });
-        expect(whoamiRes.statusCode).toBe(200);
-        expect(whoamiRes.json()).toEqual({ userId: account.id });
+        expect(polledRes.statusCode).toBe(200);
+        expect(polledRes.json()).toEqual({ state: "requested" });
 
         await app.close();
     });

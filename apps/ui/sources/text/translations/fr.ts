@@ -10242,6 +10242,9 @@ settingsSession: {
         // Used across connect flows and settings
         authenticateTerminal: 'Authentifier le terminal',
         pasteUrlFromTerminal: 'Colle l’URL d’authentification depuis ton terminal',
+        linkDeviceConfirmTitle: 'Lier un nouvel appareil ?',
+        linkDeviceConfirmDescription: 'Le nouvel appareil aura un accès complet à ton compte. Continue uniquement si tu configures ton propre appareil en ce moment.',
+        linkDeviceConfirmAction: 'Lier l’appareil',
         deviceLinkedSuccessfully: 'Appareil lié avec succès',
         terminalConnectedSuccessfully: 'Terminal connecté avec succès',
         terminalAlreadyConnected: 'Connexion déjà utilisée',

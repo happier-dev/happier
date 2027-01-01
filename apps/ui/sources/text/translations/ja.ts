@@ -11048,6 +11048,9 @@ settingsSession: {
     // Used across connect flows and settings
     authenticateTerminal: "ターミナルを認証",
     pasteUrlFromTerminal: "ターミナルから認証URLを貼り付けてください",
+    linkDeviceConfirmTitle: "新しいデバイスをリンクしますか？",
+    linkDeviceConfirmDescription: "新しいデバイスはあなたのアカウントに完全にアクセスできるようになります。今、自分のデバイスを設定している場合のみ続行してください。",
+    linkDeviceConfirmAction: "デバイスをリンク",
     deviceLinkedSuccessfully: "デバイスが正常にリンクされました",
     terminalConnectedSuccessfully: "ターミナルが正常に接続されました",
     terminalAlreadyConnected: "接続は既に使用されています",

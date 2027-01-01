@@ -2,6 +2,7 @@ import { verifyAccountContentPublicKeyBinding } from "@happier-dev/protocol";
 import { createHash } from "node:crypto";
 import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
+import { verifyAccountKeyProof } from "@/app/auth/verifyAccountKeyProof";
 import { z } from "zod";
 
 import { type Fastify } from "../../../types";
@@ -71,7 +72,7 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
         if (signatureBytes.length !== tweetnacl.sign.signatureLength) {
             return reply.code(400).send({ error: "invalid-signature" });
         }
-        const signatureOk = tweetnacl.sign.detached.verify(challengeBytes, signatureBytes, publicKeyBytes);
+        const signatureOk = verifyAccountKeyProof({ challenge: challengeBytes, signature: signatureBytes, publicKey: publicKeyBytes });
         if (!signatureOk) {
             return reply.code(400).send({ error: "invalid-signature" });
         }

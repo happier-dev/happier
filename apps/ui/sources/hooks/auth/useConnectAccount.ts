@@ -27,7 +27,15 @@ export function useConnectAccount(options?: UseConnectAccountOptions) {
             await Modal.alertAsync(t('common.error'), t('modals.invalidAuthUrl'), [{ text: t('common.ok') }]);
             return false;
         }
-        
+
+        // A link or a scanned code can come from anybody, and approving it hands over the whole account.
+        const confirmed = await Modal.confirm(
+            t('modals.linkDeviceConfirmTitle'),
+            t('modals.linkDeviceConfirmDescription'),
+            { confirmText: t('modals.linkDeviceConfirmAction'), cancelText: t('common.cancel') },
+        );
+        if (!confirmed) return false;
+
         setIsLoading(true);
         try {
             const publicKey = decodeBase64(parsed.publicKeyB64Url, 'base64url');

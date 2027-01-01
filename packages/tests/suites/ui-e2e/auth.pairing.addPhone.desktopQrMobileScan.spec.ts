@@ -251,6 +251,9 @@ test.describe('ui e2e: add your phone (desktop QR → mobile scan)', () => {
         await page.goto(`${uiBaseUrl}/account?accountConnectKey=${encodeURIComponent(key)}&supportsCredentialVariants=1`, {
           waitUntil: 'domcontentloaded',
         });
+        // Opening a link hands nothing over: the person agrees first.
+        await expect(page.getByTestId('web-modal-confirm')).toHaveText('Link device', { timeout: 60_000 });
+        await page.getByTestId('web-modal-confirm').click();
         return await approval;
       };
 

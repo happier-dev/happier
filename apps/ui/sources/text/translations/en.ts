@@ -10288,6 +10288,9 @@ settingsSession: {
         // Used across connect flows and settings
         authenticateTerminal: 'Authenticate Terminal',
         pasteUrlFromTerminal: 'Paste the authentication URL from your terminal',
+        linkDeviceConfirmTitle: 'Link a new device?',
+        linkDeviceConfirmDescription: 'The new device gets full access to your account. Only continue if you are setting up your own device right now.',
+        linkDeviceConfirmAction: 'Link device',
         deviceLinkedSuccessfully: 'Device linked successfully',
         terminalConnectedSuccessfully: 'Terminal connected successfully',
         terminalAlreadyConnected: 'Connection Already Used',

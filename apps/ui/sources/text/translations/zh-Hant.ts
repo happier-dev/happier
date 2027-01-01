@@ -8908,6 +8908,9 @@ settingsSession: {
         // Used across connect flows and settings
         authenticateTerminal: '驗證終端',
         pasteUrlFromTerminal: '貼上來自您終端的驗證 URL',
+        linkDeviceConfirmTitle: '要連結新裝置嗎？',
+        linkDeviceConfirmDescription: '新裝置將取得您帳戶的完整存取權。僅在您正在設定自己的裝置時才繼續。',
+        linkDeviceConfirmAction: '連結裝置',
         deviceLinkedSuccessfully: '裝置連結成功',
         terminalConnectedSuccessfully: '終端連線成功',
         terminalAlreadyConnected: '連線已使用',
