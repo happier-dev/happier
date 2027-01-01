@@ -38,7 +38,7 @@ import {
   unexpectedWorkflowDefinitions,
   workflowDaemonProcess,
   writeSessionReadiness,
-} from './composedWorkflowHarness.testkit';
+} from './composedWorkflowHarness.composed.testkit';
 import { WorkflowRunGetResultV1Schema, type WorkflowRunUpdateResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkflowRunRevisionSubmissionV1Schema, workflowRunRevisionRecordIdV1, type WorkflowRunRevisionAdmittedSubmissionV1, type WorkflowRunRevisionRecordV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { BROWSER_REQUEST_RULES_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';

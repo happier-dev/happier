@@ -22,7 +22,7 @@ import {
   unexpectedWorkflowDefinitions,
   workflowDaemonProcess,
   writeSessionReadiness,
-} from './composedWorkflowHarness.testkit';
+} from './composedWorkflowHarness.composed.testkit';
 import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { DEFAULT_SESSION_AUTO_FOLLOW_PREFERENCES_V1, DEFAULT_SESSION_FOLLOW_CREATION_POLICIES_V1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { SESSION_FOLLOW_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/api';

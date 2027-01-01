@@ -23,7 +23,7 @@ import {
   unexpectedWorkflowDefinitions,
   workflowDaemonProcess,
   writeSessionReadiness,
-} from './composedWorkflowHarness.testkit';
+} from './composedWorkflowHarness.composed.testkit';
 import { readWorkflowRunStepSettingsV1, workflowRunUpdateRequestDigestV1 } from '@happier-dev/protocol/workflows/workflowRunRevisionV1';
 import { openWorkflowRunRevisionRecordV1, sealWorkflowRunRevisionStoredEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { buildMentionRefForKindV1, MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
