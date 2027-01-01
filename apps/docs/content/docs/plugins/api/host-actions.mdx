@@ -25982,7 +25982,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `session.plan.offer`
 
-**Offer a plan** — Show or update the plan in your own Session. Use wait when the person or setting asks you to wait. Use continue for very large work when you can go ahead with parts that are right either way. List begun parts with their titles and the plan Task IDs where applicable. Publishing creates no Tasks.
+**Offer a plan** — Show or update the plan in your own Session. Use wait when the person or setting asks you to wait. Use continue for very large work when you can go ahead with parts that are right either way. For a step with smaller planned parts, list their names in plan.tasks[].parts. List parts already begun separately, with their titles and the plan Task IDs where applicable. Publishing creates no Tasks.
 
 - Safety: `safe`; side effect: `write`.
 - Approval: `none` result; `deferred` flow.
