@@ -175,6 +175,7 @@ vi.mock('@/components/sessions/model/useSessionMachineTarget', async (importOrig
     ...await importOriginal<typeof import('@/components/sessions/model/useSessionMachineTarget')>(),
     useSessionMachineTarget: () => ({ machineId: 'machine-1', basePath: '/repo' }),
     useSessionMachineDisplayTarget: () => ({ machineId: 'machine-1', basePath: '/repo' }),
+    useSessionPluginMachineId: () => 'machine-1',
 }));
 
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/usePreferredServerIdForSession', () => ({

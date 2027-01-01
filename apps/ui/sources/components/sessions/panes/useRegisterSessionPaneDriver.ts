@@ -3,7 +3,7 @@ import { SESSION_PLUGIN_UI_SECTIONS } from '@/sync/domains/plugins/ui/projection
 import { useOptionalAppPaneContext } from '@/components/appShell/panes/AppPaneProvider';
 import type { PaneDriver } from '@/components/appShell/panes/types';
 import { useScopedPluginUiProjection } from '@/components/plugins/projection/useScopedPluginUiProjection';
-import { useSessionMachineDisplayTarget } from '@/components/sessions/model/useSessionMachineTarget';
+import { useSessionPluginMachineId } from '@/components/sessions/model/useSessionMachineTarget';
 import { usePreferredServerIdForSession } from '@/sync/runtime/orchestration/serverScopedRpc/usePreferredServerIdForSession';
 import { RIGHT_SIDEBAR_BUILTIN_TABS } from '@/components/appShell/rightSidebar/rightSidebarBuiltinTabs';
 import { createSessionPaneSurfaceScope } from '@/components/sessions/plugins/useSessionPluginRuntime';
@@ -101,12 +101,12 @@ export function useRegisterSessionPaneDriver(
     // The registered PaneDriver is the sole target/currentness producer for
     // this scope. AppPane receives these facts; it must not reconstruct a
     // Session target from `scopeId` or issue a competing projection lookup.
-    const sessionMachineTarget = useSessionMachineDisplayTarget(
-        suppliedPluginRuntime ? '' : sessionId,
-        suppliedPluginRuntime ? null : explicitServerId,
-    );
     const inferredServerId = usePreferredServerIdForSession({ serverId: explicitServerId, sessionId });
     const serverId = String(suppliedPluginRuntime?.serverId ?? explicitServerId ?? '').trim() || inferredServerId;
+    const sessionPluginMachineId = useSessionPluginMachineId(
+        suppliedPluginRuntime ? '' : sessionId,
+        suppliedPluginRuntime ? null : serverId,
+    );
     const scopeId = React.useMemo(
         () => options?.scopeId ?? createSessionPaneScopeId(sessionId, serverId, instanceKey),
         [instanceKey, options?.scopeId, serverId, sessionId],
@@ -124,7 +124,7 @@ export function useRegisterSessionPaneDriver(
         return true;
     }, [openDetailsTab]);
     const pluginProjection = useScopedPluginUiProjection({
-        machineId: suppliedPluginRuntime ? null : sessionMachineTarget?.machineId ?? null,
+        machineId: sessionPluginMachineId,
         serverId: suppliedPluginRuntime ? null : serverId,
         enabled: suppliedPluginRuntime === undefined && options?.registerDriver !== false,
         sections: SESSION_PLUGIN_UI_SECTIONS,
@@ -135,7 +135,7 @@ export function useRegisterSessionPaneDriver(
         accountLifetime: pluginProjection.accountLifetime,
         phase: pluginProjection.phase,
         interactionEnabled: pluginProjection.interactionEnabled,
-        machineId: sessionMachineTarget?.machineId ?? null,
+        machineId: sessionPluginMachineId,
         serverId,
         platform: pluginProjection.platform,
     } satisfies SessionPluginRuntimeState;
