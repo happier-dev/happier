@@ -268,7 +268,7 @@ export async function readPrivateBrokerValueRecipientKeys(store: Store, input: R
     entryDigest: string; restoredAt?: number; ownerSigningPublicKey: string;
     recipients: readonly Readonly<{ accountId: string; permissionRef?: BrokerPermissionRefV1; signingPublicKey: string }>[];
 }>): Promise<{ ok: true; keys: ReadonlyMap<string, string> }
-    | ReturnType<typeof brokerUnavailable> | ReturnType<typeof heldBack>> {
+    | ReturnType<typeof brokerUnavailable> | ReturnType<typeof heldBack> | ReturnType<typeof signerUnavailable>> {
     const accounts = input.recipients.map(({ accountId }) => accountId);
     if (new Set(accounts).size !== accounts.length) return brokerUnavailable();
     const directOnly = input.recipients.filter(({ permissionRef }) => !permissionRef);

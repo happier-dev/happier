@@ -506,11 +506,12 @@ export async function prepareTeamCredentialRecipientMaterialInTx(
         if (sourceCurrentness.brokerHeld && row.accountId === resource.custodianAccountId) continue;
         const binding = bindings.get(row.accountId);
         if (!binding) continue;
+        const entitlement = entitlements.get(row.accountId);
         recipients.push({
             recipientAccountId: row.accountId,
             recipientMode: binding.mode,
             recipientContentPublicKeyFingerprint: binding.fingerprint,
-            ...(sourceCurrentness.brokerHeld && entitlements.get(row.accountId)?.mayBroker === false
+            ...(sourceCurrentness.brokerHeld && entitlement?.ok && !entitlement.mayBroker
                 ? { brokerValueOnly: true as const } : {}),
             ...(binding.format === "encrypted-other" ? {
                 signedXWingRecipient: binding.current.signedXWingRecipient,
