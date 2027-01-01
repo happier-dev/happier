@@ -594,8 +594,16 @@ it('labels a new Backlog Task from its Created rule and keeps work for its Ready
   vi.useFakeTimers({ toFake: ['Date'] });
   const { collection } = createInMemoryAccountCollection({ definition: TASK_EVENT_CHECKPOINTS, pluginId: PLUGIN_MANIFEST.id });
   const materialization = { pluginId: PLUGIN_MANIFEST.id, machineId: 'machine', materializationId: 'triage' };
-  const watcher = { services: { actions, storage: { account: { collection: () => collection } } },
-    signal: new AbortController().signal, materialization } as BackgroundServiceContext;
+  const services = { actions, storage: { account: { collection: () => collection } } } as unknown as PluginServices;
+  const watcher = {
+    surface: 'background',
+    plugin: { id: PLUGIN_MANIFEST.id, version: PLUGIN_MANIFEST.version },
+    contribution: { id: 'task-event-watcher', qualifiedId: `${PLUGIN_MANIFEST.id}/backgroundServices/task-event-watcher` },
+    invokedAtMs: Date.now(),
+    services,
+    signal: new AbortController().signal,
+    materialization,
+  } satisfies BackgroundServiceContext;
   const listeners = new Set<(event: { payload: unknown }) => Promise<void>>();
   const host = { subscribe(target: { eventId: string }, callback: (event: { payload: unknown }) => Promise<void>) {
     if (target.eventId === '@happier/account/entities-invalidated') listeners.add(callback);
