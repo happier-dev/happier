@@ -284,7 +284,7 @@ describe('internal Task Action captured Account authority', () => {
         const completedBy = { kind: 'session', sessionId: 'private-finisher' } as const;
         const resource = TaskResourceV1Schema.parse({ ...address, version: 3, access: 'owner', encryptionMode: 'plain', encryptedDataKey: null,
             content: { t: 'plain', v: { id: 'shared', title: 'Shared Task', notes: 'Shareable notes', done: true, state: 'completed',
-                completedAt: 2, completedBy, createdAt: 1, updatedAt: 2, createdBy: 'owner', parentId: 'private-parent',
+                completedAt: 2, completedBy, createdAt: 1, updatedAt: 2, createdBy: 'owner', group: true, parentId: 'private-parent',
                 planOrigin: { sessionId: 'private-lead', source: { kind: 'plan_run', id: 'plan' }, digest: 'saved' } } } });
         const parent = TaskResourceV1Schema.parse({ ...resource, taskId: 'private-parent', content: { t: 'plain',
             v: { id: 'private-parent', title: 'Private parent', done: false, createdAt: 1, updatedAt: 1 } } });
@@ -326,7 +326,7 @@ describe('internal Task Action captured Account authority', () => {
             ? survivingAccess === null
                 ? { status: 404, body: { error: 'task_not_found' } }
                 : { body: { ...address, access: survivingAccess, grants: [] } }
-            : { body: { ...address, access: 'admin', grants: [
+            : { body: { ...address, access: 'admin', ownerDisplayName: 'Olga', grants: [
                 { principal, accessLevel: 'admin', createdByAccountId: 'other', createdAt: 1, display: { name: 'Viewer' } },
             ] } },
         });
@@ -339,6 +339,7 @@ describe('internal Task Action captured Account authority', () => {
             await vi.waitFor(() => expect(hook.getCurrent().disclosure?.title).toBe('Previously readable'));
             expect(hook.getCurrent().editTitle).toBeTypeOf('function');
             expect(hook.getCurrent().model.grants).toHaveLength(1);
+            expect(hook.getCurrent().model.owner?.principal).toMatchObject({ ref: { kind: 'account', accountId: 'other' }, displayName: 'Olga' });
             await act(async () => { hook.getCurrent().actions.requestRemove(principal); });
             await act(async () => { hook.getCurrent().actions.confirmRemove(principal); });
             await vi.waitFor(() => expect(hook.getCurrent().model.grants).toEqual([]));

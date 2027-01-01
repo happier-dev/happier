@@ -55,6 +55,7 @@ type Mutation =
   | Readonly<{ kind: 'remove'; principal: PrincipalRefV1 }>;
 type Roster = Readonly<{
   ownerAccountId: string;
+  ownerDisplayName?: string | null;
   access: ResourceCallerAccessV1 | null;
   grants: readonly TaskAccessGrantRowV1[];
 }>;
@@ -203,6 +204,7 @@ export function useTaskShareController(
           issue: undefined,
           roster: {
             ownerAccountId: access.roster.ownerAccountId,
+            ownerDisplayName: access.roster.ownerDisplayName,
             access: access.roster.access,
             grants: access.roster.grants,
           },
@@ -447,11 +449,12 @@ export function useTaskShareController(
     ],
   );
   const owner =
-    roster && roster.ownerAccountId === scope.accountId
+    roster
       ? {
           principal: presentSharePrincipal({
             ref: { kind: 'account', accountId: roster.ownerAccountId },
-            profile: viewerProfile,
+            name: roster.ownerDisplayName,
+            profile: roster.ownerAccountId === scope.accountId ? viewerProfile : null,
             viewerAccountId: scope.accountId,
           }),
         }
