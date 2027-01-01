@@ -113,9 +113,10 @@ async function measureDecisionsAt(width: number) {
   try {
     const layout = await measureWebLayout(host, {
       viewport: { width: 1000, height: 900 },
+      texts: [TITLE, ITEMS[0]!.subtitle],
       settle: (replay) => act(replay),
     });
-    return { letGo: layout.rect('keep-stack-let-go'), keep: layout.rect('keep-stack-keep') };
+    return { title: layout.textRects(TITLE)[0]!, place: layout.textRects(ITEMS[0]!.subtitle)[0]!, letGo: layout.rect('keep-stack-let-go'), keep: layout.rect('keep-stack-keep') };
   } finally {
     await act(async () => root.unmount());
     host.remove();
@@ -133,6 +134,14 @@ it('keeps Let go and Keep side by side on a desktop sheet', async () => {
   const { letGo, keep } = await measureDecisionsAt(528);
   expect(keep.left).toBeGreaterThanOrEqual(letGo.right);
   expect(keep.top).toBeCloseTo(letGo.top, 0);
+});
+
+it('ends the card\u2019s title line with where and when, and drops them beneath it on a phone sheet (lab lhKeep)', async () => {
+  const wide = await measureDecisionsAt(528);
+  expect(wide.place.left).toBeGreaterThanOrEqual(wide.title.right);
+  expect(wide.place.top).toBeLessThan(wide.title.bottom);
+  const phone = await measureDecisionsAt(326);
+  expect(phone.place.top).toBeGreaterThanOrEqual(phone.title.bottom - 1);
 });
 
 // The sheet is `md` (560 px, list 528) on a desktop. On a 390 px phone its list is 286 px wide, and Open with

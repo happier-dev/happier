@@ -32,7 +32,7 @@ export type PileBarActions = Readonly<{
  * Empty now and Undo after a move (never "freed": the space is not back yet), and "freed" only when it
  * is. Presentational: it takes the pile's state and the words for its note; the Storage tab mounts it
  * docked through `StoragePileDock`, and an agent's proposal card can mount the same bar.
- * On a phone it is one line and one button (PM 8).
+ * On a phone it is one line and one button (PM 8); with Keep beside Review its words stand above the two (lab `lhTable`).
  */
 export const PileBar = React.memo(function PileBar(
   props: Readonly<
@@ -136,10 +136,13 @@ export const PileBar = React.memo(function PileBar(
           : bar.kind === 'freed'
             ? t('machineStorage.pile.goneForGood', { count: bar.count })
             : '';
+  const stacked = props.compact && bar.kind === 'ready' && props.keepAction !== undefined;
+  const buttonSize = stacked ? 'sheet' as const : 'small' as const;
+  const buttonStyle = stacked ? styles.stackedButton : undefined;
   const actions = (
-    <View style={styles.actions}>
+    <View style={[styles.actions, stacked ? styles.stackedActions : null]}>
       {bar.kind === 'ready' && props.keepAction ? (
-        <RoundButton testID="machine-storage-pile-keep" size="small" display="inverted"
+        <RoundButton testID="machine-storage-pile-keep" size={buttonSize} style={buttonStyle} display="secondary"
           title={props.keepAction.label} onPress={props.keepAction.onPress} />
       ) : null}
       {bar.kind === 'ready' && props.onClear && !props.compact ? (
@@ -154,7 +157,8 @@ export const PileBar = React.memo(function PileBar(
       {bar.kind === 'ready' && props.onReview ? (
         <RoundButton
           testID="machine-storage-pile-review"
-          size="small"
+          size={buttonSize}
+          style={buttonStyle}
           display="default"
           title={t('machineStorage.pile.review', { count: props.reviewCount ?? bar.count })}
           onPress={props.onReview}
@@ -207,7 +211,7 @@ export const PileBar = React.memo(function PileBar(
     accessibilityLabel: [title, total, note].filter(Boolean).join(', '),
   };
   const content = bar.kind === 'hidden' ? null : (
-    <View style={styles.row}>
+    <View style={[styles.row, stacked ? styles.stackedRow : null]}>
       <View style={styles.glyph}>
         {bar.kind === 'checking' || bar.kind === 'applying' ? (
           <ActivitySpinner size="small" color={theme.colors.text.secondary} />
@@ -229,7 +233,7 @@ export const PileBar = React.memo(function PileBar(
           {total ? <Text style={styles.total}>{`  ${total}`}</Text> : null}
         </Text>
         {note ? (
-          <Text style={styles.note} numberOfLines={props.compact && !card && !receiptNote ? 1 : 2}>
+          <Text style={styles.note} numberOfLines={props.compact && !stacked && !card && !receiptNote ? 1 : 2}>
             {note}
           </Text>
         ) : null}
@@ -302,6 +306,17 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: 'row',
     alignItems: 'center',
     gap: theme.space.s12,
+  },
+  stackedRow: {
+    flexWrap: 'wrap',
+  },
+  stackedActions: {
+    width: '100%',
+  },
+  stackedButton: {
+    flexGrow: 1,
+    flexShrink: 1,
+    flexBasis: 0,
   },
   glyph: {
     width: 20,

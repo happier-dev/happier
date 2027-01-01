@@ -151,6 +151,26 @@ export function readLocalHistoryKeepDays(row: LocalHistorySessionRowV1, source: 
     return source.retention.currentDays ?? source.retention.defaultDays;
 }
 
+/**
+ * The ticked Sessions' Keep (lab `lhTable` bulk bar): for how long, where that is one period for all of them, and which
+ * of them it reaches when it can't reach every one.
+ */
+export function describeLocalHistoryBulkKeep(ticked: readonly Readonly<{ row: LocalHistorySessionRowV1; source: LocalHistorySourceStatus | undefined; canKeep: boolean }>[]) {
+    const keepable = ticked.filter(entry => entry.canKeep);
+    if (keepable.length === 0) return null;
+    const periods = new Set(keepable.map(({ row, source }) => readLocalHistoryKeepDays(row, source)));
+    const [count] = periods;
+    const dateless = new Set(ticked.flatMap(({ canKeep, source }) => !canKeep && source?.canKeep === false ? [source.label] : []));
+    return {
+        rows: keepable.map(entry => entry.row),
+        label: keepable.every(entry => isLocalHistoryKeptOpenEnded(entry.row)) ? t('keepOrLetGo.letGo')
+            : periods.size === 1 && count != null ? t('machineStorage.localHistory.keepMore', { count, days: formatLocalHistoryDays(count) })
+                : t('machineStorage.localHistory.keep'),
+        note: keepable.length === ticked.length ? undefined : [t('machineStorage.localHistory.canKeepDates', { count: keepable.length }),
+            ...[...dateless].map(label => t('machineStorage.localHistory.noKeepDate', { label }))].join(' '),
+    };
+}
+
 /** The one Agent, by name and period, whose own cleanup takes all of these kept logs; null where they differ or it isn't known. */
 export function readLocalHistoryReviewAgent(rows: readonly LocalHistorySessionRowV1[], sources: ReadonlyMap<string, LocalHistorySourceStatus>) {
     const agents = rows.map(row => {
@@ -185,7 +205,7 @@ export function describeLocalHistoryReviewResult(kept: number, keepDays: number,
     const keptUntil = formatStorageDay(Date.now() + keepDays * 86_400_000);
     const letGoLast = letGoLeavesAt.length ? formatStorageDay(Math.max(...letGoLeavesAt)) : null;
     return [
-        [kept ? t('machineStorage.localHistory.reviewKept', { count: kept, date: keptUntil }) : null,
+        [kept ? t('machineStorage.localHistory.reviewKept', { count: kept, date: keptUntil, last: letGoLast === null }) : null,
             letGoLast !== null ? t('machineStorage.localHistory.reviewLetGo', { count: letGoLeavesAt.length, date: letGoLast,
                 sameDay: formatStorageDay(Math.min(...letGoLeavesAt)) === letGoLast }) : null].filter(Boolean).join(' · '),
         kept ? t('machineStorage.localHistory.reviewAgain', { date: keptUntil }) : null,

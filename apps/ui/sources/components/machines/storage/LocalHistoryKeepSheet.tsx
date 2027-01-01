@@ -15,6 +15,7 @@ import type { useLocalHistoryDue, useMachineLocalHistory } from '@/sync/domains/
 import { machineExternalSessionTranscriptPage } from '@/sync/ops/machineExternalSessions';
 import { normalizeExternalSessionTranscriptMessages } from '@/sync/runtime/external/normalizeExternalSessionTranscriptMessages';
 import { t } from '@/text';
+import { useDeviceType } from '@/utils/platform/responsive';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import {
@@ -103,23 +104,27 @@ function LocalHistoryKeepSheet(props: SheetProps & CustomModalInjectedProps) {
     }, [key, rows]);
     const reviewAgent = React.useMemo(() => props.dueOnMachine ? readLocalHistoryReviewAgent(props.rows, sources) : null,
         [props.dueOnMachine, props.rows, sources]);
+    const phone = useDeviceType() === 'phone';
     const openEnded = props.rows.every(isLocalHistoryKeptOpenEnded);
     const items = React.useMemo(() => props.rows.map(row => {
         const sourceKey = localHistorySourceKey(row.source);
         const source = sources.get(sourceKey);
         const days = readLocalHistoryKeepDays(row, source);
+        const card = describeLocalHistoryCard(row, source);
+        const lastActive = props.dueOnMachine && `${props.dueOnMachine} · ${t('keepOrLetGo.cardLastActive', { date: formatLeavingDate(row.updatedAtMs, Date.now()) })}`;
         return {
             id: localHistoryRowKey(row),
             title: row.title || row.remoteSessionId,
             agentId: row.source.agentId,
-            subtitle: props.dueOnMachine
-                ? `${props.dueOnMachine} · ${t('keepOrLetGo.cardLastActive', { date: formatLeavingDate(row.updatedAtMs, Date.now()) })}`
-                : row.project ?? source?.label ?? null,
-            ...describeLocalHistoryCard(row, source),
+            // A phone's due card is the name, the quote and two facts (lab `lhKeep` phone); its list still says the rest.
+            subtitle: lastActive ? phone ? null : lastActive : row.project ?? source?.label ?? null,
+            rowSubtitle: lastActive || undefined,
+            ...card,
+            ...(phone && props.dueOnMachine ? { facts: card.facts.slice(0, 2) } : {}),
             keepLabel: days === null ? undefined : t(row.kept ? 'machineStorage.localHistory.keepAgain' : 'machineStorage.localHistory.keepCard', { days: formatLocalHistoryDays(days) }),
             keepHint: t(days === null ? 'machineStorage.localHistory.keepOpenEndedHint' : 'machineStorage.localHistory.keepHint'),
         };
-    }), [props.dueOnMachine, props.rows, sources]);
+    }), [phone, props.dueOnMachine, props.rows, sources]);
 
     async function writeChange<T>(write: () => Promise<MachineStorageResult<T>>, changed: (value: T) => boolean) {
         const batch = changes.current;
@@ -196,7 +201,7 @@ function LocalHistoryKeepSheet(props: SheetProps & CustomModalInjectedProps) {
                     renderPreview={item => <LocalHistoryKeepTail id={item.id} read={readTail} />}
                     renderDeckFooter={renderRetentionChoice}
                     onComplete={outcome => { finish(); setDone(outcome); }} onProgress={setDecided}
-                    letGoHint={openEnded ? undefined : t('machineStorage.localHistory.letGoHint')} testID="local-history-keep-stack" />}
+                    keepIcon={null} letGoHint={openEnded ? undefined : t('machineStorage.localHistory.letGoHint')} testID="local-history-keep-stack" />}
         </KeepOrLetGoFrame>
     );
 }

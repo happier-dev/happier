@@ -3796,6 +3796,18 @@ describe('Work view when Work links are only partly read (USAGE-UI-WORK-R5)', ()
       expect(none.getTextContent()).not.toContain(t('usage.board.work.sessionToMerge'));
     });
 
+    it('says what the merge had cost with its cents, where the list beside it rounds (lab d2work)', async () => {
+      const costQuery = normalizeUsageQuery({ ...monthQuery, metric: 'cost' });
+      const priced = resolveUsagePageAggregation({ queries: [costQuery], nowMs: 30 * DAY,
+        accounting: [{ query: costQuery, status: 'available', value: { ...slice.accounting!,
+          contributions: rows.map(row => ({ ...row, cost: { ...row.cost, reportedUsd: 38.4, estimatedUsd: 38.4, apiEquivalentUsd: 38.4 } })) } }],
+        work: [{ query: costQuery, status: 'available', asOfMs: 30 * DAY, evidence: [linked('s1', 'glass', 2471, 'merged', 3 * DAY)], branchEvidence: [],
+          pullRequestReadSessions: ['s1', 's2', 's3'], sessionStarts: [{ sessionId: 's1', startedAtMs: 2.4 * DAY }] }],
+      }, bundledUsageModelPriceCatalog).results[0]!;
+      const screen = await renderScreen(placed(480, <UsageOutcomesWidget {...props} query={costQuery} slice={priced} id="usage_outcomes" testID="merge" presentation={{ style: 'sessionToMerge' }} />));
+      expect(screen.findByType(UsageSessionToMerge).props.model.cost?.total).toBe(formatUsageCost(38.4, 'USD'));
+    });
+
     it('gives Cost per PR, Session \u2192 merge and the funnel a card each, and compares the Sessions side by side on a wide page (lab d2work A)', async () => {
       const keeping = (work: UsageWorkEvidence, addedLines: number): UsageWorkEvidence => ({ ...work,
         retainedChange: { targetSha: 'd'.repeat(40), method: 'changed_file_tree_comparison', status: 'retained', addedLines, removedLines: 0 } });

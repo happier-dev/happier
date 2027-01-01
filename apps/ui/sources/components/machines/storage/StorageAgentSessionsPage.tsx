@@ -38,7 +38,7 @@ import { t } from '@/text';
 import { AgentRetentionRow, type AgentCleanupResult } from './AgentRetentionRow';
 import { StorageDueReadNotice, StorageKeptReviewDate, type MachineStorageHistory } from './StorageAgentSessionsBlock';
 import { localHistoryRowKey, showLocalHistoryKeepSheet } from './LocalHistoryKeepSheet';
-import { describeLocalHistoryStay, formatLocalHistoryCount, isLocalHistoryInUse, isLocalHistoryKeptOpenEnded, localHistorySourceKey, presentLocalHistorySources, readLocalHistoryLeavesAt, readLocalHistoryRowChoices, readLocalHistorySourceKey, type LocalHistorySourceStatus } from './localHistoryPresentation';
+import { describeLocalHistoryBulkKeep, describeLocalHistoryStay, formatLocalHistoryCount, isLocalHistoryInUse, isLocalHistoryKeptOpenEnded, localHistorySourceKey, presentLocalHistorySources, readLocalHistoryLeavesAt, readLocalHistoryRowChoices, readLocalHistorySourceKey, type LocalHistorySourceStatus } from './localHistoryPresentation';
 import { StorageCollectToggle, useStorageCollect, type StorageCollectController } from './StorageCollectToggle';
 import { StoragePileDock } from './StoragePileDock';
 import { StoragePageHead } from './StoragePageHead';
@@ -163,9 +163,8 @@ export function StorageAgentSessionsPage(props: Readonly<{
     const headTick: SessionHeadTick | undefined = !ticks ? undefined
         : { state: untickedCount > 0 ? anyTicked ? 'group-mixed' : 'group-unchecked' : anyTicked ? 'group-checked' : null, onToggle: tickAll };
     const collected = new Set(collect.items.map(entry => entry.itemId));
-    const keepable = sessionRows.flatMap(entry =>
-        entry.canKeep && (entry.keepOnly ? selectedKeys.has(entry.key) : entry.item && collected.has(entry.item.itemId))
-            ? [entry.row] : []);
+    const bulkKeep = describeLocalHistoryBulkKeep(sessionRows.filter(entry =>
+        entry.keepOnly ? selectedKeys.has(entry.key) : entry.item && collected.has(entry.item.itemId)));
     const removes = sources.some(row => row.bulkRemove?.allowed);
     const reviewKeep = (selected: readonly LocalHistorySessionRowV1[]) =>
         showLocalHistoryKeepSheet({ rows: selected, sources, target, beginDueReview: due.beginReview, onChanged: refreshInventory });
@@ -337,10 +336,8 @@ export function StorageAgentSessionsPage(props: Readonly<{
                         <StoragePileDock capacityKey={storage.key} serverId={props.serverId} machineId={props.machineId}
                             machineName={props.machineName} summary={dockSummary} compact={layout.compact} readOnly={storage.offline}
                             keepOnlySelection={keepOnlyCount > 0 ? { count: keepOnlyCount, clear: keepSelection.clear } : undefined}
-                            keepAction={keepable.length ? {
-                                label: t(keepable.every(isLocalHistoryKeptOpenEnded) ? 'keepOrLetGo.letGo' : 'machineStorage.localHistory.keep'),
-                                onPress: () => reviewKeep(keepable),
-                            } : undefined} />
+                            readyNote={bulkKeep?.note}
+                            keepAction={bulkKeep ? { label: bulkKeep.label, onPress: () => reviewKeep(bulkKeep.rows) } : undefined} />
                     ) : null}
                 </>
             )}
@@ -363,12 +360,10 @@ export function SessionTableHead(props: Readonly<{
     const { sort, onSort } = props;
     return (
         <View style={styles.tableHead}>
-            {props.tick ? (
-                <View style={styles.tickSpace}>
-                    <StorageCollectToggle state={props.tick.state} label={t('transcript.selection.selectAll')} onPress={props.tick.onToggle} testID="local-history-collect-all" />
-                </View>
-            ) : null}
-            <View style={styles.markSpace} />
+            <View style={[styles.lead, styles.headLead]}>
+                {props.tick ? <StorageCollectToggle state={props.tick.state} label={t('transcript.selection.selectAll')} onPress={props.tick.onToggle} testID="local-history-collect-all" /> : null}
+                <View style={styles.markSpace} />
+            </View>
             <Text style={[styles.meta, styles.title]}>{t('machineStorage.localHistory.columns.session')}</Text>
             <SortHead id="activity" active={sort === 'newest' || sort === 'oldest'} ascending={sort === 'oldest'}
                 style={styles.activity} onPress={() => onSort(sort === 'newest' ? 'oldest' : 'newest')} />
@@ -463,6 +458,7 @@ export function AgentSessionRow(props: Readonly<{
                 </View>
             ) : place}
             mode="info" showDivider={props.showDivider} accessoryMaxWidth="row"
+            style={!props.compact && props.collect?.state === 'collected' ? styles.ticked : undefined}
             leftElement={<View style={styles.lead}>
                 {props.collect === undefined ? null : <StorageCollectToggle state={props.collect?.state ?? null} onPress={props.collect?.onToggle} onKeyDown={props.collect?.onKeyDown}
                     testID={`local-history-session-${row.remoteSessionId}-collect`} label={t('machineStorage.pile.collectLabel', { title })} />}
@@ -485,17 +481,21 @@ export function AgentSessionRow(props: Readonly<{
 }
 
 const AGENT_MARK_PX = 18;
+const MARK_OVERHANG_PX = (HAPPIER_PAGE_METRICS.rowIdentityMarkPx - HAPPIER_PAGE_METRICS.rowLeadingColumnPx) / 2;
 
 const styles = StyleSheet.create((theme) => ({
     lead: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12 },
-    markSpace: { width: AGENT_MARK_PX, marginRight: HAPPIER_PAGE_METRICS.rowLeadingGapPx - theme.space.s8 },
+    markSpace: { width: AGENT_MARK_PX },
+    // The place a row gives its leading marks: an identity mark's, half its overhang on each side. The head's own gap is 8.
+    headLead: { justifyContent: 'center', minWidth: HAPPIER_PAGE_METRICS.rowIdentityMarkPx, marginLeft: -MARK_OVERHANG_PX,
+        marginRight: HAPPIER_PAGE_METRICS.rowLeadingGapPx - MARK_OVERHANG_PX - theme.space.s8 },
+    // A ticked row stands on a quiet ground of the text's own colour (lab `lhTable`); a phone row shows its box alone.
+    ticked: { backgroundColor: theme.colors.surface.pressedOverlay },
     toolbar: { alignItems: 'center', flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8 },
     toolbarStacked: { gap: theme.space.s8 },
     search: { minWidth: 145, flex: 1 },
     tableHead: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, paddingHorizontal: theme.space.s16, paddingVertical: theme.space.s8,
         borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.colors.border.subtle },
-    // The head's own gap is 8; a row's box stands 12 before its mark.
-    tickSpace: { marginRight: theme.space.s12 - theme.space.s8 },
     compactDetails: { alignItems: 'flex-start' },
     compactLine: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s4 },
     sortHead: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },

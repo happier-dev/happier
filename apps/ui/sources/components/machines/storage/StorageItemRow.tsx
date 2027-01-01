@@ -18,7 +18,8 @@ import { StorageCollectToggle } from './StorageCollectToggle';
 import type { StorageCollectState } from './storagePileModel';
 import { formatStorageSize } from './storageViewModel';
 
-const BAR_WIDTH = 64;
+/** The bar's drawn width; the size column after it holds their distance, so the thing's own line keeps the rest (lab `rs` W). */
+const BAR_WIDTH = 48;
 
 /**
  * One storage item, the same shape on every page behind the breakdown (lab `rs` SUB: "the row never
@@ -97,10 +98,12 @@ export const StorageItemRow = React.memo(function StorageItemRow(props: Readonly
             accessoryMaxWidth="row"
             rightElement={
                 <View style={styles.figures}>
-                    <View style={styles.bar}>{bar}</View>
-                    <View style={styles.sizeColumn}>
-                        <Text style={styles.size} numberOfLines={1}>{sizeText}</Text>
-                        {frees ? <Text style={styles.frees} numberOfLines={1}>{frees}</Text> : null}
+                    <View style={styles.measure}>
+                        <View style={styles.bar}>{bar}</View>
+                        <View style={styles.sizeColumn}>
+                            <Text style={styles.size} numberOfLines={1}>{sizeText}</Text>
+                            {frees ? <Text style={styles.frees} numberOfLines={1}>{frees}</Text> : null}
+                        </View>
                     </View>
                     <View style={[styles.chipColumn, !props.trailing && props.chip?.chrome === 'pill' ? styles.chipColumnPill : null]}>{chip}</View>
                 </View>
@@ -135,6 +138,10 @@ const styles = StyleSheet.create((theme) => ({
         flexDirection: 'row',
         alignItems: 'center',
         gap: theme.space.s16,
+    },
+    measure: {
+        flexDirection: 'row',
+        alignItems: 'center',
     },
     bar: {
         width: BAR_WIDTH,

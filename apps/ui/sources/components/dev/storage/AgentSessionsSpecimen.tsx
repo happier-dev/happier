@@ -4,7 +4,7 @@ import type { StorageItemV1 } from '@happier-dev/protocol/storage/storageV1';
 
 import { AgentSessionRow, SessionTableHead } from '@/components/machines/storage/StorageAgentSessionsPage';
 import { showLocalHistoryKeepSheet } from '@/components/machines/storage/LocalHistoryKeepSheet';
-import { isLocalHistoryKeptOpenEnded, readLocalHistoryRowChoices, type LocalHistorySourceStatus } from '@/components/machines/storage/localHistoryPresentation';
+import { describeLocalHistoryBulkKeep, isLocalHistoryKeptOpenEnded, readLocalHistoryRowChoices, type LocalHistorySourceStatus } from '@/components/machines/storage/localHistoryPresentation';
 import { PileBar } from '@/components/machines/storage/PileBar';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -80,7 +80,7 @@ export function AgentSessionsSpecimen(props: Readonly<{ state: AgentSessionsSpec
     }), [now]);
     const tickable = rows.filter(entry => entry.item || entry.keepOnly).map(entry => entry.row.remoteSessionId);
     const picked = rows.filter(({ row }) => ticked.has(row.remoteSessionId));
-    const keepable = picked.filter(entry => entry.canKeep).map(entry => entry.row);
+    const bulkKeep = describeLocalHistoryBulkKeep(picked);
     const toggle = (id: string) => setTicked(current => new Set(current.has(id) ? [...current].filter(other => other !== id) : [...current, id]));
     React.useEffect(() => {
         if (state === 'agentSessions') return;
@@ -101,11 +101,10 @@ export function AgentSessionsSpecimen(props: Readonly<{ state: AgentSessionsSpec
                         onKeep={canKeep && !item && !keepOnly ? () => openSheet([row]) : undefined} />
                 ))}
             </ItemGroup>
-            {picked.length === 0 ? null : <PileBar compact={compact} note={t('machineStorage.pile.readyNote')} reviewCount={picked.filter(entry => entry.item).length}
+            {picked.length === 0 ? null : <PileBar compact={compact} note={bulkKeep?.note ?? t('machineStorage.pile.readyNote')} reviewCount={picked.filter(entry => entry.item).length}
                 bar={{ kind: 'ready', count: picked.length, freesBytes: picked.reduce((sum, entry) => sum + (entry.item?.size.freesBytes ?? 0), 0) }}
                 onClear={() => setTicked(new Set())} onReview={picked.some(entry => entry.item) ? NOOP : undefined}
-                keepAction={keepable.length ? { label: t(keepable.every(isLocalHistoryKeptOpenEnded) ? 'keepOrLetGo.letGo' : 'machineStorage.localHistory.keep'),
-                    onPress: () => openSheet(keepable) } : undefined} />}
+                keepAction={bulkKeep ? { label: bulkKeep.label, onPress: () => openSheet(bulkKeep.rows) } : undefined} />}
         </ItemList>
     );
 }

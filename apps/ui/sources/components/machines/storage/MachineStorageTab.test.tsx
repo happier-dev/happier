@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Animated, Platform } from 'react-native';
+import { Animated, Dimensions, Platform } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DiskScanStateV1, HappierStorageSummaryV1, MachineStorageCategoryListResultV1, StorageItemV1 } from '@happier-dev/protocol/storage/storageV1';
@@ -114,7 +114,7 @@ const { storage } = await import('@/sync/domains/state/storageStore');
 const { settingsParse } = await import('@/sync/domains/settings/settings');
 const { MachineStorageTab } = await import('./MachineStorageTab');
 const { StorageItemRow } = await import('./StorageItemRow');
-const { localHistoryRowKey } = await import('./LocalHistoryKeepSheet');
+const { localHistoryRowKey, showLocalHistoryKeepSheet } = await import('./LocalHistoryKeepSheet');
 const { MachineAlertsPage } = await import('../vitals/MachineAlertsPage');
 await import('@/sync/ops/actions/defaultActionExecutor');
 
@@ -907,6 +907,31 @@ describe('MachineStorageTab', () => {
                 { payload: { items: [{ ref: { itemId: 'removable' } }] } },
             ]);
             expect(screen.findByTestId('local-history-session-linked')).not.toBeNull();
+        });
+
+        it.each([1000, 390])('names the one period Keep adds and the ticked Session without a date at %i px', async width => {
+            const claude = { agentId: 'claude', sourceKey: 'native' };
+            const codex = { agentId: 'codex', sourceKey: 'native' };
+            const retention = { currentDays: 30, never: false, defaultDays: 30, minDays: 1, presets: [30], neverDays: 36500, writable: true };
+            const leavesAtMs = Date.now() + 3 * 86400_000;
+            const { screen } = await mountLogs({
+                sources: [{ source: claude, label: 'Claude Code', ...files, ...allowed, canKeep: true, retention },
+                    { source: codex, label: 'Codex', ...files, ...allowed, canKeep: false }],
+                rows: [logRow('first', claude, 'caution', 'not_rebuildable', { leavesAtMs }), logRow('dateless', codex, 'caution', 'not_rebuildable')],
+            });
+            await act(async () => {
+                screen.findHostByTestId('machine-storage-agent-sessions')!.props.onLayout({ nativeEvent: { layout: { width } } });
+            });
+            const tick = async (id: string) => {
+                await seen(() => expect(screen.findByTestId(`local-history-session-${id}-collect`)).not.toBeNull());
+                await screen.pressByTestIdAsync(`local-history-session-${id}-collect`);
+            };
+            const noDate = t('machineStorage.localHistory.noKeepDate', { label: 'Codex' });
+            await tick('first');
+            await seen(() => expect(screen.getTextContent()).toContain(t('machineStorage.localHistory.keepMore', { count: 30, days: '30 days' })));
+            expect(screen.getTextContent()).not.toContain(noDate);
+            await tick('dateless');
+            await seen(() => expect(screen.getTextContent()).toContain(`${t('machineStorage.localHistory.canKeepDates', { count: 1 })} ${noDate}`));
         });
 
         it('ticks and unticks from the table head every row that has a box, and moves nothing', async () => {
@@ -1718,12 +1743,35 @@ describe('MachineStorageTab', () => {
         await vi.waitFor(() => expect(sheet.findByTestId('keep-or-let-go-all-set')).not.toBeNull());
         const kept = decisions.filter(decision => decision === 'keep').length;
         const letGo = decisions.length - kept;
-        const keptText = t('machineStorage.localHistory.reviewKept', { count: kept, date: keptUntil });
+        const keptText = t('machineStorage.localHistory.reviewKept', { count: kept, date: keptUntil, last: letGo === 0 });
         const letGoText = t('machineStorage.localHistory.reviewLetGo', { count: letGo, date: formatStorageDay(rows[1]!.leavesAtMs!), sameDay: true });
         const said = sheet.getTextContent();
         expect(said.includes(keptText)).toBe(agents === 'one Agent' && kept > 0);
         expect(said.includes(t('machineStorage.localHistory.reviewAgain', { date: keptUntil }))).toBe(agents === 'one Agent' && kept > 0);
         expect(said.includes(letGoText)).toBe(agents === 'one Agent' && letGo > 0);
+    });
+
+    it.each(['phone', 'desktop'])('says on a %s due card what its room holds, and every fact in its list row', async device => {
+        const source = { agentId: 'claude', sourceKey: 'native' };
+        const retention = { currentDays: 30, never: false, defaultDays: 30, minDays: 1, presets: [30], neverDays: 36500, writable: true };
+        const row: LocalHistorySessionRowV1 = { source, remoteSessionId: 'due', title: 'Due Session', project: null, updatedAtMs: SUMMARY.sizedAt, sizeBytes: GB,
+            subagentTranscripts: 2, linkedSessionId: 'happier-1', leavesAtMs: Date.now() + 60_000, kept: true, ref: null, item: null };
+        const change = async () => ({ ok: true, value: { changed: 1 } }) as const;
+        const size = vi.spyOn(Dimensions, 'get').mockReturnValue(device === 'phone' ? { width: 390, height: 844, scale: 1, fontScale: 1 } : { width: 1440, height: 900, scale: 1, fontScale: 1 });
+        try {
+            showLocalHistoryKeepSheet({ rows: [row, { ...row, remoteSessionId: 'next' }], beginDueReview: () => () => {}, dueOnMachine: 'studio-mac',
+                sources: [{ source, label: 'Claude Code', storage: 'files', canKeep: true, olderThanDays: null, count: 1, sizeBytes: GB, retention }],
+                target: { key: { machineId: 'm', serverId: 's', expectedAccountId: null }, keep: change, letGo: change, setNever: async () => ({ ok: false, reason: 'request_failed' }) } });
+            const shown = modal.current!.spies.show.mock.calls.at(-1)?.[0] as { component: React.ComponentType<Record<string, unknown>>; props: Record<string, unknown> };
+            const sheet = await renderScreen(<shown.component {...shown.props} onClose={vi.fn()} setChrome={vi.fn()} />);
+            const linked = t('machineStorage.localHistory.linked');
+            expect(sheet.getTextContent()).toContain(t('machineStorage.localHistory.subagents', { count: 2 }));
+            expect(sheet.getTextContent().includes('studio-mac')).toBe(device === 'desktop');
+            expect(sheet.getTextContent().includes(linked)).toBe(device === 'desktop');
+            await sheet.pressByTestIdAsync('keep-stack-view:list');
+            expect(sheet.getTextContent()).toContain('studio-mac');
+            expect(sheet.getTextContent()).toContain(linked);
+        } finally { size.mockRestore(); }
     });
 
     it('sets Never from the Keep review for that card’s native source', async () => {

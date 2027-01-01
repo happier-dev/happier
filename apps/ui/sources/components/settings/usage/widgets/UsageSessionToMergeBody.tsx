@@ -87,7 +87,7 @@ export function UsageSessionToMergeBody(props: MergeChartProps) {
 
 /** The same drawing as a card of its own, beside Cost per PR (lab `d2work` A): the frame carries the name and which pull request it is. */
 export function UsageSessionToMergeCard(props: UsageBodyProps) {
-  const work = useUsageWork(props.slice, props.query, props.serverId, { captionsBasis: true, shortMoney: true });
+  const work = useUsageWork(props.slice, props.query, props.serverId, { captionsBasis: true });
   const story = useMergeStory({ slice: props.slice, work });
   const notice = usageWorkLinksNotice(props.slice, useUsageWidgetPageHasCoverageDetail());
   useWidgetFrameBodyCaption(story ? usageWorkPullRequestTitle(story.row.outcome.pullRequest) : false);

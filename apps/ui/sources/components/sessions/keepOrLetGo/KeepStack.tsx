@@ -6,13 +6,14 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { Icon } from '@/components/ui/icons/Icon';
+import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { KeyboardShortcutHint } from '@/components/ui/keyboard/KeyHint';
 import { VirtualizedList } from '@/components/ui/lists/virtualized';
 import { SegmentedTabBar, type SegmentedTab } from '@/components/ui/navigation/SegmentedTabBar';
 import { useCardExit, useSwipedCard, type CardExit } from '@/components/ui/storyDeck/useSwipedCard';
 import { StoryDeckA11yAnnouncements } from '@/components/ui/storyDeck/StoryDeckA11yAnnouncements';
 import { StoryDeckKeyboardShortcuts } from '@/components/ui/storyDeck/StoryDeckKeyboardShortcuts';
+import { StatusPill } from '@/components/ui/status/StatusPill';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
@@ -40,6 +41,8 @@ export type KeepStackItem = Readonly<{
     id: string;
     title: string;
     subtitle?: string | null;
+    /** The list row's own second line, where the card leaves it out; rows fall back to `subtitle`. */
+    rowSubtitle?: string | null;
     meta?: string | null;
     /** Short facts on one line, and the one that stands at its end ("Leaves 8 Nov"). */
     facts?: readonly string[];
@@ -79,6 +82,8 @@ export type KeepStackProps = Readonly<{
     renderDeckFooter?: (item: KeepStackItem) => React.ReactNode;
     keepHint?: string;
     letGoHint?: string;
+    /** The mark on the deck's Keep: the cloud's pin, or none where Keep pins nothing. */
+    keepIcon?: IconName | null;
     /** Opens the item itself (the session), so it can be checked before deciding. */
     onOpen?: (item: KeepStackItem) => void;
     /** Told how many cards are decided, so the sheet's head can draw its progress. */
@@ -146,11 +151,15 @@ const stylesheet = StyleSheet.create((theme) => ({
         ...Typography.variant('meta'),
         color: theme.colors.text.secondary,
     },
+    // Facts are quiet chips at the card's foot (lab `lhKeep`).
     facts: {
         flexDirection: 'row',
         flexWrap: 'wrap',
-        columnGap: 14,
-        rowGap: 2,
+        gap: 6,
+        marginTop: 'auto',
+    },
+    factLabel: {
+        ...Typography.variant('meta'),
     },
     factAtEnd: {
         marginLeft: 'auto',
@@ -198,9 +207,22 @@ const stylesheet = StyleSheet.create((theme) => ({
         height: 20,
         justifyContent: 'center',
     },
+    // Where and when end the title's line; beside a long title, or on a phone, they drop beneath it.
     headerText: {
         flex: 1,
-        gap: 2,
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        alignItems: 'baseline',
+        columnGap: 10,
+        rowGap: 2,
+    },
+    cardTitle: {
+        flexGrow: 1,
+        flexShrink: 1,
+    },
+    cardSubtitle: {
+        flexShrink: 1,
+        color: theme.colors.text.tertiary,
     },
     // Text-weight action: present on every card without competing with Keep and Let go.
     open: {
@@ -282,6 +304,7 @@ function DeckActions(props: Readonly<{
     onLetGo: () => void;
     keepHint?: string;
     letGoHint?: string;
+    keepIcon: IconName | null;
 }>) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
@@ -304,7 +327,7 @@ function DeckActions(props: Readonly<{
                     size="sheet"
                     title={props.keepLabel}
                     titleNumberOfLines={2}
-                    leading={<Icon name="push-pin" size={16} color={theme.colors.surface.base} />}
+                    leading={props.keepIcon ? <Icon name={props.keepIcon} size={16} color={theme.colors.surface.base} /> : undefined}
                     trailing={<KeyboardShortcutHint label="→" tone="onFill" />}
                     accessibilityHint={props.keepHint}
                     onPress={props.onKeep}
@@ -374,11 +397,12 @@ const KeepStackRow = React.memo(function KeepStackRow(props: KeepStackRowProps) 
     const styles = stylesheet;
     const { item } = props;
     const meta = item.rowMeta ?? item.meta;
+    const subtitle = item.rowSubtitle ?? item.subtitle;
     return (
         <View testID={`keep-stack-row-${item.id}`} style={[styles.row, props.first ? null : styles.rowDivider]}>
             <View style={styles.rowText}>
                 <Text style={styles.title} numberOfLines={1}>{item.title}</Text>
-                {item.subtitle ? <Text style={styles.subtitle} numberOfLines={1}>{item.subtitle}</Text> : null}
+                {subtitle ? <Text style={styles.subtitle} numberOfLines={1}>{subtitle}</Text> : null}
                 {meta ? <Text style={styles.meta}>{meta}</Text> : null}
                 {props.refusal ? (
                     <View style={styles.refusal} testID="keep-stack-refusal">
@@ -403,6 +427,12 @@ const KeepStackRow = React.memo(function KeepStackRow(props: KeepStackRowProps) 
     );
 });
 
+function FactChip(props: Readonly<{ label: string; atEnd?: boolean }>) {
+    const { theme } = useUnistyles();
+    return <StatusPill variant="neutral" shape="capsule" hideDot label={props.label} labelStyle={stylesheet.factLabel}
+        foregroundColor={theme.colors.text.secondary} style={props.atEnd ? stylesheet.factAtEnd : undefined} />;
+}
+
 function KeepStackCardBody(props: Readonly<{
     item: KeepStackItem;
     preview: React.ReactNode;
@@ -420,9 +450,9 @@ function KeepStackCardBody(props: Readonly<{
                     </View>
                 ) : null}
                 <View style={styles.headerText}>
-                    <Text style={styles.title} numberOfLines={1}>{props.item.title}</Text>
+                    <Text style={[styles.title, styles.cardTitle]} numberOfLines={1}>{props.item.title}</Text>
                     {props.item.subtitle ? (
-                        <Text style={styles.subtitle} numberOfLines={1}>{props.item.subtitle}</Text>
+                        <Text style={[styles.subtitle, styles.cardSubtitle]} numberOfLines={1}>{props.item.subtitle}</Text>
                     ) : null}
                 </View>
                 {props.open}
@@ -430,8 +460,8 @@ function KeepStackCardBody(props: Readonly<{
             {props.preview}
             {props.item.facts?.length || props.item.factAtEnd ? (
                 <View style={styles.facts}>
-                    {props.item.facts?.map(fact => <Text key={fact} style={styles.meta}>{fact}</Text>)}
-                    {props.item.factAtEnd ? <Text style={[styles.meta, styles.factAtEnd]}>{props.item.factAtEnd}</Text> : null}
+                    {props.item.facts?.map(fact => <FactChip key={fact} label={fact} />)}
+                    {props.item.factAtEnd ? <FactChip label={props.item.factAtEnd} atEnd /> : null}
                 </View>
             ) : null}
             {props.item.meta ? <Text style={styles.meta}>{props.item.meta}</Text> : null}
@@ -722,6 +752,7 @@ export function KeepStack(props: KeepStackProps) {
                     onLetGo={letGo}
                     keepHint={top.keepHint ?? props.keepHint}
                     letGoHint={props.letGoHint}
+                    keepIcon={props.keepIcon === undefined ? 'push-pin' : props.keepIcon}
                 />
             ) : null}
             {Platform.OS !== 'web' ? <Text style={styles.hint}>{t('keepOrLetGo.swipeHint')}</Text> : null}

@@ -2970,7 +2970,13 @@ function ItemRow(props: ItemProps & Readonly<{
                     getItemGroupRowCornerRadii({ hasBackground: true, position: rowPosition, radius: groupCornerRadius }),
                     pressableStyle,
                 ]
-                : [{ opacity: disabled && !explainsDisabled ? DISABLED_OPACITY : 1 }, pressableStyle]}
+                : [
+                    { opacity: disabled && !explainsDisabled ? DISABLED_OPACITY : 1 },
+                    // A ground of the row's own follows the group's corners, as the pressable row's does.
+                    typeof pressableBackground === 'string'
+                        ? getItemGroupRowCornerRadii({ hasBackground: true, position: rowPosition, radius: groupCornerRadius }) : null,
+                    pressableStyle,
+                ]}
         >
             {content}
         </View>
