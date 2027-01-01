@@ -104,8 +104,8 @@ export async function refreshHeldWorkflowStepPools(
   const agentTarget = selection.agentTarget;
   const connectedServices = readWorkflowStepAccountsV1(selection, saved);
   if (!saved || !agentTarget || !connectedServices) return saved;
-  const { refreshWorkflowPoolSignIns } = await import('../connectedServices/sessionGrants/lendConnectedAccounts');
-  return refreshWorkflowPoolSignIns(scope, {
+  const lending = await import('../connectedServices/sessionGrants/lendConnectedAccounts');
+  return lending.refreshWorkflowPoolSignIns(scope, {
     choices: [connectedServices],
     poolModelChoices: [{ agentTarget, connectedServices, useAgentDefault: false, modelRef: readAuthoredSessionModelSelection(selection)?.ref }],
     ...(requireSealedPersonalGrants ? { requireSealedPersonalGrants } : {}),

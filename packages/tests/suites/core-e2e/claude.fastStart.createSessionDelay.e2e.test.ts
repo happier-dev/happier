@@ -366,7 +366,8 @@ ${diagnostics.internal ?? diagnostics.stderr ?? ''}`);
             token: auth.token, sessionId: id, afterSeq, limit: MAX_TRANSCRIPT_MESSAGES_PAGE_SIZE,
           });
           transcript.push(...page.messages.map(row =>
-            JSON.stringify(openSessionMessageContent({ ...crypto, content: row.content })) ?? ''));
+            JSON.stringify(openSessionMessageContent({ ...crypto,
+              content: row.content as Parameters<typeof openSessionMessageContent>[0]['content'] })) ?? ''));
           afterSeq = page.nextAfterSeq;
         }
         return transcript;

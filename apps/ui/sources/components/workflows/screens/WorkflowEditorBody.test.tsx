@@ -2198,7 +2198,7 @@ describe('workflow editor body', () => {
         // WF-ACCEPT-1118 item 1: a select's menu (Other tools, Workspace) is bounded by the panel, not the window.
         const boundary = screen.root.findAllByType(PopoverBoundaryProvider)
             .find((provider) => provider.findAll((node) => node.props.testID === 'workflow-editor-inspector-options-page').length > 0);
-        expect(boundary?.props.boundaryRef.current).toBe(frameNode);
+        expect(boundary?.props.boundaryRef?.current).toBe(frameNode);
     });
 
     it('offers every Session field a step can set in workflow Agent and model settings, through the same controls (owner parity 2026-11-15)', async () => {
