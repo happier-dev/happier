@@ -2906,8 +2906,9 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                     }, sendRunInput);
                     opened = recoveringSession;
                 }
+                const openedSession = opened;
                 operations = createNativeAgentSessionInteractionOperations({
-                    session: opened,
+                    session: openedSession,
                     sessionId: context.session.id,
                     cwd: params.options.cwd,
                     context,
@@ -2923,7 +2924,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                     ...(request.configuration
                         ? { initialConfiguration: request.configuration }
                         : {}),
-                }, recoveringSession ? undefined : (...args) => sendRunInput(opened, ...args));
+                }, recoveringSession ? undefined : (...args) => sendRunInput(openedSession, ...args));
                 bindNativeRunSelfStartedTurns(operations, params.options);
                 // A successful native resume admitted this existing vendor id.
                 // Fresh sessions remain unknown until validated provider evidence.
