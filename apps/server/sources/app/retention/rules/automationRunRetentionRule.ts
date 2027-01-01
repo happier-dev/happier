@@ -107,7 +107,7 @@ function ageCutoff(now: Date, days: number): Date {
 function automationRunAgeRetentionWhere(
     policy: RetentionPolicy,
     now: Date,
-): readonly Prisma.AutomationRunWhereInput[] {
+): Prisma.AutomationRunWhereInput {
     const operatorDays = readOperatorAutomationRunRetentionDays(policy);
     const defaultDays = operatorDays === null
         ? ACCOUNT_DEFAULT_AUTOMATION_RUN_RETENTION_DAYS
@@ -127,7 +127,9 @@ function automationRunAgeRetentionWhere(
             finishedAt: { lt: ageCutoff(now, operatorDays) },
         });
     }
-    return ageWhere;
+    // No rule reaches Runs younger than the shortest limit. Said outside the OR, it lets the
+    // database start from old Runs instead of reading every finished one with its saved copy.
+    return { finishedAt: { lt: ageCutoff(now, defaultDays) }, OR: ageWhere };
 }
 
 function isAutomationRunEligibleForDeletion(
@@ -378,7 +380,7 @@ export function createAutomationRunRetentionRule(): RetentionRule {
                 where: {
                     ...automationRunCustodyTerminalWhere(),
                     ...(afterId !== null ? { id: { gt: afterId } } : {}),
-                    OR: [...automationRunAgeRetentionWhere(params.policy, params.now)],
+                    ...automationRunAgeRetentionWhere(params.policy, params.now),
                 },
                 select: automationRunRetentionCandidateSelect,
                 orderBy: { id: 'asc' },
