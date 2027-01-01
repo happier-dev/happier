@@ -52,7 +52,7 @@ function createAuthHome() {
 
 function installAuthHomeTransport(app: ReturnType<typeof createAuthHome>): () => void {
   // Features uses Fetch; pairing and registration use Axios. Both reach the same Home.
-  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+  vi.stubGlobal('fetch', async (...[input, init]: ConstructorParameters<typeof Request>) => {
     const request = new Request(input, init);
     const url = new URL(request.url);
     if (url.origin !== origin || request.method !== 'GET') throw new Error('Unexpected auth Home request');

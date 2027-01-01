@@ -14,7 +14,7 @@ import { createSessionProviderInputConsumerSessionAdapter, waitForNextPermission
 
 type QueueMode = { permissionMode: PermissionMode };
 type PermissionModeSessionFixture = Pick<ApiSessionClient, 'waitForMetadataUpdate'>
-  & Partial<Pick<ApiSessionClient, 'getPendingQueueState' | 'hasPendingProviderInput'>> & {
+  & Partial<Pick<ApiSessionClient, 'getPendingQueueState' | 'hasOnlyRetainedPendingContext' | 'hasPendingProviderInput'>> & {
   popPendingMessage?: () => Promise<boolean>;
   materializeNextPendingMessageSafely?: (opts?: {
     reconcileWhenEmpty?: 'force' | 'throttled' | 'skip';

@@ -16,23 +16,17 @@ const credentials = { token: 'token', encryption: null } as const;
 const tokens = { input: 1, output: 2, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 3 };
 const cost = { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' };
 let goal: Record<string, unknown>;
+let sessionBirth: ReturnType<typeof buildSessionCreationCorrespondence> | undefined;
 const runId = 'this-run';
 const birthRecordId = 'builder-invocation';
 const serverId = 'home';
 const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
 
 function bindSession(bornIn: string) {
-  const birth = buildSessionCreationCorrespondence({
+  sessionBirth = buildSessionCreationCorrespondence({
     identity: { sessionCreationTag: deriveWorkflowSessionCreationTag(serverId, bornIn,
       readWorkflowStepSessionCreationKey(bornIn, birthRecordId)) },
     recipe: { agentTarget, organization: { folderId: null, tagIds: [] }, execution: { machineId: 'machine', directory: { kind: 'path', path: '/repo' } } },
-  });
-  const get = vi.mocked(axios.get).getMockImplementation()!;
-  vi.mocked(axios.get).mockImplementation(async (url, config) => {
-    const response = await get(url, config);
-    const session = response.data.session;
-    if (session) session.metadata = JSON.stringify({ ...JSON.parse(session.metadata), sessionCreationCorrespondenceV1: birth });
-    return response;
   });
   // Even a completed step that joined the foreign Session does not prove that the Run started it.
   return createProductionWorkflowSessionContextReader({ credentials, machineId: 'machine', originSessionId: sessionId,
@@ -120,6 +114,7 @@ describe('production workflow session context', () => {
   });
   afterEach(() => { vi.restoreAllMocks(); });
   beforeEach(() => {
+    sessionBirth = undefined;
     vi.spyOn(axios, 'get');
     vi.spyOn(axios, 'post');
     goal = { id: 'goal', kind: 'goal', origin: 'happier', status: 'active', title: 'Ship', updatedAt: 10,
@@ -138,7 +133,8 @@ describe('production workflow session context', () => {
       ] } };
       return { status: 200, data: { session: { id: sessionId, seq: 0, createdAt: 0, updatedAt: 0, active: true,
         activeAt: 0, metadataVersion: 0, agentStateVersion: 0, agentState: null, dataEncryptionKey: null,
-        encryptionMode: 'plain', metadata: JSON.stringify({ machineId: 'machine', sessionWorkStateV1: {
+        encryptionMode: 'plain', metadata: JSON.stringify({ machineId: 'machine',
+          sessionCreationCorrespondenceV1: sessionBirth, sessionWorkStateV1: {
           v: 1, backendId: 'test', updatedAt: 10, primaryItemId: 'goal', items: [goal],
         } }) } } };
     });
