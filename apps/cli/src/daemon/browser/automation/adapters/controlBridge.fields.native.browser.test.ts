@@ -218,6 +218,36 @@ it.skipIf(!executable)('edits exactly one visible field in managed Chromium and 
                 staging.style.visibility = 'hidden';
                 window.keys = [];
                 document.addEventListener('keydown', e => window.keys.push(e.target.closest('section')?.id));`);
+            for (const [carrier, execute] of [['managed', managed], ['installed', installed]] as const) {
+                for (const [action, key] of [['tap', undefined], ['press', 'Enter'], ['press', ' ']] as const) {
+                    const label = carrier + ' ' + (key === ' ' ? 'Space' : key ?? action);
+                    await evaluate(`(() => {
+                        document.querySelector('#activation')?.remove();
+                        document.body.insertAdjacentHTML('beforeend', '<main id="activation">' +
+                            '<section><h3>Staging</h3><button>Apply</button></section>' +
+                            '<section><h3>Production</h3><button>Apply</button></section></main>');
+                        const [first, second] = document.querySelectorAll('#activation h3');
+                        const firstButton = first.nextElementSibling;
+                        const activation = document.querySelector('#activation');
+                        window.activationEvents = [];
+                        activation.addEventListener(${JSON.stringify(action === 'press' ? 'keydown' : 'click')}, e => {
+                            activationEvents.push(e.target.closest('section').querySelector('h3').textContent);
+                        });
+                        firstButton.addEventListener('focus', () => {
+                            first.textContent = 'Production';
+                            second.textContent = 'Staging';
+                        }, { once: true });
+                    })()`);
+                    const payload = { locator: 'role=button[name="Apply"][context="Staging"]', ...(key ? { key } : {}) };
+                    expect.soft(await execute(action, payload), label)
+                        .toMatchObject({ ok: false, errorCode: 'selector_not_found' });
+                    expect.soft(await evaluate('window.activationEvents.splice(0)'), label).toEqual([]);
+                    expect.soft(await execute(action, payload), label).toMatchObject({ ok: true });
+                    expect.soft(await evaluate('window.activationEvents'), label).toEqual(['Staging']);
+                }
+            }
+            await evaluate('document.querySelector("#activation").remove()');
+
             const selector = 'role=textbox[name="Replicas"]';
             for (const [carrier, execute] of [['managed', managed], ['installed', installed]] as const) {
                 for (const [hideStaging, hideProduction] of [[false, false], [true, false], [true, true]]) {

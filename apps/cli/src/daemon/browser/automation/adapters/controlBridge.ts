@@ -156,25 +156,29 @@ const focusedOperandExpression = (typing: boolean) => `(() => {
 // Positions the rendered target for input and reads its center without carrying field values.
 function elementCenterReader(
   locator: ParsedLocator,
-  requireFocus: boolean,
-  observeOperand: boolean,
+  focus: 'none' | 'attempt' | 'require',
+  observeOperand = false,
   typing = false,
 ): string {
   return `(target => {
     if ('errorCode' in target) return target;
     const el = target.element;
-    ${typing ? `const focusTarget = (${resolveBrowserTextEntryTarget.toString()})(el, ${isBrowserElementDisabled.toString()}, 'type');
-    if (!focusTarget) return { errorCode: 'field_value_rejected' };` : 'const focusTarget = el;'}
+    ${typing ? `const resolveField = () => (${resolveBrowserTextEntryTarget.toString()})(el, ${isBrowserElementDisabled.toString()}, 'type');
+    const focusTarget = resolveField();
+    if (!focusTarget) return { errorCode: 'field_value_rejected' };` : focus === 'none' ? '' : 'const focusTarget = el;'}
     el.scrollIntoView({ block: 'center', inline: 'center' });
+    ${focus === 'none' ? '' : `
     if (typeof focusTarget.focus === 'function') { try { focusTarget.focus(); } catch {} }
-    ${typing ? `const errorCode = (${browserLocatorChangeError.toString()})(el, locate());
-    if (errorCode) return { errorCode, afterFocus: true };` : ''}
+    const current = locate();
+    const errorCode = (${browserLocatorChangeError.toString()})(el, current);
+    if (errorCode) return { errorCode, afterFocus: true };`}
+    ${typing ? `if (resolveField() !== focusTarget) return { errorCode: 'field_value_rejected', afterFocus: true };` : ''}
     const r = el.getBoundingClientRect();
     // An inline element can wrap: its union rectangle's center may hit empty
     // space between lines. Pointer input belongs inside an actual fragment.
-    const pointRect = el.getClientRects()[target.fragmentIndex];
+    const pointRect = el.getClientRects()[${focus === 'none' ? 'target' : 'current'}.fragmentIndex];
     if (!pointRect || pointRect.width <= 0 || pointRect.height <= 0) return null;
-    ${requireFocus ? `if (${typing ? `(${readBrowserFocusedElement.toString()})(document)` : 'document.activeElement'} !== focusTarget) return null;` : ''}
+    ${focus === 'require' ? `if (${typing ? `(${readBrowserFocusedElement.toString()})(document)` : 'document.activeElement'} !== focusTarget) return null;` : ''}
     ${activeTargetExpression(locator)}
     ${observeOperand ? protectedOperandExpression : ''}
     return { x: pointRect.left + pointRect.width / 2, y: pointRect.top + pointRect.height / 2, activeTarget
@@ -184,14 +188,14 @@ function elementCenterReader(
 
 function dragPointsExpression(source: ParsedLocator | null, destination: ParsedLocator | null): string {
   return `(() => {
-    // Resolving both endpoints before preparing either keeps a refused drag from scrolling or focusing the page.
+    // Resolving both endpoints before preparing either keeps a refused drag from scrolling the page.
     const source = ${source ? synthesizeLocatorTargetExpression(source, 'rendered') : 'null'};
     if (source && 'errorCode' in source) return source;
     const destination = ${destination ? synthesizeLocatorTargetExpression(destination, 'rendered') : 'null'};
     if (destination && 'errorCode' in destination) return destination;
     return {
-      from: ${source ? `${elementCenterReader(source, false, false)}(source)` : 'null'},
-      to: ${destination ? `${elementCenterReader(destination, false, false)}(destination)` : 'null'},
+      from: ${source ? `${elementCenterReader(source, 'none')}(source)` : 'null'},
+      to: ${destination ? `${elementCenterReader(destination, 'none')}(destination)` : 'null'},
     };
   })()`;
 }
@@ -999,13 +1003,13 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
       if (target.success) command.onActiveTarget?.(target.data);
     };
 
-    const resolveTargetPoint = async (locator: string | ParsedLocator, requireFocus = false, observeOperand = false) => {
+    const resolveTargetPoint = async (locator: string | ParsedLocator, focus: 'none' | 'attempt' | 'require', observeOperand = false) => {
       const parsed = parseLocator(locator);
       const target = synthesizeLocatorTargetExpression(parsed, 'rendered');
       const typing = command.actionKind === 'type';
-      const center = elementCenterReader(parsed, requireFocus, observeOperand, typing);
-      const expression = typing ? `(() => { const locate = () => ${target}; return ${center}(locate()); })()`
-        : `${center}(${target})`;
+      const center = elementCenterReader(parsed, focus, observeOperand, typing);
+      const expression = focus === 'none' ? `${center}(${target})`
+        : `(() => { const locate = () => ${target}; return ${center}(locate()); })()`;
       const lookup = await lookWhileLoading(
         async () => evaluateValue(await readAndCheck(expression, true)),
         found => {
@@ -1061,7 +1065,7 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
     const clickAtSelector = async (): Promise<BrowserAutomationCdpInputResult> => {
       const hasCoordinates = command.payload.x !== undefined || command.payload.y !== undefined;
       if (!selector && !hasCoordinates) return { ok: false, errorCode: 'unsupported_action' };
-      const target = hasCoordinates ? null : await resolveTargetPoint(selector);
+      const target = hasCoordinates ? null : await resolveTargetPoint(selector, 'attempt');
       if (target && !target.ok) return target;
       const point = target?.point ?? readPoint(command.payload);
       if (!point) return { ok: false, errorCode: 'selector_not_found' };
@@ -1121,7 +1125,7 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
         case 'hover': {
           const hasCoordinates = command.payload.x !== undefined || command.payload.y !== undefined;
           if (!selector && !hasCoordinates) return { ok: false, errorCode: 'unsupported_action' };
-          const target = hasCoordinates ? null : await resolveTargetPoint(selector);
+          const target = hasCoordinates ? null : await resolveTargetPoint(selector, 'none');
           if (target && !target.ok) return target;
           const point = target?.point ?? readPoint(command.payload);
           if (!point) return { ok: false, errorCode: 'selector_not_found' };
@@ -1130,14 +1134,14 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
         }
         case 'focus': {
           if (!selector) return { ok: false, errorCode: 'unsupported_action' };
-          const target = await resolveTargetPoint(selector, true);
+          const target = await resolveTargetPoint(selector, 'require');
           return target.ok ? { ok: true } : target;
         }
         case 'type': {
           const text = readBrowserAutomationFieldValue(command.payload, 'type');
           if (text === null) return { ok: false, errorCode: 'unsupported_action' };
           // Optionally focus a target selector first, then insert text at the focused element.
-          const target = selector ? await resolveTargetPoint(selector, true, true) : null;
+          const target = selector ? await resolveTargetPoint(selector, 'require', true) : null;
           if (target && !target.ok) return target;
           const { rejected, protection } = await observeOperand(target, true);
           if (rejected) return { ok: false, errorCode: 'field_value_rejected', ...protection };
@@ -1265,7 +1269,7 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
         }
         case 'press': {
           const printable = readBrowserPrintablePressKey(command.payload);
-          const target = selector ? await resolveTargetPoint(selector, true, printable !== undefined) : null;
+          const target = selector ? await resolveTargetPoint(selector, 'require', printable !== undefined) : null;
           if (target && !target.ok) return target;
           const key = typeof command.payload.key === 'string' ? command.payload.key : '';
           if (!key) return { ok: false, errorCode: 'unsupported_action' };
@@ -1293,7 +1297,7 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
           let x = coordinates?.x ?? 0;
           let y = coordinates?.y ?? 0;
           if (selector) {
-            const target = await resolveTargetPoint(selector);
+            const target = await resolveTargetPoint(selector, 'none');
             if (!target.ok) return target;
             x = target.point.x;
             y = target.point.y;

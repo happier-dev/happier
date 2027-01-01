@@ -1,4 +1,5 @@
 /// <reference lib="dom" />
+/// <reference types="vitest/jsdom" />
 // @vitest-environment jsdom
 import { buildInjectedBrowserDiagnosticsRuntimeScript } from '@happier-dev/peer-mediation/browser/collector/build';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
@@ -43,12 +44,13 @@ async function openPage(html: string) {
     browserSessionId, viewId, navigationGeneration, desktopIpcDelivery: true, presentationActive: false, collector,
   }));
   let reply: unknown;
-  const globals = window as Window & {
+  // Vitest aliases window and document.defaultView to globalThis, which jsdom rejects as a MouseEvent view.
+  const globals = jsdom.window as typeof jsdom.window & {
     ipc?: { postMessage: (json: string) => void };
     __happierBrowserRuntime?: { teardown(): void; modules: { automation: { execute(command: unknown): void } } };
   };
   globals.ipc = { postMessage: json => { reply = JSON.parse(json) as unknown; } };
-  (0, eval)(script);
+  new Function('window', script)(globals);
   disposals.push(() => { globals.__happierBrowserRuntime?.teardown(); delete globals.ipc; });
   const linked = (commandName: BrowserAutomationActionKindV1, payload: Record<string, unknown>) => {
     reply = undefined;
@@ -329,6 +331,76 @@ it('declines to change a field that the snapshot presents as disabled and allows
     if (carrier === 'managed') expect(await managed('setValue', payload)).toMatchObject({ status: 'succeeded' });
     else expect(linked('setValue', payload)).toMatchObject({ ok: true });
     expect([field.value, edits.slice(-2)]).toEqual(['new', ['input', 'change']]);
+  }
+});
+
+it.each(editCarriers)('%s keeps activation on the card observed before focus', async carrier => {
+  const page = await openPage('');
+  for (const action of ['click', 'tap', 'focus', 'press'] as const) {
+    for (const key of action === 'press' ? ['Enter', ' '] : [undefined]) {
+      document.body.innerHTML = `
+        <section><h3>Staging</h3><button>Apply</button></section>
+        <section><h3>Production</h3><button>Apply</button></section>`;
+      const [first, second] = Array.from(document.querySelectorAll('h3'));
+      const [staging, production] = Array.from(document.querySelectorAll('button'));
+      const events: string[] = [];
+      const eventName = action === 'press' ? 'keydown' : 'click';
+      for (const button of [staging!, production!]) {
+        button.addEventListener(eventName, () => events.push(button.closest('section')!.querySelector('h3')!.textContent!));
+      }
+      const readStaging = async () => {
+        const snapshot = await page.managed('semanticSnapshot');
+        expect(snapshot.status).toBe('succeeded');
+        const controls = (snapshot.resultSummary.elements as unknown[]).map(element =>
+          BrowserContextSnapshotInteractiveElementV1Schema.parse(element));
+        return controls.find(element => element.name === 'Apply' && element.context === 'Staging')!.selector;
+      };
+      const run = async (locator: string) => await page[carrier](action, { locator, ...(key ? { key } : {}) });
+      const success = carrier === 'managed' ? { status: 'succeeded' } : { ok: true };
+      const label = key === ' ' ? 'Space' : key ?? action;
+      const locator = await readStaging();
+      // A focus-only presentation update keeps the same target.
+      staging!.addEventListener('focus', () => staging!.classList.add('focused'), { once: true });
+      expect(await run(locator), label).toMatchObject(success);
+      expect(events.splice(0), label).toEqual(action === 'focus' ? [] : ['Staging']);
+      staging!.blur();
+
+      staging!.addEventListener('focus', () => {
+        first!.textContent = 'Production';
+        second!.textContent = 'Staging';
+      }, { once: true });
+      expect.soft(await run(locator), label).toMatchObject({ errorCode: 'selector_not_found' });
+      expect.soft(events.splice(0), label).toEqual([]);
+      expect(await run(await readStaging()), label).toMatchObject(success);
+      expect(document.activeElement, label).toBe(production);
+      expect(events, label).toEqual(action === 'focus' ? [] : ['Staging']);
+    }
+  }
+});
+
+it.each(editCarriers)('%s activates a stable ID when the button text changes on focus', async carrier => {
+  const page = await openPage('<button id="apply">Apply</button>');
+  const button = document.querySelector('button')!;
+  const clicks: string[] = [];
+  button.addEventListener('focus', () => { button.textContent = 'Apply changes'; });
+  button.addEventListener('click', () => clicks.push(button.textContent!));
+  const result = await page[carrier]('click', { locator: '#apply' });
+  expect(result).toMatchObject(carrier === 'managed' ? { status: 'succeeded' } : { ok: true });
+  expect(clicks).toEqual(['Apply changes']);
+});
+
+it.each([
+  ['managed', 'type'], ['linked', 'type'], ['linked', 'setValue'],
+] as const)('%s %s refuses when focus makes a field unwritable', async (carrier, action) => {
+  const page = await openPage('');
+  for (const property of ['readOnly', 'disabled'] as const) {
+    document.body.innerHTML = '<input id="replicas" value="3">';
+    const field = document.querySelector('input')!;
+    const state = observeFieldEvents(field);
+    field.addEventListener('focus', () => { field[property] = true; }, { once: true });
+    const result = await page[carrier](action, { locator: '#replicas', text: '7', value: '7' });
+    expect.soft(result, property).toMatchObject({ errorCode: 'field_value_rejected' });
+    expect.soft(state(), property).toEqual({ value: '3', events: ['focus'] });
   }
 });
 

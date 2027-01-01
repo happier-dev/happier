@@ -642,8 +642,10 @@ context over IDs that can number the slots of repeated controls. A reference can
 unique ID or test ID, or a projected element's role, name and context. This includes headings,
 elements with explicit roles and elements with ARIA labels. A unique tag path below an
 identified scope can identify a control. Elements without a usable identity get a read-only
-position. For a located text edit that focuses a field, the writer resolves the locator again
-after focus and stops if it no longer names that element. The name can be empty. These
+position. When a located click, tap, focus, key press or text edit moves focus, the input
+adapter resolves the same locator after focus and stops if it no longer names that element.
+A text edit also stops if the field becomes unwritable during focus. Hover, scroll and drag
+don't focus their target. The name can be empty. These
 references resolve against the current page and refuse an effect if the identity is missing
 or ambiguous, including ambiguity from hidden copies. A `read-only=` position supports
 inspection only. The managed and installed pickers use the same identity rules when a person

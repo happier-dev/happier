@@ -471,9 +471,19 @@ export const INJECTED_ELEMENTS_RUNTIME = `
     });
   }
 
+  function confirmAutomationTarget(command, startedAt, node, mode) {
+    var errorCode = (${browserLocatorChangeError.toString()})(node, automationEditTarget(command.payload, mode));
+    if (!errorCode) return true;
+    postAutomationResult(command, startedAt, false, {}, errorCode);
+    return false;
+  }
+
   function handleAutomationClick(command, startedAt, node) {
     try {
-      if (typeof node.focus === 'function') node.focus();
+      if (typeof node.focus === 'function') {
+        node.focus();
+        if (!confirmAutomationTarget(command, startedAt, node, 'rendered')) return;
+      }
       var dispatched = dispatchAutomationEvent(node, 'mousedown');
       dispatched = dispatchAutomationEvent(node, 'mouseup') && dispatched;
       dispatched = dispatchAutomationEvent(node, 'click') && dispatched;
@@ -506,17 +516,20 @@ export const INJECTED_ELEMENTS_RUNTIME = `
     try {
       var focused = !node;
       var target = node || readBrowserFocusedElement(document);
-      var field = target && resolveBrowserTextEntryTarget(target, isBrowserElementDisabled, directEdit ? 'setValue' : 'type');
+      var mode = directEdit ? 'allowHidden' : 'rendered';
+      function resolveField() {
+        return target && resolveBrowserTextEntryTarget(target, isBrowserElementDisabled, directEdit ? 'setValue' : 'type');
+      }
+      var field = resolveField();
       if (!field) {
         postAutomationResult(command, startedAt, false, {}, 'field_value_rejected');
         return;
       }
       function focusField() {
         field.focus();
-        if (focused) return true;
-        var errorCode = (${browserLocatorChangeError.toString()})(node, automationEditTarget(payload, directEdit ? 'allowHidden' : 'rendered'));
-        if (!errorCode) return true;
-        postAutomationResult(command, startedAt, false, {}, errorCode);
+        if (!focused && !confirmAutomationTarget(command, startedAt, node, mode)) return false;
+        if (resolveField() === field) return true;
+        postAutomationResult(command, startedAt, false, {}, 'field_value_rejected');
         return false;
       }
       if (isNativeTextField(field)) {
@@ -529,7 +542,7 @@ export const INJECTED_ELEMENTS_RUNTIME = `
         if (!directEdit || field.value !== prepared.value) {
           if (!focusField()) return;
           var result = setAutomationValue(field, prepared, function () {
-            return focused ? { element: readBrowserFocusedElement(document) } : automationEditTarget(payload, directEdit ? 'allowHidden' : 'rendered');
+            return focused ? { element: readBrowserFocusedElement(document) } : automationEditTarget(payload, mode);
           });
           if (result.errorCode) {
             postAutomationResult(command, startedAt, false, { matched: result.matched }, result.errorCode);
@@ -717,14 +730,15 @@ export const INJECTED_ELEMENTS_RUNTIME = `
         return;
       }
       node.focus();
+      // An unfocused document can update activeElement without emitting focus.
+      if (document.activeElement === node && typeof document.hasFocus === 'function' && document.hasFocus() === false) {
+        dispatchAutomationEvent(node, 'focus');
+      }
+      if (!confirmAutomationTarget(command, startedAt, node, 'rendered')) return;
       // A following type or press without a locator goes to the focused element.
       if (document.activeElement !== node) {
         postAutomationResult(command, startedAt, false, {}, 'selector_not_found');
         return;
-      }
-      // An unfocused document can update activeElement without emitting focus.
-      if (typeof document.hasFocus === 'function' && document.hasFocus() === false) {
-        dispatchAutomationEvent(node, 'focus');
       }
       postAutomationResult(command, startedAt, true, {
         matched: true,
@@ -769,6 +783,7 @@ export const INJECTED_ELEMENTS_RUNTIME = `
     // how a caller follows 'type' with Enter.
     if (node && typeof node.focus === 'function') {
       try { node.focus(); } catch (_error) { /* page may refuse focus */ }
+      if (!confirmAutomationTarget(command, startedAt, node, 'rendered')) return;
       if (document.activeElement !== node) {
         postAutomationResult(command, startedAt, false, {}, 'selector_not_found');
         return;
