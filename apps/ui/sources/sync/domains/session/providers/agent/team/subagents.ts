@@ -1,7 +1,6 @@
 import {
     hasAgentTeamFlavor,
     isAgentTeamActiveTeamFallbackSubagentSpawnToolName,
-    isAgentTeamSubagentSpawnToolName,
     messagesContainAgentTeamToolSignal,
 } from './descriptor';
 import type {
@@ -22,7 +21,7 @@ import {
 } from './hints';
 
 type HistoricalAgentTeamMember = {
-    teamId: string;
+    teamId: string | null;
     memberId: string;
     memberLabel?: string;
     memberColor?: string;
@@ -84,50 +83,22 @@ function coerceSpawnedTeammate(record: unknown): {
     };
 }
 
-function deriveHistoricalAgentTeamMembers(
-    descriptor: AgentTeamSessionProviderDescriptor,
-    messages: readonly AgentTeamMessage[],
-): Map<string, HistoricalAgentTeamMember> {
-    const historicalMembers = new Map<string, HistoricalAgentTeamMember>();
-
-    for (const message of messages) {
-        if (!message || message.kind !== 'tool-call') continue;
-        const toolMessage = message as AgentTeamToolCallMessage;
-        const toolName = toolMessage.tool?.name;
-        if (!isAgentTeamSubagentSpawnToolName(descriptor, toolName)) continue;
-
-        const spawnResult = deriveAgentTeamSpawnedTeammateFromTaskToolResult(toolMessage.tool.result);
-        const spawned = spawnResult
-            ?? coerceSpawnedTeammate(asRecord(toolMessage.tool.result)?.tool_use_result)
-            ?? coerceSpawnedTeammate(toolMessage.tool.result)
-            ?? coerceSpawnedTeammate(toolMessage.tool.input);
-        if (!spawned) continue;
-
-        const memberKey = `${spawned.teamId}:${spawned.memberId}`;
-        const existing = historicalMembers.get(memberKey);
-        const toolId = readNonEmptyString(toolMessage.tool?.id);
-        const usesActiveTeamFallback = isAgentTeamActiveTeamFallbackSubagentSpawnToolName(descriptor, toolName);
-        const routePriority = spawnResult
-            ? 4
-            : usesActiveTeamFallback
-                ? 2
-                : deriveAgentTeamSpawnedTeammateFromTaskToolInput(toolMessage.tool.input) !== null ? 3 : 1;
-        const shouldReplaceTranscriptRoute = !existing || routePriority > (existing.routePriority ?? 0);
-        const updatedAtMs = typeof toolMessage.createdAt === 'number' ? toolMessage.createdAt : undefined;
-        historicalMembers.set(memberKey, {
-            teamId: spawned.teamId,
-            memberId: spawned.memberId,
-            memberLabel: spawned.memberLabel ?? existing?.memberLabel,
-            memberColor: spawned.memberColor ?? existing?.memberColor,
-            toolMessageRouteId: shouldReplaceTranscriptRoute ? toolMessage.id : existing?.toolMessageRouteId,
-            toolId: shouldReplaceTranscriptRoute ? (toolId ?? existing?.toolId) : existing?.toolId,
-            sidechainId: shouldReplaceTranscriptRoute ? (toolId ?? existing?.sidechainId) : existing?.sidechainId,
-            updatedAtMs: updatedAtMs ?? existing?.updatedAtMs,
-            routePriority: Math.max(routePriority, existing?.routePriority ?? 0),
-        });
-    }
-
-    return historicalMembers;
+function mergeHistoricalMember(
+    earlier: HistoricalAgentTeamMember | undefined,
+    later: HistoricalAgentTeamMember,
+): HistoricalAgentTeamMember {
+    if (!earlier) return later;
+    const route = (later.routePriority ?? 0) > (earlier.routePriority ?? 0) ? later : earlier;
+    return {
+        ...later,
+        memberLabel: later.memberLabel ?? earlier.memberLabel,
+        memberColor: later.memberColor ?? earlier.memberColor,
+        toolMessageRouteId: route.toolMessageRouteId,
+        toolId: route.toolId ?? earlier.toolId,
+        sidechainId: route.sidechainId ?? earlier.sidechainId,
+        updatedAtMs: later.updatedAtMs ?? earlier.updatedAtMs,
+        routePriority: route.routePriority,
+    };
 }
 
 export function deriveAgentTeamSubagents(params: Readonly<{
@@ -138,7 +109,35 @@ export function deriveAgentTeamSubagents(params: Readonly<{
     const hasToolSignal = messagesContainAgentTeamToolSignal(params.descriptor, params.messages);
     if (!hasAgentTeamFlavor(params.descriptor, params.flavor) && !hasToolSignal) return [];
 
-    const snapshot = deriveAgentTeamParticipants({ descriptor: params.descriptor, messages: params.messages });
+    const historicalMembers = new Map<string, HistoricalAgentTeamMember>();
+    const snapshot = deriveAgentTeamParticipants({
+        descriptor: params.descriptor,
+        messages: params.messages,
+        onSpawn: (message, teamId, result, input) => {
+            const usesActiveTeamFallback = isAgentTeamActiveTeamFallbackSubagentSpawnToolName(params.descriptor, message.tool.name);
+            const inputRecord = asRecord(message.tool.input);
+            const unnamedMember = usesActiveTeamFallback && !readNonEmptyString(inputRecord?.team_name)
+                && !readNonEmptyString(inputRecord?.teamId) ? readNonEmptyString(inputRecord?.name) : null;
+            const spawned = result
+                ?? coerceSpawnedTeammate(asRecord(message.tool.result)?.tool_use_result)
+                ?? coerceSpawnedTeammate(message.tool.result)
+                ?? coerceSpawnedTeammate(inputRecord)
+                ?? (unnamedMember && teamId ? coerceSpawnedTeammate({ ...inputRecord, team_name: teamId }) : null)
+                ?? (unnamedMember ? { teamId: null, memberId: unnamedMember, memberLabel: unnamedMember,
+                    memberColor: readNonEmptyString(inputRecord?.color) ?? undefined } : null);
+            if (!spawned) return;
+            const key = `${spawned.teamId ?? ''}:${spawned.memberId}`;
+            const toolId = readNonEmptyString(message.tool.id) ?? undefined;
+            historicalMembers.set(key, mergeHistoricalMember(historicalMembers.get(key), {
+                ...spawned,
+                toolMessageRouteId: message.id,
+                toolId,
+                sidechainId: toolId,
+                updatedAtMs: message.createdAt,
+                routePriority: result ? 4 : usesActiveTeamFallback ? 2 : input ? 3 : 1,
+            }));
+        },
+    });
     const participantHint = !hasToolSignal ? deriveAgentTeamHintFromParticipantMessages(params.messages) : null;
     const subagentHint = deriveAgentTeamHintFromSubagentMessages(params.messages);
     const activeTeamId = snapshot.teamId ?? subagentHint?.teamId ?? participantHint?.teamId ?? null;
@@ -164,37 +163,18 @@ export function deriveAgentTeamSubagents(params: Readonly<{
             });
         }
     }
-    const activeMembers = Array.from(activeMembersByKey.values());
-    const activeMembersByIdentity = new Map<string, ActiveAgentTeamMember>(
-        activeMembers.map((member) => [`${activeTeamId ?? ''}:${member.memberId}`, member]),
-    );
-    const historicalMembers = deriveHistoricalAgentTeamMembers(
-        params.descriptor,
-        params.messages.map((message) => {
-            if (!message || message.kind !== 'tool-call') return message;
-            const toolMessage = message as AgentTeamToolCallMessage;
-            if (!isAgentTeamActiveTeamFallbackSubagentSpawnToolName(params.descriptor, toolMessage.tool?.name) || activeTeamId == null) {
-                return message;
-            }
-            const inputRecord =
-                toolMessage.tool.input && typeof toolMessage.tool.input === 'object' && !Array.isArray(toolMessage.tool.input)
-                    ? (toolMessage.tool.input as Record<string, unknown>)
-                    : null;
-            if (!inputRecord) return message;
-            if (readNonEmptyString(inputRecord.team_name) || readNonEmptyString(inputRecord.teamId)) return message;
-            const rawName = readNonEmptyString(inputRecord.name);
-            if (!rawName) return message;
-            return {
-                ...toolMessage,
-                tool: {
-                    ...toolMessage.tool,
-                    input: { ...inputRecord, team_name: activeTeamId },
-                },
-            };
-        }),
-    );
+    for (const [key, member] of historicalMembers) {
+        if (member.teamId !== null) continue;
+        historicalMembers.delete(key);
+        if (!activeTeamId) continue;
+        const memberId = member.memberId.includes('@') ? member.memberId : `${member.memberId}@${activeTeamId}`;
+        const resolved: HistoricalAgentTeamMember = { ...member, teamId: activeTeamId, memberId };
+        const resolvedKey = `${activeTeamId}:${memberId}`;
+        const later = historicalMembers.get(resolvedKey);
+        historicalMembers.set(resolvedKey, later ? mergeHistoricalMember(resolved, later) : resolved);
+    }
 
-    for (const activeMember of activeMembers) {
+    for (const activeMember of activeMembersByKey.values()) {
         if (!activeTeamId) continue;
         const key = `${activeTeamId}:${activeMember.memberId}`;
         if (historicalMembers.has(key)) continue;
@@ -206,23 +186,24 @@ export function deriveAgentTeamSubagents(params: Readonly<{
         });
     }
 
-    return Array.from(historicalMembers.values()).map((member) => {
-        const activeKey = `${member.teamId}:${member.memberId}`;
-        const active = activeMembersByIdentity.get(activeKey);
+    return Array.from(historicalMembers.values(), (member) => {
+        const teamId = member.teamId;
+        if (teamId === null) return null;
+        const active = teamId === activeTeamId ? activeMembersByKey.get(member.memberId) : undefined;
         const displayLabel = active?.memberLabel ?? member.memberLabel ?? member.memberId;
         const accentName = active?.memberColor ?? member.memberColor;
         const status = active ? 'running' : 'terminated';
 
         return {
-            id: `agent_team_member:${member.teamId}:${member.memberId}`,
+            id: `agent_team_member:${teamId}:${member.memberId}`,
             kind: 'agent_team_member',
             status,
             display: {
                 title: displayLabel,
                 providerLabel: params.descriptor.providerLabel,
                 ...(accentName ? { accentName } : {}),
-                groupKey: member.teamId,
-                groupLabel: member.teamId,
+                groupKey: teamId,
+                groupLabel: teamId,
             },
             transcript: {
                 ...(member.sidechainId ? { sidechainId: member.sidechainId } : {}),
@@ -232,7 +213,7 @@ export function deriveAgentTeamSubagents(params: Readonly<{
             recipient: status === 'running'
                 ? {
                     kind: 'agent_team_member',
-                    teamId: member.teamId,
+                    teamId,
                     memberId: member.memberId,
                     ...(active?.memberLabel ?? member.memberLabel ? { memberLabel: active?.memberLabel ?? member.memberLabel } : {}),
                 }
@@ -249,5 +230,5 @@ export function deriveAgentTeamSubagents(params: Readonly<{
                 ...(member.updatedAtMs ? { startedAtMs: member.updatedAtMs, updatedAtMs: member.updatedAtMs } : {}),
             },
         } satisfies AgentTeamSessionSubagent;
-    });
+    }).filter((member) => member !== null);
 }

@@ -59,10 +59,10 @@ export const ToolCallsGroupUnitHeaderRowWithSessionCommon = React.memo(function 
     const { setExpanded } = props;
     const onToggleExpanded = React.useCallback(() => setExpanded(!props.expanded), [props.expanded, setExpanded]);
 
-    const { machineOffline, permissionDisabledReason, processLost } = props.interaction;
+    const { machineOffline, ownWorkEnd, permissionDisabledReason, processLost } = props.interaction;
     const projectedMessages = React.useMemo(
-        () => props.toolMessages.map((message) => resolveToolCallMessageForSession(message, { machineOffline, permissionDisabledReason, processLost })),
-        [machineOffline, permissionDisabledReason, processLost, props.toolMessages],
+        () => props.toolMessages.map((message) => resolveToolCallMessageForSession(message, { machineOffline, ownWorkEnd, permissionDisabledReason, processLost })),
+        [machineOffline, ownWorkEnd, permissionDisabledReason, processLost, props.toolMessages],
     );
     const toolMessages = useToolMessagesInFlight(projectedMessages);
     const summary = resolveToolCallsGroupSummary({
@@ -72,6 +72,7 @@ export const ToolCallsGroupUnitHeaderRowWithSessionCommon = React.memo(function 
         machineOffline: props.interaction.machineOffline,
         processLost: props.interaction.processLost,
         machinePowerWord: props.interaction.machinePowerWord,
+        ownWorkEnd,
         approvalRequests: props.approvalRequests,
         sessionId: props.sessionId,
     });

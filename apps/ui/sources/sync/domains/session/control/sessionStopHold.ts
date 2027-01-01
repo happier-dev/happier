@@ -81,15 +81,15 @@ const OWN_WORK_OUT_OF_REACH: SessionOwnWorkEnd = { status: 'unknown' };
 /**
  * Whether the work inside this Session's own process, its Agent's subagents, has ended with it; `null` while it may go on.
  * Nobody but that process could report their end, so a stopped, archived or lost Session ends them at once, and one out
- * of reach says nothing about them until its computer is back. After Resume, only work observed after the
- * previous process ended can still be active.
+ * of reach leaves current work unknown. After Resume, only work started after the previous process ended can still
+ * be active. A caller presenting confirmed ends alone can omit the reachability observation time.
  */
 export function readSessionOwnWorkEnd(
   session: Parameters<typeof isSessionProcessLost>[0] & Parameters<typeof readSessionRuntimeLostSinceMs>[0]
     & Readonly<{ previousOwnWorkEndedAtMs?: number }>,
-  nowMs: number,
+  nowMs?: number,
 ): SessionOwnWorkEnd | null {
-  const lostSinceMs = readSessionRuntimeLostSinceMs(session, nowMs);
+  const lostSinceMs = nowMs === undefined ? null : readSessionRuntimeLostSinceMs(session, nowMs);
   const projectedCutoff = session.previousOwnWorkEndedAtMs;
   const ownerMetadata = projectedCutoff === undefined ? readSessionOwnerMetadataView(session) : null;
   // The compact projection already classified its owner metadata before discarding private fields.
@@ -99,7 +99,7 @@ export function readSessionOwnWorkEnd(
   }
   if (session.archivedAt != null || (session.active !== true && isSessionStoppedOrArchived(session))
     || isSessionProcessLost(session)) return OWN_WORK_STOPPED;
-  if (lostSinceMs !== null) return OWN_WORK_OUT_OF_REACH;
   const cutoff = projectedCutoff ?? readPreviousOwnWorkEndedAtMs(ownerMetadata);
-  return cutoff === undefined ? null : { status: 'cancelled', unlessObservedAfterMs: cutoff };
+  if (cutoff === undefined) return lostSinceMs === null ? null : OWN_WORK_OUT_OF_REACH;
+  return { status: 'cancelled', unlessObservedAfterMs: cutoff, ...(lostSinceMs === null ? {} : { statusAfterCutoff: 'unknown' }) };
 }

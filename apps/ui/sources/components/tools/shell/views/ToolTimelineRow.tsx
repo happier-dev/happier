@@ -74,7 +74,7 @@ import {
 } from '@/components/sessions/transcript/attribution/SessionTranscriptAgentAttributionContext';
 import { readTranscriptProjectCommandCall } from '@/components/sessions/transcript/references/transcriptProjectCommandReference';
 import { ProjectCommandToolTimelineRowHeader } from './timeline/ProjectCommandToolTimelineRowHeader';
-import type { TranscriptPermissionDisabledReason } from '@/utils/sessions/deriveTranscriptInteraction';
+import type { TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
 import { useTranscriptFindRow } from '@/components/sessions/transcript/find/TranscriptFindContext';
 
 const TOOL_TIMELINE_ROW_HIGHLIGHT_RADIUS = 10;
@@ -95,14 +95,7 @@ type ToolTimelineRowProps = {
     headerAction?: ToolRowPinAction | null;
     approvalRequests?: readonly OpenApprovalArtifactForSession[];
     forcePermissionPromptsInTranscript?: boolean;
-    interaction?: {
-        canSendMessages: boolean;
-        canApprovePermissions: boolean;
-        permissionDisabledReason?: TranscriptPermissionDisabledReason;
-        machineOffline?: boolean;
-        processLost?: boolean;
-        machinePowerWord?: string;
-    };
+    interaction?: TranscriptInteraction;
 };
 
 /**
@@ -141,9 +134,10 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
             permissionDisabledReason: interaction.permissionDisabledReason,
             machineOffline: interaction.machineOffline,
             processLost: interaction.processLost,
+            ownWorkEnd: interaction.ownWorkEnd,
         });
-    }, [interaction.machineOffline, interaction.processLost, interaction.permissionDisabledReason, props.tool]);
-    const isMachineOffline = isToolCallOnOfflineMachine({ ...interaction, tool: props.tool });
+    }, [interaction.machineOffline, interaction.ownWorkEnd, interaction.processLost, interaction.permissionDisabledReason, props.tool]);
+    const isMachineOffline = isToolCallOnOfflineMachine({ ...interaction, tool: toolForSession });
 
     const contributedActionTitle = useContributedActionCallTitle(toolForSession.name, toolForSession.input);
     const headerModel = React.useMemo(() => {

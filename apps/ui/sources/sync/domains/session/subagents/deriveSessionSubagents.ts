@@ -18,10 +18,9 @@ function retireEndedOwnSubagents(
     if (ownWorkEnd === null) return subagents;
 
     return subagents.map((subagent) => {
-        if (subagent.kind === 'execution_run') return subagent;
         if (subagent.status !== 'running') return subagent;
 
-        const status = readEndedOwnWorkStatus(ownWorkEnd, subagent.timestamps.updatedAtMs ?? subagent.timestamps.startedAtMs);
+        const status = readEndedOwnWorkStatus(ownWorkEnd, subagent.timestamps.updatedAtMs, subagent.timestamps.startedAtMs);
         return status ? { ...subagent, status } : subagent;
     });
 }
@@ -78,22 +77,22 @@ export function deriveSessionSubagents(params: Readonly<{
         const sidechainId = subagent.transcript.sidechainId;
         if (sidechainId) excludedSidechainIds.add(sidechainId);
     }
-    const genericSubagentSidechains = deriveSubAgentSidechainSubagents({
-        messages: params.messages,
-        flavor,
-        excludedSidechainIds,
-    });
-
     const ownWorkEnd = params.ownWorkEnd !== undefined ? params.ownWorkEnd : readSessionOwnWorkEnd(
         params.session,
         typeof params.nowMs === 'number' && Number.isFinite(params.nowMs) ? params.nowMs : Date.now(),
     );
+    const genericSubagentSidechains = deriveSubAgentSidechainSubagents({
+        messages: params.messages,
+        flavor,
+        excludedSidechainIds,
+        ownWorkEnd,
+    });
 
     // Retire before sorting: retirement moves a row out of the running group, and sorting a status
     // we are about to change would order the roster by a claim we no longer make.
-    return sortSubagents(retireEndedOwnSubagents([
+    return sortSubagents([
         ...executionRuns,
-        ...providerSubagents,
+        ...retireEndedOwnSubagents(providerSubagents, ownWorkEnd),
         ...genericSubagentSidechains,
-    ], ownWorkEnd));
+    ]);
 }

@@ -365,7 +365,7 @@ export const SessionMessageDetailsView = React.memo((props: Readonly<{
     const { machineReachability, machinePower } = useSessionMachineReachability(props.sessionId, props.session.serverId);
     const interaction = React.useMemo(() => deriveTranscriptInteractionFromSession(
         props.session, machineReachability, machinePower?.word),
-    [props.session.access, props.session.active, props.session.presence, props.session.archivedAt, props.session.metadata,
+    [props.session.access, props.session.active, props.session.presence, props.session.archivedAt, props.session.metadata, props.session.metadataLayoutVersion,
         props.session.ownerMetadataView, props.session.historicalContentReadOnly, props.session.latestTurnStatus, props.session.lastRuntimeIssue, machineReachability, machinePower?.word]);
 
     return (

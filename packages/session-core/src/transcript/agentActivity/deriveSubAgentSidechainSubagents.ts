@@ -5,9 +5,11 @@ import { buildToolCallMessageRouteId } from '../../messages/index.js';
 
 import type { SessionSubagent } from './subagentTypes.js';
 import { NativeSubagentControlCapabilitiesV1Schema } from '@happier-dev/protocol/sessions/subagents';
-import { isAsyncSubAgentLaunchToolResult, isGenericSubAgentToolName, isStoppedSubAgentToolResult, readSubAgentToolResultRecord, readSubAgentToolResultStatus, readSubAgentToolSidechainId } from '@happier-dev/protocol/tools/v2';
+import { isGenericSubAgentToolName, isStoppedSubAgentToolResult, readSubAgentToolResultRecord, readSubAgentToolResultStatus, readSubAgentToolSidechainId } from '@happier-dev/protocol/tools/v2';
 import { resolvePendingPermissionRouteForSubAgentTool } from './resolvePendingPermissionRouteForSubAgentTool.js';
 import { readNativeSubagentType } from '../../tools/readNativeSubagentType.js';
+import { isNativeHelperStopUnconfirmedResult } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
+import { isOwnWorkToolCallOpen, readEndedOwnWorkStatus, type SessionOwnWorkEnd } from './sessionOwnWorkEnd.js';
 
 function readNonEmptyString(value: unknown): string | null {
     return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
@@ -48,13 +50,20 @@ function readSubAgentResultModel(toolMessage: ToolCallMessage): string | null {
  * Launch acknowledgements cannot hide a failed call. Explicit interruption is cancellation,
  * including when a transport represents its terminal result as a tool error.
  */
-function deriveSubAgentStatus(toolMessage: ToolCallMessage): SessionSubagent['status'] {
-    if (toolMessage.tool.state === 'running') return 'running';
+function deriveSubAgentStatus(
+    toolMessage: ToolCallMessage,
+    ownWorkEnd: SessionOwnWorkEnd | null | undefined,
+    startedAtMs: number | null,
+    updatedAtMs: number | null,
+): SessionSubagent['status'] {
+    if (isOwnWorkToolCallOpen(toolMessage.tool)) {
+        return readEndedOwnWorkStatus(ownWorkEnd, updatedAtMs, startedAtMs)
+            ?? (isNativeHelperStopUnconfirmedResult(toolMessage.tool.result) ? 'unknown' : 'running');
+    }
     if (toolMessage.tool.state === 'completed' || toolMessage.tool.state === 'error') {
         const result = toolMessage.tool.result;
         if (isStoppedSubAgentToolResult(result)) return 'cancelled';
         if (toolMessage.tool.state === 'completed') {
-            if (isAsyncSubAgentLaunchToolResult(result)) return 'running';
             // Sessions from 0.2 can hold a run whose outcome was never seen.
             return readSubAgentToolResultStatus(result) === 'unknown' ? 'unknown' : 'succeeded';
         }
@@ -67,6 +76,7 @@ export function deriveSubAgentSidechainSubagents(params: Readonly<{
     messages: readonly Message[];
     providerLabel?: string | null;
     excludedSidechainIds?: ReadonlySet<string>;
+    ownWorkEnd?: SessionOwnWorkEnd | null;
 }>): readonly SessionSubagent[] {
     const subagents = new Map<string, { message: ToolCallMessage; subagent: SessionSubagent }>();
     const { providerLabel } = params;
@@ -99,7 +109,7 @@ export function deriveSubAgentSidechainSubagents(params: Readonly<{
         const model = toolMessage.tool.subagentModelId ?? readSubAgentResultModel(toolMessage);
         const agentType = readNativeSubagentType(toolMessage.tool.input);
         const subtitle = [model, agentType].filter(Boolean).join(' · ');
-        const status = deriveSubAgentStatus(toolMessage);
+        const status = deriveSubAgentStatus(toolMessage, params.ownWorkEnd, startedAtMs, updatedAtMs);
         const control = toolId && status === 'running'
             ? NativeSubagentControlCapabilitiesV1Schema.safeParse(
                 readSubAgentToolResultRecord(toolMessage.tool.result)?.nativeChildControl

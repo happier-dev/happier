@@ -70,7 +70,7 @@ import {
     TranscriptRowSeqProvider,
     useHistoricalTranscriptAgentId,
 } from '@/components/sessions/transcript/attribution/SessionTranscriptAgentAttributionContext';
-import type { TranscriptPermissionDisabledReason } from '@/utils/sessions/deriveTranscriptInteraction';
+import type { TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
 import { useTranscriptFindRow } from '@/components/sessions/transcript/find/TranscriptFindContext';
 import { FindHighlightedText } from '@/components/ui/text/FindHighlightedText';
 import { formatElapsedDuration } from '@/components/machines/durationWords';
@@ -105,14 +105,7 @@ interface ToolViewProps {
      * Standalone tool cards (default) keep the intrinsic margin.
      */
     embedded?: boolean;
-    interaction?: {
-        canSendMessages: boolean;
-        canApprovePermissions: boolean;
-        permissionDisabledReason?: TranscriptPermissionDisabledReason;
-        machineOffline?: boolean;
-        processLost?: boolean;
-        machinePowerWord?: string;
-    };
+    interaction?: TranscriptInteraction;
 }
 
 /**
@@ -188,9 +181,10 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
             permissionDisabledReason: interaction.permissionDisabledReason,
             machineOffline: interaction.machineOffline,
             processLost: interaction.processLost,
+            ownWorkEnd: interaction.ownWorkEnd,
         });
-    }, [interaction.machineOffline, interaction.processLost, interaction.permissionDisabledReason, tool]);
-    const isMachineOffline = isToolCallOnOfflineMachine({ ...interaction, tool });
+    }, [interaction.machineOffline, interaction.ownWorkEnd, interaction.processLost, interaction.permissionDisabledReason, tool]);
+    const isMachineOffline = isToolCallOnOfflineMachine({ ...interaction, tool: toolForSession });
 
     const contributedActionTitle = useContributedActionCallTitle(toolForSession.name, toolForSession.input);
     const headerModel = React.useMemo(() => {

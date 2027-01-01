@@ -553,10 +553,24 @@ export function deriveAgentTeamSpawnedTeammateFromTaskToolInput(
 export function deriveAgentTeamParticipants(params: Readonly<{
     descriptor: AgentTeamSessionProviderDescriptor;
     messages: readonly AgentTeamMessage[];
+    onSpawn?: (
+        message: AgentTeamToolCallMessage,
+        activeTeamId: string | null,
+        result: ReturnType<typeof deriveAgentTeamSpawnedTeammateFromTaskToolResult>,
+        input: ReturnType<typeof deriveAgentTeamSpawnedTeammateFromTaskToolInput>,
+    ) => void;
 }>): AgentTeamParticipantSnapshot {
     let teamId: string | null = null;
+    // Spawn receipts can give the team a provider-generated name while broadcasts still use the created team ID.
+    let lastNamedTeamId: string | null = null;
     const membersById = new Map<string, { memberId: string; memberLabel?: string; memberColor?: string }>();
     const terminatedMemberIdsLower = new Set<string>();
+    const selectTeam = (nextTeamId: string) => {
+        lastNamedTeamId = nextTeamId;
+        if (nextTeamId === teamId) return;
+        teamId = nextTeamId;
+        membersById.clear();
+    };
     const orderedToolMessages = params.messages
         .map((message, index) => ({ message, index }))
         .filter((entry): entry is { message: AgentTeamToolCallMessage; index: number } => Boolean(entry.message) && entry.message.kind === 'tool-call')
@@ -594,7 +608,7 @@ export function deriveAgentTeamParticipants(params: Readonly<{
             const hasSuccessSignal = hasAgentTeamCreateSuccessSignal(toolMsg.tool.result);
             if (teamId && !hasSuccessSignal) continue;
 
-            teamId = candidateTeamId;
+            selectTeam(candidateTeamId);
             continue;
         }
         if (isAgentTeamDeleteToolName(params.descriptor, toolName)) {
@@ -610,6 +624,7 @@ export function deriveAgentTeamParticipants(params: Readonly<{
             }
             if (deletedTeamId && (!teamId || teamId === deletedTeamId)) {
                 teamId = null;
+                lastNamedTeamId = null;
                 membersById.clear();
                 terminatedMemberIdsLower.clear();
             }
@@ -617,8 +632,10 @@ export function deriveAgentTeamParticipants(params: Readonly<{
         }
 
         if (isAgentTeamSendMessageToolName(params.descriptor, toolName)) {
-            const candidateTeamId: string | null = readTeamIdFromAgentTeamCreateInput(toolMsg.tool.input) ?? teamId;
-            if (!teamId && candidateTeamId) teamId = candidateTeamId;
+            const namedTeamId = readTeamIdFromAgentTeamCreateInput(toolMsg.tool.input);
+            const candidateTeamId = namedTeamId ?? teamId;
+            if (namedTeamId) lastNamedTeamId = namedTeamId;
+            if (!teamId && candidateTeamId) selectTeam(candidateTeamId);
 
             const memberId = readMemberIdFromAgentTeamDeleteInput(toolMsg.tool.input, candidateTeamId ?? teamId);
             if (memberId) {
@@ -641,8 +658,9 @@ export function deriveAgentTeamParticipants(params: Readonly<{
         });
         if (removedFromConfigMutation) {
             const configTeamId = removedFromConfigMutation.teamId;
-            if (!teamId && configTeamId) teamId = configTeamId;
-            const effectiveTeamId = configTeamId ?? teamId;
+            if (configTeamId) lastNamedTeamId = configTeamId;
+            if (!teamId && configTeamId) selectTeam(configTeamId);
+            const effectiveTeamId: string | null = configTeamId ?? teamId;
 
             for (const removedMemberId of removedFromConfigMutation.removedMemberIds) {
                 const normalizedRemovedMemberId = String(removedMemberId).trim();
@@ -653,6 +671,7 @@ export function deriveAgentTeamParticipants(params: Readonly<{
                     deferredConfigRemovals.push({ teamId: effectiveTeamId, memberId: normalizedRemovedMemberId });
                 }
 
+                if (teamId !== effectiveTeamId) continue;
                 const resolvedByExact =
                     resolveTeammateIdFromShutdownNotification(normalizedRemovedMemberId, effectiveTeamId, membersById)
                     ?? (normalizedRemovedMemberId.includes('@')
@@ -671,9 +690,12 @@ export function deriveAgentTeamParticipants(params: Readonly<{
 
         if (isAgentTeamSubagentSpawnToolName(params.descriptor, toolName)) {
             const spawnResult = deriveAgentTeamSpawnedTeammateFromTaskToolResult(toolMsg.tool.result);
-            const spawned = spawnResult ?? deriveAgentTeamSpawnedTeammateFromTaskToolInput(toolMsg.tool.input);
+            const spawnInput = !spawnResult ? deriveAgentTeamSpawnedTeammateFromTaskToolInput(toolMsg.tool.input) : null;
+            params.onSpawn?.(toolMsg, lastNamedTeamId, spawnResult, spawnInput);
+            const spawned = spawnResult ?? spawnInput;
             if (spawned) {
-                teamId = teamId ?? spawned.teamId;
+                if (!teamId) selectTeam(spawned.teamId);
+                lastNamedTeamId = spawned.teamId;
                 const memberKey = readMemberLifecycleKey(spawned.teamId, spawned.memberId);
                 if (spawnResult && toolMsg.tool.state === 'completed') terminatedMemberIdsLower.delete(memberKey);
                 if (terminatedMemberIdsLower.has(memberKey)) continue;
@@ -710,6 +732,7 @@ export function deriveAgentTeamParticipants(params: Readonly<{
     }
 
     for (const removal of deferredConfigRemovals) {
+        if (removal.teamId !== null && removal.teamId !== teamId) continue;
         const removedMemberId = removal.memberId;
         const resolvedByExact =
             resolveTeammateIdFromShutdownNotification(removedMemberId, removal.teamId ?? teamId, membersById)

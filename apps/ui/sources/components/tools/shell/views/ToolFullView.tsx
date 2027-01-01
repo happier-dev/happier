@@ -138,9 +138,10 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
                 permissionDisabledReason: interaction?.permissionDisabledReason,
                 machineOffline: interaction?.machineOffline,
                 processLost: interaction?.processLost,
+                ownWorkEnd: interaction?.ownWorkEnd,
             }),
         };
-    }, [detachedOutput, interaction?.machineOffline, interaction?.processLost, interaction?.permissionDisabledReason, tool]);
+    }, [detachedOutput, interaction?.machineOffline, interaction?.ownWorkEnd, interaction?.processLost, interaction?.permissionDisabledReason, tool]);
 
     const toolForRendering = useContributedActionToolSettlement(normalizedTool, serverId ?? source.serverId, sessionId ?? source.sessionId);
     const renderedHeader = typeof header === 'function' ? header(toolForRendering) : header;

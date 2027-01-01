@@ -1,7 +1,8 @@
 import type { SessionMachineReachability } from '@/sync/domains/machines/reachability/resolveSessionMachineReachability';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { normalizeToolNameForView } from '@happier-dev/session-core/tools';
-import { isSessionProcessLost, isSessionStoppedOrArchived } from '@/sync/domains/session/control/sessionStopHold';
+import type { SessionOwnWorkEnd } from '@happier-dev/session-core/transcript';
+import { isSessionProcessLost, isSessionStoppedOrArchived, readSessionOwnWorkEnd } from '@/sync/domains/session/control/sessionStopHold';
 import { isPendingRequestAnswerableV1 } from '@happier-dev/protocol/sessions/personal/attention';
 import { buildAgentRequestSemanticSummary, hasSecretAgentRequestQuestion, isStructuredAgentQuestion } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { isSessionActionConfirmationRequest } from '@happier-dev/protocol/sessions/metadata/sessionActionConfirmationsV1';
@@ -122,6 +123,8 @@ export type TranscriptInteraction = Readonly<{
     machineOffline?: boolean;
     /** The Session's process is known to be lost (`isSessionProcessLost`): only a question can still be answered (`isQuestionAnsweredAfterResume`). */
     processLost?: boolean;
+    /** The Session's own work can end even while its transcript stays open. */
+    ownWorkEnd?: SessionOwnWorkEnd | null;
     /** Why that Machine is away when it is known ("Asleep"): its rows say this instead of "Machine offline". */
     machinePowerWord?: string;
 }>;
@@ -152,7 +155,8 @@ export function deriveTranscriptInteractionFromSession(
         historicalContentReadOnly?: Session['historicalContentReadOnly'];
         /** Already read with `isSessionProcessLost`, for a caller that passes only a few of the Session's facts. */
         processLost?: boolean;
-    }> & Parameters<typeof isSessionProcessLost>[0],
+        ownWorkEnd?: SessionOwnWorkEnd | null;
+    }> & Parameters<typeof readSessionOwnWorkEnd>[0],
     machineReachability?: SessionMachineReachability,
     machinePowerWord?: string | null,
 ): TranscriptInteraction {
@@ -164,10 +168,12 @@ export function deriveTranscriptInteractionFromSession(
     // Only its computer is away, so what the agent asked is still open, unless its process was lost or somebody ended the Session.
     const acceptsAnswers = isSessionActive || (machineOffline && !processLost && !isSessionStoppedOrArchived(session));
 
+    const ownWorkEnd = session.ownWorkEnd === undefined ? readSessionOwnWorkEnd(session) : session.ownWorkEnd;
     const interaction: TranscriptInteraction = {
         ...deriveTranscriptInteraction({ kind: 'session', access: session.access, isSessionActive: acceptsAnswers }),
         ...(machineOffline && !session.historicalContentReadOnly ? { machineOffline: true, ...(machinePowerWord ? { machinePowerWord } : {}) } : {}),
         ...(processLost && !session.historicalContentReadOnly ? { processLost: true } : {}),
+        ...(ownWorkEnd ? { ownWorkEnd } : {}),
     };
     if (!session.historicalContentReadOnly) return interaction;
     return {

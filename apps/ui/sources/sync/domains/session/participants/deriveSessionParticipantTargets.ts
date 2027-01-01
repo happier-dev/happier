@@ -1,7 +1,7 @@
 import type { ParticipantRecipientV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
 
 import type { Message, ToolCall } from '@happier-dev/session-core/messages';
-import { readEndedOwnWorkStatus, readToolCallObservedAtMs } from '@happier-dev/session-core/transcript';
+import { readEndedOwnWorkStatus, readToolCallObservedAtMs, readToolCallStartedAtMs } from '@happier-dev/session-core/transcript';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { applyExecutionRunControlCapabilities } from '@/sync/domains/session/subagents/executionRuns/applyExecutionRunControlCapabilities';
 import { resolveSessionSubagentAutoRecipient } from '@/sync/domains/session/subagents/autoRecipient/resolveSessionSubagentAutoRecipient';
@@ -28,8 +28,9 @@ export function deriveSessionParticipantTargets(params: Readonly<{
     // A whole team lives in the Session's own process, as its members do. Only evidence
     // from the running process can establish the team available to receive a broadcast.
     if (ownWorkEnd && ownWorkEnd.unlessObservedAfterMs === undefined) return targets;
-    const providerMessages = ownWorkEnd === null ? params.messages : params.messages.filter((message) =>
-        readEndedOwnWorkStatus(ownWorkEnd, message.kind === 'tool-call' ? readToolCallObservedAtMs(message) : message.createdAt) === null);
+    const providerMessages = ownWorkEnd === null ? params.messages : params.messages.filter((message) => message.kind === 'tool-call'
+        ? readEndedOwnWorkStatus(ownWorkEnd, readToolCallObservedAtMs(message), readToolCallStartedAtMs(message)) === null
+        : readEndedOwnWorkStatus(ownWorkEnd, message.createdAt) === null);
     return [
         ...deriveProviderParticipantTargets({
             accountScope: params.accountScope,

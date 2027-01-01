@@ -1,6 +1,6 @@
 import type { ToolCallMessage } from '@happier-dev/session-core/messages';
 import { isNativeCommandDeclined } from '@happier-dev/session-core/tools';
-import type { TranscriptPermissionDisabledReason } from '@/utils/sessions/deriveTranscriptInteraction';
+import type { TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
 import { isToolCallOnOfflineMachine, resolveInactiveSessionToolCallFailure } from '@/components/tools/shell/permissions/resolveInactiveSessionToolCallFailure';
 import { formatApprovalDecisionFailureLabel, formatApprovalStatusLabel, formatToolPermissionDecisionLabel } from '@/components/approvals/approvalStatusLabel';
 import { resolveToolActionFailure, toolActionOutcomeLabel } from '@/components/tools/shell/presentation/resolveToolActionFailure';
@@ -28,15 +28,11 @@ export type ToolCallsGroupSummary = Readonly<{
 
 export function resolveToolCallsGroupSummary(params: Readonly<{
     toolMessages: readonly ToolCallMessage[];
-    permissionDisabledReason?: TranscriptPermissionDisabledReason;
-    machineOffline?: boolean;
-    processLost?: boolean;
-    machinePowerWord?: string;
     showToolCalls?: boolean;
     /** The Session's approvals: a call whose Action approval the person declined is a refusal, never a success. */
     approvalRequests?: readonly OpenApprovalArtifactForSession[];
     sessionId?: string;
-}>): ToolCallsGroupSummary {
+}> & Pick<TranscriptInteraction, 'permissionDisabledReason' | 'machineOffline' | 'processLost' | 'machinePowerWord' | 'ownWorkEnd'>): ToolCallsGroupSummary {
     let failed = 0;
     let refused = 0;
     const refusalLabels = new Set<string>();
@@ -53,6 +49,7 @@ export function resolveToolCallsGroupSummary(params: Readonly<{
             permissionDisabledReason: params.permissionDisabledReason,
             machineOffline: params.machineOffline,
             processLost: params.processLost,
+            ownWorkEnd: params.ownWorkEnd,
         });
         const declinedApproval = readDeclinedApprovalAtToolCall({
             requests: params.approvalRequests,

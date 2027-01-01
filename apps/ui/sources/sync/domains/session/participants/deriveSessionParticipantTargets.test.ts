@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
+import { normalizeRawMessages, type RawMessageNormalizationInput } from '@happier-dev/session-core/raw';
+import { createReducer, reducer } from '@happier-dev/session-core/reducer';
+
+import { deriveSessionSubagents } from '../subagents/deriveSessionSubagents';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 
 import type { Message, ToolCallMessage } from "@happier-dev/session-core/messages";
@@ -437,6 +441,58 @@ describe('deriveSessionParticipantTargets', () => {
 
         expect(targets.flatMap(({ recipient }) => recipient.kind === 'agent_team_member' ? [recipient.memberId] : []))
             .toEqual(teammates);
+    });
+
+    it('keeps earlier team history and offers only current teammates after older pages arrive', () => {
+        const rows: RawMessageNormalizationInput[] = [];
+        const now = 100_000;
+        const cutoff = 60_000;
+        let createdAt = 10_000;
+        const push = (id: string, data: Record<string, unknown>) => {
+            rows.push({ id, seq: rows.length + 1, createdAt: createdAt++,
+                raw: { role: 'agent', content: { type: 'output', data }, meta: { source: 'cli' } } });
+        };
+        // Feed the Claude assistant and user tool records through transcript reduction.
+        const call = (id: string, name: string, input: object, content: string, toolUseResult?: object) => {
+            push(id, { type: 'assistant', uuid: id, message: { role: 'assistant', content: [
+                { type: 'tool_use', id, name, input },
+            ] } });
+            push(id + '-result', { type: 'user', uuid: id + '-result', toolUseResult,
+                message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content }] } });
+        };
+        const team = (name: string) => call(name, 'TeamCreate', { team_name: name, description: 'The bakery team' },
+            JSON.stringify({ team_name: name }), { team_name: name, lead_agent_id: 'team-lead@' + name });
+        const teammate = (id: string, name: string, team: string, named: boolean) => call(id, 'Agent', {
+            description: name + ' helps', prompt: 'Help in the bakery.', subagent_type: 'general-purpose',
+            name, ...(named ? { team_name: team } : {}),
+        }, 'Spawned successfully.', named ? {
+            status: 'teammate_spawned', agent_id: name + '@' + team, teammate_id: name + '@' + team,
+            team_name: team, name, color: 'blue',
+        } : undefined);
+        team('bakers');
+        teammate('first-tom', 'Tom', 'bakers', true);
+        teammate('first-mia', 'Mia', 'bakers', false);
+        createdAt = 80_000;
+        team('millers');
+        teammate('second-ada', 'Ada', 'millers', true);
+        teammate('second-tom', 'Tom', 'millers', true);
+
+        const messages = reducer(createReducer(), normalizeRawMessages(rows)).messages;
+        const session = createSessionFixture({ active: true, activeAt: now, metadata: {
+            path: '/repo', host: 'host', flavor: 'claude', lifecycleState: 'running', previousOwnWorkEndedAtMs: cutoff,
+        } });
+        for (const transcript of [messages, [...messages.slice(3), ...messages.slice(0, 3)]]) {
+            const roster = deriveSessionSubagents({ session, messages: transcript, nowMs: now });
+            expect.soft(roster.filter(member => member.kind === 'agent_team_member').map(member =>
+                [member.display.groupKey, member.display.title, member.status],
+            ).sort()).toEqual([
+                ['bakers', 'Mia', 'terminated'], ['bakers', 'Tom', 'terminated'],
+                ['millers', 'Ada', 'running'], ['millers', 'Tom', 'running'],
+            ]);
+            const recipients = deriveSessionParticipantTargets({ session, messages: transcript })
+                .flatMap(({ recipient }) => recipient.kind === 'agent_team_member' ? [recipient.memberId] : []).sort();
+            expect.soft(recipients).toEqual(['Ada@millers', 'Tom@millers']);
+        }
     });
 
     it.each(['create', 'send'] as const)('offers only the team observed in the resumed Session (%s)', (observation) => {

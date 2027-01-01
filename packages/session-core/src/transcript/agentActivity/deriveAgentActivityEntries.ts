@@ -259,7 +259,7 @@ export function deriveAgentActivityEntries(params: Readonly<{
                 if (run) return row;
             }
             const ended = entry.kind !== 'execution_run' && isInProgressAgentActivityStatus(entry.status)
-                ? readEndedOwnWorkStatus(params.ownWorkEnd, evidenceAtMsById.get(entry.id)) : null;
+                ? readEndedOwnWorkStatus(params.ownWorkEnd, evidenceAtMsById.get(entry.id), entry.startedAtMs) : null;
             return ended ? { ...entry, status: ended, attentionKinds: NO_SESSION_AGENT_ACTIVITY_ATTENTION } : entry;
         }),
         evidenceAtMsById,

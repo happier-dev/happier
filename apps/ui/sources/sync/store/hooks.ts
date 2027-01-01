@@ -37,7 +37,8 @@ import { readSavedSecretCatalog } from '@/sync/api/account/apiSavedSecretCatalog
 import type { SessionMessagesTailBoundary } from '@/sync/runtime/sessionMessagesTailDiscontinuity';
 import { isPendingMessageForRecipient } from '@/sync/domains/pending/pendingMessageRecipient';
 import { readLatestLocalOutboundPendingUserMessageAt } from '@/sync/domains/messages/outgoingUserMessageActivity';
-import { isSessionProcessLost } from '@/sync/domains/session/control/sessionStopHold';
+import { isSessionProcessLost, readSessionOwnWorkEnd } from '@/sync/domains/session/control/sessionStopHold';
+import type { SessionOwnWorkEnd } from '@happier-dev/session-core/transcript';
 import { countNextTurnHostInputs } from '@/sync/domains/session/input/hostAuthoredInput';
 import {
   readPendingRequestSummaryFromSession,
@@ -957,13 +958,13 @@ export type SessionInteractionSource = Readonly<{
   access: Session['access'];
   active: Session['active'];
   processLost: boolean;
+  ownWorkEnd?: SessionOwnWorkEnd;
 }>;
 
 /**
  * The exact projection `deriveTranscriptInteractionFromSession` consumes. Transcript rows
- * subscribe to this instead of the whole `Session` record: turn-lifecycle churn (thinking,
- * agentState, agentStateVersion, updatedAt, seq, presence) cannot change interaction rights,
- * so a row must not re-render for it.
+ * subscribe to this instead of the whole `Session` record: changes to unrelated
+ * metadata, agent state and presence heartbeats keep the same answer.
  */
 export function useSessionInteractionSource(
   sessionId: string,
@@ -983,13 +984,18 @@ export function useSessionInteractionSource(
         ? state.sessionListRowsByServerId[normalizedServerId]?.[sessionId]
         : state.sessions[sessionId];
       if (!session) return null;
+      const ownWorkEnd = readSessionOwnWorkEnd(session);
       return {
         access: session.access,
         active: session.active,
         processLost: isSessionProcessLost(session),
+        ...(ownWorkEnd ? { ownWorkEnd } : {}),
       };
     },
-    shallow,
+    (before, after) => before === after || (before !== null && after !== null
+      && before.access === after.access && before.active === after.active && before.processLost === after.processLost
+      && before.ownWorkEnd?.status === after.ownWorkEnd?.status
+      && before.ownWorkEnd?.unlessObservedAfterMs === after.ownWorkEnd?.unlessObservedAfterMs),
   );
 }
 

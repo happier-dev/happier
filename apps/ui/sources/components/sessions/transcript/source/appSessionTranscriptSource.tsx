@@ -592,6 +592,7 @@ function TranscriptOriginAppSourceRoot(props: Readonly<{ source: SessionTranscri
                     const ancestor = deriveTranscriptInteractionFromSession(current ?? {});
                     return deriveReadOnlyTranscriptInteraction({
                         ...interaction,
+                        ownWorkEnd: ancestor.ownWorkEnd,
                         canOpenFiles: interaction.canOpenFiles === true && ancestor.canOpenFiles === true,
                         canPreviewMedia: interaction.canPreviewMedia === true && ancestor.canPreviewMedia === true,
                     }, true);

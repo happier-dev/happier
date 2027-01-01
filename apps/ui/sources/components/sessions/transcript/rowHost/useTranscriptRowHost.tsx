@@ -481,6 +481,8 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
                                 sessionId={sessionId}
                                 permissionDisabledReason={transcriptInteraction.permissionDisabledReason}
                                 machineOffline={transcriptInteraction.machineOffline}
+                                processLost={transcriptInteraction.processLost}
+                                ownWorkEnd={transcriptInteraction.ownWorkEnd}
                                 approvalRequests={approvalRequests}
                                 onSetExpanded={setPlanStepExpanded}
                             />

@@ -24,7 +24,7 @@ import type { ToolCall, ToolCallMessage } from '../../messages/index.js';
  * plausible-looking fabricated duration is worse than no duration at all.
  */
 
-export function readToolCallStartedAtMs(toolMessage: ToolCallMessage): number | null {
+export function readToolCallStartedAtMs(toolMessage: Pick<ToolCallMessage, 'tool' | 'createdAt'>): number | null {
     // The message's own `createdAt` is a legitimate FALLBACK start — it is when the work was
     // requested — and it is the only start available while a permission prompt is still pending.
     // It is never a legitimate FINISH, which is the distinction the old code lost.

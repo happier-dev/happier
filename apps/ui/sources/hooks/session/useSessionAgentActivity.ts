@@ -285,6 +285,7 @@ function useMergedSessionAgentActivity(params: Readonly<{
         : params.runtimeSource ? readSessionOwnWorkEnd(params.runtimeSource, fallbackNowMs) : null;
     const ownWorkEndStatus = ownWorkEnd?.status;
     const ownWorkEndUnlessObservedAfterMs = ownWorkEnd?.unlessObservedAfterMs;
+    const ownWorkEndStatusAfterCutoff = ownWorkEnd?.statusAfterCutoff;
     const expirations = session === null && params.runtimeSource ? readSessionRuntimePresentationFreshnessExpirations(params.runtimeSource, fallbackNowMs) : [];
     useSessionListRuntimeWake(expirations.length > 0 ? Math.min(...expirations) : null);
 
@@ -319,10 +320,10 @@ function useMergedSessionAgentActivity(params: Readonly<{
             return toLocalAgentActivityEntry({ subagent, attentionKinds: SESSION_AGENT_ACTIVITY_ATTENTION_KINDS.filter((kind) => kinds.has(kind)) });
         });
         const ownWorkEnd = ownWorkEndStatus === undefined ? null
-            : { status: ownWorkEndStatus, unlessObservedAfterMs: ownWorkEndUnlessObservedAfterMs };
+            : { status: ownWorkEndStatus, unlessObservedAfterMs: ownWorkEndUnlessObservedAfterMs, statusAfterCutoff: ownWorkEndStatusAfterCutoff };
         return deriveAgentActivityEntries({ headline, local, ownWorkEnd, runListAnswered });
     }, [attentionKindsBySubagentId, headline, heldRunIds, pendingByRun, subagents,
-        ownWorkEndStatus, ownWorkEndUnlessObservedAfterMs, runListAnswered]);
+        ownWorkEndStatus, ownWorkEndUnlessObservedAfterMs, ownWorkEndStatusAfterCutoff, runListAnswered]);
 
     const derivedEntries = React.useMemo(
         () => sortAgentActivityEntries(merged.entries, merged.evidenceAtMsById),

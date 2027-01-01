@@ -21,7 +21,7 @@ import type { OfferedPlanAnswer } from '@/components/sessions/plans/offeredPlanA
 import { t } from '@/text';
 
 export function resolveStoppedToolCallLabel(tool: ToolCall): string {
-    return isNativeHelperStopUnconfirmedResult(tool.result)
+    return !tool.endedWithSession && isNativeHelperStopUnconfirmedResult(tool.result)
         ? t('toolView.outcome.nativeHelperStopUnconfirmed')
         : t('machineGuard.session.stopped');
 }

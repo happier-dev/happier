@@ -21,7 +21,7 @@ import { workStatusGlyphColor, workStatusWordStyle } from '@/components/work/sta
 import { Typography } from '@/constants/Typography';
 import type { OpenApprovalArtifactForSession } from '@/sync/domains/artifacts/approvalArtifacts';
 import { t } from '@/text';
-import type { TranscriptPermissionDisabledReason } from '@/utils/sessions/deriveTranscriptInteraction';
+import type { TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
 
 import { resolveTranscriptPlanStepMark, toolMessageAwaitsApproval } from './transcriptPlanSteps';
 
@@ -37,17 +37,17 @@ export const TranscriptPlanStepRow = React.memo(function TranscriptPlanStepRow(p
     step: TranscriptPlanStepUnitItem;
     toolMessages: readonly ToolCallMessage[];
     sessionId: string;
-    permissionDisabledReason?: TranscriptPermissionDisabledReason;
-    machineOffline?: boolean;
     approvalRequests?: readonly OpenApprovalArtifactForSession[];
     onSetExpanded: (stepId: string, expanded: boolean) => void;
-}>) {
+}> & Pick<TranscriptInteraction, 'permissionDisabledReason' | 'machineOffline' | 'processLost' | 'ownWorkEnd'>) {
     const { theme } = useUnistyles();
     const { step, onSetExpanded } = props;
     const summary = resolveToolCallsGroupSummary({
         toolMessages: props.toolMessages,
         permissionDisabledReason: props.permissionDisabledReason,
         machineOffline: props.machineOffline,
+        processLost: props.processLost,
+        ownWorkEnd: props.ownWorkEnd,
         approvalRequests: props.approvalRequests,
         sessionId: props.sessionId,
     });

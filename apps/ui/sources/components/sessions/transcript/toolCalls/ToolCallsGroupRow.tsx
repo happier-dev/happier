@@ -13,9 +13,9 @@ import { ToolCallsGroupViewWithSessionCommon } from '@/components/sessions/trans
 import { TRANSCRIPT_WEB_TOOL_GROUP_PREPEND_ANCHOR_TEST_ID_PREFIX } from '@/components/sessions/transcript/webTranscriptPrependAnchor';
 import { useLayoutMaxWidthStyle } from '@/components/ui/layout/layout';
 import type { TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
-import { resolveInactiveSessionToolCallFailure } from '@/components/tools/shell/permissions/resolveInactiveSessionToolCallFailure';
+
 import { useToolMessagesInFlight } from '@/components/tools/shell/presentation/useToolCallsInFlight';
-import { resolveToolCallsGroupSummary } from '@/components/sessions/transcript/toolCalls/units/toolCallsGroupChrome';
+import { resolveToolCallMessageForSession, resolveToolCallsGroupSummary } from '@/components/sessions/transcript/toolCalls/units/toolCallsGroupChrome';
 import {
     type TranscriptSessionCommonProps,
     useTranscriptSessionCommon,
@@ -75,20 +75,12 @@ export const ToolCallsGroupRowWithSessionCommon = React.memo(function ToolCallsG
             .filter((message): message is ToolCallMessage => message?.kind === 'tool-call');
     }, [props.getMessageById, props.toolMessageIds, toolMessagesRaw]);
 
-    const toolMessagesForSession = React.useMemo(() => {
-        if (toolMessages.length === 0) return toolMessages;
-        const disabledReason = props.interaction.permissionDisabledReason;
-        return toolMessages.map((message) => {
-            const nextTool = resolveInactiveSessionToolCallFailure({
-                tool: message.tool,
-                permissionDisabledReason: disabledReason,
-                machineOffline: props.interaction.machineOffline,
-                processLost: props.interaction.processLost,
-            });
-            if (nextTool === message.tool) return message;
-            return { ...message, tool: nextTool };
-        });
-    }, [props.interaction.machineOffline, props.interaction.permissionDisabledReason, props.interaction.processLost, toolMessages]);
+    const { machineOffline, ownWorkEnd, permissionDisabledReason, processLost } = props.interaction;
+    const toolMessagesForSession = React.useMemo(
+        () => toolMessages.length === 0 ? toolMessages : toolMessages.map((message) =>
+            resolveToolCallMessageForSession(message, { machineOffline, ownWorkEnd, permissionDisabledReason, processLost })),
+        [machineOffline, ownWorkEnd, permissionDisabledReason, processLost, toolMessages],
+    );
 
     const toolMessagesInFlight = useToolMessagesInFlight(toolMessagesForSession);
     const summary = resolveToolCallsGroupSummary({
@@ -98,6 +90,7 @@ export const ToolCallsGroupRowWithSessionCommon = React.memo(function ToolCallsG
         machineOffline: props.interaction.machineOffline,
         processLost: props.interaction.processLost,
         machinePowerWord: props.interaction.machinePowerWord,
+        ownWorkEnd,
         approvalRequests: props.approvalRequests,
         sessionId: props.sessionId,
     });
