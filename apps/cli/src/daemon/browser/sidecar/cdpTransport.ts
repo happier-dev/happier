@@ -128,6 +128,7 @@ export function readBrowserSidecarCdpInactivePageError(replyError: unknown): Bro
     if (error?.code === -32000 && error.message === 'Not attached to an active page') {
         return new BrowserSidecarCdpInactivePageError();
     }
+    return undefined;
 }
 
 export function readBrowserSidecarNavigationFailure(reply: Record<string, unknown> | null): BrowserNavigationFailureV1 | undefined {
