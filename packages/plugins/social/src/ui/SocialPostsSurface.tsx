@@ -347,7 +347,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     return hostApi.openSideChat({
       kind: 'seed',
       // The post this is about, which can be another one than the post open beside the list.
-      ...(post ? { record: scheduledPostRecord(post) } : {}),
+      record: post ? scheduledPostRecord(post) : null,
       seed: {
         prompt: `Use the social-posting skill. ${task}${post ? ` Scheduled post ID: ${post.id}.` : ''}`,
         skills: ['social-posting'],
@@ -452,6 +452,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
       // The Session supplies a project to the same one-Automation schedule request.
       await hostApi.openSideChat({
         kind: 'seed',
+        record: null,
         seed: {
           prompt: t('plugins.social.compose.schedulePrompt', 'Schedule these posts together from this project at the selected time.'),
           skills: ['social-posting'],

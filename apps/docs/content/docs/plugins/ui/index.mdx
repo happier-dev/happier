@@ -330,7 +330,8 @@ to resume a saved chat, or provide a seed to open an editable draft. Both calls
 can pin the chat to the same record. If you pass a record, use the kind published
 by the mounted surface prefixed with its plugin ID and a slash. For example, a
 surface in `example.notes` that publishes `work` uses `example.notes/work`
-when opening or listing chats.
+when opening or listing chats. Omit `record` to use the record published by the
+current surface. Pass `record: null` on a seed to open an unpinned draft.
 
 ```ts
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';

@@ -353,7 +353,7 @@ it('opens and reopens the saved Campaign Project in Side Chat while another Proj
       const buttons = await page!.getAllByRole('button', { name: 'Draft with agent' });
       await page!.press(buttons.at(-1)!);
       await act(async () => { await vi.dynamicImportSettled(); });
-      expect(opens).toHaveBeenLastCalledWith(expect.objectContaining({ payload: { kind: 'seed', seed: expect.objectContaining({
+      expect(opens).toHaveBeenLastCalledWith(expect.objectContaining({ payload: { kind: 'seed', record: null, seed: expect.objectContaining({
         placement: { kind: 'exactTarget', serverId: scope.serverId, ...campaignProject },
       }) } }));
       const element = container.querySelector<HTMLElement>('[data-testid="mock-side-chat-draft"]');
@@ -973,11 +973,15 @@ async function mountSeedLifecycle(accountId: string, synced: boolean, showWorkfl
   } });
   const socialPlugin = { pluginId: 'happier.social', contributionId: 'social-posts-native', surfaceId: 'social-posts',
     placement: 'appSurface' as const, platform: 'web' as const, channel: 'internal' as const, resourceScope: [], diagnostics: [] };
+  let socialDraftRecord: typeof ambientSocialPost | undefined;
   const openSocialSideChat: NonNullable<PluginUiTestkitHostHandlers['openSideChat']> = async ({ request }) => {
     const refusal = await createPluginOpenSideChatHostApiHandler({
       pluginId: socialPlugin.pluginId, contributionLocalId: socialPlugin.contributionId,
       accountLifetime: captureActiveServerAccountScopeLifetime()!, isCurrent: () => true,
-      sideChat: context!, readRecordRef: () => ambientSocialPost,
+      sideChat: { ...context!, openDraft: (scope, draft) => {
+        socialDraftRecord = draft.recordRef;
+        return context!.openDraft(scope, draft);
+      } }, readRecordRef: () => currentUiReader?.readCurrentRecordRef?.(draftScope) ?? undefined,
     })({ version: 1, method: 'openSideChat', payload: projectNativeJsonValueForTransport(request),
       requestId: 'draft-from-scheduled-post', surface: socialPlugin });
     expect(refusal).toBeNull();
@@ -1034,6 +1038,10 @@ async function mountSeedLifecycle(accountId: string, synced: boolean, showWorkfl
     editWithAgent, pressWorkflowEdit,
     async setWorkflowRoute(isWorkflow: boolean) { onWorkflowRoute = isWorkflow; await render(); },
     sideChats: () => context?.presentation?.read() ?? [],
+    readSocialDraftRecord: () => socialDraftRecord,
+    closeDraft: () => act(async () => {
+      container.querySelector<HTMLElement>(`[data-testid="side-chat-window-header"] [aria-label="${t('common.close')}"]`)!.click();
+    }),
     closeSideChat: (id: string) => act(async () => { context?.presentation?.close(id); }),
     collapseSession: (id: string) => act(async () => { context?.presentation?.collapse(id); }),
     publishSocialRecord: (record: typeof lifecycleRecord | null, label?: string) => { setSocialRecord(record); setRecordLabel(label); },
@@ -1248,6 +1256,63 @@ it('pins an unassigned authoring Side Chat to the Workflow on Edit', async () =>
     } finally { release(); }
   }, true);
 }, 30_000);
+
+it.each([['A', 'B'], ['B', 'A']] as const)('opens independent Social drafts beside post %s then post %s', async (first, second) => {
+  const { default: socialPosts } = await import('@happier-dev/plugins-social/happier-plugin-ui/social-posts-native');
+  await withSeedLifecycle('social-draft-placement', false, async h => {
+    const linkedAccount = { accountId: 'alice', service: { pluginId: 'happier.social', localId: 'x' } };
+    const project = (id: string) => ({ machineId: `machine-${id}`, directory: `/repo/${id}` });
+    const rows = [second, first].map(id => ({
+      id, account: linkedAccount, parts: [{ text: `Post ${id}` }], scheduledAt: Date.now() + 86_400_000, outcome: null,
+      automation: { automationId: id, enabled: true, missedSchedules: [], project: project(id) },
+    }));
+    const record = (id: string) => ({ kind: 'happier.social/scheduled-post', id });
+    const page = await createPluginUiTestkit({
+      identity: { instanceId: 'social-draft-placement', mountNonce: 'mount-1' },
+      authorPlugin: { id: 'happier.social', version: '0.0.0' },
+      surface: context => socialPosts({ ...context, activity: { active: true } }),
+      surfaceContext: createSurfaceContextFixture({ accountScope: h.scope, locale: 'en-US', platform: 'web' }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ detailsPane: { available: true } }),
+      handlers: {
+        executeAction: ({ action }): JsonValue => {
+          const id = typeof action === 'string' ? action : action.localId;
+          if (id === 'connectedServices.accounts.list') return {
+            accounts: [{ account: { ref: linkedAccount, displayName: 'Alice', status: 'connected' } }],
+          };
+          return id === 'scheduled-list' ? { items: rows, nextCursor: null } : null;
+        },
+        publishCurrentUiContext: ({ enrichment }) => {
+          h.publishSocialRecord(enrichment?.recordRef ? record(enrichment.recordRef.id) : null);
+        },
+        openSideChat: h.openSocialSideChat,
+      },
+    });
+    try {
+      const press = async (label: string) => {
+        await page.press(await vi.waitFor(async () => {
+          const button = (await page.getAllByRole('button')).find(({ name }) => name?.includes(label));
+          expect(button, label).toBeDefined();
+          return button!;
+        }));
+        await act(async () => { await vi.dynamicImportSettled(); });
+      };
+      for (const id of [first, second]) {
+        await press(`Post ${id}`);
+        await vi.waitFor(() => expect(h.readCurrentRecord()).toEqual(record(id)));
+        await press('Draft with agent');
+        await vi.waitFor(() => expect(h.editor()).toBeTruthy());
+        expect.soft(h.readSocialDraftRecord() ?? null).toBeNull();
+        expect(h.draft()).toMatchObject({ selectedMachineId: project(second).machineId, selectedPath: project(second).directory });
+        await h.closeDraft();
+        await press('Edit with an agent');
+        await vi.waitFor(() => expect(h.editor()).toBeTruthy());
+        expect(h.readSocialDraftRecord()).toEqual(record(id));
+        expect(h.draft()).toMatchObject({ selectedMachineId: project(id).machineId, selectedPath: project(id).directory });
+        await h.closeDraft();
+      }
+    } finally { await page.dispose(); }
+  });
+});
 
 it('sends attachment review from the selected Social post and reopens its History row with Reclaim', async () => {
   const { default: socialPosts } = await import('@happier-dev/plugins-social/happier-plugin-ui/social-posts-native');

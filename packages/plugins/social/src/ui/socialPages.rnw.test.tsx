@@ -2659,7 +2659,7 @@ describe('Growth → Social → New post', () => {
     expect(sends).toEqual([]);
     expect(schedule).not.toHaveBeenCalled();
     expect(openSideChat).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      request: { kind: 'seed', seed: {
+      request: { kind: 'seed', record: null, seed: {
         prompt: 'Schedule these posts together from this project at the selected time.',
         skills: ['social-posting'],
         currentUiContext: expect.objectContaining({ detail: {
