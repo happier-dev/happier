@@ -280,6 +280,11 @@ export function useCurrentUiContextMountLifecycleActive(): boolean {
     return React.useSyncExternalStore(subscribeToHostActivelyViewed, readCurrentUiContextMountLifecycleActive, () => true);
 }
 
+function readMountCommandMatchKey(command: CurrentUiContextMountedCommand, title: string) {
+    // Surface and Action declarations can match structurally. Host commands require identity.
+    return command.kind === 'openSurface' || command.kind === 'executeAction' ? title : command;
+}
+
 function createMountRecord(input: Readonly<{
     owner: CurrentUiContextMountOwner;
     enrichment: CurrentUiContextMountedEnrichment;
@@ -298,20 +303,20 @@ function createMountRecord(input: Readonly<{
         const hasPriorCommands = prior !== null && prior.projection.commands.length > 0;
         let sameEntity = false;
         let retained: Set<CurrentUiContextMountRecord['semanticCommands'][number]> | null = null;
-        let priorByTitle: Map<string, number[]> | null = null;
+        let priorByMatchKey: Map<string | CurrentUiContextMountedCommand, number[]> | null = null;
         if (hasPriorCommands) {
             const sameOwner = prior.owner === input.owner;
             sameEntity = sameOwner && sameStrictJsonValue(prior.enrichment.entity, input.enrichment.entity)
                 && sameStrictJsonValue(prior.enrichment.recordRef, input.enrichment.recordRef)
                 && sameStrictJsonValue(prior.enrichment.recordScope, input.enrichment.recordScope);
             retained = new Set();
-            priorByTitle = new Map();
+            priorByMatchKey = new Map();
             const priorDescriptors = prior.projection.commands;
             for (let index = 0; index < priorDescriptors.length; index += 1) {
-                const title = priorDescriptors[index]!.title;
-                const candidates = priorByTitle.get(title);
+                const key = readMountCommandMatchKey(prior.semanticCommands[index]!.command, priorDescriptors[index]!.title);
+                const candidates = priorByMatchKey.get(key);
                 if (candidates) candidates.push(index);
-                else priorByTitle.set(title, [index]);
+                else priorByMatchKey.set(key, [index]);
             }
         }
         const nextSemantic: Array<CurrentUiContextMountRecord['semanticCommands'][number]> = new Array(rawCommands.length);
@@ -319,8 +324,8 @@ function createMountRecord(input: Readonly<{
         for (let index = 0; index < rawCommands.length; index += 1) {
             const entry = rawCommands[index]!;
             let unchanged: CurrentUiContextMountRecord['semanticCommands'][number] | undefined;
-            if (priorByTitle !== null && retained !== null && prior !== null) {
-                const candidates = priorByTitle.get(entry.title);
+            if (priorByMatchKey !== null && retained !== null && prior !== null) {
+                const candidates = priorByMatchKey.get(readMountCommandMatchKey(entry.command, entry.title));
                 if (candidates) {
                     for (let c = 0; c < candidates.length; c += 1) {
                         const priorIndex = candidates[c]!;
