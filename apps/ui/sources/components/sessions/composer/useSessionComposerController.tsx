@@ -202,7 +202,8 @@ import { resolveConnectedServiceProfileActionRoute } from "@/sync/domains/connec
 import { getConnectedServiceRegistrySnapshot } from "@/sync/domains/connectedServices/connectedServiceRegistry";
 import { getAgentCore, isBundledAgentId, resolveAgentIdFromFlavor } from "@/agents/catalog/catalog";
 import { formatAgentLikeIdForDisplay } from "@/agents/catalog/formatAgentLikeIdForDisplay";
-import { getResolvedBackendCatalogEntries } from "@/agents/backendCatalog/getResolvedBackendCatalogEntries";
+import { getResolvedBackendCatalogEntries, readConfiguredAgentCatalogTitle } from "@/agents/backendCatalog/getResolvedBackendCatalogEntries";
+import { isConfiguredAcpStartSignInFailure } from "@/components/sessions/presentation/ConfiguredSessionAgentTitle";
 import { useAcpCatalogForServer } from "@/sync/store/useAcpCatalog";
 import { readBackendTargetKeyV2, resolveBackendTargetKeyV2 } from "@/agents/backendCatalog/backendTargetKeyV2";
 import { buildRolesRailPickerOption } from "@/components/roles/rail/buildRolesRailPickerOption";
@@ -7040,6 +7041,8 @@ export function useSessionComposerController({
                 sessionActive: session.active === true,
                 session,
                 appliedProviderBinding: providerLaunchBinding,
+                configuredAgentTitle: isConfiguredAcpStartSignInFailure(session.lastRuntimeIssue)
+                    ? readConfiguredAgentCatalogTitle(sessionAgentCatalogEntries, providerAgentTargetKey) : undefined,
                 queuedInputDeliverable,
                 permissionModeUpdatedAt: session.permissionModeUpdatedAt,
                 modelModeUpdatedAt: session.modelModeUpdatedAt,
@@ -7049,7 +7052,7 @@ export function useSessionComposerController({
             return notice && pendingMessagesStateStartFailure(pendingMessages, notice.message,
                 { session, machineAccessRemoved: sessionMachineAccessRemoved }) ? { ...notice, causeStatedByMessage: true as const } : notice;
             // The catalog can bring the name of the person who shares the Session's model.
-        }, [pendingMessages, pendingMessagesLoaded, pendingReadState, providerLaunchBinding, session, sessionMachineAccessRemoved, teamCredentialCatalog.resources]);
+        }, [pendingMessages, pendingMessagesLoaded, pendingReadState, providerAgentTargetKey, providerLaunchBinding, session, sessionAgentCatalogEntries, sessionMachineAccessRemoved, teamCredentialCatalog.resources]);
         const continuationIssueAt = startFailureCandidate?.continuesWithHistory === true
             && transcriptSource.kind === 'app' && pendingMessagesLoaded === true && !pendingReadState && pendingMessages.length === 0
             ? startFailureCandidate.issue.occurredAt : null;

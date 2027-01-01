@@ -123,12 +123,12 @@ function readTaskPause(taskId: string, state: string | undefined, readiness: Tod
     return readTaskHold(taskId, readiness, accountId);
 }
 
-/** Whether new work waits for this very Task. A hold of the Task above it is that Task's own to allow: then neither. */
-function readTaskHold(taskId: string, readiness: TodoReadinessV1 | undefined, accountId: string): Pick<WorkPieceSource, 'pause' | 'pauseReason' | 'pausedByMe'> {
+/** Whether new work waits for this very Task. A hold of the Task above it is that Task's own to allow: then neither. A reached limit holds it in its owner's name, though nobody paused it. */
+function readTaskHold(taskId: string, readiness: TodoReadinessV1 | undefined, accountId: string, limitReached = false): Pick<WorkPieceSource, 'pause' | 'pauseReason' | 'pausedByMe'> {
     if (readiness?.ready !== false || readiness.reason !== 'on_hold') return { pause: 'open' };
     if (readiness.taskId !== taskId) return {};
     const { by, reason } = readiness.hold;
-    return { pause: 'held', ...(reason ? { pauseReason: reason } : {}), ...(by.kind === 'person' && by.accountId === accountId ? { pausedByMe: true } : {}) };
+    return { pause: 'held', ...(reason ? { pauseReason: reason } : {}), ...(!limitReached && by.kind === 'person' && by.accountId === accountId ? { pausedByMe: true } : {}) };
 }
 
 function isSpendingLimitHold({ workSpendingLimitReachedAt, hold }: Pick<NonNullable<PluginWorkItemV1['task']>, 'workSpendingLimitReachedAt' | 'hold'>): boolean {
@@ -146,9 +146,10 @@ export function readSavedJobPauses(taskItems: PresentedSessionTaskItems | null |
         const item = items.get(buildWorkBoardItemKeyV1(ref));
         const task = item?.task;
         if (!task || task.savedTaskHandover?.leadSessionId !== sessionId || (task.readiness?.ready === false && task.readiness.reason === 'task_terminal')) return [];
-        const pause = readTaskHold(task.address.taskId, task.readiness, scope.accountId);
+        const limitReached = isSpendingLimitHold(task);
+        const pause = readTaskHold(task.address.taskId, task.readiness, scope.accountId, limitReached);
         return pause.pause === undefined ? [] : [{ address: task.address, title: item.title,
-            heldBySpendingLimit: pause.pause === 'held' && isSpendingLimitHold(task), ...pause }];
+            heldBySpendingLimit: pause.pause === 'held' && limitReached, ...pause }];
     });
 }
 

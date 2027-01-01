@@ -422,11 +422,12 @@ export function presentSessionStartupFailureCause(
     failureCause = issue?.failureCause,
     executionRunMessage?: string,
     startupAgentId?: string,
+    configuredAgentTitle?: string,
 ): string | null {
     return presentSessionStartupFailureCauseFromRedactedText(code, issue,
         failureCause?.providerErrorMessage ? { ...failureCause,
             providerErrorMessage: redactBugReportSensitiveText(failureCause.providerErrorMessage) } : failureCause,
-        executionRunMessage === undefined ? undefined : redactBugReportSensitiveText(executionRunMessage), startupAgentId);
+        executionRunMessage === undefined ? undefined : redactBugReportSensitiveText(executionRunMessage), startupAgentId, configuredAgentTitle);
 }
 
 /** Spawn presentation redacts its two text carriers once before selecting a refusal branch. */
@@ -479,6 +480,7 @@ export function presentSessionStartupFailureCauseFromRedactedText(
     failureCause = issue?.failureCause,
     executionRunMessage?: string,
     startupAgentId?: string,
+    configuredAgentTitle?: string,
 ): string | null {
     if (code === 'project_account_rows_unavailable') return t('workflows.readState.storageBody');
     const setupFailure = presentSetupProcessFailure(failureCause?.finiteCommandFailure);
@@ -491,7 +493,7 @@ export function presentSessionStartupFailureCauseFromRedactedText(
     const nativeStartupAuth = !issue && code === 'provider_endpoint_auth_required'
         && failureCause?.failureReason === 'authentication_required';
     const nativeAuth = presentSessionAgentAuthRequired(issue ?? (nativeStartupAuth
-        ? { code, source: 'auth_error', agentId: startupAgentId } : null));
+        ? { code, source: 'auth_error', agentId: startupAgentId } : null), configuredAgentTitle);
     if (nativeAuth) return nativeAuth.message;
     if (failureCause?.code === 'usage_limit') {
         const title = t('session.usageLimitRecovery.banner.title');
@@ -1163,6 +1165,7 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     /** The surface has no Session the person can restart: a reviewer, a Workflow step or a Run. */
     sessionRestart?: 'unavailable';
     nativeTranscriptFailureText?: string;
+    configuredAgentTitle?: string;
     nowMs?: number;
 }>): Readonly<{
     message: string | null;
@@ -1277,7 +1280,8 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         })
         : issue?.code === SESSION_HOST_LOST_TURN_ISSUE_CODE ? t('session.transcriptTurnEnd.cutOff')
         : presentSessionContinuationFailure(issue)?.message ?? credentialRecovery
-            ?? turnProviderUnavailable ?? presentSessionStartupFailureCause(issue?.code, issue ?? undefined) ?? providerRefusal ?? programEnd);
+            ?? turnProviderUnavailable ?? presentSessionStartupFailureCause(issue?.code, issue ?? undefined,
+                undefined, undefined, undefined, context?.configuredAgentTitle) ?? providerRefusal ?? programEnd);
     // The way on names what the Session lost; why the switch was refused stands before it.
     const teamAccountNotRestored = modelTransition === 'team_account_not_restored';
     const refusedBecause = teamAccountNotRestored && !withoutRestart

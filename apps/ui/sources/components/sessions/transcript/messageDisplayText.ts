@@ -37,7 +37,7 @@ export {
     stripLegacyAttachmentsBlock,
 } from './userMessageDisplayText';
 
-type TranscriptMessageBodyOptions = UserTextMessageDisplayOptions & Readonly<{ nowMs?: number }>;
+type TranscriptMessageBodyOptions = UserTextMessageDisplayOptions & Readonly<{ nowMs?: number; configuredAgentTitle?: string }>;
 
 export type TranscriptMessageDisplayOptions = TranscriptMessageBodyOptions & Readonly<{
     debugInformationEnabled?: boolean;
@@ -97,11 +97,12 @@ export function prepareTranscriptMessageBody(
             resolveResourceDisplayName: () => null })
         : null;
     const agentAuth = !message.isThinking
-        ? presentSessionAgentAuthRequired(runtimeIssue)
+        ? presentSessionAgentAuthRequired(runtimeIssue, options.configuredAgentTitle)
         : null;
     const presentedIssue = runtimeIssue ? presentSessionRuntimeIssue(runtimeIssue, {
         sessionRestart: options.sessionRestart,
         nowMs: options.nowMs,
+        configuredAgentTitle: options.configuredAgentTitle,
         nativeTranscriptFailureText: message.meta?.runtimeIssueHasNativeReason ? message.text : undefined,
     }) : null;
     const usageLimitIssue = isUsageLimitedRuntimeIssue(runtimeIssue) ? presentedIssue : null;

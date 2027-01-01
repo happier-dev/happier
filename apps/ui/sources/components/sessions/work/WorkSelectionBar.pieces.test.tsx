@@ -21,6 +21,10 @@ vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOrigina
     ...await importOriginal<typeof import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')>(), createFrontDoorActionExecute: () => Object.assign(execute, { confirmed: execute }) }));
 installSessionSubagentCommonModuleMocks({
     storage: () => vi.importActual<typeof import('@/sync/domains/state/storage')>('@/sync/domains/state/storage'),
+    text: async () => {
+        const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+        return createTextModuleMock({ translate: (key, params) => key.startsWith('session.agentAuthRequired.') ? `${key} ${params?.agent}` : key });
+    },
 });
 installDisconnectedServerSocketBoundary();
 
@@ -271,7 +275,7 @@ it('gives chosen pieces to a new agent, asks a lost start for the same start aga
     expect(execute.mock.calls.filter(([action]) => action === 'session.stop')).toHaveLength(1);
 });
 
-it('names the configured agent on the stored result with its Give to menu title', async () => {
+it.each(['completed', 'failed'] as const)('names the configured agent on a %s Give to report', async (status) => {
     const { execFile } = await import('node:child_process');
     const { promisify } = await import('node:util');
     const { fileURLToPath } = await import('node:url');
@@ -281,9 +285,10 @@ it('names the configured agent on the stored result with its Give to menu title'
     const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
     const { AppSessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/appSessionTranscriptSource');
     const { TranscriptEventRow } = await import('@/components/sessions/transcript/events/TranscriptEventRow');
+    const { MessageView } = await import('@/components/sessions/transcript/MessageView');
     const { WorkGiveVerb } = await import('./WorkGiveVerb');
     const { serverId, credentials } = connection;
-    const catalogTitle = 'Shop agent';
+    const catalogTitle = 'Letter agent';
     acpCatalog = AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{
         id: 'shop', name: 'shop', title: catalogTitle,
         launch: { kind: 'npm', package: 'fixture', version: '1.0', args: [] }, createdAt: 1, updatedAt: 1,
@@ -314,18 +319,40 @@ it('names the configured agent on the stored result with its Give to menu title'
     const repo = new URL('../../../../../../', import.meta.url);
     const loader = new URL('packages/cli-common/registerSourceRuntime.mjs', repo);
     const cli = new URL('apps/cli/', repo);
-    const turn = { id: 'shop-turn', status: 'completed' };
+    const turn = { id: 'shop-turn', status };
     const source = { id: workerId, encryptionMode: 'plain', metadata: JSON.stringify(metadata), metadataVersion: 1,
         active: true, activeAt: 1, updatedAt: 1, latestTurnId: turn.id, latestTurnStatus: turn.status };
     const { stdout } = await promisify(execFile)(process.execPath, [
         '--conditions=happier-source', '--import', loader.href, '--input-type=module', '-e', `
+        import { classifyPrimarySessionRuntimeIssue } from './src/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue.ts';
+        import { projectRuntimeIssueForServer } from './src/api/session/client/transport/mutations/projectRuntimeIssueForServer.ts';
+        import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
         import { createSessionFollowSourceHydrator } from './src/agent/runtime/session/follow/sessionFollowSourceHydrator.ts';
+        import { createRuntimeFailureTranscriptProjector } from './src/agent/runtime/session/transcripts/runtimeFailureTranscript.ts';
         import { createHostWorkerUpdatePublication } from './src/agent/runtime/session/contextOnly/hostWorkerUpdatePublication.ts';
         import { SessionFollowInputV1Schema, resolveSessionFollowTurnEventV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
         const { source, turn } = JSON.parse(process.argv[1]);
-        const assistant = { role: 'agent', content: { type: 'acp', agentId: 'customAcp',
+        let failureRow;
+        const agentId = resolveAgentIdFromSessionMetadata(JSON.parse(source.metadata));
+        if (turn.status === 'failed') {
+            const diagnostic = { code: 'acp_session_start_failed', severity: 'error',
+                message: 'Authentication required', details: { requestErrorCode: -32000 } };
+            const issue = classifyPrimarySessionRuntimeIssue({ provider: agentId, cause: 'session_error',
+                startupPhase: 'client_start', error: diagnostic });
+            source.lastRuntimeIssue = projectRuntimeIssueForServer(issue);
+            const projectFailure = createRuntimeFailureTranscriptProjector({ provider: agentId, providerName: 'Custom agent', session: {
+                sessionId: source.id,
+                enqueueAgentMessageCommitted: async (agentId, data, { meta }) => {
+                    if (data.type === 'message') failureRow = { role: 'agent', content: { type: 'acp', agentId, data }, meta };
+                    return { persisted: true, delivered: true, committedSequence: 1 };
+                },
+            } });
+            await projectFailure({ kind: 'turn-failed', sessionId: source.id, turnId: turn.id, diagnostic, emittedAtMs: 2 },
+                { issue, terminalSourceMessage: { messageSeq: 2 } });
+        }
+        const assistant = { role: 'agent', content: { type: 'acp', agentId,
             data: { type: 'message', message: 'The checkout now shows opening hours.' } } };
-        const messages = [{ id: 'shop-answer', seq: 1, localId: null, createdAt: 1, content: { t: 'plain', v: assistant } }];
+        const messages = turn.status === 'completed' ? [{ id: 'shop-answer', seq: 1, localId: null, createdAt: 1, content: { t: 'plain', v: assistant } }] : [];
         const session = { sessionId: 'lead', runSessionFollowSourceRequest: ({ request }) => request() };
         const hydrate = createSessionFollowSourceHydrator({
             session, credentials: { token: 'test-token' },
@@ -344,22 +371,35 @@ it('names the configured agent on the stored result with its Give to menu title'
         const publisher = createHostWorkerUpdatePublication({ agentId: 'codex', getSession: () => ({
             ...session,
             enqueueAgentMessageCommitted: async (agentId, data) => {
-                process.stdout.write(JSON.stringify({ role: 'agent', content: { type: 'acp', agentId, data } }));
+                process.stdout.write(JSON.stringify({ report: { role: 'agent', content: { type: 'acp', agentId, data } }, failureRow }));
                 return { persisted: true, delivered: true, committedSequence: 1 };
             },
         }) });
         await publisher.commitWorkerUpdateEvents([{ localId, update: result.workerUpdate }]);
         `, JSON.stringify({ source, turn }),
     ], { cwd: fileURLToPath(cli), env: { ...process.env, TSX_TSCONFIG_PATH: fileURLToPath(new URL('tsconfig.json', cli)) } });
-    const raw = normalizeRawMessage('shop-report', 'shop-report', 2, JSON.parse(stdout), { seq: 1 });
+    const stored = JSON.parse(stdout);
+    const raw = normalizeRawMessage('shop-report', 'shop-report', 2, stored.report, { seq: 1 });
     if (!raw) throw new Error('Expected a stored result record');
     const [report] = reducer(createReducer(), [raw]).messages;
     if (report?.kind !== 'agent-event' || report.event.type !== 'worker-update') throw new Error('Expected a worker report row');
-    expect(report.event.update.result).toBe('The checkout now shows opening hours.');
+    if (status === 'completed') expect(report.event.update.result).toBe('The checkout now shows opening hours.');
+    else expect(report.event.update.runtimeIssueV1).toMatchObject({ code: 'provider_endpoint_auth_required', source: 'auth_error' });
 
     const card = await renderScreen(<AppSessionTranscriptSourceProvider sessionId="lead" serverId={serverId}>
         <TranscriptEventRow event={report.event} sessionId="lead" serverId={serverId} messageId={report.id} />
     </AppSessionTranscriptSourceProvider>, { wrapper });
+    if (status === 'failed') {
+        expect.soft(card.findHostByTestId('worker-update-issue')?.props.children, card.getTextContent()).toBe(`session.agentAuthRequired.message ${catalogTitle}`);
+        const rawFailure = normalizeRawMessage('shop-failure', 'shop-failure', 2, stored.failureRow, { seq: 1 });
+        if (!rawFailure) throw new Error('Expected the committed failure row');
+        const [failure] = reducer(createReducer(), [rawFailure]).messages;
+        if (failure?.kind !== 'agent-text') throw new Error('Expected an agent failure message');
+        const chat = await renderScreen(<AppSessionTranscriptSourceProvider sessionId={workerId} serverId={serverId}>
+            <MessageView message={failure} metadata={null} sessionId={workerId} serverId={serverId} />
+        </AppSessionTranscriptSourceProvider>, { wrapper });
+        expect.soft(chat.getTextContent()).toContain(`agentAuthRequired.message ${catalogTitle}`);
+    }
     expect(card.findHostByTestId('worker-update-engine')?.props.children, card.getTextContent()).toBe(catalogTitle);
 });
 

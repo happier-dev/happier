@@ -64,6 +64,7 @@ export function resolveSessionStartFailureNotice(input: Readonly<{
     sessionActive: boolean;
     /** The Session itself, where the message is shown: its model may run through the computer of the person who shares it. */
     session?: SharedModelSession;
+    configuredAgentTitle?: string;
     appliedProviderBinding?: NonNullable<Parameters<typeof presentSessionRuntimeIssue>[1]>['appliedProviderBinding'];
     /**
      * A queued message waits to be delivered (`offersPendingDeliverAndResume`): a cause whose step is "send it
@@ -88,7 +89,7 @@ export function resolveSessionStartFailureNotice(input: Readonly<{
     const startupRecovery = presentSessionStartupFailureRecovery([issue.code]);
     const message = sharedModelAccessRemoved ? presentSessionTeamCredentialBindingRejection('access_removed')
         : queuedStepKey ? t(queuedStepKey) : startupRecovery?.message
-            ?? describeSessionSharedModelRefusal(issue.code, issue.failureCause, input.session) ?? presentSessionStartupFailureCause(issue.code, issue);
+            ?? describeSessionSharedModelRefusal(issue.code, issue.failureCause, input.session) ?? presentSessionStartupFailureCause(issue.code, issue, undefined, undefined, undefined, input.configuredAgentTitle);
     const providerFailure = !sharedModelAccessRemoved && input.appliedProviderBinding ? runtimeFailure.providerFailure : null;
     return message === null ? null : {
         code: issue.code,

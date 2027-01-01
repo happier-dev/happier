@@ -1,7 +1,4 @@
 import * as React from 'react';
-import { isLegacyCustomAcpAgentId } from '@happier-dev/agents/compat/customAcp';
-import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
-import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '@happier-dev/protocol/workflows/workflowStarterOriginV1';
@@ -9,8 +6,7 @@ import { classifyWorkerUpdateEventV1, type WorkerDeliverableReferenceV1, type Wo
 import type { FollowDeliveryProjectionV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowDeliveryProjectionV1';
 import type { WorkerUpdateFollowMatchV1 } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import type { FollowDeliveryMuteScopeV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
-import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
-import { useRoleEngineCatalog } from '@/components/roles/catalog/useRoleEnginePresentation';
+import { ConfiguredSessionAgentTitle, isConfiguredAcpRunner, isConfiguredAcpStartSignInFailure } from '@/components/sessions/presentation/ConfiguredSessionAgentTitle';
 import { useSessionDeliveryMute } from '@/components/sessions/follow/useSessionDeliveryMute';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { HAPPIER_WORK_UPDATE_CARD_MARK_SIZE_PX, HappierWorkUpdateCard, type HappierWorkUpdateCardFact, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
@@ -40,7 +36,7 @@ import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { workStatusWordStyle } from '@/components/work/status/workStatusTreatment';
 import { Typography } from '@/constants/Typography';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
-import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useSessionDisplayNameSource, useSessionListRowSelector, useSessionWorkspacePath, useWorkflowRun } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useSessionDisplayNameSource, useSessionWorkspacePath, useWorkflowRun } from '@/sync/domains/state/storage';
 import { ClippedMarkdown } from '@/components/markdown/MarkdownExcerpt';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { t } from '@/text';
@@ -75,15 +71,19 @@ import type { WorkItem } from './workProjection';
 
 const MARK_SIZE = HAPPIER_WORK_UPDATE_CARD_MARK_SIZE_PX;
 
-function buildWorkerUpdateDisplayText(update: WorkerUpdateV1, options: Readonly<{ title?: string; at?: number; canInspect?: boolean; stateWord?: string }> = {}) {
+function usesConfiguredSessionEngine(update: WorkerUpdateV1): boolean {
+    return update.workerKind === 'session' && !update.engine?.modelId && isConfiguredAcpRunner(update.engine?.agentId);
+}
+
+function buildWorkerUpdateDisplayText(update: WorkerUpdateV1, options: Readonly<{
+    title?: string; at?: number; canInspect?: boolean; stateWord?: string; configuredAgentTitle?: string;
+}> = {}) {
     const age = options.at === undefined ? '' : formatShortRelativeTime(options.at);
     const kind = describeWorkKind(update.workerKind);
     const engine = update.engine;
     // A Session follow report only carries the shared runner identity for configured Agents.
-    const usesConfiguredAgentTitle = update.workerKind === 'session' && engine !== undefined && !engine.modelId
-        && (isLegacyCustomAcpAgentId(engine.agentId)
-            || areSameAgentRoutingIdentity(engine.agentId, CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1.localId));
-    const engineLabel = engine && !usesConfiguredAgentTitle ? resolveAgentCatalogTitle(engine.agentId) : null;
+    const engineLabel = options.configuredAgentTitle
+        ?? (engine && !usesConfiguredSessionEngine(update) ? resolveAgentCatalogTitle(engine.agentId) : null);
     const model = engine?.modelId ? findKnownModelName({ agentId: engine.agentId, agentTargetKey: engine.agentId, modelId: engine.modelId, serverId: null }) ?? engine.modelId : null;
     // A failed worker's result that carries its runtime issue is that failure, not a result: the shared
     // presenter says it once, as one line, and keeps the raw text for Details.
@@ -94,6 +94,7 @@ function buildWorkerUpdateDisplayText(update: WorkerUpdateV1, options: Readonly<
     const runtimeIssue = update.runtimeIssueV1 && readableRuntimeIssue(update.runtimeIssueV1);
     const issue = presentSessionRuntimeIssue(runtimeIssue, {
         sessionRestart: update.workerKind === 'session' ? undefined : 'unavailable',
+        configuredAgentTitle: options.configuredAgentTitle,
         ...(resultIsFailure && runtimeIssue === update.runtimeIssueV1 ? { failureText: update.result } : {}),
     });
     // A Run says here what its own page says; a Session worker, the Agent's reason where it carries one.
@@ -128,7 +129,6 @@ function buildWorkerUpdateDisplayText(update: WorkerUpdateV1, options: Readonly<
         technicalLines: hidesCause ? [] : workflowProblem && update.result ? [{ key: 'output', label: t('toolView.output'), value: update.result }] : issue.technicalLines,
         reset: issue.reset,
         engine: engineLabel ? joinHappierFacts(engineLabel, model) : null,
-        usesConfiguredAgentTitle,
         truncated: update.truncated ? t('sessionWork.workerUpdate.truncated') : null,
         inspect: options.canInspect ? (update.transcriptPointer?.kind === 'session' ? t('runs.openSession') : t('runs.openRun')) : null,
     };
@@ -156,21 +156,6 @@ function useWorkerTitle(update: WorkerUpdateV1, serverId: string | null, app: bo
     useSessionContentDemand(address ? [address] : [], { tag: 'transcript.readWorkerTitle', hydrate: 'unsettled', contentDemand: 'list-display' });
     const source = useSessionDisplayNameSource(sessionId, serverId);
     return update.workerKind === 'session' && source ? sessionDisplayTitle(source, serverId) : runName || workerUpdateFallbackTitle(update);
-}
-
-function readWorkerAgentTargetKey(row: SessionListRenderableSession | null) {
-    return row?.agentTargetKey ?? null;
-}
-
-function ConfiguredWorkerEngineFact({ serverId, sessionId }: Readonly<{ serverId: string; sessionId: string }>) {
-    const targetKey = useSessionListRowSelector(serverId, sessionId, readWorkerAgentTargetKey);
-    return targetKey ? <ConfiguredWorkerEngineTitle serverId={serverId} targetKey={targetKey} /> : null;
-}
-
-function ConfiguredWorkerEngineTitle({ serverId, targetKey }: Readonly<{ serverId: string; targetKey: string }>) {
-    const { entries } = useRoleEngineCatalog(serverId);
-    const title = entries.find(entry => entry.kind === 'configuredBackend' && entry.backendTargetKey === targetKey)?.title;
-    return title ? <Text testID="worker-update-engine" numberOfLines={1} style={styles.fact}>{title}</Text> : null;
 }
 
 const WorkerMark = React.memo(function WorkerMark(props: Readonly<{ update: WorkerUpdateV1 }>) {
@@ -412,6 +397,10 @@ type WorkerUpdateCardProps = Readonly<{
 }>;
 
 export function WorkerUpdateCard(props: WorkerUpdateCardProps) {
+    if (usesConfiguredSessionEngine(props.update) || (props.update.workerKind === 'session'
+        && isConfiguredAcpStartSignInFailure(props.update.runtimeIssueV1))) {
+        return <ConfiguredSessionWorkerUpdateCard {...props} />;
+    }
     return props.update.workerKind === 'execution_run' && isContentFreeWorkerUpdateHeadline(props.update)
         ? <NamedRunUpdateCard {...props} /> : <WorkerUpdateCardBody {...props} />;
 }
@@ -427,7 +416,19 @@ function NamedRunUpdateCard(props: WorkerUpdateCardProps) {
     return <WorkerUpdateCardBody {...props} runName={runName} />;
 }
 
-const WorkerUpdateCardBody = React.memo(function WorkerUpdateCardBody(props: WorkerUpdateCardProps & Readonly<{ runName?: string }>) {
+function ConfiguredSessionWorkerUpdateCard(props: WorkerUpdateCardProps) {
+    const source = useSessionTranscriptSource();
+    const serverId = props.serverId ?? source.serverId;
+    if (source.kind !== 'app' || !serverId || isEmbedWindowContext()) return <WorkerUpdateCardBody {...props} />;
+    return <ConfiguredSessionAgentTitle serverId={serverId} sessionId={props.update.workerId}>
+        {configuredAgentTitle => <WorkerUpdateCardBody {...props} configuredAgentTitle={configuredAgentTitle} />}
+    </ConfiguredSessionAgentTitle>;
+}
+
+const WorkerUpdateCardBody = React.memo(function WorkerUpdateCardBody(props: WorkerUpdateCardProps & Readonly<{
+    runName?: string;
+    configuredAgentTitle?: string;
+}>) {
     const transcriptSource = useSessionTranscriptSource();
     const workTheme = useWorkTheme();
     const deviceType = useDeviceType();
@@ -460,7 +461,8 @@ const WorkerUpdateCardBody = React.memo(function WorkerUpdateCardBody(props: Wor
         && (update.wake === 'needs_you' || update.ownerState === 'needs_input');
     const current = useCurrentWorkerUpdate(update, asksInTranscript ? props.messageId ?? null : null, serverId);
     const status = resolveWorkStatusTone({ kind: 'worker_update', facts: { update, earlier: asksInTranscript && !current } });
-    const content = buildWorkerUpdateDisplayText(update, { title, at: props.at, canInspect, stateWord: status.word });
+    const content = buildWorkerUpdateDisplayText(update, { title, at: props.at, canInspect, stateWord: status.word,
+        configuredAgentTitle: props.configuredAgentTitle });
     const needsYou = status.bucket === 'needs_you';
 
     const inspect = () => {
@@ -524,8 +526,6 @@ const WorkerUpdateCardBody = React.memo(function WorkerUpdateCardBody(props: Wor
         testID="worker-update-reset" style={styles.fact} text={content.reset} /> });
     if (content.engine) {
         facts.push({ id: 'engine', label: <StructuredFindText blockId="structured-worker-engine" testID="worker-update-engine" numberOfLines={1} style={styles.fact} text={content.engine} /> });
-    } else if (content.usesConfiguredAgentTitle && serverId && transcriptSource.kind === 'app') {
-        facts.push({ id: 'engine', label: <ConfiguredWorkerEngineFact serverId={serverId} sessionId={update.workerId} /> });
     }
     if (content.truncated) {
         facts.push({ id: 'truncated', label: <StructuredFindText blockId="structured-worker-truncated" testID="worker-update-truncated" numberOfLines={1} style={styles.fact} text={content.truncated} /> });

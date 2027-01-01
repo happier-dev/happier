@@ -135,6 +135,13 @@ function buildCollapsedDiscoveredBackendIdSet(params: Readonly<{
     return collapsedBackendIds;
 }
 
+export function readConfiguredAgentCatalogTitle(
+    entries: readonly ResolvedBackendCatalogEntry[],
+    targetKey: string | null | undefined,
+): string | undefined {
+    return targetKey ? entries.find(entry => entry.kind === 'configuredBackend' && entry.backendTargetKey === targetKey)?.title : undefined;
+}
+
 export function getResolvedBackendCatalogEntries(params: Readonly<{
     enabledAgentIds: readonly string[];
     acpCatalogSnapshot?: AcpCatalogSnapshotV1;

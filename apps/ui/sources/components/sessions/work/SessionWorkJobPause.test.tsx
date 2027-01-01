@@ -153,7 +153,7 @@ it('pauses new work of the saved job from the menu, says so in the pane, and all
         .toEqual([expect.objectContaining({ sessionId: 'lead', reply: 'none', localId: expect.any(String) })]);
 });
 
-it('shows why a saved spending limit paused new work', async () => {
+it('shows a saved spending-limit pause without asking for a reason', async () => {
     const scope = { serverId: connection.serverId, accountId: 'nora' };
     const todo = TodoItemV1Schema.parse({ id: 'job', title: 'Gift cards', group: true, done: false, createdAt: 1, updatedAt: 1,
         workSpendingLimit: { basis: 'tokens', unit: 'total_tokens', amount: '10', period: { kind: 'job' }, response: 'pause' } });
@@ -171,11 +171,14 @@ it('shows why a saved spending limit paused new work', async () => {
     const pane = await open({ savedPause });
     expect(pane.findByTestId(PAUSED)).not.toBeNull();
     expect(pane.getTextContent()).toContain('stayInCharge.limitPaused');
+    expect(pane.findHostByTestId('session-work-pause-reason:job')).toBeNull();
+    expect(pane.findHostByTestId('session-work-allow:job')).not.toBeNull();
     await pane.unmount();
 
     const page = await open({ savedPause, wide: true });
     await act(async () => { page.findHostByTestId('session-work-wide-width')!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 900, height: 0 } } }); });
     expect(page.getTextContent()).toContain('stayInCharge.limitPaused');
+    expect(page.findHostByTestId('session-work-pause-reason:job')).toBeNull();
 });
 
 it.each([

@@ -1,3 +1,5 @@
+import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
+import { ConfiguredSessionAgentTitle, isConfiguredAcpStartSignInFailure } from '@/components/sessions/presentation/ConfiguredSessionAgentTitle';
 import { isContinuationLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { TRANSCRIPT_STREAMING_SETTLE_DELAY_MS } from './transcriptSessionCommon';
 import { useOptionalSessionTranscriptSource, useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
@@ -906,7 +908,15 @@ function RenderBlock(props: {
 
     case 'agent-text':
       if (!props.message.isThinking && isRuntimeIssueMessageMeta(props.message.meta)) {
-        return <TranscriptTextNoticeRow message={props.message} sessionId={props.sessionId} serverId={props.serverId} tone="failure" />;
+        const failure = { message: props.message, sessionId: props.sessionId, serverId: props.serverId, tone: 'failure' as const };
+        const serverId = props.serverId ?? transcriptSource.serverId;
+        if (transcriptSource.kind === 'app' && serverId && !isEmbedWindowContext()
+          && isConfiguredAcpStartSignInFailure(readRuntimeIssueMessageMeta(props.message.meta))) {
+          return <ConfiguredSessionAgentTitle serverId={serverId} sessionId={props.sessionId}>
+            {configuredAgentTitle => <TranscriptTextNoticeRow {...failure} configuredAgentTitle={configuredAgentTitle} />}
+          </ConfiguredSessionAgentTitle>;
+        }
+        return <TranscriptTextNoticeRow {...failure} />;
       }
       const agentText = (message: AgentTextMessage, report?: WorkflowStepAnswerReport) => (
         <AgentTextBlock
@@ -1037,6 +1047,7 @@ function TranscriptTextNoticeRow(props: Readonly<{
   sessionId: string;
   serverId?: string | null;
   tone?: 'failure';
+  configuredAgentTitle?: string;
   accountActorViewerScope?: TranscriptMessageDisplayCommon['accountActorViewerScope'];
   displayText?: string;
   approvalReceipt?: OpenApprovalArtifactForSession;
@@ -1063,6 +1074,7 @@ function TranscriptTextNoticeRow(props: Readonly<{
     sessionRestart,
     ownerAccountId,
     nowMs: localNowMs + serverOffsetMs,
+    configuredAgentTitle: props.configuredAgentTitle,
   }) : null;
   const messageText = props.displayText ?? presentation?.text ?? '';
   // One row stands for a run of identical failures; the suffix keeps Find's ranges over the text intact.
