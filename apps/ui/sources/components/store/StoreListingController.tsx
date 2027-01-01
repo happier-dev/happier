@@ -206,14 +206,15 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content, p
     const listedVersion = read.item?.payload.kind === 'asset' ? read.item.payload.version : reference.version;
     const { copy: packCopy, exact: packAdded, resolving: packResolving, retry: retryPack } = useInstalledAssetCopy(
         kind === 'asset' && recipient ? makeRegistryPublishedAssetPackIdV1(reference) : null, listedVersion);
-    const { copy: storedCopy, resolving: heldCopyResolving, retry: retryHeldCopy, editorArtifactKind } = useHeldStoreCopy(read.item, recipient !== null);
-    const copyResolving = packResolving || heldCopyResolving;
-    const retryCopy = retryPack ?? retryHeldCopy;
-    // The copy made on this page is the one it opens, also when Updates named an earlier copy.
+    // Prefer the copy made on this page while it is still in the Account's inventory.
     const listingKey = JSON.stringify([recipient, reference]);
     const [made, setMade] = React.useState<Readonly<{ listingKey: string; artifactId: string; version: string }> | null>(null);
     const openedVersion = read.item && 'version' in read.item.payload ? read.item.payload.version : null;
-    const heldCopy = made?.listingKey === listingKey && made.version === openedVersion ? made : storedCopy;
+    const preferredArtifactId = made?.listingKey === listingKey && made.version === openedVersion ? made.artifactId : undefined;
+    const { copy: heldCopy, resolving: heldCopyResolving, retry: retryHeldCopy, editorArtifactKind } =
+        useHeldStoreCopy(read.item, recipient !== null, preferredArtifactId);
+    const copyResolving = packResolving || heldCopyResolving;
+    const retryCopy = retryPack ?? retryHeldCopy;
     const checksCopyUpdate = heldCopy !== null && editorArtifactKind === null && openedVersion !== null
         && heldCopy.version !== openedVersion;
     const copyUpdate = useRegistryActionRead('registries.updates.check', checksCopyUpdate ? {

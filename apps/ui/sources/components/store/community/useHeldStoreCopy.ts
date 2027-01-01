@@ -66,10 +66,10 @@ export function storeCopyHref(kind: RegistryItemV1['payload']['kind'], artifactI
 }
 
 /**
- * The Account's own copy of the listing. Prefer its exact version, except when
- * Review named one copy. The Design and Workflow editors handle their own updates.
+ * The Account's own copy of the listing. Prefer a new copy made on the page, then
+ * the named Review copy or the listed version. Design and Workflow handle their own updates.
  */
-export function useHeldStoreCopy(item: RegistryItemV1 | null, enabled: boolean): Readonly<{
+export function useHeldStoreCopy(item: RegistryItemV1 | null, enabled: boolean, preferredArtifactId: string | undefined): Readonly<{
     copy: HeldStoreCopy | null;
     resolving: boolean;
     retry: (() => void) | null;
@@ -86,6 +86,7 @@ export function useHeldStoreCopy(item: RegistryItemV1 | null, enabled: boolean):
     const held = useStorage(useShallow(state => {
         if (!item || !artifactKind) return { loaded: false, artifactId: null, version: null };
         const loaded = isArtifactInventoryReady(state, kinds);
+        let reviewedCopy: HeldStoreCopy | null = null;
         let current: HeldStoreCopy | null = null;
         let earlier: HeldStoreCopy | null = null;
         for (const artifact of Object.values(state.artifacts)) {
@@ -94,11 +95,15 @@ export function useHeldStoreCopy(item: RegistryItemV1 | null, enabled: boolean):
             if (source?.sourceId !== item.summary.sourceId || source.itemId !== item.summary.itemId) continue;
             if (exactBotCopy && source.version !== versionListed) continue;
             const copy = { artifactId: artifact.id, version: source.version };
-            if (artifact.id === reviewed) return { loaded, ...copy };
+            if (artifact.id === preferredArtifactId) return { loaded, ...copy };
+            if (artifact.id === reviewed) {
+                if (!preferredArtifactId) return { loaded, ...copy };
+                reviewedCopy = copy;
+            }
             if (source.version === versionListed) current ??= copy;
             else earlier ??= copy;
         }
-        const copy = reviewed ? null : current ?? earlier;
+        const copy = reviewed ? reviewedCopy : current ?? earlier;
         return { loaded, artifactId: copy?.artifactId ?? null, version: copy?.version ?? null };
     }), artifactKind ? heldCopyScope : noSubscription);
     const { failed, retry } = useArtifactInventoryRead(artifactKind !== null && !held.loaded, kinds);

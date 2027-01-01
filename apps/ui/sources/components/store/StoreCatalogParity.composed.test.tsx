@@ -352,6 +352,21 @@ it.each(['delayed', 'refused'] as const)('settles a cold Workflow inventory read
     await returned.pressByTestIdAsync('store.workflow:primary');
     expect(onOpen).toHaveBeenLastCalledWith(createWorkflowDefinitionRoute(separate!.id, scope.serverId));
     expect(boundary.list()).toHaveLength(3);
+
+    if (outcome === 'refused') {
+        const { scopedHomeActionExecutor } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
+        await act(async () => {
+            expect(await scopedHomeActionExecutor(scope).confirmed('artifact.delete', { artifactId: separate!.id,
+                expectedRevision: { headerVersion: separate!.headerVersion, bodyVersion: separate!.bodyVersion! },
+            }, { surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: true });
+        });
+        expect(boundary.list()).toHaveLength(2);
+        expect(storage.getState().artifacts[separate!.id]).toBeUndefined();
+        const fallback = boundary.list().find(artifact => artifact.id !== saved!.id)!;
+        onOpen.mockClear();
+        await returned.pressByTestIdAsync('store.workflow:primary');
+        expect(onOpen).toHaveBeenCalledExactlyOnceWith(createWorkflowDefinitionRoute(fallback.id, scope.serverId));
+    }
 });
 
 it.each([
