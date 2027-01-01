@@ -456,7 +456,7 @@ it.each(['unchanged', 'intentional-disconnect', 'explicit-reconnect', 'reconfigu
         await source.read();
         const reading = runWithServerRequestAuthorityForServerAccountScope({ scope: context.accountLifetime.scope,
             activeRequest: context.request }, authority => readSessionSnapshotForAuthority({ authority, sessionId,
-                accountCurrentnessSource: source, isCurrent: context.accountLifetime.isCurrent }))
+                includeTurns: false, accountCurrentnessSource: source, isCurrent: context.accountLifetime.isCurrent }))
             .then(value => ({ value }), (error: unknown) => ({ error }));
         await waitForHomeGovernance(() => expect(detailStarted).toBe(true));
         socket!.connected = false;
@@ -627,7 +627,7 @@ it.each(['healthy', 'socket-reconnect', 'explicit-reconnect', 'reconfigure'] as 
         const snapshots = await Promise.all(Array.from({ length: 2 }, () =>
             runWithServerRequestAuthorityForServerAccountScope({ scope: context.accountLifetime.scope,
                 activeRequest: context.request }, authority => readSessionSnapshotForAuthority({ authority,
-                    sessionId, accountCurrentnessSource: source, isCurrent: context.accountLifetime.isCurrent }))));
+                    sessionId, includeTurns: false, accountCurrentnessSource: source, isCurrent: context.accountLifetime.isCurrent }))));
         expect(snapshots.every(snapshot => snapshot.session.id === sessionId)).toBe(true);
         expect(source.isCurrent()).toBe(true);
         expect(statuses.slice(beforeWitness)).toEqual([]);

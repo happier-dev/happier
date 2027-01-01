@@ -7157,7 +7157,7 @@ function deferActionPort<T>(create: () => T): () => T {
         const { runWithServerRequestAuthorityForServerAccountScope } = await import('@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope');
         const { session } = await runWithServerRequestAuthorityForServerAccountScope({ scope: accountContext.accountLifetime.scope,
           activeRequest: accountContext.request }, authority => readSessionSnapshotForAuthority({ authority, sessionId: address.sessionId,
-            isCurrent: accountContext.accountLifetime.isCurrent }));
+            includeTurns: false, isCurrent: accountContext.accountLifetime.isCurrent }));
         accountContext.assertCurrent();
         throwIfAborted(signal);
         const managerSessionId = readSessionManagerSessionIdV1(session);

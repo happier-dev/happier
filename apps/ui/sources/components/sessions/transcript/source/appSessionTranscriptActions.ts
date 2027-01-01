@@ -39,7 +39,7 @@ async function readSessionRequestOutcome(
             { scope: authority.scope, staleError: () => new Error('The Account changed while the request was being checked') },
             async (guard) => {
                 guard.check();
-                const { session } = await readSessionSnapshotForAuthority({ authority, sessionId, isCurrent: guard.isCurrent });
+                const { session } = await readSessionSnapshotForAuthority({ authority, sessionId, includeTurns: false, isCurrent: guard.isCurrent });
                 guard.check();
                 const pending = session.agentState?.requests?.[requestId]
                     ?? readSharedMetadataActionConfirmationState(session.metadata, session.metadataLayoutVersion)?.requests?.[requestId];

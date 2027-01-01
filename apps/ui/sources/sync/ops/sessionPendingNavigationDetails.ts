@@ -182,7 +182,7 @@ export async function readPendingNavigationDetailsBySessionId(
     expectedScope?: ServerAccountScope,
     options: Readonly<{ signal?: AbortSignal }> = {},
 ): Promise<ReadonlyMap<string, PendingNavigationDetailsResult>> {
-    return readSessionDetailsBySessionId(serverId, sessionIds, expectedScope, options, undefined,
+    return readSessionDetailsBySessionId(serverId, sessionIds, expectedScope, options, true,
         (authority, session, isCurrent) => readPendingNavigationDetailsForAuthority(authority, session, {
             signal: options.signal, isCurrent,
         }));
@@ -208,7 +208,7 @@ async function readSessionDetailsBySessionId<Result extends SessionPresentationS
     sessionIds: readonly string[],
     expectedScope: ServerAccountScope | undefined,
     options: SessionDetailsOptions,
-    includeTurns: false | undefined,
+    includeTurns: boolean,
     materialize: (authority: ServerAccountRequestAuthority, session: Session, isCurrent: () => boolean,
         questionCorrections?: readonly SessionQuestionCorrectionInputV1[]) => Result | Promise<Result>,
 ): Promise<ReadonlyMap<string, Result | Extract<SessionPresentationSnapshotResult, { kind: 'unavailable' }>>> {
@@ -236,7 +236,7 @@ async function readSessionDetailsBySessionId<Result extends SessionPresentationS
             const scopedAuthority = { ...authority, request };
             const snapshots = await readSessionSnapshotsForAuthority({
                 authority: scopedAuthority, sessionIds, isCurrent, isHistoricalSessionDemandCurrent: isCurrent, signal: options.signal,
-                decisionHistory: options.decisionHistory, includeMetadataTupleMutationSnapshot: false, ...(includeTurns === false ? { includeTurns } : {}),
+                decisionHistory: options.decisionHistory, includeMetadataTupleMutationSnapshot: false, includeTurns,
             });
             if (!isCurrent()) return unavailable(unavailableReason());
             const details = await Promise.all([...snapshots].map(async ([id, result]): Promise<readonly [string, Result | Extract<SessionPresentationSnapshotResult, { kind: 'unavailable' }>]> => {

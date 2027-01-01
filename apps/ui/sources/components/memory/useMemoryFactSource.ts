@@ -61,7 +61,7 @@ export function useMemoryFactSource(fact: MemoryFactV1): Readonly<{
         const { session } = await runWithServerRequestAuthorityForServerAccountScope({
           scope: account.accountLifetime.scope, activeRequest: account.request,
         }, authority => readSessionSnapshotForAuthority({ authority, sessionId: source.session.sessionId,
-          isCurrent: () => binding.isCurrent() && account.accountLifetime.isCurrent() }));
+          includeTurns: false, isCurrent: () => binding.isCurrent() && account.accountLifetime.isCurrent() }));
         account.assertCurrent();
         return readSessionNameIfNamed(session, serverId, { snapshotOnly: true });
       } finally {

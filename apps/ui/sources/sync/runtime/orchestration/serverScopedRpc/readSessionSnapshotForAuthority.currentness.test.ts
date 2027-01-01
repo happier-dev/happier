@@ -51,7 +51,7 @@ it.each(['scope-reset', 'account-encryption-change', 'same-home-resume', 'unknow
     const rows = await Promise.all(['batch-1', 'batch-2'].map(sessionId => readSessionSnapshotForAuthority({
       // This finite-observation cost test counts maintenance too. Ordinary
       // first-open latency is covered by the held-PATCH composed journey.
-      authority, sessionId, accountCurrentnessSource: currentness, awaitDisplayProjectionMaintenance: true,
+      authority, sessionId, includeTurns: false, accountCurrentnessSource: currentness, awaitDisplayProjectionMaintenance: true,
     })));
     expect(rows.map(row => row.session.id)).toEqual(['batch-1', 'batch-2']);
     expect(currentnessReads()).toBe(1);
@@ -79,13 +79,13 @@ it.each(['scope-reset', 'account-encryption-change', 'same-home-resume', 'unknow
       // concurrent bootstrap happened to reconnect during this resume.
       invalidateAccountEncryptionModeCache({ serverId: authority.scope.serverId, reason: 'transport-withdrawal' });
       const afterResume = currentnessReads();
-      expect((await readSessionSnapshotForAuthority({ authority, sessionId: 'batch-3', accountCurrentnessSource: currentness, awaitDisplayProjectionMaintenance: true })).session.id)
+      expect((await readSessionSnapshotForAuthority({ authority, sessionId: 'batch-3', includeTurns: false, accountCurrentnessSource: currentness, awaitDisplayProjectionMaintenance: true })).session.id)
         .toBe('batch-3');
       expect(currentnessReads()).toBe(afterResume + 1);
       return;
     }
     expect(currentness.isCurrent()).toBe(false);
-    await expect(readSessionSnapshotForAuthority({ authority, sessionId: 'batch-3', accountCurrentnessSource: currentness, awaitDisplayProjectionMaintenance: true }))
+    await expect(readSessionSnapshotForAuthority({ authority, sessionId: 'batch-3', includeTurns: false, accountCurrentnessSource: currentness, awaitDisplayProjectionMaintenance: true }))
       .rejects.toMatchObject({ code: 'account_encryption_currentness_changed' });
     expect(sessions.componentRequests.filter(request => request.path === '/v2/sessions/batch-3')).toHaveLength(detailReads);
     const currentnessReadsAfterInvalidation = currentnessReads();
@@ -93,7 +93,7 @@ it.each(['scope-reset', 'account-encryption-change', 'same-home-resume', 'unknow
     const replacement = createOperationAccountCurrentnessSource({ credentials, request: requests.request,
       serverId: authority.scope.serverId });
     try {
-    expect((await readSessionSnapshotForAuthority({ authority, sessionId: 'batch-3', accountCurrentnessSource: replacement, awaitDisplayProjectionMaintenance: true })).session.id)
+    expect((await readSessionSnapshotForAuthority({ authority, sessionId: 'batch-3', includeTurns: false, accountCurrentnessSource: replacement, awaitDisplayProjectionMaintenance: true })).session.id)
       .toBe('batch-3');
     expect(currentnessReads()).toBe(currentnessReadsAfterInvalidation + 1);
     } finally { replacement.dispose(); }

@@ -4929,6 +4929,7 @@ class Sync {
                     const snapshot = await readSessionSnapshotForAuthority({
                         authority,
                         sessionId: normalized,
+                        includeTurns: false,
                         isCurrent,
                     });
                     if (!isCurrent()) return null;
@@ -6204,6 +6205,7 @@ class Sync {
                     }, async (authority) => await readSessionSnapshotForAuthority({
                         authority,
                         sessionId,
+                        includeTurns: false,
                     }))).session
                     : storage.getState().sessions[sessionId];
                 if (!await isCurrent()) throw new Error('Pending owner server-account scope changed');

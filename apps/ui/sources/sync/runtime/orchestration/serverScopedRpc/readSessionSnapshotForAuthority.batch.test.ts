@@ -71,7 +71,7 @@ it('shares exact observations across captured transports while fencing a retired
     let firstCurrent = true;
     const read = (isCurrent: () => boolean) => runWithServerRequestAuthorityForServerAccountScope({
         scope: context.accountLifetime.scope, activeRequest: context.request,
-    }, authority => readSessionSnapshotForAuthority({ authority, sessionId: 'captured', isCurrent }));
+    }, authority => readSessionSnapshotForAuthority({ authority, sessionId: 'captured', includeTurns: false, isCurrent }));
     const first = read(() => firstCurrent).then(() => 'published', () => 'retired');
     const second = read(() => true);
     await expect.poll(() => home!.requests.filter(request => request.path === '/v2/sessions/read-batch').length).toBeGreaterThan(0);
@@ -136,7 +136,7 @@ it.each([403, 503])('preserves required prefetched turns HTTP %s while optional 
             turns: { status, body: { error: status === 403 ? 'forbidden' : 'unavailable' } },
         }]]);
         const optional = (await readSessionSnapshotsForAuthority({ authority, sessionIds: [sessionId], prefetched,
-            requireTurns: false })).get(sessionId);
+            requireTurns: false, includeTurns: true })).get(sessionId);
         expect(optional).toMatchObject({ ok: true, snapshot: { session: { id: sessionId } } });
         const required = (await readSessionSnapshotsForAuthority({ authority, sessionIds: [sessionId], prefetched,
             requireTurns: true })).get(sessionId);
@@ -173,8 +173,11 @@ it.each(['single', 'batch'] as const)('requires admitted turns only for interval
     await runWithServerRequestAuthorityForServerAccountScope({ scope: context.accountLifetime.scope, activeRequest: context.request }, async authority => {
         const currentness = createOperationAccountCurrentnessSource({ credentials, request: authority.request, serverId: authority.scope.serverId });
         const read = async (requireTurns: boolean, includeTurns?: boolean) => {
-            if (transport === 'single') return readSessionSnapshotForAuthority({ authority, sessionId, requireTurns, accountCurrentnessSource: currentness });
-            const result = (await readSessionSnapshotsForAuthority({ authority, sessionIds: [sessionId], requireTurns, includeTurns, accountCurrentnessSource: currentness })).get(sessionId);
+            const turnsDemand = requireTurns
+                ? { requireTurns: true as const, ...(includeTurns === undefined ? {} : { includeTurns }) }
+                : { requireTurns: false as const, includeTurns: includeTurns ?? true };
+            if (transport === 'single') return readSessionSnapshotForAuthority({ authority, sessionId, ...turnsDemand, accountCurrentnessSource: currentness });
+            const result = (await readSessionSnapshotsForAuthority({ authority, sessionIds: [sessionId], ...turnsDemand, accountCurrentnessSource: currentness })).get(sessionId);
             if (!result?.ok) throw result?.error ?? new Error('Missing batch result');
             return result.snapshot;
         };
@@ -240,10 +243,10 @@ it.each([false, true])('opens identical single and batch Usage evidence with sha
             const abort = new AbortController();
             // Match Hermes' supported AbortSignal surface at the platform boundary.
             Object.defineProperty(abort.signal, 'throwIfAborted', { value: undefined });
-            const singles = await Promise.all(ids.map(sessionId => readSessionSnapshotForAuthority({ authority, sessionId, accountCurrentnessSource: currentness })));
+            const singles = await Promise.all(ids.map(sessionId => readSessionSnapshotForAuthority({ authority, sessionId, includeTurns: true, accountCurrentnessSource: currentness })));
             const sessionDataKeys = new Map([...ids, 'denied'].map(id => [id, new Uint8Array(32).fill(71)]));
             const sessionDataKeyEnvelopes = new Map([...ids, 'denied'].map(id => [id, 'previous-envelope']));
-            const batch = await readSessionSnapshotsForAuthority({ authority, sessionIds: [...ids, 'denied'], accountCurrentnessSource: currentness,
+            const batch = await readSessionSnapshotsForAuthority({ authority, sessionIds: [...ids, 'denied'], includeTurns: true, accountCurrentnessSource: currentness,
                 sessionDataKeys, sessionDataKeyEnvelopes, signal: abort.signal });
             ids.forEach((id, index) => {
                 const result = batch.get(id);
@@ -262,12 +265,43 @@ it.each([false, true])('opens identical single and batch Usage evidence with sha
                 === (sharingEnabled ? 1 : undefined))).toBe(true);
             expect(home!.requests.filter(request => request.method === 'GET' && /^\/v2\/sessions\/(first|second)$/.test(request.path))
                 ).toHaveLength(0);
-            await expect(readSessionSnapshotsForAuthority({ authority, sessionIds: ids, accountCurrentnessSource: currentness,
+            await expect(readSessionSnapshotsForAuthority({ authority, sessionIds: ids, includeTurns: false, accountCurrentnessSource: currentness,
                 isCurrent: () => false })).rejects.toMatchObject({ errorCode: 'stale_response' });
             expect(home!.requests.filter(request => request.path === '/v2/sessions/read-batch')).toHaveLength(2);
             duplicateResult = true;
-            await expect(readSessionSnapshotsForAuthority({ authority, sessionIds: [...ids, 'denied'], accountCurrentnessSource: currentness }))
+            await expect(readSessionSnapshotsForAuthority({ authority, sessionIds: [...ids, 'denied'], includeTurns: false, accountCurrentnessSource: currentness }))
                 .rejects.toThrow('Invalid Session batch response');
+        } finally { currentness.dispose(); }
+    });
+});
+
+it('fails closed to includeTurns=false unless turns are explicitly requested', async () => {
+    const sessionId = 'explicit-turns-demand';
+    const seenIncludeTurns: Array<boolean | undefined> = [];
+    home = await serveAccountHomes({ homes: [{ key: 'a', serverUrl: 'https://explicit-turns.test', accountId: 'account-a' }],
+        route: request => {
+            if (request.path !== '/v2/sessions/read-batch') return undefined;
+            const demand = SessionReadBatchRequestV1Schema.parse(request.body);
+            seenIncludeTurns.push(demand.includeTurns);
+            return Response.json({ results: demand.sessionIds.map(id => ({
+                sessionId: id,
+                detail: { status: 200, body: { session: createPlainSessionCurrentProjectionRecordFixture({ id }) } },
+                ...(demand.includeTurns ? { turns: { status: 200, body: { v: 1, sessionId: id, updatedAt: 900, turns: [] } } } : {}),
+            })) });
+        } });
+    publishAppliedActiveServerSnapshot({ serverId: home.homes.a!.id, serverUrl: home.homes.a!.serverUrl, generation: 0 });
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    const credentials = (await TokenStorage.getCredentialsForServerUrl(home.homes.a!.serverUrl))!;
+    const context = captureUiUsageQueryAccountContext(credentials)!;
+    await runWithServerRequestAuthorityForServerAccountScope({ scope: context.accountLifetime.scope, activeRequest: context.request }, async authority => {
+        const currentness = createOperationAccountCurrentnessSource({ credentials, request: authority.request, serverId: authority.scope.serverId });
+        try {
+            const untypedSingle = { authority, sessionId, accountCurrentnessSource: currentness } as unknown as Parameters<typeof readSessionSnapshotForAuthority>[0];
+            const untypedBatch = { authority, sessionIds: [sessionId], accountCurrentnessSource: currentness } as unknown as Parameters<typeof readSessionSnapshotsForAuthority>[0];
+            await readSessionSnapshotForAuthority(untypedSingle);
+            await readSessionSnapshotsForAuthority(untypedBatch);
+            await readSessionSnapshotForAuthority({ authority, sessionId, includeTurns: true, accountCurrentnessSource: currentness });
+            expect(seenIncludeTurns).toEqual([false, false, true]);
         } finally { currentness.dispose(); }
     });
 });

@@ -190,7 +190,7 @@ export function createUiTriggerSessionResolver(account: LazyActionAccountContext
             }, async (authority) => (await readSessionSnapshotForAuthority({
                 authority: { ...authority, request: lendAccountEncryptionObservation((path: string, init?: RequestInit, options?: Parameters<typeof authority.request>[2]) => authority.request(path,
                     { ...init, ...(signal ? { signal } : {}) }, options), authority.request) },
-                sessionId, isCurrent: account.accountLifetime.isCurrent,
+                sessionId, includeTurns: false, isCurrent: account.accountLifetime.isCurrent,
             })).session);
         account.assertCurrent();
         throwIfAborted(signal);

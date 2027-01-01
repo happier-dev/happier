@@ -304,7 +304,7 @@ export async function executeSessionFollowAction<TActionId extends SessionFollow
                 const sourceSession = sourceSessionId ? (await runWithServerRequestAuthorityForServerAccountScope({
                     scope: { serverId: context.targetServerId, accountId: context.targetAccountId }, activeRequest: send,
                 }, authority => readSessionSnapshotForAuthority({ authority, sessionId: sourceSessionId,
-                    signal: requestSignal, isCurrent }))).session : undefined;
+                    includeTurns: true, signal: requestSignal, isCurrent }))).session : undefined;
                 const payload = await previewSessionFollowRule({ serverId: context.targetServerId,
                     accountId: context.targetAccountId, request: FollowPreviewActionInputV1Schema.parse(input), rules,
                     ...(sourceSession ? { sourceSession } : {}),

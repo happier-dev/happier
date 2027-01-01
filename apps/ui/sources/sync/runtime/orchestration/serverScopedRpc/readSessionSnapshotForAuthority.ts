@@ -63,22 +63,30 @@ export class SessionSnapshotReadError extends Error {
     }
 }
 
+type SessionSnapshotTurnsDemand =
+    | Readonly<{
+        /** Interval consumers need an admitted projection, including a successful empty one. */
+        requireTurns: true;
+        includeTurns?: boolean;
+    }>
+    | Readonly<{
+        requireTurns?: false;
+        /** Explicit choice: pass `true` only when reading turn-dependent fields, `false` otherwise. */
+        includeTurns: boolean;
+    }>;
+
 /** Reads a fresh Session without publishing it into the active Home's store. */
 export async function readSessionSnapshotForAuthority(params: Readonly<{
     authority: ServerAccountRequestAuthority;
     sessionId: string;
     prefetched?: SessionByIdPrefetchedRead;
-    /** Interval consumers need an admitted projection, including a successful empty one. */
-    requireTurns?: boolean;
-    /** Mode/key consumers need the Session, not its turn inventory. */
-    includeTurns?: boolean;
     includeServedKeyRow?: boolean;
     includeHelpersOut?: true;
     admittedE2ee?: true;
     signal?: AbortSignal;
     isCurrent?: () => boolean;
     accountCurrentnessSource?: ReturnType<typeof createOperationAccountCurrentnessSource>;
-}> & SnapshotHydrationContext): Promise<Readonly<{ session: SessionSnapshot; callerDataKeyEnvelope: string | null;
+}> & SessionSnapshotTurnsDemand & SnapshotHydrationContext): Promise<Readonly<{ session: SessionSnapshot; callerDataKeyEnvelope: string | null;
     servedKeyRow?: ServedSessionKeyRow;
     displayProjectionMaintenance?: SessionOwnerDisplayMaintenanceResult }>> {
     const credentials = params.authority.context.credentials;
@@ -96,7 +104,7 @@ export async function readSessionSnapshotForAuthority(params: Readonly<{
             awaitDisplayProjectionMaintenance: params.awaitDisplayProjectionMaintenance,
             includeMetadataTupleMutationSnapshot: params.includeMetadataTupleMutationSnapshot,
             claimUnopenedStepSession: params.claimUnopenedStepSession,
-            includeTurnsProjection: params.requireTurns ? 'required' : params.includeTurns,
+            includeTurnsProjection: params.requireTurns ? 'required' : params.includeTurns === true,
             includeHelpersOut: params.includeHelpersOut,
             activeCredentials: credentials,
             activeRequest: params.authority.request,
@@ -152,9 +160,6 @@ export async function readSessionSnapshotsForAuthority(params: Readonly<{
     prefetched?: ReadonlyMap<string, SessionByIdPrefetchedRead>;
     /** The containing maintenance operation's existing work budget, when declared. */
     processingConcurrencyLimit?: number;
-    requireTurns?: boolean;
-    /** Metadata-only consumers can omit optional turns; required interval evidence still wins. */
-    includeTurns?: boolean;
     /** Caller consumes the opened owner metadata without publishing the partial Session. */
     ownerMetadataOnly?: true;
     decisionHistory?: true;
@@ -163,7 +168,7 @@ export async function readSessionSnapshotsForAuthority(params: Readonly<{
     accountCurrentnessSource?: ReturnType<typeof createOperationAccountCurrentnessSource>;
     /** Each admitted snapshot can be consumed before the remaining batches settle. */
     onResult?: (sessionId: string, result: SessionSnapshotResult) => void;
-}> & SnapshotHydrationContext): Promise<ReadonlyMap<string, SessionSnapshotResult>> {
+}> & SessionSnapshotTurnsDemand & SnapshotHydrationContext): Promise<ReadonlyMap<string, SessionSnapshotResult>> {
     const credentials = params.authority.context.credentials;
     if (!credentials) throw new Error('Session request requires credentials');
     const currentness = params.accountCurrentnessSource ?? createOperationAccountCurrentnessSource({ credentials,
@@ -195,6 +200,7 @@ export async function readSessionSnapshotsForAuthority(params: Readonly<{
                 }
             }
             const snapshot = await readSessionSnapshotForAuthority({ ...params, sessionId,
+                ...(params.requireTurns ? { requireTurns: true as const } : { requireTurns: false as const, includeTurns: params.includeTurns === true }),
                 accountCurrentnessSource: currentness, prefetched: { accessProjectionVersion: projectionVersion,
                     ownerMetadataOnly: params.ownerMetadataOnly, detail, turns } });
             await currentness.ensureCurrent();
@@ -219,7 +225,7 @@ export async function readSessionSnapshotsForAuthority(params: Readonly<{
         }
         await readSessionBatchForAuthority({ ...params, sessionIds: sessionIds.filter(id => !opening.has(id)),
             accessProjectionVersion, includeSnapshot: true,
-            includeTurns: params.requireTurns ? true : params.includeTurns, includeMessages: false, assertCurrent,
+            includeTurns: params.requireTurns ? true : params.includeTurns === true, includeMessages: false, assertCurrent,
             onResult: (sessionId, row) => {
                 const pending = schedule(() => open(sessionId, row.detail, row.turns, accessProjectionVersion, params.decisionHistory ? row.questionCorrections : undefined));
                 opening.set(sessionId, pending);

@@ -23,7 +23,7 @@ export async function readAuthoringSourceSession(account: LazyActionAccountConte
     const session = held && held.metadataProjection !== 'displayOnly' ? held : (await runWithServerRequestAuthorityForServerAccountScope({
         scope: account.accountLifetime.scope, activeRequest: account.request,
     }, authority => readSessionSnapshotForAuthority({ authority, sessionId: source.sessionId,
-        signal: options.signal, ...(options.requireCurrent ? { includeTurns: false } : {}),
+        signal: options.signal, includeTurns: false,
         isCurrent: account.accountLifetime.isCurrent }))).session;
     account.assertCurrent();
     const metadata = readSessionOwnerMetadataView(session);
