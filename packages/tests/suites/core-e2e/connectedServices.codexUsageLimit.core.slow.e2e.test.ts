@@ -88,7 +88,8 @@ beforeAll(async () => {
     refreshToken: 'refresh-work',
     idToken: null,
     expiresAt: Date.now() + 60 * 60_000,
-    serverExtraEnv: features,
+    // The file reads one Account's Sessions in short intervals while it waits for recovery.
+    serverExtraEnv: { ...features, HAPPIER_API_RATE_LIMITS_ENABLED: '0' },
     daemonExtraEnv: features,
   });
 });
