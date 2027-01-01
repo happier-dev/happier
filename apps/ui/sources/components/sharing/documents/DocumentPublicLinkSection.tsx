@@ -1,3 +1,4 @@
+import { artifactAnonymousPublicCopyKindV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 const LOCALE_DATE_TIME_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
     year: 'numeric',
@@ -94,8 +95,7 @@ function DocumentPublicLinkControls(props: DocumentPublicLinkSectionProps): Reac
     const frozen = link.publication ? link.frozen : undefined;
     const frozenWhen = frozen ? formatWithCachedDateTimeFormatter(frozen.at, undefined, FROZEN_TIME_OPTIONS) : '';
     const newerVersions = frozen?.version !== undefined && props.workVersion !== undefined ? props.workVersion - frozen.version : 0;
-    // A Workflow and a Design are published as a copy that Update replaces; every other kind is read as it is saved now.
-    const publishesCopy = props.kind === 'workflow-definition.v1' || props.kind === DESIGN_PREVIEW_ARTIFACT_KIND_V1;
+    const publishesCopy = artifactAnonymousPublicCopyKindV1(props.kind) !== undefined || props.kind === DESIGN_PREVIEW_ARTIFACT_KIND_V1;
     // The link is named for what it opens.
     const words = props.kind === 'workflow-definition.v1'
         ? { label: t('shareSheet.publicLink.linkLabel'), description: t('shareSheet.publicLink.workflowDescription'), grants: t('shareSheet.publicLink.workflowGrants') }

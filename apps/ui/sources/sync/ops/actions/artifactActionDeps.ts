@@ -366,7 +366,7 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
             return work?.ownerAccountId === account.accountId ? work.id : undefined;
         },
         randomBytes: getRandomBytes,
-        writeWorkflowPublicCopy: async ({ expectedRevision, idScope, ...copy }) => {
+        writePublicCopy: async ({ expectedRevision, idScope, ...copy }) => {
             if (!expectedRevision) {
                 await account.createArtifactDocument({ ...copy, idScope });
                 return;
@@ -374,8 +374,8 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
             const result = await account.updateArtifactDocument({ ...copy, expectedRevision });
             if (!result.ok) throw createActionExecuteFailureError(result);
         },
-        commitWorkflowPublicCopy: async ({ expectedRevision, idScope: _idScope, ...copy }, publish) => {
-            if (!expectedRevision) throw new Error('Workflow copy update requires an existing revision');
+        commitPublicCopy: async ({ expectedRevision, idScope: _idScope, ...copy }, publish) => {
+            if (!expectedRevision) throw new Error('Public copy update requires an existing revision');
             let acknowledgement: Awaited<ReturnType<typeof publish>> | undefined;
             const updated = await account.updateArtifactDocument({ ...copy, expectedRevision, submitUpdate: async mutation => {
                 account.assertCurrent();
@@ -383,7 +383,7 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                 return { success: true, ...acknowledgement.revision };
             } });
             if (!updated.ok) throw createActionExecuteFailureError(updated);
-            if (!acknowledgement) throw new Error('Workflow copy update was not sent');
+            if (!acknowledgement) throw new Error('Public copy update was not sent');
             return acknowledgement.result;
         },
         shareableServerUrl: resolvePreferredShareableServerUrl({ preferredShareableServerUrl: account.shareableServerUrl,

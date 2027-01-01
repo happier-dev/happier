@@ -1,3 +1,4 @@
+import { WorkBoardPositionV1Schema, type WorkBoardPositionV1 } from './workBoardPositionV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { ArtifactCreateIdV1Schema } from '../artifacts/artifactIdV1.js';
@@ -74,11 +75,7 @@ export function readWorkBoardItemKeyV1(key: string): BoardItemRefV1 | null {
     return ref.success ? ref.data : null;
 }
 
-export const WorkBoardPositionV1Schema = lazyZodSchema(() => z.strictObject({
-    x: z.number(),
-    y: z.number(),
-}));
-export type WorkBoardPositionV1 = Readonly<{ x: number; y: number }>;
+export { WorkBoardPositionV1Schema, type WorkBoardPositionV1 } from './workBoardPositionV1.js';
 
 export const WorkBoardWidgetSizeV1Schema = lazyZodSchema(() => WidgetGridSizeV1Schema);
 export const WorkBoardWidgetPlacementV1Schema = lazyZodSchema(() => z.strictObject({

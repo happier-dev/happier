@@ -44,9 +44,9 @@ import { isPublicSessionShareActive } from "@/app/share/publicSessionSharePublic
 import { ArtifactHeaderMetadataV1Schema, type ArtifactAcceptedVersionsV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { ArtifactBodyEnvelopeV1StoredSchema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { ARTIFACT_BROWSER_NON_LISTED_KINDS_V1, artifactKindRequiresSharedAudienceV1, getArtifactGrantInspectionPolicyV1,
-    projectArtifactReadAudienceV1, type ArtifactSharingResourceV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
+    artifactAnonymousPublicCopyKindV1, projectArtifactReadAudienceV1, type ArtifactSharingResourceV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { withdrawBoundApiTokenGrantsInTx } from '@/app/auth/apiTokenProfileBindings';
-import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, artifactKindHasIndexedChildrenV1, ArtifactCoarseKindV1Schema, decodeArtifactKindV1, DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1,
+import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, artifactKindHasIndexedChildrenV1, ArtifactCoarseKindV1Schema, decodeArtifactKindV1, DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1,
     type ArtifactCoarseKindV1, type ArtifactKindCoverageV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { mergeResourceGrantArmPages, resourceGrantReceivedIdArmsSql } from '@/app/teams/resourceGrantAccess';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -133,14 +133,14 @@ function withArtifactOwnerAudienceProjection<T extends Pick<ArtifactForCaller, '
     return sharedWithOthers === undefined ? artifact : { ...artifact, sharedWithOthers };
 }
 
-type LinkedPublicationSource = 'design' | 'workflow';
+type LinkedPublicationSource = 'design' | 'copy';
 
 function projectArtifactPublicLinkReadFacts(publication: Parameters<typeof isPublicSessionShareActive>[0],
     signedInLinkPresent: boolean, linkedPublicationSource: LinkedPublicationSource | undefined): ArtifactPublicLinkReadFacts {
     return {
         publicAudience: projectArtifactPublicAudience(publication, signedInLinkPresent),
         ...(linkedPublicationSource === 'design' ? { hasOpenDesignPreviewLink: true } : {}),
-        ...(linkedPublicationSource === 'workflow' ? { hasOpenLinkedPublication: true } : {}),
+        ...(linkedPublicationSource === 'copy' ? { hasOpenLinkedPublication: true } : {}),
     };
 }
 
@@ -2026,8 +2026,8 @@ async function readOpenLinkedPublicationSourcesInTx(tx: Tx, actorAccountId: stri
         if (row.accountId !== actorAccountId) continue;
         const { kindHint } = decodeArtifactKindV1(row.kind);
         if (kindHint === DESIGN_WORK_ARTIFACT_KIND_V1) sources.set(row.id, 'design');
-        // Admission allows unclassified Workflow sources. A linked Design source always has its stored kind.
-        if (kindHint === WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 || kindHint == null) sources.set(row.id, 'workflow');
+        // Admission also accepts older encrypted sources without a stored kind.
+        if (artifactAnonymousPublicCopyKindV1(kindHint) !== undefined || kindHint == null) sources.set(row.id, 'copy');
     }
     const open = new Map<string, LinkedPublicationSource>();
     const now = new Date();

@@ -1,3 +1,4 @@
+import { artifactAnonymousPublicCopyKindV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import * as React from 'react';
 import { createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -102,6 +103,7 @@ export function useDocumentPublicLinkController(input: Readonly<{
     const [gone, setGone] = React.useState(false);
     const [networkPolicy, setNetworkPolicy] = React.useState<ReturnType<typeof readArtifactPublicNetworkPolicyV1> | null>(null);
     const anonymousArtifact = audience === 'anonymous' && artifactId !== null;
+    const publishesCopy = anonymousArtifact && artifactAnonymousPublicCopyKindV1(input.kind) !== undefined;
     const workflow = anonymousArtifact && input.kind === WORKFLOW_DEFINITION_ARTIFACT_KIND_V1;
     const visual = anonymousArtifact && (input.kind === 'html' || input.kind === 'widget-definition.v1');
     const [execute] = React.useState(() => createFrontDoorActionExecute(undefined, {
@@ -235,7 +237,7 @@ export function useDocumentPublicLinkController(input: Readonly<{
                     if (!response || !current()) return undefined;
                     const active = batch && cloudHosted
                         ? response.publicShares.find(row => row.id === response.selectedShareId)
-                        : response.publicShares.find(row => row.subject.kind === 'artifact' && (workflow
+                        : response.publicShares.find(row => row.subject.kind === 'artifact' && (publishesCopy
                             || (batch ? batch.some(({ artifactId }) => row.subject.id === artifactId) : row.subject.id === candidate)));
                     if (!active) {
                         // A finished preview shared by itself keeps its photos, so its choice is needed before the link exists.
@@ -291,7 +293,7 @@ export function useDocumentPublicLinkController(input: Readonly<{
         } catch (failure) {
             if (isReadCurrent() && reading === revision.current) setState(previous => ({ ...previous, loading: false, error: true, failure }));
         }
-    }, [apply, artifactId, audience, cloudDestination, cloudHosted, enabled, isReadCurrent, list, request, subject, visual, workflow, openNetworkResource]);
+    }, [apply, artifactId, audience, cloudDestination, cloudHosted, enabled, isReadCurrent, list, request, subject, visual, workflow, publishesCopy, openNetworkResource]);
     refreshRef.current = reload;
     React.useEffect(() => { void reload(); }, [reload]);
 
@@ -300,7 +302,7 @@ export function useDocumentPublicLinkController(input: Readonly<{
         const writing = ++revision.current;
         const current = () => isCurrent() && writing === revision.current;
         const active = publication.current;
-        let target = workflow ? artifactId : active?.subject.id ?? artifactId;
+        let target = publishesCopy ? artifactId : active?.subject.id ?? artifactId;
         let unsplashPhotoDelivery = state.unsplashPhotoDelivery;
         const question = subject?.reviewQuestion?.();
         if (subject && (!active || (question !== undefined && question !== (state.reviewQuestion ?? '')))) {
@@ -351,16 +353,16 @@ export function useDocumentPublicLinkController(input: Readonly<{
         if (!current()) return publicShare;
         // Creation rotates the one-current share; the exact issued callback owns its new bearer.
         publication.current = null;
-        if (workflow) targetArtifact.current = { id: publicShare.subject.id };
+        if (publishesCopy) targetArtifact.current = { id: publicShare.subject.id };
         setGone(false);
         // Either its copy was made just now with this question, or the link that was replaced had it already.
         apply(publicShare, { unsplashPhotoDelivery, frozen, publishedVersion, reviewQuestion: question });
         return publicShare;
     }, [apply, artifactId, audience, cloudDestination, isCurrent, request, subject, visual, openNetworkResource, networkPolicy,
-        state.unsplashPhotoDelivery, state.reviewQuestion, workflow]);
+        state.unsplashPhotoDelivery, state.reviewQuestion, publishesCopy]);
     const refreshWorkflow = React.useCallback(async () => {
         const active = publication.current;
-        if (!workflow || !artifactId || !active) return;
+        if (!publishesCopy || !artifactId || !active) return;
         const reading = revision.current;
         const current = () => isCurrent() && reading === revision.current && publication.current === active;
         try {
@@ -373,7 +375,7 @@ export function useDocumentPublicLinkController(input: Readonly<{
             if (!current() || !isPublicLinkGone(error)) throw error;
             await reconcileWithdrawnPublication(active.id);
         }
-    }, [apply, artifactId, isCurrent, reconcileWithdrawnPublication, request, workflow]);
+    }, [apply, artifactId, isCurrent, reconcileWithdrawnPublication, request, publishesCopy]);
     const remove = React.useCallback(async () => {
         const current = publication.current;
         if (!current) return;
@@ -390,10 +392,10 @@ export function useDocumentPublicLinkController(input: Readonly<{
             await reconcileWithdrawnPublication(current.id);
             return;
         }
-        if (isCurrent() && discardSelectedPublication(current.id) && (subject || (workflow && state.error))) {
+        if (isCurrent() && discardSelectedPublication(current.id) && (subject || (publishesCopy && state.error))) {
             await refreshRef.current();
         }
-    }, [audience, cloudDestination, discardSelectedPublication, isCurrent, reconcileWithdrawnPublication, request, state.error, subject, workflow]);
+    }, [audience, cloudDestination, discardSelectedPublication, isCurrent, reconcileWithdrawnPublication, request, state.error, subject, publishesCopy]);
     /** Settings change in place: the URL, fragment key and issued bearer stay this sheet's. */
     const updateSettings = React.useCallback(async (settings: PublicShareCommentSettingsV1 | { expiresAt: number | null }) => {
         const active = publication.current;
@@ -527,6 +529,6 @@ export function useDocumentPublicLinkController(input: Readonly<{
         cloudHosted,
         readOnly: !canManage, pendingApproval: approval.approvalPending, reload, create, remove, updateComments: updateSettings, listAccessLog,
         renew: cloudHosted ? renew : undefined,
-        refreshWorkflow: workflow ? refreshWorkflow : undefined,
+        refreshWorkflow: publishesCopy ? refreshWorkflow : undefined,
         openPendingApproval: () => { if (approval.approvalId) router.push(`/inbox/approvals/${encodeURIComponent(approval.approvalId)}?serverId=${encodeURIComponent(scope.serverId)}`); } };
 }

@@ -1,5 +1,5 @@
 import type { Prisma } from '@prisma/client';
-import { defaultArtifactPublicShareCommentModeV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
+import { admitArtifactAnonymousPublicationV1, artifactAnonymousPublicCopyKindV1, defaultArtifactPublicShareCommentModeV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import { db } from "@/storage/db";
 import { resolveSessionAccessForOperation } from "@/app/session/access/sessionAccess";
@@ -23,13 +23,14 @@ import { SESSION_TRANSCRIPT_NOT_SHAREABLE_V1 } from '@happier-dev/protocol/sessi
 import { isSessionTranscriptShareable, SESSION_TRANSCRIPT_PUBLICATION_SELECT, } from "@/app/session/sessionTranscriptPublicationPolicy";
 import { isSessionMetadataPrivacyUpgradeRequiredError, projectSessionMetadataForRecipient, readSessionMetadataOwnerAccountMode, } from "@/app/session/metadata/sessionMetadataRecipientProjection";
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { readPublicPageV1 } from '@happier-dev/protocol/artifacts/publicPageV1';
 import {
     DEFAULT_PUBLIC_SHARE_COMMENT_VISIBILITY_V1,
     type PublicShareCommentSettingsV1, type PublicShareReviewKeyMaterialV1, type WorkflowPublicShareCopyMutationV1,
 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
-import { getArtifactKindPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
-import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, decodeArtifactKindV1, isDesignArtifactKindV1, isWorkflowPublicationHeaderV1, isWorkflowPublicShareKindAllowedV1,
-    WORKFLOW_DEFINITION_ARTIFACT_KIND_V1, WORKFLOW_PUBLICATION_INDEXED_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, PUBLIC_PAGE_ARTIFACT_KIND_V1,
+    decodeArtifactKindV1, deriveArtifactKindV1,
+} from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import * as privacyKit from "privacy-kit";
 import { enforceSessionPublicLinkExternalSharingPolicyInTx, type SessionExternalSharingPolicyError } from "@/app/session/access/sessionAccessExternalSharingPolicy";
@@ -421,22 +422,20 @@ function writeArtifactPublicShareTransaction(input: ArtifactPublicShareWrite) {
         if (!opened) {
             return { type: "error" as const, error: "account_content_encryption_mismatch" as const };
         }
-        const indexedKind = decodeArtifactKindV1(artifact.kind).kindHint;
         const mutation = input.workflowCopyMutation;
-        const workflowPublication = indexedKind === WORKFLOW_PUBLICATION_INDEXED_KIND_V1;
-        const header = mode.mode === "plain" ? decodePlainArtifactStoredContent(opened.header) : undefined;
-        const shareKind = mode.mode === "e2ee" || indexedKind === WORKFLOW_PUBLICATION_INDEXED_KIND_V1 ? indexedKind
-            : header && typeof header === "object" && !Array.isArray(header) && "kind" in header ? header.kind : undefined;
-        // A Design preview is frozen by the stored marker at write admission.
-        // Plaintext headers alone cannot establish that the writer will freeze this row.
-        if (((isDesignArtifactKindV1(indexedKind) || isDesignArtifactKindV1(shareKind)) && shareKind !== indexedKind)
-            || !isWorkflowPublicShareKindAllowedV1(indexedKind, header)
-            || !getArtifactKindPolicyV1(shareKind).publicLinkAllowed) {
-            return { type: "error" as const, error: "artifact_kind_not_shareable" as const };
+        const header = mode.mode === 'plain' ? decodePlainArtifactStoredContent(opened.header) : undefined;
+        const publication = admitArtifactAnonymousPublicationV1(decodeArtifactKindV1(artifact.kind), header);
+        if (!publication) return { type: 'error' as const, error: 'artifact_kind_not_shareable' as const };
+        if (mode.mode === 'plain' && publication.kind === PUBLIC_PAGE_ARTIFACT_KIND_V1) {
+            const copyHeader = mutation ? decodePlainArtifactStoredContent(privacyKit.decodeBase64(mutation.header)) : header;
+            const copyBody = decodePlainArtifactStoredContent(mutation ? privacyKit.decodeBase64(mutation.body) : opened.body);
+            if (!copyBody || typeof copyBody !== 'object' || !('body' in copyBody) || !readPublicPageV1(copyHeader, copyBody.body)) {
+                return { type: 'error' as const, error: 'artifact_kind_not_shareable' as const };
+            }
         }
-        if ((workflowPublication && workflowSourceArtifactId === undefined)
-            || (workflowSourceArtifactId !== undefined && !workflowPublication && indexedKind !== DESIGN_PREVIEW_ARTIFACT_KIND_V1)
-            || (mutation && !workflowPublication)) return { type: 'forbidden' as const };
+        if ((publication.requiresSource && workflowSourceArtifactId === undefined)
+            || (workflowSourceArtifactId !== undefined && !publication.requiresSource && publication.kind !== DESIGN_PREVIEW_ARTIFACT_KIND_V1)
+            || (mutation && !publication.requiresSource)) return { type: 'forbidden' as const };
         const existing = await tx.publicSessionShare.findUnique({ where: { artifactId: artifact.id } });
         if (existing?.cloudDesignSourceHasContentKey != null
             || (workflowSourceArtifactId !== undefined && existing?.workflowSourceArtifactId != null
@@ -448,23 +447,26 @@ function writeArtifactPublicShareTransaction(input: ArtifactPublicShareWrite) {
                 select: { id: true, accountId: true, dataEncryptionKey: true, kind: true, header: true },
             });
             if (!source) return { type: 'forbidden' as const };
-            const sourceKind = decodeArtifactKindV1(source.kind).kindHint;
-            // The existing source column also links a frozen Design preview to its stored Work.
-            if (!workflowPublication) {
-                if (sourceKind !== DESIGN_WORK_ARTIFACT_KIND_V1) return { type: 'forbidden' as const };
-            } else if (sourceKind == null && mode.mode === 'plain') {
-                // The keyholding host recognizes unclassified E2EE Workflows. Home can open unclassified plain headers.
-                const openedSource = openArtifactStoredContentBytes({ ...source, accountId: input.userId, artifactId: source.id, mode: mode.mode, field: 'header', content: source.header });
+            const indexedSource = decodeArtifactKindV1(source.kind);
+            let sourceKind = indexedSource.kindHint;
+            if (mode.mode === 'plain') {
+                const openedSource = openArtifactStoredContentBytes({ ...source, accountId: input.userId,
+                    artifactId: source.id, mode: mode.mode, field: 'header', content: source.header });
                 const sourceHeader = openedSource ? decodePlainArtifactStoredContent(openedSource) : undefined;
-                if (!sourceHeader || typeof sourceHeader !== 'object' || Array.isArray(sourceHeader)
-                    || !('kind' in sourceHeader) || sourceHeader.kind !== WORKFLOW_DEFINITION_ARTIFACT_KIND_V1
-                    || isWorkflowPublicationHeaderV1(sourceHeader)) return { type: 'forbidden' as const };
-            } else if (sourceKind != null && sourceKind !== WORKFLOW_DEFINITION_ARTIFACT_KIND_V1) {
+                if (!sourceHeader || typeof sourceHeader !== 'object' || Array.isArray(sourceHeader)) return { type: 'forbidden' as const };
+                sourceKind = deriveArtifactKindV1(sourceHeader as Readonly<Record<string, unknown>>).kindHint;
+            }
+            // The same relationship already associates a frozen Design preview with its Work.
+            if (publication.kind === DESIGN_PREVIEW_ARTIFACT_KIND_V1) {
+                if (sourceKind !== DESIGN_WORK_ARTIFACT_KIND_V1) return { type: 'forbidden' as const };
+            } else if (artifactAnonymousPublicCopyKindV1(sourceKind) !== publication.kind
+                // Older encrypted sources have no stored kind until a keyholding client labels them.
+                && !(mode.mode === 'e2ee' && !indexedSource.classified)) {
                 return { type: 'forbidden' as const };
             }
         }
         const share = await writeAdmittedArtifactPublicShareInTx(tx, input, {
-            mode: mode.mode, shareKind: workflowPublication ? WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 : shareKind, existing,
+            mode: mode.mode, shareKind: publication.kind, existing,
             workflowSourceArtifactId,
         });
         if (!mutation || share.type !== 'ok') return share;
@@ -479,7 +481,7 @@ function writeArtifactPublicShareTransaction(input: ArtifactPublicShareWrite) {
         });
         // If the copy is stale or refused, roll back the bearer and review changes too.
         if (!updated.ok) throw new WorkflowCopyWriteRefused(updated.error === 'version-mismatch' ? 'version_mismatch' : updated.error);
-        if (!updated.header || !updated.body) throw new Error('Workflow copy update did not acknowledge both versions');
+        if (!updated.header || !updated.body) throw new Error('Public copy update did not acknowledge both versions');
         return { ...share, workflowCopyRevision: { headerVersion: updated.header.version, bodyVersion: updated.body.version } };
     }, { isolationLevel: "ReadCommitted" });
 }

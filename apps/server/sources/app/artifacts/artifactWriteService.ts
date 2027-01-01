@@ -27,13 +27,14 @@ import * as privacyKit from 'privacy-kit';
 import { artifactConversionBlobKey, artifactConversionBlobCustody, type PreparedArtifactAccountEncryptionConversionBlob, type PreparedArtifactAccountEncryptionConversionBlobs } from './artifactEncryptionConversionBlobService';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
-import { getDbProviderFromEnv } from '@/storage/db';
+import { db, getDbProviderFromEnv } from '@/storage/db';
 import { prismaRuntime, isPrismaErrorCode } from '@/storage/prisma';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { readArtifactStorageEnv } from '@/app/features/catalog/readFeatureEnv';
 import { deletePrivateFile, PrivateStorageUnavailableError } from '@/storage/blob/files';
 import { discardAfterRefusal } from '@/storage/privateFiles/accountPrivateFileCustody';
-import { decodeArtifactKindV1, DESIGN_PREVIEW_ARTIFACT_KIND_V1, getArtifactContentDeliveryPolicyV1, isDesignArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { decodeArtifactKindV1, deriveArtifactStoredKindV1, DESIGN_PREVIEW_ARTIFACT_KIND_V1, getArtifactContentDeliveryPolicyV1, isDesignArtifactKindV1, PUBLIC_PAGE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { deriveArtifactPublicPageIdentityV1 } from '@happier-dev/protocol/actions/executor/workflowPublicLinkCopy';
 import type { ArtifactKindWriteBatchInputV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, isDeploymentArtifactKindV1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { prepareArtifactBlobCandidate, storeArtifactBlobCandidate, prepareArtifactBlobWrite, admitArtifactBlobWriteInTx, completeArtifactBlobCandidateCustodyInTx, discardArtifactBlobCandidate, cleanupArtifactOrphanBlobs, captureArtifactOrphanBlobsInTx, cleanupArtifactOrphanBlobsAfterCommit, cleanupRejectedArtifactBlobUploads, artifactBlobRejectedUploadReuseKey, type PreparedArtifactBlobWrite, type ArtifactBlobWriteInput } from './artifactBlobService';
@@ -2817,6 +2818,23 @@ export async function retireAccountNoticeInTx(tx: Tx, accountId: string, artifac
     await tx.artifact.delete({ where: { id: artifactId, deletedAt: retired.deletedAt } });
 }
 
+async function removeArtifactPublicCopy(accountId: string, sourceArtifactId: string): Promise<void> {
+    try {
+        // The identity survives revocation and changes to the source kind.
+        const { artifactId } = deriveArtifactPublicPageIdentityV1(accountId, sourceArtifactId);
+        const artifactWhereGuard = { accountId, kind: deriveArtifactStoredKindV1({ kind: PUBLIC_PAGE_ARTIFACT_KIND_V1 }) };
+        const copy = await db.artifact.findUnique({ where: { id: artifactId, ...artifactWhereGuard }, select: { id: true } });
+        if (!copy) return;
+        const removal = await retireArtifact({ artifactId, artifactWhereGuard });
+        if (!removal.ok && removal.error !== 'not-found') {
+            const cause = removal.error === 'internal' ? removal.databaseError?.cause : undefined;
+            throw cause ?? new Error(removal.error);
+        }
+    } catch (error) {
+        logUnexpectedRequestError(error, { module: 'artifact-write', event: 'remove-public-copy' });
+    }
+}
+
 async function retireArtifact(params: RetireArtifactParams): Promise<Exclude<DeleteArtifactResult, { ok: true }> | { ok: true; cursor?: Cursor }> {
     const { artifactId } = params;
     if (typeof artifactId !== "string" || !artifactId) {
@@ -2828,6 +2846,9 @@ async function retireArtifact(params: RetireArtifactParams): Promise<Exclude<Del
         const retirement = await inTx(tx => retireArtifactInTx(tx, params), { transactionClass: "artifact-delete" });
         if (!retirement.ok) return retirement;
         retired = true;
+        if (params.actorUserId && retirement.owner.kind === 'account') {
+            await removeArtifactPublicCopy(retirement.owner.accountId, artifactId);
+        }
         // Retired rows keep exact custody until every idempotent physical delete succeeds.
         // Run storage deletes in one bounded-parallel wave, then remove all succeeded blob
         // rows and (when every blob succeeded) the retired Artifact row in a single transaction.

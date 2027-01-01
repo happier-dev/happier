@@ -33,14 +33,12 @@ export function isWorkflowPublicationHeaderV1(header: Readonly<Record<string, un
   return header.kind === WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 && header.publication === true;
 }
 
-export function isWorkflowPublicShareKindAllowedV1(indexedKind: unknown, openedHeader?: unknown): boolean {
-  const header = openedHeader && typeof openedHeader === 'object' && !Array.isArray(openedHeader) && 'kind' in openedHeader
-    ? openedHeader : null;
-  if (indexedKind === WORKFLOW_PUBLICATION_INDEXED_KIND_V1) {
-    return openedHeader === undefined || (header !== null && isWorkflowPublicationHeaderV1(header));
-  }
-  return indexedKind !== WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 && header?.kind !== WORKFLOW_DEFINITION_ARTIFACT_KIND_V1;
+export const PUBLIC_PAGE_ARTIFACT_KIND_V1: 'public-page.v1' = 'public-page.v1';
+
+export function isArtifactPublicCopyKindV1(kind: unknown): boolean {
+  return kind === WORKFLOW_PUBLICATION_INDEXED_KIND_V1 || kind === PUBLIC_PAGE_ARTIFACT_KIND_V1;
 }
+
 export const THEME_PROFILE_ARTIFACT_KIND_V1 = 'theme_profile.v1';
 export const ASSET_PACK_ARTIFACT_KIND_V1 = 'asset_pack.v1';
 export const APPROVAL_PROFILE_ARTIFACT_KIND_V1 = 'approval-profile.v1';
@@ -84,7 +82,7 @@ export function getArtifactContentDeliveryPolicyV1(kind: unknown): ArtifactConte
   const addressedDelivery = kind === THEME_PROFILE_ARTIFACT_KIND_V1 || kind === REVIEW_ARTIFACT_KIND_V1 || kind === ASSET_PACK_ARTIFACT_KIND_V1;
   return { legacySocketPublication: !addressedDelivery,
     bodyPreviewAllowed: !addressedDelivery && !isApprovalArtifactKindV1(kind) && !isDesignArtifactKindV1(kind)
-      && kind !== ANALYTICS_VIEW_ARTIFACT_KIND_V1 };
+      && kind !== ANALYTICS_VIEW_ARTIFACT_KIND_V1 && kind !== PUBLIC_PAGE_ARTIFACT_KIND_V1 };
 }
 
 /** Storage selection derives identities from the existing content/sharing owners. */
@@ -134,7 +132,8 @@ function fitsArtifactKindStorage(value: string): boolean {
  * kind is never a Crew or a Session's approval choices. The Home checks who writes those by the stored kind.
  */
 export function isArtifactKindAlwaysStoredV1(kind: unknown): boolean {
-  return kind === CREW_ARTIFACT_KIND_V1 || kind === SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1;
+  return kind === CREW_ARTIFACT_KIND_V1 || kind === SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1
+    || kind === PUBLIC_PAGE_ARTIFACT_KIND_V1;
 }
 
 /** Legacy coarse/null values remain unclassified. Exact kinds preserve the complete suffix. */

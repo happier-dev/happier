@@ -5,7 +5,9 @@ import type { ArtifactBodyV1 } from './artifactBinaryV1.js';
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, PROMPT_DOC_ARTIFACT_KIND_V2, PROMPT_BUNDLE_ARTIFACT_KIND_V2,
   WORKFLOW_DEFINITION_ARTIFACT_KIND_V1, THEME_PROFILE_ARTIFACT_KIND_V1, APPROVAL_PROFILE_ARTIFACT_KIND_V1, getArtifactContentDeliveryPolicyV1,
   DESIGN_WORK_ARTIFACT_KIND_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_PREVIEW_ARTIFACT_KIND_V1, ASSET_PACK_ARTIFACT_KIND_V1,
-  isDesignArtifactKindV1, WORKFLOW_PUBLICATION_INDEXED_KIND_V1, type ArtifactContentDeliveryPolicyV1 } from './artifactKindV1.js';
+  isDesignArtifactKindV1, isArtifactPublicCopyKindV1, PUBLIC_PAGE_ARTIFACT_KIND_V1, deriveArtifactKindV1,
+  LAUNCH_PROFILE_ARTIFACT_KIND_V1, CREW_ARTIFACT_KIND_V1,
+  WORKFLOW_PUBLICATION_INDEXED_KIND_V1, type ArtifactContentDeliveryPolicyV1 } from './artifactKindV1.js';
 import { PROJECT_SETUP_ARTIFACT_KIND_V1, ProjectSetupContentV1Schema, ProjectSharedSetupV1Schema } from '../projects/projectSetupV1.js';
 import { isArtifactHtmlHeaderV1 } from './artifactHtmlV1.js';
 import type { ActionId } from '../actions/actionIds.js';
@@ -27,21 +29,24 @@ import { approvalProfileArtifactSharingAdapterV1, buildApprovalProfileArtifactHe
 import { botTemplateArtifactSharingAdapterV1 } from '../bots/templates/botTemplateArtifactSharingV1.js';
 import { BotTemplateArtifactHeaderV1StoredSchema, projectBotTemplateArtifactHeaderV1, readBotTemplateArtifactV1, projectPortableBotTemplateStartsAsV1 } from '../bots/templates/botTemplateV1.js';
 import { pluginJsonValuesEqual } from '../plugins/contributions/jsonSchemaValues.js';
-import { freezeWorkBoardForStoreV1, readWorkBoardArtifactV1, WORK_BOARD_ARTIFACT_KIND_V1 } from '../boards/workBoardArtifactV1.js';
+import { buildWorkBoardPreviewLayoutV1, freezeWorkBoardForStoreV1, readWorkBoardArtifactV1, WORK_BOARD_ARTIFACT_KIND_V1 } from '../boards/workBoardArtifactV1.js';
 import { containsPrivateConnectedAccountSelection, getWidgetSharedInputIssuesV1 } from '../widgets/widgetSharedInputAdmissionV1.js';
 import { buildWidgetDefinitionArtifactHeaderV1, readWidgetDefinitionArtifactV1, WIDGET_DEFINITION_ARTIFACT_KIND_V1 } from '../widgets/widgetDefinitionArtifactV1.js';
 import { projectWidgetDefinitionForSharedPublicationV1, WidgetDefinitionV1StoredSchema } from '../widgets/widgetDefinitionV1.js';
 import { PromptDocArtifactHeaderV1Schema, PromptDocBodyV1Schema } from '../prompts/library/promptDocV2.js';
-import { MEMORY_DOC_ARTIFACT_KIND_V1, MemoryDocArtifactHeaderV1StoredSchema, MemoryDocBodyV1StoredSchema } from '../prompts/library/memoryDocV1.js';
-import { projectPromptBundleActionEntriesV1, PromptBundleArtifactHeaderV1Schema, PromptBundleBodyV1Schema, PromptBundleSchemaIdV1Schema,
+import { isMemoryFactExpiredV1, MEMORY_ARCHIVE_TOPIC_TITLE_V1, MEMORY_DOC_ARTIFACT_KIND_V1, MemoryDocArtifactHeaderV1StoredSchema, MemoryDocBodyV1StoredSchema } from '../prompts/library/memoryDocV1.js';
+import { readSkillBundleMarkdownV1, projectPromptBundleActionEntriesV1, PromptBundleArtifactHeaderV1Schema, PromptBundleBodyV1Schema, PromptBundleSchemaIdV1Schema,
   validatePromptBundleEntriesV1,
   validatePromptBundleBodyV1AgainstSchemaId } from '../prompts/library/promptBundleShapeV1.js';
+import { splitSkillMarkdownV1 } from '../prompts/library/skills/skillLibraryItemV1.js';
 import { REVIEW_ARTIFACT_KIND_V1, ReviewArtifactHeaderV1Schema, ReviewArtifactBodyV1Schema } from '../reviews/reviewArtifactV1.js';
 import { isWave2CommunityArtifactKindV1, type RegistryKindV1, type Wave2CommunityArtifactKindV1 } from '../registries/registrySourcesV1.js';
 import { hashRegistryCopyContentV1 } from '../registries/registryCopyLineageV1.js';
 import { listSavedSecretReferenceCarrierPathsV1 } from '../account/settings/savedSecretReferenceV1.js';
 import { resolveProjectDefinitionV1 } from '../workspaces/projectSetup/projectDefinitionCompositionV1.js';
 import { hasResourceAccessLevelV1, type ResourceContributedAccessLevelV1 } from '../teams/resourceGrantAccessV1.js';
+import { PublicPageHeaderV1Schema, type PublicPageBodyV1 } from './publicPageV1.js';
+import { readRoleInlineInstructionsV1 } from '../prompts/roles/roleInstructionsV1.js';
 
 export { readArtifactPublicNetworkPolicyV1 } from './artifactPublicNetworkPolicyV1.js';
 
@@ -160,6 +165,7 @@ export type ArtifactKindPolicyV1 = Readonly<{
   addressedReadAllowed: boolean;
   ownerDeleteAllowed: boolean;
   publicLinkAllowed: boolean;
+  anonymousPublication: 'direct' | typeof WORKFLOW_PUBLICATION_INDEXED_KIND_V1 | typeof PUBLIC_PAGE_ARTIFACT_KIND_V1;
   /**
    * A signed-in link: every kind whose anonymous link is allowed, plus kinds that opt in without one.
    * The share sheet offers its row and the server admits its join from this one fact.
@@ -189,7 +195,7 @@ export const workflowDefinitionArtifactSharingAdapterV1 = {
   },
 } as const satisfies ArtifactSharingKindAdapterV1;
 
-function readBody(resource: ArtifactSharingResourceV1): unknown {
+function readBody(resource: Pick<ArtifactSharingResourceV1, 'body'>): unknown {
   return typeof resource.body === 'string' ? JSON.parse(resource.body) : null;
 }
 
@@ -226,12 +232,17 @@ export const memoryDocArtifactSharingAdapterV1 = {
   },
 } as const satisfies ArtifactSharingKindAdapterV1;
 
+function readWorkBoardForSharing(resource: Pick<ArtifactSharingResourceV1, 'artifactId' | 'header' | 'body'>) {
+  try {
+    return readWorkBoardArtifactV1({ artifactId: resource.artifactId, header: resource.header, body: resource.body ?? null });
+  } catch { return null; }
+}
+
 export const workBoardArtifactSharingAdapterV1 = {
   kind: WORK_BOARD_ARTIFACT_KIND_V1,
   canShare(resource: ArtifactSharingResourceV1) {
     try {
-      const board = readWorkBoardArtifactV1({ artifactId: resource.artifactId, header: resource.header,
-        body: resource.body ?? null });
+      const board = readWorkBoardForSharing(resource);
       const body = readBody(resource);
       return board !== null && !storedWidgetContentHasPrivateInputs(body, 'widgets')
         && !(body && typeof body === 'object' && 'context' in body && containsPrivateConnectedAccountSelection(body.context));
@@ -280,10 +291,13 @@ export const widgetDefinitionArtifactSharingAdapterV1 = {
   },
 } as const satisfies ArtifactSharingKindAdapterV1;
 
-const documentPolicy = { browserListed: true, addressedReadAllowed: true, ownerDeleteAllowed: true, publicLinkAllowed: true,
-  peopleSharingAllowed: true, storePublishAllowed: false, grantInspection: 'all' } as const;
+const documentPolicy: Pick<ArtifactKindPolicyV1, 'browserListed' | 'addressedReadAllowed' | 'ownerDeleteAllowed'
+  | 'publicLinkAllowed' | 'peopleSharingAllowed' | 'storePublishAllowed' | 'grantInspection' | 'anonymousPublication'> = {
+  browserListed: true, addressedReadAllowed: true, ownerDeleteAllowed: true, publicLinkAllowed: true,
+  peopleSharingAllowed: true, storePublishAllowed: false, grantInspection: 'all', anonymousPublication: PUBLIC_PAGE_ARTIFACT_KIND_V1,
+};
 const privatePolicy = { browserListed: false, addressedReadAllowed: false, ownerDeleteAllowed: false, publicLinkAllowed: false,
-  peopleSharingAllowed: false, storePublishAllowed: false, grantInspection: 'all' } as const;
+  peopleSharingAllowed: false, storePublishAllowed: false, grantInspection: 'all', anonymousPublication: 'direct' } as const;
 export const reviewArtifactSharingAdapterV1 = {
   kind: REVIEW_ARTIFACT_KIND_V1,
   canShare: (resource: ArtifactSharingResourceV1) => {
@@ -296,18 +310,18 @@ export const reviewArtifactSharingAdapterV1 = {
 
 // One table owns presentation, grant/public admission, intent and content validation.
 const kindPolicies: readonly Readonly<Omit<ArtifactKindPolicyV1, keyof ArtifactContentDeliveryPolicyV1> & {
-  kind: string; adapter?: ArtifactSharingKindAdapterV1; useKind: ArtifactUseTargetV1['kind']; requiresTextBody: boolean;
+  kind: string; adapter?: ArtifactSharingKindAdapterV1; useKind: ArtifactUseTargetV1['kind']; requiresTextBody?: boolean;
 }>[] = [
-  ...[
-    { adapter: workflowDefinitionArtifactSharingAdapterV1, useKind: 'workflow' as const,
+  ...['', 'text', 'markdown', 'html', 'document', 'file', 'binary', 'image', 'pdf', 'published.v1'].map(kind => ({
+    ...documentPolicy, kind, anonymousPublication: 'direct' as const, useKind: 'open' as const,
+  })),
+  ...([
+    { adapter: workflowDefinitionArtifactSharingAdapterV1, useKind: 'workflow' as const, anonymousPublication: WORKFLOW_PUBLICATION_INDEXED_KIND_V1,
       registryKind: 'workflow' as const, storePublishAllowed: true,
       typedWrite: { create: 'workflow.definition.create', update: 'workflow.definition.update' } as const },
     { adapter: roleArtifactSharingAdapterV1, useKind: 'role' as const,
       registryKind: 'role' as const, storePublishAllowed: true,
       typedWrite: { create: 'roles.create', update: 'roles.update' } as const },
-    { adapter: launchProfileArtifactSharingAdapterV1, useKind: 'launch_profile' as const,
-      registryKind: 'launchProfile' as const, storePublishAllowed: true,
-      typedWrite: { create: 'launch_profiles.create', update: 'launch_profiles.save' } as const },
     { adapter: promptDocArtifactSharingAdapterV1, useKind: 'prompt_doc' as const,
       registryKind: 'prompt' as const, storePublishAllowed: true,
       typedWrite: { create: 'prompt_doc.create', update: 'prompt_doc.update', genericWrites: 'open' } as const },
@@ -318,10 +332,15 @@ const kindPolicies: readonly Readonly<Omit<ArtifactKindPolicyV1, keyof ArtifactC
       typedWrite: { create: 'skills.create', update: 'prompt_bundle.update' } as const },
     { adapter: workBoardArtifactSharingAdapterV1, useKind: 'board' as const,
       registryKind: 'board' as const, storePublishAllowed: true },
-    { adapter: widgetDefinitionArtifactSharingAdapterV1, useKind: 'widget' as const,
+    { adapter: widgetDefinitionArtifactSharingAdapterV1, useKind: 'widget' as const, anonymousPublication: 'direct' as const,
       registryKind: 'widget' as const, storePublishAllowed: true },
-  ].map(policy => ({ ...documentPolicy, ...policy, kind: policy.adapter.kind, requiresTextBody: true })),
-  { ...documentPolicy, kind: crewArtifactSharingAdapterV1.kind, adapter: crewArtifactSharingAdapterV1,
+  ] as const).map(policy => ({ ...documentPolicy, ...policy, kind: policy.adapter.kind, requiresTextBody: true })),
+  { ...documentPolicy, kind: LAUNCH_PROFILE_ARTIFACT_KIND_V1, useKind: 'launch_profile', requiresTextBody: true,
+    get adapter() { return launchProfileArtifactSharingAdapterV1; },
+    registryKind: 'launchProfile', storePublishAllowed: true,
+    typedWrite: { create: 'launch_profiles.create', update: 'launch_profiles.save' } },
+  { ...documentPolicy, kind: CREW_ARTIFACT_KIND_V1,
+    get adapter() { return crewArtifactSharingAdapterV1; },
     useKind: 'crew', requiresTextBody: true, publicLinkAllowed: false, registryKind: 'crew', storePublishAllowed: true,
     typedWrite: { create: 'crews.create', update: 'crews.update' } },
   ...Object.values(APPROVAL_ARTIFACT_KINDS_V1).map(kind => ({ ...privatePolicy, kind, useKind: 'approval' as const, requiresTextBody: true })),
@@ -340,14 +359,16 @@ const kindPolicies: readonly Readonly<Omit<ArtifactKindPolicyV1, keyof ArtifactC
     publicLinkAllowed: false, useKind: 'open', requiresTextBody: false },
   { ...privatePolicy, kind: REVIEW_ARTIFACT_KIND_V1, adapter: reviewArtifactSharingAdapterV1,
     addressedReadAllowed: true, ownerDeleteAllowed: true, peopleSharingAllowed: true, useKind: 'review', requiresTextBody: true },
-  { ...documentPolicy, kind: WORKFLOW_PUBLICATION_INDEXED_KIND_V1, useKind: 'open', requiresTextBody: true,
+  { ...documentPolicy, kind: WORKFLOW_PUBLICATION_INDEXED_KIND_V1, anonymousPublication: 'direct', useKind: 'open', requiresTextBody: true,
     // Its Workflow removes it.
     browserListed: false, ownerDeleteAllowed: false, peopleSharingAllowed: false },
+  { ...privatePolicy, kind: PUBLIC_PAGE_ARTIFACT_KIND_V1, addressedReadAllowed: true, publicLinkAllowed: true,
+    useKind: 'open', requiresTextBody: true },
   { ...documentPolicy, kind: DESIGN_WORK_ARTIFACT_KIND_V1, publicLinkAllowed: false, signedInLinkAllowed: true,
     useKind: 'open', requiresTextBody: false },
   { ...documentPolicy, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, publicLinkAllowed: false, signedInLinkAllowed: true,
     registryKind: 'designSystem', storePublishAllowed: true, useKind: 'open', requiresTextBody: false },
-  { ...documentPolicy, kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1, peopleSharingAllowed: false,
+  { ...documentPolicy, kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1, anonymousPublication: 'direct', peopleSharingAllowed: false,
     registryKind: 'designTemplate', storePublishAllowed: true, useKind: 'open', requiresTextBody: false },
   { ...documentPolicy, kind: ANALYTICS_VIEW_ARTIFACT_KIND_V1, browserListed: false, publicLinkAllowed: false,
     useKind: 'open', requiresTextBody: false },
@@ -456,6 +477,91 @@ export function freezeWave2StoreArtifactContentV1(kind: Wave2CommunityArtifactKi
   } catch { return null; }
 }
 
+/** Decide from the opened source on the keyholding host, or from the indexed kind on Home. */
+export function artifactAnonymousPublicCopyKindV1(sourceKind: unknown) {
+  const policy = getArtifactKindPolicyV1(sourceKind);
+  return policy.publicLinkAllowed && policy.anonymousPublication !== 'direct' ? policy.anonymousPublication : undefined;
+}
+
+/** Shared admission for issuing a bearer and delivering its anonymous content or comments. */
+export function admitArtifactAnonymousPublicationV1(
+  indexed: Readonly<{ kindHint: string | null; classified: boolean }>,
+  openedHeader?: unknown,
+): Readonly<{ kind: string | null; requiresSource: boolean }> | null {
+  if (openedHeader === undefined && !indexed.classified) return null;
+  const header = openedHeader && typeof openedHeader === 'object' && !Array.isArray(openedHeader) ? openedHeader as Readonly<Record<string, unknown>> : undefined;
+  if (openedHeader !== undefined && !header) return null;
+  const kind = header ? deriveArtifactKindV1(header).kindHint : indexed.kindHint;
+  if (header) {
+    if (indexed.classified && kind !== indexed.kindHint) return null;
+    if (!indexed.classified && (isArtifactPublicCopyKindV1(kind) || isDesignArtifactKindV1(kind))) return null;
+    if (kind === PUBLIC_PAGE_ARTIFACT_KIND_V1 && !PublicPageHeaderV1Schema.safeParse(header).success) return null;
+  }
+  const policy = getArtifactKindPolicyV1(kind);
+  return policy.publicLinkAllowed && policy.anonymousPublication === 'direct'
+    ? { kind, requiresSource: isArtifactPublicCopyKindV1(kind) } : null;
+}
+
+/** Select only the fields intended for a visitor. The opened source never travels with its page. */
+export function projectArtifactPublicPageV1(resource: Pick<ArtifactSharingResourceV1, 'artifactId' | 'header' | 'body'>,
+  sharedAtMs: number): PublicPageBodyV1 | null {
+  if (artifactAnonymousPublicCopyKindV1(resource.header.kind) !== PUBLIC_PAGE_ARTIFACT_KIND_V1) return null;
+  const { header, body } = resource;
+  const page = (of: PublicPageBodyV1['of'], title: string, sections: PublicPageBodyV1['sections'] = [],
+    description?: string): PublicPageBodyV1 => ({
+    v: 1, of, title, ...(description === undefined ? {} : { description }), sharedAtMs, sections,
+  });
+  const text = (markdown: string): PublicPageBodyV1['sections'] => [{ kind: 'text', markdown }];
+  try {
+    switch (header.kind) {
+      case WORK_BOARD_ARTIFACT_KIND_V1: {
+        const board = readWorkBoardForSharing(resource);
+        if (!board) return null;
+        const boxes = buildWorkBoardPreviewLayoutV1(board).widgets.map(({ title, size, position }) => ({
+          title, size, ...(position ? { position } : {}),
+        }));
+        return page('board', board.name, [{ kind: 'layout', boxes }]);
+      }
+      case roleArtifactSharingAdapterV1.kind: {
+        const role = readStoredRoleBodyV1(body);
+        return role ? page('role', role.name, text(readRoleInlineInstructionsV1(role.instructions))) : null;
+      }
+      case LAUNCH_PROFILE_ARTIFACT_KIND_V1: {
+        const source = readLaunchProfileArtifactV1({ ...resource, body: body ?? null });
+        return source ? page('launch_profile', source.profile.name, [], source.profile.description) : null;
+      }
+      case PROMPT_BUNDLE_ARTIFACT_KIND_V2: {
+        const bundle = PromptBundleArtifactHeaderV1Schema.parse(header);
+        const { entries } = PromptBundleBodyV1Schema.parse(readBody(resource));
+        const markdown = readSkillBundleMarkdownV1(entries);
+        const names = entries.filter(entry => entry.path !== 'SKILL.md').map(entry => entry.path);
+        return page('prompt_bundle', bundle.title, [...(markdown === null ? [] : text(splitSkillMarkdownV1(markdown).body)), { kind: 'names', names }]);
+      }
+      case PROMPT_DOC_ARTIFACT_KIND_V2: {
+        const { title } = PromptDocArtifactHeaderV1Schema.parse(header);
+        return page('prompt', title, text(PromptDocBodyV1Schema.parse(readBody(resource)).markdown));
+      }
+      case MEMORY_DOC_ARTIFACT_KIND_V1: {
+        const { title } = MemoryDocArtifactHeaderV1StoredSchema.parse(header);
+        const { topics } = MemoryDocBodyV1StoredSchema.parse(readBody(resource));
+        return page('memory', title, topics.filter(topic => topic.title !== MEMORY_ARCHIVE_TOPIC_TITLE_V1).map(topic => ({
+          kind: 'facts', title: topic.title, rows: [
+            { label: 'summary', value: topic.summary },
+            ...topic.facts.filter(fact => !isMemoryFactExpiredV1(fact, sharedAtMs))
+              .map(fact => ({ label: 'fact' as const, value: fact.text })),
+          ],
+        })));
+      }
+      default: {
+        const mime = typeof header.mime === 'string' ? header.mime.split(';', 1)[0]?.trim().toLowerCase() : undefined;
+        const sections = typeof body === 'string' && mime && /^text\/[^/\s]+$/.test(mime) ? text(body) : [];
+        return page('other', typeof header.title === 'string' ? header.title : '',
+          sections, typeof header.description === 'string' ? header.description : undefined);
+      }
+    }
+  } catch { return null; }
+}
+
 /** Hash the kind owner's portable content after recipient identity has been materialized. */
 export function hashWave2StoreCopyContentV1(kind: Wave2CommunityArtifactKindV1,
   input: Parameters<typeof freezeWave2StoreArtifactContentV1>[1]): string | null {
@@ -503,10 +609,10 @@ export function getArtifactKindPolicyV1(kind: unknown, audience: 'anonymous' | '
   & Readonly<{ signedInLinkAllowed: boolean }> {
   const base = typeof kind === 'string' && deploymentNoticeEnvironmentIndexedKindV1(kind) !== null
     ? ACCOUNT_NOTICE_ARTIFACT_KIND_V1 : kind;
-  const policy = kindPolicies.find(policy => policy.kind === base) ?? documentPolicy;
+  const policy = kindPolicies.find(policy => policy.kind === (base ?? '')) ?? documentPolicy;
   // A signed-in link doesn't depend on peopleSharingAllowed: it never adds anyone by name. It admits whoever
   // the owner sends the link to, at Can read, and the owner can still remove each of them.
-  const signedInLinkAllowed = policy.publicLinkAllowed || ('signedInLinkAllowed' in policy && policy.signedInLinkAllowed === true);
+  const signedInLinkAllowed = (base !== PUBLIC_PAGE_ARTIFACT_KIND_V1 && policy.publicLinkAllowed) || ('signedInLinkAllowed' in policy && policy.signedInLinkAllowed === true);
   return { ...policy, ...getArtifactContentDeliveryPolicyV1(kind), signedInLinkAllowed,
     ...(audience === 'signed_in' ? { publicLinkAllowed: signedInLinkAllowed } : {}) };
 }
@@ -566,13 +672,15 @@ export function getArtifactUseTargetV1(resource: ArtifactSharingResourceV1, audi
   const policy = kindPolicies.find(policy => policy.kind === resource.header.kind);
   const admission = getArtifactKindPolicyV1(resource.header.kind, audience);
   const validContent = policy?.adapter ? policy.adapter.canShare(resource) : true;
+  const anonymousBoardLayout = !validContent && audience === 'anonymous' && policy?.adapter === workBoardArtifactSharingAdapterV1
+    && readWorkBoardForSharing(resource) !== null;
   const templateHeader = policy?.adapter === botTemplateArtifactSharingAdapterV1
     ? BotTemplateArtifactHeaderV1StoredSchema.safeParse(resource.header) : null;
   const useKind = templateHeader?.success && templateHeader.data.state === 'released' ? 'bot_template' : policy?.useKind ?? 'open';
   // The authenticated ordinary reader excludes plugin-owned storage. Untyped/predecessor and
   // unknown ordinary documents use the generic viewer; this does not confer grant authority.
   return { artifactId: resource.artifactId, kind: useKind,
-    browserListed: admission.browserListed, publicLinkAllowed: admission.publicLinkAllowed && validContent,
+    browserListed: admission.browserListed, publicLinkAllowed: admission.publicLinkAllowed && (validContent || anonymousBoardLayout),
     canShare: admission.peopleSharingAllowed && validContent };
 }
 

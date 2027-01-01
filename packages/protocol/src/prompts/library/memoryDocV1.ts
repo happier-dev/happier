@@ -70,13 +70,13 @@ export function selectMemoryTargetV1(input: Readonly<{
   return { resolving: false, ref: input.account.ref, scope: 'account' };
 }
 
-function isExpired(fact: MemoryFactV1, nowMs: number): boolean {
+export function isMemoryFactExpiredV1(fact: MemoryFactV1, nowMs: number): boolean {
   return fact.expiresAtMs !== undefined && fact.expiresAtMs <= nowMs;
 }
 
 /** Expiry alone may be renewed; mutation-archived history must use the explicit restore path. */
 export function isMemoryFactRenewableV1(fact: MemoryFactReadV1, nowMs: number): boolean {
-  return fact.archivedByMutation !== true && isExpired(fact, nowMs);
+  return fact.archivedByMutation !== true && isMemoryFactExpiredV1(fact, nowMs);
 }
 
 /** One index projection for on-demand reads and always-loaded prompt rendering. */
@@ -87,10 +87,10 @@ export function projectMemoryDocIndexV1(body: MemoryDocBodyV1, nowMs: number): M
     ...body.topics.filter(topic => topic.title === MEMORY_ARCHIVE_TOPIC_TITLE_V1),
   ].map(({ title, summary }) => ({ title, summary }));
   if (!topics.some(topic => topic.title === MEMORY_ARCHIVE_TOPIC_TITLE_V1)
-    && (body.index.some(fact => isExpired(fact, nowMs)) || body.topics.some(topic => topic.facts.some(fact => isExpired(fact, nowMs))))) {
+    && (body.index.some(fact => isMemoryFactExpiredV1(fact, nowMs)) || body.topics.some(topic => topic.facts.some(fact => isMemoryFactExpiredV1(fact, nowMs))))) {
     topics.push({ title: MEMORY_ARCHIVE_TOPIC_TITLE_V1, summary: MEMORY_ARCHIVE_TOPIC_SUMMARY_V1 });
   }
-  return { v: 1, index: body.index.filter(fact => !isExpired(fact, nowMs)), topics };
+  return { v: 1, index: body.index.filter(fact => !isMemoryFactExpiredV1(fact, nowMs)), topics };
 }
 
 /** Expiry is projected into archive without rewriting or duplicating stored facts. */
@@ -99,9 +99,9 @@ export function readMemoryDocTopicV1(body: MemoryDocBodyV1, title: string, nowMs
   if (title !== MEMORY_ARCHIVE_TOPIC_TITLE_V1) return topic ?? null;
   return { title, summary: topic?.summary ?? MEMORY_ARCHIVE_TOPIC_SUMMARY_V1, facts: [
     ...(topic?.facts ?? []).map(fact => ({ ...fact, archivedByMutation: true })),
-    ...body.index.filter(fact => isExpired(fact, nowMs)).map(fact => ({ ...fact, archivedByMutation: false })),
+    ...body.index.filter(fact => isMemoryFactExpiredV1(fact, nowMs)).map(fact => ({ ...fact, archivedByMutation: false })),
     ...body.topics.filter(candidate => candidate.title !== title).flatMap(candidate => candidate.facts
-      .filter(fact => isExpired(fact, nowMs)).map(fact => ({ ...fact, archivedByMutation: false }))),
+      .filter(fact => isMemoryFactExpiredV1(fact, nowMs)).map(fact => ({ ...fact, archivedByMutation: false }))),
   ] };
 }
 

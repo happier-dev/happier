@@ -49,7 +49,7 @@ import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourc
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
 import { PublicShareReviewEmailV1Schema, PublicShareReviewOpenV1Schema, PublicShareReviewOwnerCommentsV1Schema, StoredContentPublicShareReadResponseV1Schema, type PublicShareReviewOpenV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
-import { tryDeriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { deriveArtifactStoredKindV1, tryDeriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { readDiscussionAttention } from '@/app/discussions/attentionFacts';
 import { getDiscussion, listDiscussions, readDiscussionMessages } from '@/app/discussions/queries';
 import { deleteAccountForErasure } from '@/app/plugins/data/accountDataErase';
@@ -527,7 +527,7 @@ describe("stored-content public share owner (real SQLite)", () => {
             const issued: ArtifactPublicLinkIssuedV1[] = [];
             const links = createArtifactPublicLinkActionsV1({ read,
                 randomBytes: size => crypto.getRandomValues(new Uint8Array(size)),
-                writeWorkflowPublicCopy: async copy => {
+                writePublicCopy: async copy => {
                     expect(await writeArtifact(copy)).toMatchObject({ ok: true });
                     rows.set(copy.artifactId, { ...source, ...copy });
                 },
@@ -1720,6 +1720,7 @@ describe("stored-content public share owner (real SQLite)", () => {
             const secret = 'A'.repeat(43);
             const subject = route === 'artifact'
                 ? await db.artifact.create({ data: { id: crypto.randomUUID(), accountId: owner.id, headerVersion: 1, bodyVersion: 1,
+                    kind: deriveArtifactStoredKindV1({}),
                     header: mode === 'plain' ? privacyKit.decodeBase64(encodePlainArtifactStoredContent({ title: 'Public' })) : new Uint8Array(await sealSessionDataKeyBundleV0({ title: 'Public' }, key)),
                     body: mode === 'plain' ? privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: 'Public text' })) : new Uint8Array(await sealSessionDataKeyBundleV0({ body: 'Public text' }, key)),
                     dataEncryptionKey: mode === 'plain' ? privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) : new Uint8Array([31]) } })
@@ -2416,7 +2417,7 @@ describe("stored-content public share owner (real SQLite)", () => {
                 const headers = { 'x-test-user-id': ownerId };
                 const created = await app.inject({ method: 'POST', url: '/v1/artifacts/content/binary', headers, payload: {
                     id, header: await encode({ kind, title: 'Shared file' }), body: await encode({ body: reference }),
-                    ...envelope, blob,
+                    kind: deriveArtifactStoredKindV1({ kind }), ...envelope, blob,
                 } });
                 expect(created.statusCode, created.body).toBe(200);
                 const lookupId = crypto.randomUUID();
@@ -2457,8 +2458,9 @@ describe("stored-content public share owner (real SQLite)", () => {
             inputs: { fields: [] }, inputSchema: { type: 'object', additionalProperties: false }, provenance: { source: { kind: 'authored' } } };
         const encode = async (value: unknown) => mode === 'plain' ? encodePlainArtifactStoredContent(value)
             : privacyKit.encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0(value, key)));
+        const header = { kind: 'widget-definition.v1', v: 1, title: definition.name };
         await db.artifact.create({ data: { id, accountId: owner.id, headerVersion: 1, bodyVersion: 1,
-            header: privacyKit.decodeBase64(await encode({ kind: 'widget-definition.v1', v: 1, title: definition.name })),
+            kind: deriveArtifactStoredKindV1(header), header: privacyKit.decodeBase64(await encode(header)),
             body: privacyKit.decodeBase64(await encode({ body: JSON.stringify(definition) })),
             dataEncryptionKey: mode === 'plain' ? privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) : new Uint8Array([31]) } });
         await withAuthenticatedTestApp(publicShareRoutes, async app => {
@@ -2589,7 +2591,7 @@ describe("stored-content public share owner (real SQLite)", () => {
         const encryptedDataKey = sealPublicShareDataKeyV1({ dataKey: key, secret, randomBytes: length => new Uint8Array(length).fill(23) });
         const storedOwner = JSON.stringify({ t: "encrypted", c: "oRoBAgMEBQYHCAkKCwwNDg8QERITFBUWFxh8aC0+8+YDECLScN6uQTItPyWVR7XbQA==" });
         const subject = kind === "artifact"
-            ? await db.artifact.create({ data: { id: crypto.randomUUID(), accountId: owner.id, headerVersion: 1, bodyVersion: 1, header: sealed, body: sealed, dataEncryptionKey: new Uint8Array([31]) } })
+            ? await db.artifact.create({ data: { id: crypto.randomUUID(), accountId: owner.id, headerVersion: 1, bodyVersion: 1, kind: deriveArtifactStoredKindV1({}), header: sealed, body: sealed, dataEncryptionKey: new Uint8Array([31]) } })
             : await db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: "e2ee", metadata: privacyKit.encodeBase64(sealed), metadataLayoutVersion: 1, ownerMetadata: storedOwner } });
         const headers = { "x-test-user-id": owner.id, ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) };
         if (kind === "session") {

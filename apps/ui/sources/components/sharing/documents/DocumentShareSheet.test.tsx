@@ -35,7 +35,7 @@ import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccou
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { ArtifactAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { deriveAccountPrivateArtifactCreateIdentityV1 } from '@happier-dev/protocol/artifacts/idScope';
-import { isWorkflowPublicationHeaderV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { isWorkflowPublicationHeaderV1, PUBLIC_PAGE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ArtifactSignedInLinkCreateRequestV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
@@ -4256,8 +4256,9 @@ describe('DocumentShareSheet', () => {
     it.each([
         ['workflow-definition.v1', WORKFLOW_DOCUMENT, true],
         ['design_preview.v1', { header: { kind: 'design_preview.v1', title: 'Review' }, body: '{}' }, true],
-        ['work-board.v1', { header: { kind: 'work-board.v1', title: 'Launch' }, body: '{}' }, false],
-        ['prompt_doc.v2', { header: { kind: 'prompt_doc.v2', title: 'Notes' }, body: '{}' }, false],
+        ['work-board.v1', { header: { kind: 'work-board.v1', title: 'Launch' }, body: '{}' }, true],
+        ['prompt_doc.v2', { header: { kind: 'prompt_doc.v2', title: 'Notes' }, body: '{}' }, true],
+        ['markdown', { header: { kind: 'markdown', title: 'Plain notes' }, body: 'Hello' }, false],
     ] as const)('says before a %s link is made whether guests keep this version or read the latest one', async (kind, document, keepsVersion) => {
         host.document = document;
         const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind={kind} />);
@@ -4270,15 +4271,27 @@ describe('DocumentShareSheet', () => {
         expect(screen.getTextContent()).not.toContain(keepsVersion ? latest : kept);
     });
 
-    it('says on a Board link that guests read the latest saved version', async () => {
-        host.document = { header: { kind: 'work-board.v1', title: 'Launch' }, body: '{}' };
-        host.publicShare = { id: 'board-share', subject: { kind: 'artifact', id: 'wf-1' }, expiresAt: null, maxUses: null, useCount: 0,
+    it('shows the existing update control on a copied Prompt link', async () => {
+        host.document = { header: { kind: 'prompt_doc.v2', v: 1, title: 'Notes' },
+            body: JSON.stringify({ v: 1, markdown: 'After', createdAtMs: 1, updatedAtMs: 2 }) };
+        const copyId = deriveAccountPrivateArtifactCreateIdentityV1('owner',
+            JSON.stringify([PUBLIC_PAGE_ARTIFACT_KIND_V1, 'wf-1']), null).artifactId;
+        const header = { kind: PUBLIC_PAGE_ARTIFACT_KIND_V1, v: 1, title: 'Notes' };
+        const body = JSON.stringify({ v: 1, of: 'prompt', title: 'Notes', sharedAtMs: 1,
+            sections: [{ kind: 'text', markdown: 'Before' }] });
+        host.workflowPublications.set(copyId, { ...storedArtifact(copyId, { header, body }),
+            ...projectArtifactStoredKind(deriveArtifactStoredKindV1(header)), access: 'owner' });
+        host.publicShare = { id: 'prompt-share', subject: { kind: 'artifact', id: copyId }, expiresAt: null, maxUses: null, useCount: 0,
             isConsentRequired: false, networkOff: false, createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' };
-        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="work-board.v1" />);
+        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="prompt_doc.v2" />);
         await settle();
         if (!screen.findByTestId('document-share-pane:link')) await screen.pressByTestIdAsync('document-share-public-link');
-        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('shareSheet.publicLink.latestOnOpen')));
-        expect(screen.getTextContent()).not.toContain(t('shareSheet.publicLink.frozenUntilUpdate'));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('document-share-public-link-refresh-workflow')).not.toBeNull());
+        expect(screen.getTextContent()).not.toContain(t('shareSheet.publicLink.latestOnOpen'));
+        await screen.pressByTestIdAsync('document-share-public-link-refresh-workflow');
+        await waitForHomeGovernance(() => expect(decodePlainArtifactStoredContent(host.workflowPublications.get(copyId)!.body ?? ''))
+            .toMatchObject({ body: expect.stringContaining('After') }));
+        expect(host.publicShare?.id).toBe('prompt-share');
     });
 
     it('shows an existing public link as on before the owner opens its controls', async () => {

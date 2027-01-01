@@ -1038,7 +1038,13 @@ History and Design Undo can use this claim when private provenance is unavailabl
 An editor can forge the claim for that document, so it grants no authority.
 Personal bodies omit it. Native public links require a Personal Artifact.
 Frozen Design previews and file exports use the authored content and omit the
-revision envelope.
+revision envelope. In 0.3 development, the keyholding Action projects eligible
+structured Artifacts into a `public-page.v1` copy with its own identity and data
+key. The existing public share source relationship ties that copy to the
+Personal Artifact and closes the link when the source is deleted. Home uses the
+indexed kind to refuse raw structured Artifact links in encrypted Accounts.
+For plaintext copies, Home also checks the opened header and body against the
+public page schema.
 
 For newly written skill records in 0.3 development, optional
 `ArtifactRevisionProvenanceV1.skillCreator` uses the existing `ArtifactSavedByV1`

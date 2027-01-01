@@ -3252,7 +3252,7 @@ export function createAccountArtifactStore(params: Readonly<{
             const work = await readKeyholdingHeader(workId, { signal, authorizationHeaders });
             return work && work.ownerAccountId === contentAccountId ? workId : undefined;
           },
-          writeWorkflowPublicCopy: async ({ expectedRevision, idScope, ...copy }) => {
+          writePublicCopy: async ({ expectedRevision, idScope, ...copy }) => {
             if (!expectedRevision) {
               await create({ ...copy, idScope, authorizationHeaders });
               return;
@@ -3260,8 +3260,8 @@ export function createAccountArtifactStore(params: Readonly<{
             const result = await update({ ...copy, expectedRevision, authorizationHeaders });
             if (!result.ok) throw createActionExecuteFailureError(result);
           },
-          commitWorkflowPublicCopy: async ({ expectedRevision, idScope: _idScope, ...copy }, publish) => {
-            if (!expectedRevision) throw new Error('Workflow copy update requires an existing revision');
+          commitPublicCopy: async ({ expectedRevision, idScope: _idScope, ...copy }, publish) => {
+            if (!expectedRevision) throw new Error('Public copy update requires an existing revision');
             const prepared = await prepareJsonUpdate({ ...copy, expectedRevision, authorizationHeaders });
             if (!prepared.ok) throw Object.assign(new Error(prepared.error), { code: prepared.errorCode });
             await prepared.assertCurrent();
