@@ -89,7 +89,7 @@ export function useRoleRailCatalog(
                 name: roleDisplayName(role),
                 purpose: describeRolePurpose(role),
                 instructions: readRoleInlineInstructionsV1(role.instructions).trim(),
-                runsAs: role.runsAs.kind,
+                runsAs: role.runsAs,
                 ...(role.workspaceWrites === 'allow' ? {} : { workspaceWrites: role.workspaceWrites }),
                 ...(engine.label ? { engineLabel: engine.label } : {}),
                 ...(engine.icon ? { engineIcon: engine.icon } : {}),

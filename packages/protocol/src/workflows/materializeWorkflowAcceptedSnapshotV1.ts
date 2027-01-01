@@ -2459,13 +2459,18 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
   // Freeze the Role chosen by the Action input or its Run Preset for dispatch and approval replay.
   const freezeActionRole = async (owner: WorkflowMaterializedLeafV1, roleId: string,
     startKind: ResolvedRoleV1['runsAs']['kind'], engine?: RoleEngineV1): Promise<WorkflowMaterializationErrorV1 | undefined> => {
-    if (owner.role?.roleId === roleId || owner.inputRoles?.[roleId]) return undefined;
+    const requiredIntent = owner.actionId === REVIEW_START_ACTION_ID_V1 ? 'review' : undefined;
+    const frozenRole = owner.role?.roleId === roleId ? owner.role : owner.inputRoles?.[roleId];
+    if (frozenRole) {
+      const refusal = readRoleStartKindRefusalV1(frozenRole, startKind, requiredIntent);
+      return refusal && { ...refusal, blockId: owner.blockId };
+    }
     // The Action can name its own Agent, so the Role's engine need not be available.
     const resolved = resolveRoleSelectionV1({ ...await readRoleSelection(roleId), roleId,
       workflowRoles: concrete.get(owner.sourceKey)?.roles, runOverrides: overrides.data,
       availableAgentTargetKeys: undefined, ...(engine ? { defaultEngine: engine } : {}) });
     if (!resolved.ok) return { ...resolved.refusal, blockId: owner.blockId };
-    const refusal = readRoleStartKindRefusalV1(resolved.selection, startKind);
+    const refusal = readRoleStartKindRefusalV1(resolved.selection, startKind, requiredIntent);
     if (refusal) return { ...refusal, blockId: owner.blockId };
     owner.inputRoles = { ...owner.inputRoles, [roleId]: structuredClone(resolved.selection) };
   };

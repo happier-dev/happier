@@ -27,7 +27,7 @@ import { deleteServerFeaturesSnapshot, primeServerFeaturesSnapshot } from '@/syn
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { RunWorkNotifications } from '@/components/sessions/work/RunWorkNotifications';
 import { ExecutionRunPublicStateSchema} from '@happier-dev/protocol/execution/runs/responseSchemas';
-import { ExecutionRunStartRequestSchema } from '@happier-dev/protocol/execution/runs/startRequest';
+import { ExecutionRunStartAdmissionRequestSchema, ExecutionRunStartRequestSchema } from '@happier-dev/protocol/execution/runs/startRequest';
 import { FeaturesResponseSchema} from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { MachineAgentInventoryItemSchema } from '@happier-dev/protocol/capabilities';
@@ -5620,6 +5620,14 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
     it('offers the Reviewer role as one ready row of the list, on the Session\'s own Agent, and starts it', async () => {
         await mount({ intent: 'review' });
         await waitFor(() => expect(screen.findByTestId('review-start-role:reviewer')).not.toBeNull());
+        await showAgentChoices();
+        const roleRows = whoList().props.rootStep.sections.flatMap((section: SelectionListSectionDescriptor) =>
+            section.kind === 'static' ? section.options : []).map((row: SelectionListOption) => row.testID);
+        expect(roleRows).toContain('review-start-role:reviewer');
+        expect(roleRows).not.toContain('review-start-role:judge');
+        expect(roleRows).not.toContain('review-start-role:approval_reviewer');
+        expect(roleRows).not.toContain('review-start-role:scout');
+        expect(roleRows).not.toContain('review-start-role:second_opinion');
         await waitFor(() => expect(startFoot()).toBe(t('agentStart.chips.reviewerNeeded')));
         const selected = () => [...whoList().props.selection.selectedIds];
         expect(selected()).toEqual([]);
@@ -5973,12 +5981,10 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await screen.pressByTestIdAsync('review-start-step:1:header');
         expect([...screen.findAllByType(SelectionList).filter(node => node.props.testID === 'contextual-start-who')[1]!.props.selection.selectedIds]).toHaveLength(1);
         const step = (index: number) => screen.findAllByType(SelectionList).filter(node => node.props.testID === 'contextual-start-who')[index]!;
-        const scout = () => step(1).props.rootStep.sections.flatMap((section: SelectionListSectionDescriptor) =>
-            section.kind === 'static' ? section.options : []).find((row: SelectionListOption) => row.testID === 'review-start-role:scout');
-        if (!scout()) await act(async () => { step(1).props.rootStep.sections.flatMap((section: SelectionListSectionDescriptor) =>
-            section.kind === 'static' ? section.options : []).find((row: SelectionListOption) => row.id === 'who:show-all')!.onSelect!(); });
-        await act(async () => { scout()!.onSelect!(); });
-        expect([...step(1).props.selection.selectedIds]).toContain('review-role:scout');
+        const reviewer = step(1).props.rootStep.sections.flatMap((section: SelectionListSectionDescriptor) =>
+            section.kind === 'static' ? section.options : []).find((row: SelectionListOption) => row.testID === 'review-start-role:reviewer');
+        await act(async () => { reviewer!.onSelect!(); });
+        expect([...step(1).props.selection.selectedIds]).toContain('review-role:reviewer');
         expect([...step(0).props.selection.selectedIds]).toHaveLength(1);
         expect(selectedAgentIds()).toHaveLength(1);
         expect(relayedReviewStarts).toEqual([]);
@@ -6022,24 +6028,80 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         }
     });
 
-    it('starts Second opinion through the real review Action with its explicit role', async () => {
-        await mount({ intent: 'review', roleId: 'second_opinion' });
-        // Choosing who reviews is launch readiness, not a change to the parent's input grant.
-        // The person can write the question before making that choice.
-        expect(composer().canSendMessages).toBe(true);
-        expect(input().props.editable).not.toBe(false);
-        expect(input().props.placeholder).toBe(t('agentStart.placeholders.review'));
-        await type('Inspect this');
-        expect(sendButton().props.disabled).toBe(true);
-        expect(selectedAgentIds()).toEqual([]);
-        const snapshot = readComposerPresentationSnapshot(screen.root.findByType(Reflect.get(AgentInput, 'type')).props.composerRef);
-        expect(ComposerSnapshotV1Schema.parse(snapshot).state).toMatchObject({ editable: true, submittable: false });
-        await act(async () => { await sendButton().props.onPress(); });
-        expect(relayedReviewStarts).toEqual([]);
-        await reviewers();
-        expect(selectedAgentIds()).toHaveLength(2);
-        await send();
-        expect(relayedReviewStarts).toMatchObject([{ roleId: 'second_opinion' }]);
+    it('starts one Session task as Second opinion from the Work menu through the computer admission schema', async () => {
+        const { SessionAgentsLaunchMenu } = await import('@/components/sessions/agents/launch/SessionAgentsLaunchMenu');
+        const { createExecutionRunLauncherDetailsTab } = await import('./executionRunLauncherModel');
+        const { createExecutionRunDetailsSurfaceRenderers } = await import('./executionRunDetailsSurfaceRenderers');
+        const openRun = vi.fn(createExecutionRunLauncherDetailsTab);
+        screen = await renderScreen(<SessionAgentsLaunchMenu launcher={{
+            unavailableReason: null, intents: ['review', 'delegate'], agentIds: [],
+            openConversation: vi.fn(), openRun, openDetails: vi.fn(), openStartDraft: vi.fn(),
+            startBuiltinWorkflow: vi.fn(), startPluginWorkflow: vi.fn(), startWorkflow: vi.fn(), providerLaunch: null,
+        }} />);
+        const menu = screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'session-agents-launch-menu')!;
+        await act(async () => menu.props.onSelect('second-opinion'));
+        const draft = openRun.mock.results[0]!.value!;
+        await screen.unmount();
+
+        const replaceTab = vi.fn();
+        const scope = { kind: 'session' as const, sessionId: 'session_1', serverId };
+        const renderer = createExecutionRunDetailsSurfaceRenderers({ owner: 'session', sessionId: 'session_1', serverId })[0]!;
+        await mount({}, () => <>{renderer.render({
+            tab: { ...draft, isPinned: false, isPreview: true }, scope, region: 'details', active: true,
+            descriptor: { surfaceId: 'second-opinion', resourceKey: draft.key, scope, region: 'details', status: 'available' },
+            callbacks: { replaceTab },
+        })}</>);
+        expect(screen.getTextContent()).toContain(t('agentStart.menu.secondOpinionTitle'));
+        const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
+        const { EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+        const { resolveRoleSelectionV1 } = await import('@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1');
+        const question = 'Inspect the working tree diff';
+        const startOnComputer = vi.fn(async (sessionId: string | null, request: unknown) => ({
+            sessionId, request: ExecutionRunStartAdmissionRequestSchema.parse(request),
+        }));
+        const computer = createActionExecutor({
+            executionRunCheckProtocolV2: async () => ({ ok: true }),
+            executionRunEnsureOrStart: async (sessionId, request) => {
+                await startOnComputer(sessionId, request.start);
+                return { ok: true, ...started(), created: true };
+            },
+        });
+        const baseTransport = transport.call.getMockImplementation()!;
+        transport.call.mockImplementation(async (request) => {
+            if (request.method !== SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1) {
+                return baseTransport(request);
+            }
+            const start = ExecutionRunStartAdmissionRequestSchema.parse(record(request.payload).start);
+            const session = getStorage().getState().sessions.session_1!;
+            const role = resolveRoleSelectionV1({
+                roleId: start.roleId!, defaultEngine: { agentTargetKey: startedTargetKey(record(start)) },
+            });
+            if (!role.ok) throw new Error('Second opinion role did not resolve');
+            const result = await computer.execute(EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, request.payload, {
+                authority: 'present_user', surface: 'rpc', actionCaller: { kind: 'host' },
+                defaultSessionId: session.id, expectedSessionMachineId: 'machine_1',
+                agentStartContext: {
+                    caller: { kind: 'session', sessionId: session.id, starterDepth: 0, turnDepth: 0 },
+                    baseline: { machineId: 'machine_1', directory: session.metadata!.path! },
+                    ledSubtreeSessionIds: [], workDepthLimit: 4, callerPermissionCeiling: 'read-only',
+                    roles: { [role.selection.roleId]: role.selection },
+                },
+            });
+            return result.ok ? result.result : result;
+        });
+        await send(question);
+
+        expect(startOnComputer).toHaveBeenCalledTimes(1);
+        expect(await startOnComputer.mock.results[0]!.value).toMatchObject({
+            sessionId: 'session_1', request: { intent: 'task', roleId: 'second_opinion', instructions: question },
+        });
+        expect(transport.call.mock.calls.filter(([request]) =>
+            request.method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1))
+            .toMatchObject([[{ sessionId: 'session_1', serverId }]]);
+        expect(replaceTab).toHaveBeenCalledTimes(1);
+        expect(replaceTab).toHaveBeenCalledWith(draft.key, expect.objectContaining({
+            resource: expect.objectContaining({ kind: 'executionRun', runId: 'run_1' }),
+        }), { intent: 'preview' });
     });
     it('carries a chosen conversation role after the exact daemon confirms binding support', async () => {
         await mount();

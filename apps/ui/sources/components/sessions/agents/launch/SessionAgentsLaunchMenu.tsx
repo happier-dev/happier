@@ -46,7 +46,7 @@ export type SessionCrewLaunchRows = Readonly<{
  * The Work tab's "+" (lab `convo-W1`/`W4`, phone `P2`): everything that can start from here, in one
  * menu. The Session's own crew comes first, while it has rows to start.
  * A new agent conversation; the asks this Session's backends take (Review · Plan · Delegate,
- * and Second opinion: a review run by ORC's `second_opinion` role), each opening the composer-first
+ * and Second opinion: a delegated task run by ORC's `second_opinion` role), each opening the composer-first
  * start; the shared workflow chooser, opening the selected reference in Start; a trigger in this
  * Session's Triggers section; the Agent's own launcher (a Claude team) when it contributes one; and
  * Advanced (several agents, permissions, profile). When agents cannot start here those rows are not
@@ -117,7 +117,7 @@ export const SessionAgentsLaunchMenu = React.memo((props: Readonly<{
                     icon: <Icon name={copy.icon} size={16} color={iconColor} />,
                 });
             }
-            if (launcher.intents.includes('review')) {
+            if (launcher.intents.includes('delegate')) {
                 result.push({
                     id: 'second-opinion',
                     testID: 'session-agents-launch:second-opinion',
@@ -192,7 +192,7 @@ export const SessionAgentsLaunchMenu = React.memo((props: Readonly<{
         else if (itemId === 'add-trigger') onAddTrigger?.();
         else if (itemId === 'keep-going') onKeepGoing?.();
         else if (itemId === 'second-opinion') {
-            launcher.openRun('review', { roleId: SECOND_OPINION_ROLE_ID, title: t('agentStart.menu.secondOpinionTitle') });
+            launcher.openRun('delegate', { roleId: SECOND_OPINION_ROLE_ID, title: t('agentStart.menu.secondOpinionTitle') });
         }
         // The rest of the library lives in the Workflows destination.
         else if (itemId === ALL_WORKFLOWS_ITEM_ID) openSection('/workflows');

@@ -36,7 +36,7 @@ export function useStartAsRoleSource(serverId?: string | null, options?: Readonl
         retry: catalog.refresh,
       };
     }
-    const roleItems = catalog.items.filter(item => !runsAs || item.runsAs === runsAs);
+    const roleItems = catalog.items.filter(item => !runsAs || item.runsAs?.kind === runsAs);
     const rows = roleItems.map((item): StartAsRow => {
       const mark = item.engineIcon ?? (
         <Icon

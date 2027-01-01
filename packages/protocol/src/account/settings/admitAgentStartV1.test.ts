@@ -385,7 +385,14 @@ describe('admitAgentStartV1', () => {
     expect(admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, { kind: 'execution_run', source: 'execution_run', roleId: 'builder', facts: {}, backendTargets: [target], intent: 'delegate' }, baseline)).toMatchObject({ ok: false, refusal: { code: 'role_runs_as_mismatch' } });
     const reviewer: ResolvedRoleV1 = { ...role, roleId: 'reviewer', runsAs: { kind: 'background_run', intent: 'review' } };
     expect(admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, { kind: 'spawn_new', roleId: 'reviewer', facts: {} }, { ...baseline, roles: { reviewer } })).toMatchObject({ ok: false, refusal: { code: 'role_runs_as_mismatch' } });
-    expect(admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, { kind: 'execution_run', source: 'review', roleId: 'reviewer', facts: { agentTarget: otherTarget }, backendTargets: [otherTarget], intent: 'delegate' }, { ...baseline, roles: { reviewer } })).toEqual({ ok: true, stamped: { workDepth: 1, engine: { agentTargetKey: buildBackendTargetKeyV2(otherTarget) }, intent: 'review', roleId: 'reviewer', workspaceWrites: 'allow' } });
+    const run = { kind: 'execution_run', roleId: 'reviewer', facts: { agentTarget: otherTarget }, backendTargets: [otherTarget] } as const;
+    const context = { ...baseline, roles: { reviewer } };
+    const accepted = {
+      ok: true,
+      stamped: { workDepth: 1, engine: { agentTargetKey: buildBackendTargetKeyV2(otherTarget) }, intent: 'review', roleId: 'reviewer', workspaceWrites: 'allow' },
+    };
+    expect(admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, { ...run, source: 'review', intent: 'review' }, context)).toEqual(accepted);
+    expect(admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, { ...run, source: 'execution_run', intent: 'delegate' }, context)).toEqual(accepted);
   });
 
   it('preserves FIN materialized precedence and never runs-as rejects a workflow leaf', () => {

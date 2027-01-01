@@ -187,18 +187,19 @@ describe('SessionAgentsLaunchMenu — Second opinion and Run a workflow ›', ()
         } satisfies WorkflowDefinitionListResultV1['definitions'][number];
     }
 
-    it('offers Second opinion with the asks, and opens a review start with the second_opinion role', () => {
-        const start = launcher();
+    it('opens Second opinion as a delegated ask even when this Session cannot start a Review', () => {
+        const start = { ...launcher(), intents: ['delegate'] } satisfies SessionAgentLauncher;
         let tree: renderer.ReactTestRenderer | undefined;
         act(() => {
             tree = renderer.create(<SessionAgentsLaunchMenu launcher={start} />);
         });
         const items = readMenu(tree!).props.items;
         const secondOpinion = items.find((item) => item.id === 'second-opinion');
+        expect(secondOpinion).toBeDefined();
         expect(secondOpinion?.category).toBe(items.find((item) => item.id === 'delegate')?.category);
 
         act(() => readMenu(tree!).props.onSelect('second-opinion'));
-        expect(start.openRun).toHaveBeenCalledWith('review', expect.objectContaining({ roleId: 'second_opinion' }));
+        expect(start.openRun).toHaveBeenCalledWith('delegate', expect.objectContaining({ roleId: 'second_opinion' }));
         act(() => tree?.unmount());
     });
 

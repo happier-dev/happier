@@ -41,6 +41,7 @@ import type { ExecutionRunLauncherBackendChoice } from './resolveExecutionRunLau
 import { canReviewLauncherImprove, readReviewLauncherDocument, readReviewLauncherReviewers, readReviewLauncherSteps, readReviewInventoryItemForReviewer, updateReviewLauncherStepInput, selectReviewLauncherEngines, isReviewLauncherRoleReviewer, reviewLauncherRoleRowId } from './reviewLauncherSelection';
 import type { RoleRailItem } from '@/components/roles/rail/rolesRailTypes';
 import { START_AS_ICONS } from '@/components/sessions/new/startAs/startAsPickerTypes';
+import { readRoleStartKindRefusalV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { resolveExecutionRunImplicitRoleIdV1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { presentReviewLauncherReviewer, readReviewLauncherReviewerReason, resolveReviewLauncherRoleChoice, type ReviewLauncherInheritedModel } from './reviewLauncherReviewerPresentation';
 
@@ -325,6 +326,9 @@ function StepWho(props: Props & Readonly<{ stepIndex: number; step: ReturnType<t
     const ownRoleId = resolveExecutionRunImplicitRoleIdV1('review');
     const roleOptions = [...roles].sort((a, b) => Number(b.roleId === ownRoleId) - Number(a.roleId === ownRoleId)).flatMap(role => {
         const positions = rolePositions.get(role.roleId) ?? [];
+        // Keep a saved choice removable even when the Role no longer fits a Review.
+        if (positions.length === 0 && role.runsAs
+            && readRoleStartKindRefusalV1({ roleId: role.roleId, runsAs: role.runsAs }, 'background_run', 'review')) return [];
         const agent = resolveReviewLauncherRoleChoice(role, props.choices, props.ownTargetKey ?? null, props.inheritedModel);
         const option = (position: number | null) => {
             const reviewer = position === null ? null : step.reviewers[position];

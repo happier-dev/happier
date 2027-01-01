@@ -1,4 +1,5 @@
 import type * as React from 'react';
+import type { RoleRunsAsV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import type { RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 
 /**
@@ -20,7 +21,7 @@ export type RoleRailItem = Readonly<{
     engineIcon?: React.ReactNode;
     /** The Agent the role's engine names; a caller compares it with the running one. */
     agentTargetKey?: string;
-    runsAs?: 'session' | 'background_run';
+    runsAs?: RoleRunsAsV1;
     /** `deny`: it may not change files, so only an Agent that can be held to that may take it. `ask`: only after asking. */
     workspaceWrites?: Exclude<RoleWorkspaceWritesV1, 'allow'>;
     /**

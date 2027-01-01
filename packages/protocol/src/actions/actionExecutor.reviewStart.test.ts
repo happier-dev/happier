@@ -5,7 +5,7 @@ import { createActionExecutor as createCoreActionExecutor, type ActionExecutorDe
 import type { AgentStartContextV1 } from '../account/settings/admitAgentStartV1';
 import { ActionIdSchema } from './actionIds';
 import { projectActionWorkflowSelectionInputV1 } from './executor/agentStartAdmission';
-import { ExecutionRunStartRequestSchema } from '../execution/runs/startRequest';
+import { ExecutionRunStartAdmissionRequestSchema, ExecutionRunStartRequestSchema } from '../execution/runs/startRequest';
 import { AgentExecutionTargetV1Schema } from '../agents/executionTargetV1';
 import { buildAcpConfigOptionOverridesV1 } from '../sessions/metadata/metadataOverridesV1';
 import { createReviewRecordPortV1, ReviewRoundBindingV1Schema, type ReviewArtifactTransportV1, type ReviewRecordPortV1 } from '../reviews/reviewArtifactV1.js';
@@ -542,6 +542,33 @@ describe('createActionExecutor (review.start)', () => {
       permissionMode: 'read_only', then: 'report', childSelection: 'agentDefault',
     }, { surface: 'cli', authority: 'present_user', executionRunTargetMachineId: 'machine-1', agentStartContext: context }))
       .toMatchObject({ ok: true, result: { results: [{ ok: true, result: { runId: 'native-review-run' } }] } });
+  });
+
+  it.each([
+    ['judge', false], ['approval_reviewer', false], ['scout', false], ['second_opinion', true],
+  ] as const)('refuses the %s task role before starting a Review', async (roleId, sharedRole) => {
+    const executionRunStart: NonNullable<ActionExecutorDeps['executionRunStart']> = async (_sessionId, input) => {
+      const parsed = ExecutionRunStartAdmissionRequestSchema.safeParse(input);
+      if (parsed.success) return { runId: 'native-review-run', callId: 'call', sidechainId: 'call' };
+      return { ok: false, errorCode: 'execution_run_invalid_action_input', error: 'Invalid params',
+        details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' }, issues: parsed.error.issues.map(issue => issue.path) } };
+    };
+    const start = vi.fn(executionRunStart);
+    const executor = createActionExecutor({
+      executionRunCheckProtocolV2: async () => ({ ok: true }),
+      reviewEnginesList: async () => ({ items: [{ value: 'codex', label: 'Codex' }] }),
+      executionRunStart: start,
+    });
+    const answer = await executor.execute('review.start', { target: { kind: 'detached' }, cwd: '/repo',
+      ...(sharedRole ? { roleId } : {}),
+      reviewers: [{ kind: 'engine', engineId: 'codex', ...(sharedRole ? {} : { roleId }) }], instructions: 'Inspect the change.',
+    }, { surface: 'ui', authority: 'present_user', executionRunTargetMachineId: 'machine-1',
+      agentStartContext: { ...workflowStartContext, caller: { kind: 'host' },
+        roles: { [roleId]: { ...BUILT_IN_ROLES_V1[roleId], roleId } } } });
+
+    expect(answer, JSON.stringify(answer)).toMatchObject({ ok: false, errorCode: 'role_runs_as_mismatch',
+      details: { code: 'role_runs_as_mismatch', roleId } });
+    expect(start).not.toHaveBeenCalled();
   });
 
   it('names the only reviewer by the Role picked for it', async () => {

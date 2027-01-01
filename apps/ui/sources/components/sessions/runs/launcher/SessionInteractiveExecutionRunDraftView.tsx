@@ -1232,7 +1232,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     // target Session's admission resolves it and stamps its engine.
     const engineConfiguration = intent === 'review' ? reviewLauncherEngineConfiguration(actionInput) : actionInput;
     // A Role that runs as its own Session can't take background work, so it isn't offered.
-    const offeredRoles = React.useMemo(() => roles.filter(item => item.runsAs !== 'session'), [roles]);
+    const offeredRoles = React.useMemo(() => roles.filter(item => item.runsAs?.kind !== 'session'), [roles]);
     const chosenRoleId = typeof engineConfiguration.roleId === 'string' ? engineConfiguration.roleId : null;
     const roleValue = chosenRoleId ?? resolveExecutionRunImplicitRoleIdV1(intent) ?? null;
     const roleItem = roleValue ? roles.find((item) => item.roleId === roleValue) ?? null : null;
@@ -1690,11 +1690,11 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                     engineId={reviewer.engineId} profileId={profileId} options={optionValues}
                     serverId={serverId} /> : null}</>;
             // A Role's row holds the options of its own reviewer; the Agent's row stays free for another.
-            details.set(isReviewLauncherRoleReviewer(reviewer, offeredRoles) ? reviewLauncherRoleRowId(reviewer.roleId) : choice.targetKey, renderDetail);
+            details.set(isReviewLauncherRoleReviewer(reviewer, roles) ? reviewLauncherRoleRowId(reviewer.roleId) : choice.targetKey, renderDetail);
             details.set(reviewReviewerIdForSelectionV1(index), renderDetail);
         }
         return details;
-    }, [offeredRoles, options.profileChoices, setupDetails, resolveReviewProfile, rememberableReviewOptions, reviewInheritedModel, machine.name,
+    }, [roles, options.profileChoices, setupDetails, resolveReviewProfile, rememberableReviewOptions, reviewInheritedModel, machine.name,
         props.sessionId, serverId, machineId, reviewDirectory, editable]);
 
     const reviewCounts = React.useMemo<NonNullable<React.ComponentProps<typeof ReviewStartBody>['counts']>>(() => {
@@ -2042,7 +2042,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 onChange={setActionInput} source={contextualSource} choices={options.backendChoices} counts={reviewCounts}
                 inheritedModel={reviewInheritedModel} inventory={reviewEngineInventory}
                 consumerSessionId={props.sessionId} session={session} stepDetails={reviewStepDetails}
-                roles={offeredRoles} ownTargetKey={options.initialBackendChoice?.targetKey ?? null}
+                roles={roles} ownTargetKey={options.initialBackendChoice?.targetKey ?? null}
                 transcriptAvailable={props.sessionId !== null} fixable={props.sessionId !== null || (selectingReviewInput && !repositoryComposition)} focusInComposer={!sheetHosted}
                 automaticFixRounds={improvingReview ? {
                     text: shownFixRoundsText,

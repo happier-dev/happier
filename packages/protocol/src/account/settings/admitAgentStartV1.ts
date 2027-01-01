@@ -325,8 +325,9 @@ export function admitAgentStartV1(
       const roleLeftOut = role ? undefined : context.rolesLeftOut?.find(entry => entry.roleId === roleId);
       return refuse({ code: 'role_target_unavailable', roleId, ...(roleLeftOut ? { roleLeftOut } : {}) });
     }
+    const requiredIntent = request.kind === 'execution_run' && request.source === 'review' ? request.intent : undefined;
     const kindRefusal = role && directKind
-      ? readRoleStartKindRefusalV1(role, directKind === 'spawn_new' ? 'session' : 'background_run') : undefined;
+      ? readRoleStartKindRefusalV1(role, directKind === 'spawn_new' ? 'session' : 'background_run', requiredIntent) : undefined;
     if (kindRefusal) return refuse(kindRefusal);
     let engine = materialized?.engine;
     let effectiveFacts = facts;

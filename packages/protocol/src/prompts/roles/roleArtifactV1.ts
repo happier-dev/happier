@@ -4,7 +4,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { SessionInitialTriggerV1Schema } from '../../workflows/triggers/sessionInitialTriggerV1.js';
 import { RoleInstructionsV1Schema } from './roleInstructionsV1.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
-import { ExecutionRunIntentSchema } from '../../execution/runs/runPrimitives.js';
+import { ExecutionRunIntentSchema, type ExecutionRunIntent } from '../../execution/runs/runPrimitives.js';
 import { ProviderAgentTargetKeySchema, ProviderConnectionIdSchema, ProviderModelIdSchema } from '../../providers/ids.js';
 import { buildBackendTargetKeyV2, parseBackendTargetKeyV2, readBackendTargetRefV2 } from '../../backends/targets/backendTargetRefV2.js';
 import type { AgentExecutionTargetV1 } from '../../agents/executionTargetV1.js';
@@ -122,8 +122,13 @@ export const RoleRunsAsV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind
 ]));
 export type RoleRunsAsV1 = z.infer<typeof RoleRunsAsV1Schema>;
 
-export function readRoleStartKindRefusalV1(role: Readonly<{ roleId: string; runsAs: RoleRunsAsV1 }>, kind: RoleRunsAsV1['kind']) {
-  if (role.runsAs.kind === kind) return undefined;
+export function readRoleStartKindRefusalV1(
+  role: Readonly<{ roleId: string; runsAs: RoleRunsAsV1 }>,
+  kind: RoleRunsAsV1['kind'],
+  requiredIntent?: ExecutionRunIntent,
+) {
+  if (role.runsAs.kind === kind
+    && (role.runsAs.kind !== 'background_run' || requiredIntent === undefined || role.runsAs.intent === requiredIntent)) return undefined;
   return { code: 'role_runs_as_mismatch' as const, roleId: role.roleId };
 }
 

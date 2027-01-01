@@ -1544,6 +1544,21 @@ describe('materializeWorkflowAcceptedSnapshotV1', () => {
     expect(admittedInstructions).toEqual(['root', 'child']);
   });
 
+  it('refuses a saved Review whose reviewer is a task Role before freezing it', async () => {
+    const roleId = 'task_reviewer';
+    const result = await materialize({
+      definition: { ...definition, blocks: [{ kind: 'action', id: 'review', actionId: 'review.start',
+        input: { instructions: { kind: 'literal', value: 'Review the changes' },
+          reviewers: { kind: 'literal', value: [{ kind: 'engine', engineId: buildBackendTargetKeyV2(agentTarget), roleId }] } } }] },
+      roleSelection: { settingsRoles: { [roleId]: { name: 'Task reviewer', enabled: true, workspaceWrites: 'deny',
+        secondOpinion: 'off', instructions: roleInstructionsFromTextV1('Report the adjudication'),
+        runsAs: { kind: 'background_run', intent: 'task' } } } },
+      effects: { resolveTargetAvailability: available,
+        readActionContract: async () => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec('review.start'))) },
+    });
+    expect(result).toMatchObject({ ok: false, error: { code: 'role_runs_as_mismatch', roleId, blockId: 'review' } });
+  });
+
   it('checks run-machine availability of the actual Action Agent targets', async () => {
     const result = await materialize({ definition: { ...definition, blocks: [{ kind: 'action', id: 'review', actionId: 'review.start',
       input: { instructions: { kind: 'literal', value: 'Review the changes' }, reviewers: { kind: 'literal', value: [{ kind: 'engine', engineId: 'agent:happier.agent.claude/claude' }] } } }] },
