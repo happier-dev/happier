@@ -1006,6 +1006,7 @@ describe('MessageView Account attribution', () => {
         expect(text).toContain(heading);
         expect(text).not.toContain('message.provenanceSession');
         expect(text).toContain('Fix total() too');
+        expect(text).not.toContain('session.returnedAnswer.asInformation');
         expect(text).not.toContain('requestId');
     });
 

@@ -104,9 +104,9 @@ export function ReturnedAnswerQuote(
     };
   }, [reply, navigate]);
   const quoteLabels = readLabels();
-  // That heading already says it was answered.
+  // That heading already says it was answered, and no Session returned it that could be asked to reply.
   const labels = ownHeading === null ? quoteLabels
-    : { ...quoteLabels, outcome: { ...quoteLabels.outcome, answer: '' } };
+    : { ...quoteLabels, outcome: { ...quoteLabels.outcome, answer: '' }, information: '' };
   const transcriptTextStyle = useTranscriptMarkdownTextStyle();
 
   return (
@@ -120,7 +120,7 @@ export function ReturnedAnswerQuote(
       question={{ open: questionOpen, onToggle: () => setQuestionOpen((open) => !open), state: question }}
       labels={labels}
       answererMark={ownHeading === null ? <AgentIcon agentId={sender.agentId} size={ICON_SIZE.xs} /> : undefined}
-      informationMark={<Icon name="info" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />}
+      informationMark={ownHeading === null ? <Icon name="info" size={ICON_SIZE.xs} color={theme.colors.text.secondary} /> : undefined}
       Text={QuoteText}
       Action={QuoteAction}
       colors={{
