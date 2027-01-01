@@ -13,6 +13,7 @@ import { listWorkflowRuns } from '@/sync/domains/workflows/workflowRunListAction
 import { createWorkflowInvocationRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { useWorkflowRun } from '@/sync/store/hooks';
 import { t } from '@/text';
+import { findLast } from '@/utils/findLast';
 
 import { readCrossingEnd } from './numberCheckFacts';
 import type { MetricCheckHistory, MetricCheckReading, MetricCheckRow } from './monitoringMetricChecks';
@@ -127,7 +128,7 @@ export function useNumberCheckInvestigation(
     lifetime: ServerAccountScopeLifetime, opened: boolean,
 ): MetricCheckLook | undefined {
     const reading = React.useMemo(() => crossing === null ? metricCheckCrossing(readings)
-        : readings.findLast(reading => readCrossingEnd(reading) === crossing), [readings, crossing]);
+        : findLast(readings, reading => readCrossingEnd(reading) === crossing), [readings, crossing]);
     const at = crossing ?? (reading ? readCrossingEnd(reading) : null);
     return useOpenedMetricCheckLook(metric, at, reading?.runId ?? null, lifetime, opened);
 }

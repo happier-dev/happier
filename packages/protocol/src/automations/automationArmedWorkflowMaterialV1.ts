@@ -46,6 +46,7 @@ import { projectVerifiedOtherResourceRecipientV1, requireOwnAccountSealRecipient
   type VerifiedOtherResourceRecipientV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
 import { ArmedWorkflowCopyV1Schema, listWorkflowActionIdsV1, type ArmedWorkflowVersionsV1 } from '../workflows/armedWorkflowCopyV1.js';
 import { RequesterRolesV1Schema, type RequesterRolesV1 } from '../prompts/roles/requesterRolesV1.js';
+import type { WorkflowSeriesCondition } from '../workflows/workflowReferenceV1.js';
 import { WorkflowRunOwnerWriteRecipientV1Schema, WorkflowRunRecipientKeyEnvelopesV1Schema } from '../workflows/workflowRunKeyV1.js';
 import { listArmedRunSignInAccountsV1, type HandedOverRunSignInsV1 } from './automationRunSignInsV1.js';
 import type { RestrictedStartLaunchProfileV1 } from '../sessions/creation/restrictedSessionStartValuesV1.js';
@@ -584,6 +585,12 @@ export function readAutomationArmingKindV1(placement: AutomationArmingPlacementV
 }
 
 type HostedChannelsArmRequest = Extract<AutomationArmingGrantV1, { hostedDelivery: unknown }>;
+type HostedChannelsArmingMaterial = JsonValue | Readonly<{
+  connection: JsonValue;
+  destination: JsonValue;
+  custody: JsonValue;
+  condition: WorkflowSeriesCondition;
+}>;
 
 export type PrepareAutomationArmingGrantV1Input =
   | (ArmAuthoring & Readonly<{
@@ -610,7 +617,7 @@ export type PrepareAutomationArmingGrantV1Input =
     scope: Pick<HostedChannelsArmRequest, 'homeId' | 'automationId' | 'templateVersion' | 'armingGrantId'>;
     resources: HostedChannelsArmRequest['resources'];
     delivery: HostedChannelsArmRequest['hostedDelivery'];
-    material: JsonValue;
+    material: HostedChannelsArmingMaterial;
   }>;
 
 function readPreparedArm(value: unknown): AutomationArmingGrantV1 | null {
