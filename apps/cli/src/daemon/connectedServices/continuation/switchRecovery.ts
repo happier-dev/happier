@@ -8,6 +8,7 @@ import { isPendingUsageLimitRecoveryStatus, readSessionUsageLimitWaitFromMetadat
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readPendingQueueV2DeliveryEntryByLocalIdFromServer } from '@/api/session/pendingQueueV2Transport';
 import { findTranscriptEncryptedMessageByLocalIdV2 } from '@/api/session/transcriptMessageLookup';
+import { ConnectedServicesBindingsIngressSchema } from '@/daemon/connectedServices/parseConnectedServicesBindings';
 import { readPendingWaitForReplacedAccount } from '@/daemon/connectedServices/sessionAuthSwitch/bindingPersistence';
 import { hasSameUsageLimitRecoveryIdentity } from '@/session/usageLimitRecoveryControls/mergeUsageLimitRecoveryIntent';
 import { readLatestUsageLimitFailureIssue } from '@/session/usageLimitRecoveryControls/readLatestUsageLimitFailureIssue';
@@ -145,6 +146,7 @@ export function createConnectedServiceContinuationHandler(
       endedWait?: SessionUsageLimitRecoveryV1;
       serviceIds?: ReadonlySet<ConnectedAccountServiceKey>;
       previousBindings?: ConnectedServiceBindingsV2;
+      normalizedBindings?: ConnectedServiceBindingsV2;
       action: 'hot_applied' | 'restart_requested';
       switchReason?: ConnectedServiceSessionAuthSwitchReason;
     }>) => Promise<Awaited<ReturnType<ReturnType<typeof createConnectedServiceContinuationMessageDispatcher>['enqueueInterruptedOriginContinuation']>> | void> {
@@ -156,6 +158,7 @@ export function createConnectedServiceContinuationHandler(
       endedWait?: SessionUsageLimitRecoveryV1;
       serviceIds?: ReadonlySet<ConnectedAccountServiceKey>;
       previousBindings?: ConnectedServiceBindingsV2;
+      normalizedBindings?: ConnectedServiceBindingsV2;
       action: 'hot_applied' | 'restart_requested';
       switchReason?: ConnectedServiceSessionAuthSwitchReason;
     }>,
@@ -206,6 +209,22 @@ export function createConnectedServiceContinuationHandler(
         readLatestUsageLimitFailureIssue(interruptedSession)?.agentTurnId, endedWait.issueFingerprint)
       : signInTurnId ?? params.interruptedOriginId?.trim();
     if (!interruptedOriginId) return;
+    const automaticBindings = input.switchReason === 'automatic_runtime_failure'
+      ? input.normalizedBindings?.bindingsByServiceId : undefined;
+    // The person can commit a different selection after the automatic switch,
+    // while its continuation is still preparing to enter Pending.
+    const isAutomaticSelectionCurrent = (metadata: Readonly<Record<string, unknown>> | null | undefined) => {
+      if (!automaticBindings) return true;
+      const current = ConnectedServicesBindingsIngressSchema.safeParse(metadata?.connectedServices).data?.bindingsByServiceId;
+      return Object.entries(automaticBindings).every(([serviceId, target]) => {
+        const selected = current?.[serviceId];
+        if (!selected || target.source !== 'connected') return true;
+        if (selected.source !== 'connected') return false;
+        return target.selection === 'group'
+          ? selected.selection === 'group' && selected.groupId === target.groupId
+          : selected.selection === 'profile' && selected.profileId === target.profileId;
+      });
+    };
     const continuationMessageDispatcher = createConnectedServiceContinuationMessageDispatcher({
       credentials: params.credentials,
       sendMessage: async message => {
@@ -243,6 +262,7 @@ export function createConnectedServiceContinuationHandler(
       recoveryKind: endedWait ? 'usage_limit' : params.recoveryKind,
       runtimeAuthRecovery: params.runtimeAuthRecovery,
       ...(endedWait ? { isCurrent: ({ rawSession, metadata }) => {
+        if (!isAutomaticSelectionCurrent(metadata)) return false;
         if (rawSession.archivedAt != null || (rawSession.latestTurnStatus ?? 'failed') !== 'failed'
           || rawSession.latestTurnId !== interruptedSession?.latestTurnId) return false;
         if (!metadata) return false;
@@ -250,7 +270,7 @@ export function createConnectedServiceContinuationHandler(
         return Boolean(current && isPendingUsageLimitRecoveryStatus(current.status)
           && (hasSameUsageLimitRecoveryIdentity(current, endedWait)
             || readPendingWaitForReplacedAccount(metadata, endedWait)));
-      } } : {}),
+      } } : { isCurrent: ({ metadata }) => isAutomaticSelectionCurrent(metadata) }),
       ...(afterSignIn && signInTurnId ? {
         continueBeforeQueuedInput: true,
         isCurrent: ({ rawSession, metadata }) => !isAfterRefusal(rawSession)

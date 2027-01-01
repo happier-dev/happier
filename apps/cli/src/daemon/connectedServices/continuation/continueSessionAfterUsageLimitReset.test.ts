@@ -5,7 +5,7 @@ import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol';
 import { createDaemonControlApp } from '@/daemon/controlServer';
 import type { TrackedSession } from '@/daemon/types';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
-import { authorizeConnectedServiceRuntimeAuthFailureSource, handleConnectedServiceRuntimeAuthFailureForSession } from '../runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession';
+import { authorizeConnectedServiceRuntimeAuthFailureSource, buildRuntimeGroupSwitchContinuation, handleConnectedServiceRuntimeAuthFailureForSession } from '../runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession';
 import { createRecoveryIntentFileStore } from '../recoveryScheduler/recoveryIntentFileStore';
 import type { RuntimeAuthRecoveryIntent } from '../runtimeAuth/RuntimeAuthRecoveryScheduler';
 import { ConnectedServiceAuthGroupSwitchCoordinator, InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry, type ConnectedServiceAuthGroupSwitchState } from '../accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
@@ -996,6 +996,38 @@ describe('continueSessionAfterUsageLimitReset', () => {
       return http.post.mock.calls.map(([, body]) => body);
     };
     const pool = selection({ source: 'connected', selection: 'group', groupId: 'pool-1' });
+
+    it('sends one continuation when the person commits a choice before the automatic continuation goes out', async () => {
+      const afterAutomaticCommit = selection({ source: 'connected', selection: 'group', groupId: 'pool-1', profileId: 'B' });
+      const chosen = selection({ source: 'connected', selection: 'profile', profileId: 'E' });
+      const { rawSession, metadata } = fixture({ active, lastRuntimeIssue: signedOut('pool-1', 'A') });
+      rawSession.metadata = JSON.stringify({ ...metadata, connectedServices: afterAutomaticCommit });
+      const resolvingPolicy = Promise.withResolvers<void>();
+      const policy = Promise.withResolvers<'standard'>();
+      const automatic = createConnectedServiceContinuationHandler({
+        credentials, interruptedOriginId: 'old-recovery-report', resumePromptMode: 'standard', recoveryKind: 'auth_expired',
+        resolveResumePromptMode: () => { resolvingPolicy.resolve(); return policy.promise; },
+        resolveInterruption: () => 'provider_failed_turn',
+      })(buildRuntimeGroupSwitchContinuation({
+        tracked: null, sessionId, serviceId, groupId: 'pool-1', activeProfileId: 'B', generation: 2, action: 'hot_applied',
+      }));
+      await resolvingPolicy.promise;
+      // Home has committed E while the automatic continuation is still preparing its admission.
+      rawSession.metadata = JSON.stringify({ ...metadata, connectedServices: chosen });
+      policy.resolve('standard');
+      await automatic;
+
+      // The chooser offers its own continuation for the same refused turn.
+      const manual = await createConnectedServiceContinuationHandler({
+        credentials, interruptedOriginId: null, resumePromptMode: 'standard',
+        resolveInterruption: () => 'provider_failed_turn',
+      })({ sessionId, attemptId: 'manual-E', action: 'hot_applied', switchReason: 'manual',
+        serviceIds: new Set([serviceId]), previousBindings: afterAutomaticCommit });
+      expect(manual?.status).toBe('enqueued');
+      expect(http.post.mock.calls.map(([, body]) => body.localId)).toEqual([
+        manual?.status === 'enqueued' ? manual.localId : undefined,
+      ]);
+    });
 
     it('shows the recovery prompt while queued and after the Session records it', async () => {
       const [sent] = await signInAgain();
