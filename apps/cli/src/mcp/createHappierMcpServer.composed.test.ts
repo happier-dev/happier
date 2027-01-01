@@ -22,6 +22,7 @@ import { encrypt, decrypt, encodeBase64 } from '@/api/encryption';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { publishServerHttpRuntimeOrigin, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
 import { enableExternalActionHttpBody } from '../../../server/sources/app/api/utils/externalActionHttpBody';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
 import { createCurrentSessionProjectionRecordFixture, createSessionRecordFixture, createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
@@ -283,6 +284,7 @@ async function withTitleHost(
     runtime: ReturnType<typeof createHappierMcpServer>;
     readSharedMetadata: () => unknown;
     persistedWrites: () => number;
+    refuseSessionRead: () => void;
     localWrites: () => number;
     daemonOperations: () => readonly Parameters<Parameters<typeof createSessionDaemonAuthorityFixture>[0]['execute']>[0][];
     daemon: Awaited<ReturnType<typeof createSessionDaemonAuthorityFixture>>;
@@ -302,6 +304,7 @@ async function withTitleHost(
   let agentStateVersion = 0;
   let writes = 0;
   let localWrites = 0;
+  let sessionReadRefused = false;
   const app = fastify();
   // Home's real ingress restores signed reads carried as POST before routing.
   enableExternalActionHttpBody(app.withTypeProvider());
@@ -314,10 +317,20 @@ async function withTitleHost(
   app.get('/v2/sessions', async () => V2SessionListResponseSchema.parse({ sessions: [], nextCursor: null, hasNext: false }));
   app.post('/v2/sessions/query', async () => SessionListQueryResponseV1Schema.parse({ sessions: [],
     nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false }));
-  app.get('/v2/sessions/:sessionId', async () => V2SessionByIdResponseSchema.parse({ session: createSessionRecordFixture({ id: sessionId,
-    encryptionMode: 'plain', metadataLayoutVersion: 1, metadata, ownerMetadata, metadataVersion, agentStateVersion, share: null,
-    effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }], capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) },
-  }) }));
+  // A signed metadata write can read its addressed Session but cannot perform an Account selector scan.
+  app.post('/v2/sessions/lookup-by-tags', async (_request, reply) => reply.code(403).send({
+    error: 'action_forbidden', authorizationRefusal: 'verification_purpose',
+  }));
+  app.get<{ Params: { sessionId: string } }>('/v2/sessions/:sessionId', async (request, reply) => {
+    if (sessionReadRefused && request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]) return reply.code(403).send({
+      error: 'action_forbidden', authorizationRefusal: 'verification_purpose',
+    });
+    if (request.params.sessionId !== sessionId) return reply.code(404).send({ error: 'Session not found' });
+    return V2SessionByIdResponseSchema.parse({ session: createSessionRecordFixture({ id: sessionId,
+      encryptionMode: 'plain', metadataLayoutVersion: 1, metadata, ownerMetadata, metadataVersion, agentStateVersion, share: null,
+      effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }], capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) },
+    }) });
+  });
   app.patch('/v2/sessions/:sessionId', async request => {
     const patch = SessionMetadataTuplePatchV1Schema.parse(request.body);
     if (patch.mode !== 'owner') throw new Error('Expected an owner metadata tuple');
@@ -359,7 +372,7 @@ async function withTitleHost(
   });
   try {
     await run({ runtime, readSharedMetadata: () => JSON.parse(metadata), persistedWrites: () => writes, localWrites: () => localWrites,
-      daemonOperations: () => daemonOperations, daemon });
+      refuseSessionRead: () => { sessionReadRefused = true; }, daemonOperations: () => daemonOperations, daemon });
   } finally {
     try {
       await runtime.mcp.close();
@@ -3348,6 +3361,41 @@ describe('createHappierMcpServer', () => {
       expect(fixture.persistedWrites()).toBe(1);
       expect(fixture.readSharedMetadata()).toMatchObject({ summary: { text: 'Allowed' } });
     }), { getPermissionMode: () => mode });
+  });
+
+  it('reports the missing Session to the Agent that requested a title change', async () => {
+    const sessionId = 'c111111111111111111111112';
+    const missingSessionId = 'nosuchsession123';
+    await withTitleHost(sessionId, () => accountSettingsParse({}), async fixture => withMcpClient(fixture.runtime, async client => {
+      const accepted = CallToolResultSchema.parse(await client.callTool({ name: 'action_execute',
+        arguments: { actionId: 'session.title.set', input: { sessionId, title: 'Updated title' } } }));
+      expect(accepted.isError, JSON.stringify(accepted)).not.toBe(true);
+      const refused = CallToolResultSchema.parse(await client.callTool({ name: 'action_execute',
+        arguments: { actionId: 'session.title.set', input: { sessionId: missingSessionId, title: 'No target' } } }));
+      expect(refused.isError).toBe(true);
+      const content = refused.content[0];
+      expect(content.type === 'text' ? JSON.parse(content.text) : null).toMatchObject({
+        errorCode: 'session_not_found', error: `Could not resolve Session: ${missingSessionId}`,
+      });
+      expect(fixture.persistedWrites()).toBe(1);
+    }));
+  });
+
+  it('preserves the typed Home refusal when a signed Session metadata read is denied', async () => {
+    const sessionId = 'c111111111111111111111112';
+    await withTitleHost(sessionId, () => accountSettingsParse({}), async fixture => withMcpClient(fixture.runtime, async client => {
+      fixture.refuseSessionRead();
+      const refused = CallToolResultSchema.parse(await client.callTool({ name: 'action_execute',
+        arguments: { actionId: 'session.title.set', input: { sessionId, title: 'Denied title' } } }));
+      expect(refused.isError).toBe(true);
+      const content = refused.content[0];
+      expect(content.type === 'text' ? JSON.parse(content.text) : null).toMatchObject({
+        errorCode: 'action_forbidden',
+        error: 'Home refused a request outside the scope of this approved Action. If the refusal repeats, report the Action ID.',
+        details: { requiredFact: 'verification_purpose' },
+      });
+      expect(fixture.persistedWrites()).toBe(0);
+    }));
   });
 
   it('refuses another Session’s mode and goal controls at the Plan Action ingress', async () => {

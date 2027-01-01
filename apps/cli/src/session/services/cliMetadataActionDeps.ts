@@ -338,7 +338,8 @@ export function createCliMetadataActionDeps(
       const mutate = () => updateSessionStateFieldForTarget({
         credentials,
         idOrPrefix: sessionId,
-        ...(botSettingChange ? { expectedSessionId: sessionId } : {}),
+        // The signed Home proof authorizes reads of this Session ID.
+        ...(botSettingChange || binding ? { expectedSessionId: sessionId } : {}),
         fieldId,
         value: contextIntent ?? value,
         metadataReason: `cli-${actionId}`,
@@ -362,7 +363,8 @@ export function createCliMetadataActionDeps(
         });
       if (!res.ok) {
         if (isOwnSessionWithoutKey(res.code, context, sessionId)) return SESSION_FIELD_LEFT_TO_OWN_PROCESS_V1;
-        return { ok: false, errorCode: res.code, error: res.error ?? res.code, ...(res.candidates ? { candidates: res.candidates } : {}),
+        const error = res.error ?? (res.code === 'session_not_found' ? `Could not resolve Session: ${sessionId}` : res.code);
+        return { ok: false, errorCode: res.code, error, ...(res.candidates ? { candidates: res.candidates } : {}),
           ...('effectAttempted' in res && res.effectAttempted === false ? { effectAttempted: false } : {}) };
       }
       if (fieldId === 'intent.workCapacityLimit' && write.offerWorkflowWorkCapacity) {
