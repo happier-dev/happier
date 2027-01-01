@@ -67,14 +67,15 @@ export function createComputerCaptureSource({ previousInputControl, ...input }: 
     ?? createManagedComputerDriver({ displayId: input.target.displayId, executablePath: input.executablePath, environment: input.environment, provider });
   /**
    * A driver program can end by itself. The read that notices says so; the next one starts a new program.
-   * After input without a known end the old program stays here, because choosing a window waits until it is gone.
+   * While input is going, or after input without a known end, the old program stays here: a new one could
+   * repeat a click, and choosing a window waits until the old one is gone.
    */
   async function readDriver<T>(read: (native: Awaited<ReturnType<typeof createManagedComputerDriver>>) => Promise<T>): Promise<T> {
     const current = getDriver();
     try {
       return await read(await current);
     } catch (error) {
-      if (!closed && !control.getStatus().uncertain && driver === current
+      if (control.getAdmissionFailure('human') === undefined && driver === current
         && readActionErrorCodeV1(error) === 'driver_unavailable') {
         driver = null;
         void current.then(native => native.close()).catch(() => undefined);

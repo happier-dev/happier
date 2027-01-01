@@ -677,6 +677,122 @@ describe.skipIf(process.platform !== 'linux')('computer source status projection
     } finally { release.resolve(undefined); await source.close(); }
   });
 
+  it('retains the input program when a concurrent permission read loses its connection', async () => {
+    const permissionRead = Promise.withResolvers<void>();
+    const permissionEntered = deferred<void>();
+    const clickEntered = deferred<void>();
+    const clickReply = deferred<void>();
+    const closeEntered = deferred<void>();
+    let clicks = 0;
+    native.call.mockImplementation(async ({ name }) => {
+      if (name === 'check_permissions') {
+        permissionEntered.resolve(undefined);
+        await permissionRead.promise;
+        return { structuredContent: { x11: true, xsend_event: true } };
+      }
+      if (name === 'click') {
+        if (++clicks === 1) {
+          clickEntered.resolve(undefined);
+          await clickReply.promise;
+        }
+        return { structuredContent: { effect: 'unverifiable' } };
+      }
+      return observation();
+    });
+    const source = createComputerCaptureSource({ sessionId: 'concurrent-permissions', target, executablePath: '/managed/cua-driver' });
+    try {
+      const capture = await source.observe();
+      const oldProgram = native.instances[0]!;
+      native.close.mockImplementation(async transport => {
+        if (transport === oldProgram) closeEntered.resolve(undefined);
+        else transport.onclose?.();
+      });
+      const permissions = source.readStatus().catch((error: unknown) => error);
+      await permissionEntered.promise;
+      const click = { kind: 'click', x: 1, y: 1 } as const;
+      const clicking = source.input(capture.captureId, click, 'agent');
+      await clickEntered.promise;
+      permissionRead.reject(new Error('Native connection lost'));
+      expect(await permissions).toMatchObject({ code: 'driver_unavailable' });
+      expect(await source.interrupt()).toMatchObject({ completion: 'unknown' });
+      expect(await clicking).toMatchObject({ status: 'interrupted', completion: 'unknown' });
+      expect(source.handBack()).toBe(true);
+
+      const nextPicture = await source.observe().then(
+        value => ({ capture: value }),
+        (error: unknown) => ({ error }),
+      );
+      const captureId = 'capture' in nextPicture ? nextPicture.capture.captureId : capture.captureId;
+      const nextClick = await source.input(captureId, click, 'agent');
+      expect({ programs: native.instances.length, clicks, nextPicture, nextClick }).toMatchObject({
+        programs: 1, clicks: 1, nextPicture: { error: { code: 'driver_unavailable' } },
+        nextClick: { status: 'failed', code: 'observation_required' },
+      });
+      expect(oldProgram.close).not.toHaveBeenCalled();
+
+      const retired = vi.fn();
+      const closing = source.close().then(retired);
+      await closeEntered.promise;
+      expect(retired).not.toHaveBeenCalled();
+      expect(native.instances).toHaveLength(1);
+      clickReply.resolve(undefined);
+      oldProgram.onclose?.();
+      await closing;
+      expect(retired).toHaveBeenCalledWith({ completion: 'unknown' });
+    } finally {
+      permissionRead.resolve();
+      clickReply.resolve(undefined);
+      for (const program of native.instances) program.onclose?.();
+      await source.close();
+    }
+  });
+
+  it('starts a new program for the pictures after a click whose end is known', async () => {
+    const clickEntered = deferred<void>();
+    const clickReply = deferred<void>();
+    let failPicture = false;
+    native.call.mockImplementation(async ({ name, arguments: args }) => {
+      if (name === 'click') {
+        clickEntered.resolve(undefined);
+        await clickReply.promise;
+        return { structuredContent: { effect: 'unverifiable' } };
+      }
+      if (failPicture && !args.display_only) return { isError: true, structuredContent: { code: 'driver_unavailable' } };
+      return observation();
+    });
+    const source = createComputerCaptureSource({ sessionId: 'concurrent-picture', target, executablePath: '/managed/cua-driver' });
+    try {
+      const capture = await source.observe();
+      const oldProgram = native.instances[0]!;
+      const click = { kind: 'click', x: 1, y: 1 } as const;
+      const clicking = source.input(capture.captureId, click, 'agent');
+      await clickEntered.promise;
+      failPicture = true;
+      await expect(source.observe()).rejects.toMatchObject({ code: 'driver_unavailable' });
+      await expect(source.observe()).rejects.toMatchObject({ code: 'driver_unavailable' });
+      expect(native.instances).toHaveLength(1);
+      expect(oldProgram.close).not.toHaveBeenCalled();
+      const interrupt = source.interrupt();
+      clickReply.resolve(undefined);
+      expect(await interrupt).toEqual({ active: true, completion: 'known' });
+      expect(await clicking).toMatchObject({ status: 'interrupted', completion: 'known' });
+      expect(source.handBack()).toBe(true);
+
+      native.call.mockImplementation(async ({ name }, program) => name === 'click'
+        ? { structuredContent: { effect: 'unverifiable' } }
+        : program === oldProgram ? { isError: true, structuredContent: { code: 'driver_unavailable' } }
+          : observation());
+      // This read notices the ended program; the next one starts the new one.
+      await expect(source.observe()).rejects.toMatchObject({ code: 'driver_unavailable' });
+      const nextPicture = await source.observe();
+      expect(native.instances).toHaveLength(2);
+      expect(await source.input(nextPicture.captureId, click, 'agent')).toMatchObject({ status: 'dispatched' });
+    } finally {
+      clickReply.resolve(undefined);
+      await source.close();
+    }
+  });
+
   it('streams actual agent activity and takeover settlement without using image cadence', async () => {
     const captured = deferred<ReturnType<typeof observation>>();
     const dispatched = deferred<void>();
