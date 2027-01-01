@@ -48,6 +48,9 @@ import { t } from '@/text';
 import { getErrorMessage } from '@/utils/errors/getErrorMessage';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
+/** What the Run a plan came from answered: its newest plan was compared, or its computer no longer has it. */
+type RunSourceKind = 'checked' | 'gone';
+
 function buildRecommendedBackend(title: string | null) {
     return title ? {
         label: { id: 'structured-plan-recommendedBackend:label', text: t('session.planOutput.recommendedBackend') },
@@ -240,17 +243,17 @@ export function PlanOutputMessageCard(props: PlanOutputMessageCardProps) {
     const mayReadRetainedSource = Boolean(retained && props.canSendMessages && !isSharedTranscript
         && !startedPlan && !declined && !changed && !queued && !observedTurnId);
     const [openedSource, setOpenedSource] = React.useState<{
-        plan: PlanOutputV1; sessionId: string; binding: typeof binding; kind: 'checked' | 'gone';
+        plan: PlanOutputV1; sessionId: string; binding: typeof binding; kind: RunSourceKind;
     }>();
     const sourceChecked = openedSource && openedSource.plan === retained
         && openedSource.sessionId === sessionId && openedSource.binding === binding ? openedSource.kind : undefined;
-    const recordSource = React.useCallback((kind: NonNullable<typeof sourceChecked>) => {
+    const recordSource = React.useCallback((kind: RunSourceKind) => {
         if (retained) setOpenedSource({ plan: retained, sessionId, binding, kind });
     }, [binding, retained, sessionId]);
     React.useEffect(() => {
         if (!retained || !mayReadRetainedSource || !presented || sourceChecked) return;
         const reading = new AbortController();
-        const tellCard = (kind: NonNullable<typeof openedSource>['kind']) => {
+        const tellCard = (kind: RunSourceKind) => {
             if (!reading.signal.aborted && (!binding || binding.isCurrent())) recordSource(kind);
         };
         void readNewestRunPlan(sessionId, retained.runRef.runId, { serverId, scope: binding?.scope, signal: reading.signal }).then(
