@@ -41,7 +41,7 @@ import { readWorkflowSourceDefinitionId, type WorkflowRunAcceptedContextV1, type
 import { isInternalTaskReferenceV1 } from '@happier-dev/triage-protocol/v1';
 import { createWorkflowRunUsageAccumulatorV1, isWorkflowNotSetUpCodeV1, WORKFLOW_TESTS_FAILED } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WORKFLOW_RUN_WORKER_REPORT_STATES_V1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
-import { EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1, EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ClipboardWriteResultSchema } from '@happier-dev/protocol/actions/clipboardActionFamily';
 import { WorkflowResultContractSchema, workflowDefinitionInvocationBlocksV1 } from '@happier-dev/protocol/workflows/workflowV1';
@@ -496,7 +496,7 @@ export function WorkflowRunScreen(props: Readonly<{
 
 const selectSessionMachineId = (session: Session | null): string | null =>
     session === null ? null : resolveSessionMachineId(readSessionOwnerMetadataView(session));
-const sameReportComputerPresence = (left: MachinePresenceSummary, right: MachinePresenceSummary): boolean =>
+const sameNamedComputerPresence = (left: MachinePresenceSummary, right: MachinePresenceSummary): boolean =>
     left.presenceOnline === right.presenceOnline && left.name === right.name;
 const selectMachineId = (machine: Machine | null): string | null => machine?.id ?? null;
 const selectMachineConfirmedUnmanaged = (machine: Machine | null): boolean => machine?.managedMachineRef === null;
@@ -1255,7 +1255,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         ? summary.origin.originSessionId ?? '' : '';
     const originMachineId = useSessionSelector(pendingOriginSessionId, activeAccountScope?.serverId, selectSessionMachineId);
     const originMachinePresence = useMachinePresenceSummary(activeAccountScope?.serverId, originMachineId,
-        accountLifetime, sameReportComputerPresence);
+        accountLifetime, sameNamedComputerPresence);
     const originReportWaitingForComputer = originMachineId !== null && originMachinePresence.presenceOnline === false
         ? { machineId: originMachineId, machineName: originMachinePresence.name } : null;
     // The approvals this Run's result publication waits on, read from the approval inventory for the viewed Run only.
@@ -2058,6 +2058,18 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const selectedProgress = selectedInvocationId === null
         ? null
         : visibleProgressByInvocationId.get(selectedInvocationId) ?? null;
+    const selectedExecution = selectedProgress?.execution;
+    const startingSessionId = activelyViewed && !historyOnly && summary?.state === 'running'
+        && selectedInvocation?.lifecycle === 'admitting' && selectedProgress?.blockKind === 'action'
+        && selectedExecution?.kind === 'action' && selectedExecution.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1
+        && typeof selectedExecution.input.sessionId === 'string' ? selectedExecution.input.sessionId : '';
+    const actionMachineId = useSessionSelector(startingSessionId, activeAccountScope?.serverId, selectSessionMachineId);
+    const actionMachinePresence = useMachinePresenceSummary(activeAccountScope?.serverId, actionMachineId,
+        accountLifetime, sameNamedComputerPresence);
+    const selectedInvocationComputerWait = actionMachineId !== null && actionMachinePresence.presenceOnline === false
+        ? actionMachinePresence.name === null ? t('workflows.run.waitsForMachineOnlineUnknown')
+            : t('workflows.run.waitsForMachineOnline', { machine: actionMachinePresence.name })
+        : null;
     const selectedGenerationPreviousId = selectedInvocation?.lifecycle === 'running' && selectedProgress?.blockKind === 'step'
         ? selectedProgress.previousAttemptRecordId ?? null : null;
     const selectedOpenPrContext = React.useMemo(() => {
@@ -3319,6 +3331,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 locatorRepair={locatorRepair}
                 testFilm={testFilm}
                 selectedInvocationProgress={selectedProgress}
+                selectedInvocationComputerWait={selectedInvocationComputerWait}
                 selectedRelatedExecution={selectedRelatedExecution}
                 selectedInvocationRecoveryAvailability={selectedInvocationId === null
                     ? null

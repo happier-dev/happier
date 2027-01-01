@@ -400,6 +400,7 @@ export type WorkflowRunContentProps = Readonly<{
     /** The film of the test the open step belongs to. */
     testFilm?: WorkflowTestFilmInput | null;
     selectedInvocationProgress?: WorkflowProgressEnvelopeV1 | null;
+    selectedInvocationComputerWait?: string | null;
     /** The exact prior execution related to a human Wait, resolved by the Run read owner. */
     selectedRelatedExecution?: Readonly<{
         execution: NonNullable<WorkflowProgressEnvelopeV1['execution']>;
@@ -1628,7 +1629,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         execution: props.selectedInvocationProgress?.execution,
         wait: props.selectedInvocationProgress?.wait,
         machine: machineLabel === null ? null : { name: machineLabel, reachable: props.machineReachable },
-    });
+    }) ?? props.selectedInvocationComputerWait ?? null;
     const workspaceSourceLabel = workspaceSourceBlockLabel === null
         ? null
         : formatWorkflowWorkspaceSourceLabel(

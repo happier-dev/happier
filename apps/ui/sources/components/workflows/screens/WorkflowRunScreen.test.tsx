@@ -54,7 +54,7 @@ import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { createWorkflowAccountRunActionOwner, getActionSpec, actionSpecToActionDefinitionV1, type WorkflowAccountRunActionDeps } from '@happier-dev/protocol/actions';
 import { WorkflowRunGetResultV1Schema, type WorkflowInvocationGetResultV1, type WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkflowRunRecipientCensusResponseV1Schema} from '@happier-dev/protocol/workflows/workflowRunKeyV1';
-import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, REVIEW_START_ACTION_ID_V1, SUBAGENTS_DELEGATE_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SUBAGENTS_DELEGATE_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { DISCUSSION_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/idsV1';
 import { buildMentionRefForKindV1, MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import { ARTIFACT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
@@ -321,7 +321,8 @@ vi.mock('@/text', async () => {
         // One built-in step has a translated name, so a page that shows the admitted English one is told apart.
         getTranslationValue: (key) => key === 'workflows.builtins.previewSteps.builtin:improve-through-experiments.visitor-pr' ? 'Translated pull request step' : undefined,
         translate: (key, params) =>
-        key === 'workflows.start.agentForStep' || key === 'workflows.run.failedStepOnlySentence' ? `${key}: ${params?.step}`
+        key === 'workflows.run.waitsForMachineOnline' ? `${key}: ${params?.machine}`
+        : key === 'workflows.start.agentForStep' || key === 'workflows.run.failedStepOnlySentence' ? `${key}: ${params?.step}`
             // Which file or computer a line names is what these pages are judged by.
             : key.startsWith('workflows.destination.repository.waiting') ? `${key}: ${params?.file ?? params?.files}`
             : key === 'session.collaboration.discussion.controls.writeTo' ? `${key}: ${params?.name}`
@@ -4002,6 +4003,46 @@ describe('WorkflowRunScreen', () => {
         if (state === 'skipped') expect(screen.findHostByTestId('workflow-run-quiet-skipped-summary')).not.toBeNull();
         expect(readContentProps()?.errorLabel != null).toBe(reported);
         expect(screen.findHostByTestId('workflow-run-flow-unavailable') !== null).toBe(reported);
+    });
+
+    it('names the Session’s offline computer while the selected message step is starting', async () => {
+        const run = createWorkflowRunSummaryFixture({ state: 'running', workflowCustodyState: 'settled', origin: { kind: 'direct' } });
+        const root = createWorkflowInvocationIndexFixture({ id: '33333333-3333-4333-8333-333333333333', lifecycle: 'running' });
+        const step = createWorkflowInvocationIndexFixture({ id: '44444444-4444-4444-8444-444444444444',
+            parentRecordId: root.id, sequence: '1', lifecycle: 'admitting' });
+        const sessionId = 'lender-session';
+        const definition = createWorkflowDefinitionFixture({ blocks: [{ kind: 'action', id: 'ask-lender',
+            actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, input: { sessionId: { kind: 'literal', value: sessionId },
+                message: { kind: 'literal', value: 'What did you find?' }, reply: { kind: 'literal', value: 'wait' } } }] });
+        // The coordinator records these resolved Action operands before it dispatches the message.
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', blockKind: 'action',
+            attempt: step.attempt, logicalInvocationRecordId: step.id, invocationPath: { blockId: 'ask-lender', scope: [] },
+            execution: { kind: 'action', actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1,
+                actionRequestId: 'ask-request', localInputId: 'ask-input', input: { sessionId, message: 'What did you find?', reply: 'wait' } } });
+        const invocation = { index: step, parentRevision: run.revision, progress };
+        detailActions.getInvocation.mockResolvedValue({ invocation });
+        const target = createAnsweredMachineFixture({ id: 'lender-machine', active: true, activeAt: Date.now(),
+            metadata: { ...createMachineFixture().metadata!, displayName: 'Lender' } });
+        const host = createAnsweredMachineFixture({ id: run.machineId!, active: true, activeAt: target.activeAt });
+        homeComputer = path => path === '/v1/machines' ? [host, target].map(machine =>
+            createPlainMachineRowFixture({ id: machine.id, accountId: 'account-a', machine })) : undefined;
+        const screen = await renderRunScreen({ run, definition, invocations: [root, step], invocationDetails: [invocation] });
+        await vi.waitFor(() => expect(readContentProps()?.run.id).toBe(run.id));
+        await act(async () => readContentProps()?.onSelectInvocation(step.id));
+        const source = { sourceServerId: servedHomeId, sourceAccountId: 'account-a' };
+        const store = getStorage();
+        await act(async () => {
+            store.getState().applySessions([createSessionFixture({ id: sessionId, serverId: servedHomeId,
+                metadata: { path: '/lender/project', host: 'lender.local', machineId: target.id } })]);
+            store.getState().applyMachines([host, target], false, source);
+        });
+        await vi.waitFor(() => expect(readContentProps()?.selectedInvocationProgress?.execution).toMatchObject({ input: { sessionId } }));
+        const words = 'workflows.run.waitsForMachineOnline: Lender';
+        expect(screen.getTextContent()).not.toContain(words);
+        await act(async () => store.getState().applyMachineActivityUpdates([{ id: target.id, active: false, activeAt: target.activeAt }], source));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(words));
+        await act(async () => store.getState().applyMachineActivityUpdates([{ id: target.id, active: true, activeAt: target.activeAt + 2_000 }], source));
+        expect(screen.getTextContent()).not.toContain(words);
     });
 
     it('waits for the scheduled report’s conversation computer until it reconnects or the report is acknowledged', async () => {
