@@ -821,7 +821,7 @@ run_there() {
     "$folder node apps/cli/scripts/typesOfFiles.mjs "*|"$folder pnpm exec oxlint "*|"$folder node_modules/.bin/oxlint "*) size=small large='' ;;
     *.test.[cmjt]*|*.spec.[cmjt]*)
       size=small
-      files=$(grep -oE '[^ /]+\.(test|spec)\.[cmjt]+' <<<"$*" | sort -u); named=$(grep -c . <<<"$files")
+      files=$(grep -oE '[^ /]+\.(test|spec)\.[cmjt]+sx?' <<<"$*" | sort -u); named=$(grep -c . <<<"$files")
       [ "$named" -gt 3 ] || brief=yes
       # One to three files get a small place, whatever was asked, until one of them was stopped there at 8 GB. --large counts
       # when a script around them may build something first. Of 24 slow journeys on 1 January 2027, 16 stayed below 8 GB.
