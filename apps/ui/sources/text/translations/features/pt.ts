@@ -10162,6 +10162,7 @@ const pt: typeof en = {
             which: 'Que limite',
             amount: 'Quantidade',
             amountMinutes: 'Quantidade, em minutos',
+            unfinished: ({ amount }: { amount: string }) => `Uma reposição anterior de ${amount} parou no meio. Isto a conclui, e ninguém a recebe duas vezes.`,
             note: 'Nota',
             optional: 'opcional',
             recorded: 'Fica registado em Atividade',

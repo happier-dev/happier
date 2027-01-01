@@ -10168,6 +10168,7 @@ const ca: typeof en = {
             which: 'Quin límit',
             amount: 'Quantitat',
             amountMinutes: 'Quantitat, en minuts',
+            unfinished: ({ amount }: { amount: string }) => `Un restabliment anterior de ${amount} es va quedar a mitges. Això l’acaba i ningú no el rep dues vegades.`,
             note: 'Nota',
             optional: 'opcional',
             recorded: 'Queda registrat a Activitat',

@@ -844,6 +844,7 @@ export const en = {
             which: 'Which limit',
             amount: 'Amount',
             amountMinutes: 'Amount, in minutes',
+            unfinished: ({ amount }: { amount: string }) => `An earlier reset of ${amount} stopped partway. This finishes it, and nobody gets it twice.`,
             note: 'Note',
             optional: 'optional',
             recorded: 'Recorded in Activity',

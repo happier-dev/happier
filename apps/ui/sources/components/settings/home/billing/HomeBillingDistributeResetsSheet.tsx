@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import type { HomeBillingBulkPreviewResultV1 } from '@happier-dev/protocol/home/governance';
 import {
   HappierField,
   HappierMetadata,
@@ -56,7 +57,7 @@ type Phase =
 
 type Count =
   | Readonly<{ kind: 'counting' }>
-  | Readonly<{ kind: 'counted'; count: number }>
+  | Readonly<{ kind: 'counted'; metric: PlanQuotaMetric; result: HomeBillingBulkPreviewResultV1 }>
   | Readonly<{ kind: 'failed' }>;
 
 /** The amount the person types, in the meter's own words (voice in minutes), as the Home's unit. */
@@ -64,6 +65,11 @@ function toMeterUnits(metric: PlanQuotaMetric, typed: string): number | null {
   const value = Number(typed.trim());
   if (!Number.isInteger(value) || value <= 0) return null;
   return fromDisplayUnits(metric, value);
+}
+
+function formatResetAmount(metric: PlanQuotaMetric, amount: number): string {
+  const formatted = formatWithCachedNumberFormatter(amount);
+  return metric === 'voice_seconds' ? `${formatted} ${t('planSurface.quota.minutesUnit')}` : formatted;
 }
 
 /**
@@ -92,8 +98,7 @@ export function HomeBillingDistributeResetsSheet(
   const [metric, setMetric] = React.useState<PlanQuotaMetric>(
     PLAN_QUOTA_MONTH_METRICS[0]!,
   );
-  const [amount, setAmount] = React.useState('');
-  const [note, setNote] = React.useState('');
+  const [{ amount, note }, setDraft] = React.useState({ amount: '', note: '' });
   const [phase, setPhase] = React.useState<Phase>({ kind: 'edit' });
   const [message, setMessage] = React.useState<string | null>(null);
   const [count, setCount] = React.useState<Count>({ kind: 'counting' });
@@ -105,13 +110,20 @@ export function HomeBillingDistributeResetsSheet(
     }),
     [filter.nearLimit, filter.planId, filter.source],
   );
-  const units = toMeterUnits(metric, amount);
-  const trimmedNote = note.trim();
-  // One batch per reset as written: a retry of the same reset keeps it; changing what is reset starts a new one.
-  const batchKey = JSON.stringify([bulkFilter, metric, units, trimmedNote]);
-  const batch = React.useRef({ key: batchKey, id: randomUUID() });
-  if (batch.current.key !== batchKey)
+  const preview = count.kind === 'counted' && count.metric === metric ? count.result : null;
+  const unfinished = preview?.unfinished;
+  const displayAmount = Number(amount.trim());
+  const continuing = unfinished && displayAmount === unfinished.amount / fromDisplayUnits(metric, 1)
+    ? unfinished
+    : undefined;
+  const units = continuing?.amount ?? toMeterUnits(metric, amount);
+  const applyNote = continuing ? continuing.note : note.trim() || undefined;
+  // One id per new reset as written. Retrying a continued reset uses the Home's id.
+  const batchKey = JSON.stringify([bulkFilter, metric, units, applyNote]);
+  const batch = React.useRef<{ key: string; id: string } | null>(null);
+  if (!batch.current || batch.current.key !== batchKey)
     batch.current = { key: batchKey, id: randomUUID() };
+  const batchId = continuing?.batchId ?? batch.current.id;
 
   React.useEffect(() => {
     const controller = new AbortController();
@@ -123,17 +135,24 @@ export function HomeBillingDistributeResetsSheet(
       grant: { meter: metric, amount: 1 },
     }).then((outcome) => {
       if (controller.signal.aborted) return;
-      setCount(
-        outcome.kind === 'succeeded'
-          ? { kind: 'counted', count: outcome.value.matchCount }
-          : { kind: 'failed' },
-      );
+      if (outcome.kind !== 'succeeded') {
+        setCount({ kind: 'failed' });
+        return;
+      }
+      setCount({ kind: 'counted', metric, result: outcome.value });
+      const { unfinished } = outcome.value;
+      if (unfinished) {
+        setDraft((draft) => draft.amount || draft.note ? draft : {
+          amount: String(unfinished.amount / fromDisplayUnits(metric, 1)),
+          note: unfinished.note ?? '',
+        });
+      }
     });
     return () => controller.abort();
   }, [bulkFilter, metric, scope]);
 
-  const matchCount = count.kind === 'counted' ? count.count : null;
-  const ready = units !== null && matchCount !== null && matchCount > 0;
+  const matchCount = preview?.matchCount ?? null;
+  const ready = units !== null && (continuing !== undefined || (matchCount !== null && matchCount > 0));
 
   const apply = React.useCallback(async () => {
     if (!ready || units === null || phase.kind !== 'edit') return;
@@ -143,8 +162,8 @@ export function HomeBillingDistributeResetsSheet(
       scope,
       filter: bulkFilter,
       grant: { meter: metric, amount: units },
-      ...(trimmedNote ? { note: trimmedNote } : {}),
-      batchId: batch.current.id,
+      ...(applyNote === undefined ? {} : { note: applyNote }),
+      batchId,
     });
     if (outcome.kind === 'succeeded')
       return setPhase({
@@ -158,6 +177,8 @@ export function HomeBillingDistributeResetsSheet(
     }
     setMessage(homeGovernanceFailureNotice(outcome.failure).body);
   }, [
+    applyNote,
+    batchId,
     bulkFilter,
     metric,
     onApprovalPending,
@@ -165,7 +186,6 @@ export function HomeBillingDistributeResetsSheet(
     phase.kind,
     ready,
     scope,
-    trimmedNote,
     units,
   ]);
 
@@ -264,9 +284,7 @@ export function HomeBillingDistributeResetsSheet(
 
   if (done) {
     // The receipt of what every match got; the head says until when and where to see who.
-    const added = `+${formatWithCachedNumberFormatter(
-      Number(amount.trim()),
-    )}${metric === 'voice_seconds' ? ` ${t('planSurface.quota.minutesUnit')}` : ''}`;
+    const added = `+${formatResetAmount(metric, displayAmount)}`;
     return (
       <CorePluginUiPresentationScope>
         <View
@@ -339,10 +357,8 @@ export function HomeBillingDistributeResetsSheet(
               style={styles.secondary}
               testID="home-billing-bulk-count"
             >
-              {count.kind === 'counted'
-                ? t('homeGovernance.billing.bulk.matchCount', {
-                    count: count.count,
-                  })
+              {matchCount !== null
+                ? t('homeGovernance.billing.bulk.matchCount', { count: matchCount })
                 : count.kind === 'failed'
                   ? t('homeGovernance.billing.bulk.countFailed')
                   : t('homeGovernance.billing.bulk.counting')}
@@ -374,12 +390,17 @@ export function HomeBillingDistributeResetsSheet(
           <HappierTextField
             label={t('homeGovernance.billing.bulk.amount')}
             value={amount}
-            onChangeText={setAmount}
+            onChangeText={(amount) => setDraft((draft) => ({ ...draft, amount }))}
             keyboardType="numeric"
             disabled={busy}
             theme={pluginTheme}
             testID="home-billing-bulk-amount"
           />
+          {continuing ? (
+            <Text variant="body" style={styles.secondary} testID="home-billing-bulk-unfinished">
+              {t('homeGovernance.billing.bulk.unfinished', { amount: formatResetAmount(metric, displayAmount) })}
+            </Text>
+          ) : null}
         </HappierField>
         <HappierField
           label={t('homeGovernance.billing.bulk.note')}
@@ -388,9 +409,9 @@ export function HomeBillingDistributeResetsSheet(
         >
           <HappierTextField
             label={t('homeGovernance.billing.bulk.note')}
-            value={note}
-            onChangeText={setNote}
-            disabled={busy}
+            value={continuing ? continuing.note ?? '' : note}
+            onChangeText={(note) => setDraft((draft) => ({ ...draft, note }))}
+            disabled={busy || continuing !== undefined}
             theme={pluginTheme}
             testID="home-billing-bulk-note"
           />

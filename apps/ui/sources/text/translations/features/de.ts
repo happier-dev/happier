@@ -10177,6 +10177,7 @@ const de: typeof en = {
             which: 'Welches Limit',
             amount: 'Menge',
             amountMinutes: 'Menge in Minuten',
+            unfinished: ({ amount }: { amount: string }) => `Ein früherer Reset mit ${amount} ist auf halbem Weg stehen geblieben. Hiermit wird er abgeschlossen, und niemand bekommt ihn doppelt.`,
             note: 'Notiz',
             optional: 'optional',
             recorded: 'Wird in Aktivität festgehalten',

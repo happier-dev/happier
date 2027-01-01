@@ -10201,6 +10201,7 @@ const fr: typeof en = {
             which: 'Quelle limite',
             amount: 'Quantité',
             amountMinutes: 'Quantité, en minutes',
+            unfinished: ({ amount }: { amount: string }) => `Une réinitialisation précédente de ${amount} s’est arrêtée en cours de route. Ceci la termine, et personne ne la reçoit deux fois.`,
             note: 'Note',
             optional: 'facultatif',
             recorded: 'Consigné dans Activité',

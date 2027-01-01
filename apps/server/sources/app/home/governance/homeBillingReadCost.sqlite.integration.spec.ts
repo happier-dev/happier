@@ -93,7 +93,8 @@ it('keeps sparse issue queue and near-limit People reads bounded by pages', asyn
             meter: 'hosted_ingress_events',
         }));
         expect(preview).toEqual({ status: 'ok', result: { matchCount: 3 } });
-        expect(statements.filter(statement => /^\s*SELECT\b/i.test(statement))).toHaveLength(2);
+        expect(statements.filter(statement => /^\s*SELECT\b/i.test(statement))).toHaveLength(3);
+        expect(statements.filter(statement => /^\s*SELECT\b.*\bUsageGrantBatch\b/i.test(statement))).toHaveLength(1);
         expect(statements.filter(statement => /^\s*SELECT\s+COUNT\(\*\)/i.test(statement))).toHaveLength(1);
 
         const selectedNear = await client.$transaction(tx => listHomeBillingPeopleInTx(tx, {

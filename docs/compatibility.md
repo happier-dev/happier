@@ -1427,6 +1427,11 @@ requests when the target can receive a grant. Older strict Homes reject the new
 payer field. Upgrade the Home and its Apps or Action clients together.
 
 Home Billing reset preview and apply accept the People `nearLimit` filter.
+Preview can also include `unfinished` for the actor's newest running batch with
+the same meter and People filter in the current UTC usage period. To continue it,
+send its `batchId`, `amount`, and optional `note` with that meter and filter.
+Clients can read a preview without `unfinished`. Upgrade the Home and its Apps
+or Action clients together because older strict response schemas reject the field.
 Cancellation accepts an explicit `grant` or `polar` target. The App sends the
 grant's ID from the People read when available. An expired or replaced grant
 returns `409 home_billing_plan_changed`. Older callers can still cancel a grant

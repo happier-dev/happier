@@ -373,6 +373,11 @@ export const HomeBillingBulkApplyInputV1Schema = lazyZodSchema(() => z.strictObj
 }));
 export const HomeBillingBulkPreviewResultV1Schema = lazyZodSchema(() => z.strictObject({
   matchCount: z.number().check(z.int(), z.minimum(0)),
+  unfinished: z.optional(z.strictObject({
+    batchId: HomeBillingBulkApplyInputV1Schema.shape.batchId,
+    amount: HomeBillingBulkInputV1Schema.shape.grant.shape.amount,
+    note: HomeBillingBulkInputV1Schema.shape.note,
+  })),
 }));
 export const HomeBillingBulkApplyResultV1Schema = lazyZodSchema(() => z.strictObject({
   batchId: z.string().check(z.minLength(1)),

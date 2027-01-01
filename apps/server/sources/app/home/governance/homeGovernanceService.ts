@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 
 import type { HomeSessionDefaultsProjectionV1 } from '@happier-dev/protocol/home/governance/projection';
 import { decodeKeysetCursorV1, encodeKeysetCursorV1, readKeysetCursorIdV1, readKeysetCursorTextV1 } from '@happier-dev/protocol/pagination/keysetCursorV1';
-import { HOME_ACCOUNT_DETAIL_RECENT_EVENTS_LIMIT_V1, HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1, HOME_ACCOUNT_PAGE_LIMIT_MAX_V1, isActiveHomeAccountStatus, type HomeAccountDetailV1, type HomeAccountListResultV1, type HomeBillingPeopleListResultV1, type HomeAccountPickerRowV1, type HomeAccountRowV1, type HomeAccountSearchScopeV1, type HomeAuthenticationPolicyReadV1, type HomeBillingPlanCancelInputV1, type HomeBillingPlanCancelResultV1, type HomeBillingPlanSetInputV1, type HomeRoleV1 } from '@happier-dev/protocol/home/governance';
+import { HOME_ACCOUNT_DETAIL_RECENT_EVENTS_LIMIT_V1, HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1, HOME_ACCOUNT_PAGE_LIMIT_MAX_V1, isActiveHomeAccountStatus, type HomeAccountDetailV1, type HomeAccountListResultV1, type HomeBillingPeopleListResultV1, type HomeBillingBulkPreviewResultV1, type HomeAccountPickerRowV1, type HomeAccountRowV1, type HomeAccountSearchScopeV1, type HomeAuthenticationPolicyReadV1, type HomeBillingPlanCancelInputV1, type HomeBillingPlanCancelResultV1, type HomeBillingPlanSetInputV1, type HomeRoleV1 } from '@happier-dev/protocol/home/governance';
 import { normalizeVerifiedEmail } from '@happier-dev/protocol/auth/verifiedEmail';
 import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { HomeBillingQueueIssueV1Schema, homeBillingIssueResyncs, isHomeBillingEvidenceIssue, type HomeBillingQueueCountsV1, type HomeBillingQueueIssueV1, type HomeBillingQueueListResultV1 } from '@happier-dev/protocol/home/governance';
@@ -44,6 +44,7 @@ import { readAccountEntitlementPageInTx, readHostedAccountLimitsInTx } from "@/a
 import { countEligibleBulkQuotaRecipientsInTx, readAccountEntitlementSqlRowsInTx, readEffectiveAccountPlanPageInTx, readProjectedEffectiveAccountPlanIdInTx } from "@/app/plans/accountEntitlementSql";
 import { resolveAccountQuotaOwner } from "@/app/plans/accountQuotaOwner";
 import { readAccountQuotaSnapshotInTx } from "@/app/plans/planQuotaSnapshot";
+import { formatUtcUsagePeriod, utcUsagePeriodExpiresAt } from "@/app/plans/hostedUsageBucket";
 import { adjustPrepaidCreditsInTx, readPrepaidBalanceInTx, type PrepaidCreditMeter } from "@/app/plans/creditLedgerFacade";
 import { activePlanGrantWhere, readActivePlanGrantInTx, reconcileLocalBillingInTx } from "@/app/billing/reconcileBilling";
 import { providerPlanProjectionSelect, readProviderPlanCandidatesInTx } from "@/app/billing/providerPlanCandidates";
@@ -424,7 +425,7 @@ export async function previewHomeBillingBulkInTx(tx: Tx, input: Readonly<{
     meter: string;
     env: NodeJS.ProcessEnv;
     now: Date;
-}>): Promise<HomeGovernanceResult<Readonly<{ matchCount: number }>>> {
+}>): Promise<HomeGovernanceResult<HomeBillingBulkPreviewResultV1>> {
     const actor = await readHomeGovernanceAccountInTx(tx, input.actorAccountId);
     if (!actor || !resolveHomeGovernanceAuthority(actor).manageHomeSettings) {
         return { status: "rejected", code: "home_governance_forbidden" };
@@ -434,6 +435,29 @@ export async function previewHomeBillingBulkInTx(tx: Tx, input: Readonly<{
     }
     const matches = await countEligibleBulkQuotaRecipientsInTx(tx, { ...input.filter, env: input.env, now: input.now });
     if (!matches.ok) return { status: "rejected", code: "home_billing_quota_unavailable" };
+    const batches = await tx.usageGrantBatch.findMany({
+        where: {
+            issuedByAccountId: input.actorAccountId,
+            meter: input.meter,
+            status: "running",
+            createdAt: {
+                gte: new Date(`${formatUtcUsagePeriod(input.now)}-01T00:00:00Z`),
+                lt: utcUsagePeriodExpiresAt(input.now),
+            },
+        },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        select: { id: true, amount: true, selection: true },
+    });
+    for (const { id, amount, selection } of batches) {
+        if (!selection || typeof selection !== "object" || Array.isArray(selection)
+            || !isDeepStrictEqual(selection.filter, input.filter)) continue;
+        const { note } = selection;
+        if (note !== undefined && typeof note !== "string") continue;
+        return { status: "ok", result: {
+            matchCount: matches.count,
+            unfinished: { batchId: id, amount, ...(note === undefined ? {} : { note }) },
+        } };
+    }
     return { status: "ok", result: { matchCount: matches.count } };
 }
 

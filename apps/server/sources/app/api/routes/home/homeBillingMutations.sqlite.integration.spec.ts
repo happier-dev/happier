@@ -1859,7 +1859,7 @@ describe("Home billing mutations", () => {
         }
     });
 
-    it("completes both pages of a resumed bulk grant in its admitted UTC month", async () => {
+    it.each(["same period", "next period"] as const)("completes an interrupted bulk reset in the admitted month (%s)", async (period) => {
         const provider = getDbProviderFromEnv(process.env, "sqlite");
         let mysql: import("mariadb").Connection | undefined;
         const removeInterruption = () => {
@@ -1881,7 +1881,10 @@ describe("Home billing mutations", () => {
             vi.useFakeTimers({ toFake: ["Date"] });
             vi.setSystemTime(admittedAt);
             const owner = await db.account.create({ data: {
-                publicKey: "billing-bulk-month-owner", homeRole: "owner", encryptionMode: "plain",
+                publicKey: `billing-bulk-month-owner-${period}`, homeRole: "owner", encryptionMode: "plain",
+            } });
+            const otherOwner = await db.account.create({ data: {
+                publicKey: `billing-bulk-month-other-${period}`, homeRole: "owner", encryptionMode: "plain",
             } });
             const firstPage = Array.from({ length: USAGE_GRANT_BATCH_OWNER_CHUNK_SIZE }, (_, index) =>
                 `billing-bulk-month-a-${String(index).padStart(3, "0")}`);
@@ -1910,28 +1913,72 @@ describe("Home billing mutations", () => {
                 await db.$executeRaw`ALTER TABLE "UsageGrant" ADD CONSTRAINT "interrupt_bulk_second_page"
                     CHECK ("ownerId" <> 'billing-bulk-month-z')`;
             }
-            const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" },
+            const issueToken = (accountId: string) => auth.createToken(accountId, undefined, { signIn: { none: "readiness" },
                 kind: "account", authority: "present_user",
                 authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
             });
-            const batchId = "billing-bulk-month-resume";
+            const token = await issueToken(owner.id);
+            const batchId = `billing-bulk-month-resume-${period}`;
+            const olderBatchId = "billing-bulk-month-older";
             const grant = { meter: "hosted_ingress_events", amount: 25_000 };
-            const apply = () => app.inject({ method: "POST", url: "/v1/home/billing/bulk/apply",
-                headers: { authorization: `Bearer ${token}` }, payload: { batchId, filter: { source }, grant },
+            const filter = { source };
+            const note = "Outage recovery";
+            const post = (action: "apply" | "preview", payload: object, bearer = token) => app.inject({
+                method: "POST", url: `/v1/home/billing/bulk/${action}`,
+                headers: { authorization: `Bearer ${bearer}` }, payload,
             });
+            const apply = (id = batchId, resumedGrant = grant, resumedNote = note) =>
+                post("apply", { batchId: id, filter, grant: resumedGrant, note: resumedNote });
+            const preview = async (selection = filter, meter = grant.meter, bearer = token) => {
+                const reply = await post("preview", { filter: selection, grant: { meter, amount: 1 } }, bearer);
+                expect(reply.statusCode, reply.body).toBe(200);
+                return HomeBillingBulkPreviewResultV1Schema.parse(reply.json());
+            };
             expect((await apply()).statusCode).toBe(500);
             expect(await db.usageGrant.count({ where: { batchId } })).toBe(firstPage.length);
             expect(await db.usageGrantBatch.findUnique({ where: { id: batchId }, select: { cursor: true } }))
                 .toEqual({ cursor: firstPage.at(-1) });
             await removeInterruption();
-            vi.setSystemTime(new Date("2026-02-01T00:01:00Z"));
-            const complete = await apply();
+            const expectedOwners = [...firstPage, lastOwner];
+            const grantedOwners = (id: string) => db.usageGrant.findMany({
+                where: { batchId: id }, select: { ownerId: true, amount: true }, orderBy: { ownerId: "asc" },
+            });
+            const expectedGrants = expectedOwners.map(ownerId => ({ ownerId, amount: grant.amount }));
+            let complete;
+            if (period === "same period") {
+                await db.usageGrantBatch.create({ data: {
+                    id: olderBatchId, meter: grant.meter, amount: 1, status: "running",
+                    selection: { filter }, issuedByAccountId: owner.id, createdAt: new Date("2026-01-15T12:00:00Z"),
+                } });
+                expect(await preview(filter, grant.meter, await issueToken(otherOwner.id))).toEqual({ matchCount: expectedOwners.length });
+                expect(await preview({ source: "other_source" })).toEqual({ matchCount: 0 });
+                expect(await preview(filter, "analytics_events")).toEqual({ matchCount: expectedOwners.length });
+                const reopened = await preview();
+                expect(reopened).toEqual({ matchCount: expectedOwners.length, unfinished: { batchId, amount: grant.amount, note } });
+                await db.usageGrantBatch.delete({ where: { id: olderBatchId } });
+                const unfinished = reopened.unfinished!;
+                complete = await apply(unfinished.batchId, { meter: grant.meter, amount: unfinished.amount }, unfinished.note);
+            } else {
+                vi.setSystemTime(new Date("2026-02-01T00:01:00Z"));
+                expect(await preview()).toEqual({ matchCount: expectedOwners.length });
+                complete = await apply();
+            }
             expect(complete.statusCode, complete.body).toBe(200);
-            expect(complete.json()).toEqual({ batchId, affectedCount: firstPage.length + 1 });
+            const receipt = HomeBillingBulkApplyResultV1Schema.parse(complete.json());
+            expect(receipt).toEqual({ batchId, affectedCount: expectedOwners.length });
             expect(await db.usageGrant.findMany({ where: { batchId, ownerId: lastOwner }, select: { period: true, expiresAt: true } }))
                 .toEqual([{ period: formatUtcUsagePeriod(admittedAt), expiresAt: new Date("2026-02-01T00:00:00Z") }]);
-            expect((await apply()).json()).toEqual(complete.json());
-            expect(await db.usageGrant.count({ where: { batchId } })).toBe(firstPage.length + 1);
+            expect((await apply()).json()).toEqual(receipt);
+            expect(await grantedOwners(batchId)).toEqual(expectedGrants);
+            if (period === "same period") {
+                expect(await preview()).toEqual({ matchCount: expectedOwners.length });
+                const nextBatchId = "billing-bulk-month-repeat";
+                const repeat = await apply(nextBatchId);
+                expect(repeat.statusCode, repeat.body).toBe(200);
+                expect(HomeBillingBulkApplyResultV1Schema.parse(repeat.json()))
+                    .toEqual({ batchId: nextBatchId, affectedCount: expectedOwners.length });
+                expect(await grantedOwners(nextBatchId)).toEqual(expectedGrants);
+            }
         } finally {
             vi.useRealTimers();
             try {
@@ -1939,6 +1986,12 @@ describe("Home billing mutations", () => {
             } finally {
                 await mysql?.end();
                 await app.close();
+                const ids = await db.usageGrantBatch.findMany({
+                    where: { id: { startsWith: "billing-bulk-month-" } }, select: { id: true },
+                });
+                await db.usageGrant.deleteMany({ where: { batchId: { in: ids.map(({ id }) => id) } } });
+                await db.usageGrantBatch.deleteMany({ where: { id: { in: ids.map(({ id }) => id) } } });
+                await db.account.deleteMany({ where: { publicKey: { startsWith: "billing-bulk-month-" } } });
             }
             if (saved === undefined) delete process.env.HAPPIER_PLANS__CONFIG;
             else process.env.HAPPIER_PLANS__CONFIG = saved;

@@ -409,6 +409,83 @@ describe('Distribute resets', () => {
         expect(harness.requestsFor(APPLY_PATH)).toHaveLength(0);
     });
 
+    it.each(['continue', 'change amount'] as const)('handles an interrupted reset on reopening (%s)', async (choice) => {
+        const home = await addHome({ plans: true });
+        const scope = createServerAccountScope(home, 'account-ada')!;
+        await harness.requireUiApproval(home, 'home.billing.bulk.apply');
+        type Reset = { batchId: string; grant: { meter: string; amount: number }; note?: string };
+        let interrupted: Reset | undefined;
+        const completed = new Set<string>();
+        harness.answer(home, PREVIEW_PATH, { select: () => ({ body: {
+            matchCount: 312,
+            ...(interrupted && !completed.has(interrupted.batchId) ? { unfinished: {
+                batchId: interrupted.batchId, amount: interrupted.grant.amount, note: interrupted.note,
+            } } : {}),
+        } }) });
+        harness.answer(home, APPLY_PATH, { select: (input) => {
+            const reset = input as Reset;
+            if (!interrupted) {
+                interrupted = reset;
+                return { status: 503, body: { error: 'unavailable' } };
+            }
+            if (!completed.has(reset.batchId) && reset.batchId === interrupted.batchId) {
+                completed.add(reset.batchId);
+                return { status: 503, body: { error: 'unavailable' } };
+            }
+            return { body: { batchId: reset.batchId, affectedCount: 312 } };
+        } });
+        const onClose = vi.fn();
+        const setChrome = vi.fn();
+        const open = () => renderScreen(
+            <HomeBillingDistributeResetsSheet scope={scope} filter={{ nearLimit: true }} onViewActivity={vi.fn()}
+                onClose={onClose} setChrome={setChrome} />,
+        );
+        const field = (screen: Awaited<ReturnType<typeof open>>, name: 'amount' | 'note') =>
+            screen.tree.findAll((node) => node.props?.testID === `home-billing-bulk-${name}`
+                && typeof node.props?.onChangeText === 'function')[0]!;
+        const pressFooter = async (action: 'apply' | 'cancel') => {
+            const footer = await renderScreen(setChrome.mock.calls.at(-1)?.[0]?.footer);
+            await act(async () => { footer.findByTestId(`home-billing-bulk-${action}`)!.props.onPress(); });
+            await footer.unmount();
+        };
+
+        const first = await open();
+        await waitForHomeGovernance(() => expect(first.getTextContent()).toContain('homeGovernance.billing.bulk.matchCount(count=312)'));
+        await act(async () => {
+            field(first, 'amount').props.onChangeText('2');
+            field(first, 'note').props.onChangeText('Outage recovery');
+        });
+        await pressFooter('apply');
+        await waitForHomeGovernance(() => expect(ids(first)).toContain('home-billing-bulk-message'));
+        expect(interrupted).toMatchObject({ grant: { amount: 2 }, note: 'Outage recovery' });
+        await pressFooter('cancel');
+        expect(onClose).toHaveBeenCalledOnce();
+        await first.unmount();
+
+        const reopened = await open();
+        await waitForHomeGovernance(() => expect(field(reopened, 'amount').props.value).toBe('2'));
+        expect(field(reopened, 'note').props.value).toBe('Outage recovery');
+        expect(ids(reopened)).toContain('home-billing-bulk-unfinished');
+        if (choice === 'change amount') {
+            await act(async () => { field(reopened, 'amount').props.onChangeText('3'); });
+            expect(ids(reopened)).not.toContain('home-billing-bulk-unfinished');
+            await pressFooter('apply');
+            await waitForHomeGovernance(() => expect(ids(reopened)).toContain('home-billing-bulk-result'));
+            const next = harness.requestsFor(APPLY_PATH).at(-1)?.input as Reset;
+            expect(next.grant.amount).toBe(3);
+            expect(next.batchId).not.toBe(interrupted!.batchId);
+        } else {
+            await pressFooter('apply');
+            await waitForHomeGovernance(() => expect(ids(reopened)).toContain('home-billing-bulk-message'));
+            await pressFooter('apply');
+            await waitForHomeGovernance(() => expect(ids(reopened)).toContain('home-billing-bulk-result'));
+            expect(harness.requestsFor(APPLY_PATH).map(request => request.input)).toEqual([
+                interrupted, interrupted, interrupted,
+            ]);
+        }
+        await reopened.unmount();
+    });
+
     it('counts who the filter matches, then applies once per reset with one batch id across a retry', async () => {
         const home = await addHome({ plans: true });
         const scope = createServerAccountScope(home, 'account-ada')!;
