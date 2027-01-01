@@ -54,6 +54,38 @@ async function countReadBytes(consume: () => Promise<void>): Promise<number> {
 }
 
 describe('captured comparison selective storage reads', () => {
+  it('leaves line counts absent when a real capture retains only the PR file inventory', async () => {
+    const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'scm-missing-patch-' });
+    const cwd = fixture.rootPath;
+    const locator = { providerId: 'github', repository: 'owner/repo', number: 17 };
+    let comparisonId: string | undefined;
+    try {
+      const captured = await captureScmComparison({ cwd,
+        source: { kind: 'pullRequest', locator: { ...locator, sourceAction: { action: { pluginId: 'happier.scm.forge.github', localId: 'triage/list-github-changed-files' }, input: {} } } },
+        // The source Action supplies inventory even when it cannot supply patch text.
+        readPullRequestComparisonPage: async () => ({
+          kind: 'changedFiles', omittedRowCount: 0, projectionTruncated: false,
+          rows: [{ path: 'missing-patch.ts', status: 'modified', diffAvailable: false,
+            evidence: { state: 'unavailable', reason: 'provider_patch_missing' } }],
+          comparison: { locator, beforeOid: 'a'.repeat(40), baseOid: 'a'.repeat(40), headOid: 'b'.repeat(40),
+            totalFileCount: 1, enumeratedFileCount: 1, freshness: 'current', inventory: 'complete', content: 'incomplete', reasons: [] },
+        }),
+      });
+      comparisonId = captured.comparison.id;
+      const [retained] = captured.comparison.inventory.files;
+      expect(retained?.evidence).toEqual({ state: 'unavailable', reason: 'provider_patch_missing' });
+      const page = await readCapturedScmComparisonPage({ cwd, comparisonId, projection: { kind: 'index' } });
+      if (!page.success) throw new Error(page.error);
+      const [file] = page.comparison.inventory.files;
+      expect(file).toMatchObject({ path: 'missing-patch.ts', evidence: retained?.evidence });
+      expect(file).not.toHaveProperty('linesAdded');
+      expect(file).not.toHaveProperty('linesRemoved');
+    } finally {
+      if (comparisonId) await deleteCapturedScmComparison({ cwd, comparisonId });
+      await fs.rm(cwd, { recursive: true, force: true });
+    }
+  });
+
   it('isolates the same immutable comparison identity by its requester Account', async () => {
     const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'scm-account-storage-' });
     const requester = `${fixture.rootPath}-requester`;

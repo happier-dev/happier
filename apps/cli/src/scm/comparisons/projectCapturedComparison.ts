@@ -51,15 +51,11 @@ export function findCapturedComparisonFile(captured: Pick<CapturedScmComparison,
 }
 
 export function projectCapturedComparisonFileIndex(file: ScmComparisonFile): ScmComparisonFile {
-  if (file.evidence.state === 'deferred') return file;
-  const { linesAdded, linesRemoved } = file.evidence.unifiedDiff !== undefined
-    ? countUnifiedDiffLines(file.evidence.unifiedDiff)
-    : { linesAdded: 0, linesRemoved: 0 };
-  return { ...file, linesAdded, linesRemoved,
-    evidence: file.evidence.state === 'unavailable' && typeof file.evidence.unifiedDiff !== 'string'
-      ? { state: 'unavailable', reason: file.evidence.reason }
-      : { state: 'deferred', reason: file.evidence.state === 'unavailable'
-        ? file.evidence.reason : 'Captured file evidence is fetched when opened.' } };
+  if (file.evidence.state === 'deferred' || file.evidence.unifiedDiff === undefined) return file;
+  const counts = countUnifiedDiffLines(file.evidence.unifiedDiff);
+  return { ...file, ...counts,
+    evidence: { state: 'deferred', reason: file.evidence.state === 'unavailable'
+      ? file.evidence.reason : 'Captured file evidence is fetched when opened.' } };
 }
 
 const unavailable = (error: string): ScmComparisonCaptureOutput => ({ success: false, errorCode: 'DIFF_UNAVAILABLE', error });

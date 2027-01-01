@@ -108,11 +108,12 @@ describe('captured comparison wire projection', () => {
     const retained = capture(2);
     const patch = ['@@ -1,3 +1,18 @@', ...Array(3).fill('-previous'), ...Array(18).fill('+captured'), ''].join('\n');
     retained.comparison.inventory.files[0]!.evidence = { state: 'unavailable', reason: 'source_patch_truncated', unifiedDiff: patch };
-    retained.comparison.inventory.files[1]!.evidence = { state: 'unavailable', reason: 'source_patch_missing' };
+    Object.assign(retained.comparison.inventory.files[1]!, { linesAdded: 9, linesRemoved: 4,
+      evidence: { state: 'unavailable', reason: 'source_patch_missing' } });
     const result = projectCapturedComparison(retained, { kind: 'index' });
     expect(result.success && result.comparison.inventory.files).toMatchObject([
       { linesAdded: 18, linesRemoved: 3, evidence: { state: 'deferred', reason: 'source_patch_truncated' } },
-      { evidence: { state: 'unavailable', reason: 'source_patch_missing' } },
+      { linesAdded: 9, linesRemoved: 4, evidence: { state: 'unavailable', reason: 'source_patch_missing' } },
     ]);
   });
 
