@@ -24,6 +24,7 @@ const DICTATION_VISUAL_SIZE = AGENT_INPUT_QUIET_ICON_SIZE_PX;
 export function AgentInputDictationButton(props: Readonly<{
     testID?: string;
     disabled?: boolean;
+    cancelsListening?: boolean;
     status: VoiceDictationSnapshot['status'];
     onPress: () => void;
     onCancel?: () => void;
@@ -38,7 +39,7 @@ export function AgentInputDictationButton(props: Readonly<{
         : starting
             ? t('common.loading')
         : listening
-            ? t('voiceAssistant.endDictation')
+            ? t(props.cancelsListening ? 'common.cancel' : 'voiceAssistant.endDictation')
             : t('voiceAssistant.startDictation');
 
     return (

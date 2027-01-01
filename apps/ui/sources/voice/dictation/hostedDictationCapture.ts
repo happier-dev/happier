@@ -73,7 +73,7 @@ export function createHostedDictationCapture(deps: Readonly<{
         };
         const markInterrupted = (reason: string = SERVER_UNREACHABLE_ERROR_CODE): void => {
             if (interruptionReason !== null || signal.aborted) return;
-            interruptionReason = recordingTooLarge ? 'transcription_failed' : reason;
+            interruptionReason = recordingTooLarge ? 'recorded_audio_limit_exceeded' : reason;
             if (replay || commitRequested || recordingTooLarge) fail(failure(interruptionReason));
         };
         const pcm = createDaemonSpeechPcmCapture({
@@ -88,8 +88,8 @@ export function createHostedDictationCapture(deps: Readonly<{
                     const nextBytes = recordingBytes + bytes.byteLength;
                     if (nextBytes > deps.maxRecordingBytes) {
                         recordingTooLarge = true;
-                        if (interruptionReason !== null) fail(failure(interruptionReason));
-                        else recordingChunks.length = 0;
+                        recordingChunks.length = 0;
+                        if (interruptionReason !== null) fail(failure('recorded_audio_limit_exceeded'));
                     } else {
                         recordingChunks.push(bytes.slice());
                         recordingBytes = nextBytes;

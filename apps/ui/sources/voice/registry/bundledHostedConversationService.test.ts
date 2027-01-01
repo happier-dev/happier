@@ -534,7 +534,7 @@ describe('createBundledHostedConversationService', () => {
     }
   });
 
-  it.each(['transport', 'capture'] as const)('keeps recorded Dictation when the %s is interrupted', async interruption => {
+  it.each(['transport', 'transport overflow', 'capture'] as const)('settles recorded Dictation after %s', async interruption => {
     mintPurpose = 'dictation';
     expiresAtMs = Date.now() + 12_000;
     const audio = new TestVoiceAudioContext();
@@ -558,7 +558,7 @@ describe('createBundledHostedConversationService', () => {
       send(data: string) {
         const event = JSON.parse(data) as { type: string; audio?: string };
         this.events.push(event);
-        if (interruption === 'transport' && sockets.length === 1 && event.type === 'input_audio_buffer.append') this.close();
+        if (interruption !== 'capture' && sockets.length === 1 && event.type === 'input_audio_buffer.append') this.close();
         if (sockets.length === 2 && event.type === 'input_audio_buffer.commit') {
           queueMicrotask(() => this.message({ type: 'conversation.item.input_audio_transcription.completed', transcript: 'Kept first chunk' }));
         }
@@ -581,7 +581,8 @@ describe('createBundledHostedConversationService', () => {
       onWithdraw: async () => {},
       onError: error => controller.reportCaptureError(error),
       onPartialTranscript: partial => controller.reportPartialTranscript(partial),
-      maxRecordingBytes: interruption === 'transport' ? 960 : 60_000_000,
+      maxRecordingBytes: interruption === 'transport overflow' ? 960
+        : interruption === 'transport' ? 1920 : 60_000_000,
     });
     controller = createVoiceDictationController({
       captureOwner: { ...capture, stopCapture: async args => ({ provider: 'hosted' as const, text: await capture.stopCapture(args.sessionId) }) },
@@ -596,12 +597,24 @@ describe('createBundledHostedConversationService', () => {
 
       await expect(controller.toggle('composer')).resolves.toEqual({ kind: 'started' });
       audio.emitInput(new Float32Array(480).fill(0.25));
-      if (interruption === 'transport') {
+      if (interruption !== 'capture') {
         await vi.waitFor(() => expect(sockets[0]?.readyState).toBe(3));
         audio.emitInput(new Float32Array(480).fill(0.5));
       } else {
         await vi.waitFor(() => expect(sockets[0]?.events.some(event => event.type === 'input_audio_buffer.append')).toBe(true));
         audio.emitInput(new Float32Array(480 * 128).fill(0.5));
+      }
+      if (interruption === 'transport overflow') {
+        await vi.waitFor(() => expect(controller.getSnapshot()).toMatchObject({
+          status: 'idle', failure: { reason: 'recorded_audio_limit_exceeded' },
+        }));
+        expect(controller.getSnapshot().failure).not.toHaveProperty('canRetry');
+        await expect(controller.retry('composer')).resolves.toEqual({ kind: 'cancelled' });
+        expect(sockets).toHaveLength(1);
+        return;
+      }
+      if (interruption === 'transport') {
+        await expect(controller.toggle('composer')).resolves.toEqual({ kind: 'cancelled' });
       }
       await vi.waitFor(() => expect(controller.getSnapshot()).toMatchObject({
         status: 'idle', failure: { canRetry: true, ...(interruption === 'transport' ? { reason: 'server_unreachable' } : {}) },
@@ -613,15 +626,16 @@ describe('createBundledHostedConversationService', () => {
       const replayed = sockets[1]!.events.filter(event => event.type === 'input_audio_buffer.append');
       expect(replayed[0]?.audio).toBe(sockets[0]!.events.find(event => event.type === 'input_audio_buffer.append')?.audio);
       if (interruption === 'capture') return;
-      expect(replayed).toHaveLength(1);
+      expect(replayed).toHaveLength(2);
 
       await expect(controller.toggle('composer')).resolves.toEqual({ kind: 'started' });
       audio.emitInput(new Float32Array(480).fill(0.75));
       audio.emitInput(new Float32Array(480).fill(1));
+      audio.emitInput(new Float32Array(480).fill(0.5));
       await vi.waitFor(() => expect(sockets).toHaveLength(3));
       sockets[2]!.close();
       await vi.waitFor(() => expect(controller.getSnapshot()).toMatchObject({
-        status: 'idle', failure: { reason: 'transcription_failed' },
+        status: 'idle', failure: { reason: 'recorded_audio_limit_exceeded' },
       }));
       await expect(controller.retry('composer')).resolves.toEqual({ kind: 'cancelled' });
       expect(sockets).toHaveLength(3);
@@ -633,7 +647,7 @@ describe('createBundledHostedConversationService', () => {
     }
   });
 
-  it.each(['discard', 'close the note'] as const)('lets retained Hosted audio go after a retry admission failure: %s', async leave => {
+  it.each(['discard', 'close the note'] as const)('lets Discard release retained Hosted audio after a retry admission failure: %s', async leave => {
     mintPurpose = 'dictation';
     expiresAtMs = Date.now() + 12_000;
     const audio = new TestVoiceAudioContext();
@@ -690,8 +704,11 @@ describe('createBundledHostedConversationService', () => {
       expect(voiceDictationController.getSnapshot()).toMatchObject({
         status: 'idle', failure: { reason: 'server_unreachable', canRetry: true },
       });
-      if (leave === 'discard') await voiceDictationController.discard('composer');
-      else voiceDictationController.dismissFailure(voiceDictationController.getSnapshot().failure!.id);
+      if (leave === 'close the note') {
+        voiceDictationController.dismissFailure(voiceDictationController.getSnapshot().failure!.id);
+        expect(voiceDictationController.getSnapshot().failure).toMatchObject({ canRetry: true });
+      }
+      await voiceDictationController.discard('composer');
 
       await expect(voiceDictationController.toggle({ controlId: 'composer', transcriptionSessionId: null }))
         .resolves.toEqual({ kind: 'started' });

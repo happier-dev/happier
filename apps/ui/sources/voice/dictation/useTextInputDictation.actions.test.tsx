@@ -2,7 +2,7 @@ import 'fake-indexeddb/auto';
 import * as React from 'react';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { act } from 'react-test-renderer';
-import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createMachineFixture, createPlainMachineRowFixture, createRootLayoutFeaturesResponse, pressTestInstanceAsync, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { ApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -66,7 +66,7 @@ const { ModalProvider } = await import('@/modal');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
 const { useTextInputDictation } = await import('./useTextInputDictation');
-const { voiceDictationController } = await import('./useVoiceDictation');
+const { useVoiceDictation, voiceDictationController } = await import('./useVoiceDictation');
 const { retireActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
 let unregister: (() => void) | undefined;
 let restoredConnection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
@@ -232,6 +232,15 @@ describe('mounted field Dictation Actions', () => {
         const previousStart = CurrentUiContextSnapshotV1Schema.parse(initial.result).commands[0]!.id;
         // Both surfaces leave the field visible, while their commands own the foreground.
         permission = 'granted';
+        const renderIndependentField = vi.fn();
+        function IndependentDictationField() {
+            const { status, failure } = useVoiceDictation('independent-composer');
+            renderIndependentField(status, failure);
+            return null;
+        }
+        const independent = await renderScreen(<IndependentDictationField />);
+        onTestFinished(independent.unmount);
+        renderIndependentField.mockClear();
         for (const beside of ['pane', 'menu'] as const) {
             await act(async () => {
                 if (beside === 'menu') setMenuOpen(true);
@@ -255,6 +264,7 @@ describe('mounted field Dictation Actions', () => {
                 else dispatchPane({ type: 'closeDetails', scopeId: 'session:words' });
             });
         }
+        expect(renderIndependentField).not.toHaveBeenCalled();
         recording.starts = 0; recording.stops = 0;
         permission = 'prompt';
         await act(async () => { focused = field.getCurrent().other.onFocus(); });
@@ -377,7 +387,10 @@ describe('mounted field Dictation Actions', () => {
         expect(recording.starts).toBe(1);
         const enabledActions = storage.getState().settings.actionsSettingsV1;
         await act(async () => { storage.getState().applySettingsLocal({ actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
-            actions: { 'ui.voice_global.dictation.finish': { disabledSurfaces: ['ui'] } } }) }); });
+            actions: {
+                'ui.voice_global.dictation.finish': { disabledSurfaces: ['ui'] },
+                'ui.voice_global.dictation.cancel': { disabledSurfaces: ['ui'] },
+            } }) }); });
         expect(await execute('ui.voice_global.dictation.finish', { commandId: finish }, ui)).toMatchObject({ ok: false });
         await act(async () => { await field.getCurrent().onPress(); });
         expect(voiceDictationController.getSnapshot().status).toBe('listening');
@@ -393,6 +406,11 @@ describe('mounted field Dictation Actions', () => {
         expect(voiceDictationController.getSnapshot()).toMatchObject({ failure: { canRetry: true } });
         expect(await execute('ui.voice_global.dictation.retry', { commandId: retry }, agent))
             .toMatchObject({ ok: true, result: { status: 'unavailable', code: 'dictation_cancelled' } });
+        expect(voiceDictationController.getSnapshot()).toMatchObject({ failure: { canRetry: true } });
+        await act(async () => {
+            expect(await execute('ui.voice_global.dictation.dismiss', { commandId: commands[3]!.id }, ui))
+                .toMatchObject({ ok: true, result: { status: 'completed', dictationStatus: 'idle' } });
+        });
         expect(voiceDictationController.getSnapshot()).toMatchObject({ failure: { canRetry: true } });
         transcriptionFails = false;
         const observations: unknown[] = [];
@@ -454,7 +472,8 @@ describe('mounted field Dictation Actions', () => {
             const dictation = useTextInputDictation({ controlId: 'session-reply', enabled: true,
                 presented: true, editable: true, transcriptionSessionId: 'words', onTranscription: text => { sessionWords += ` ${text}`; } });
             return <>
-                <AgentInputDictationButton status={dictation.status} onPress={dictation.onPress} />
+                <AgentInputDictationButton status={dictation.status} onPress={dictation.onPress}
+                    disabled={!dictation.available} cancelsListening={dictation.cancelsListening} />
                 <AgentInputDictationRecovery {...dictation} />
             </>;
         }
@@ -486,6 +505,19 @@ describe('mounted field Dictation Actions', () => {
         expect(sessionWords === `Session draft ${dictatedWords}`).toBe(true);
         expect(recording.starts).toBe(startsBeforeSetup);
         expect(screen.findByTestId('agent-input-dictation-recovery-retry')).toBeNull();
+
+        const actionsBeforeCancel = storage.getState().settings.actionsSettingsV1;
+        await screen.pressByTestIdAsync('agent-input-dictation');
+        expect(voiceDictationController.getSnapshot().status).toBe('listening');
+        try {
+            await act(async () => { storage.getState().applySettingsLocal({ actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
+                actions: { 'ui.voice_global.dictation.finish': { disabledSurfaces: ['ui'] } } }) }); });
+            await screen.pressByTestIdAsync('agent-input-dictation');
+            expect(voiceDictationController.getSnapshot()).toEqual({ sessionId: null, status: 'idle' });
+            expect(sessionWords === `Session draft ${dictatedWords}`).toBe(true);
+        } finally {
+            await act(async () => { storage.getState().applySettingsLocal({ actionsSettingsV1: actionsBeforeCancel }); });
+        }
 
         transcriptionFails = true;
         await screen.pressByTestIdAsync('agent-input-dictation');

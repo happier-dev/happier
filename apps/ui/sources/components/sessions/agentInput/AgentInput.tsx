@@ -2465,6 +2465,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             ? <AgentInputDictationButton
                 disabled={!dictationEditable || !dictation.available}
                 status={dictationStatus}
+                cancelsListening={dictation.cancelsListening}
                 onCancel={() => { void dictation.onDiscard(); }}
                 onPress={() => { void handleDictationPress(); }}
                 onFocus={() => { void dictation.onFocus(); }}
@@ -4951,6 +4952,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             stopShakerRef={stopPlacement === 'trailing' ? shakerRef : undefined}
             dictationPressHandler={dictationPressHandler}
             dictationAvailable={dictation.available}
+            dictationCancelsListening={dictation.cancelsListening}
             dictationStatus={dictationStatus}
             armedContinuationTarget={submitEnabled ? props.armedContinuationTarget ?? null : null}
             armedRouteContinuation={submitEnabled ? props.armedRouteContinuation ?? null : null}

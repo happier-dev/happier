@@ -45,7 +45,7 @@ export function PluginDictationButton(props: Omit<DictationButtonProps, 'fallbac
     }
     return <View><View style={styles.corner}>
         <AgentInputDictationButton testID={props.testID} disabled={!featureEnabled || props.disabled || !dictation.available}
-            status={dictation.status} onCancel={() => { void dictation.onDiscard(); }} onFocus={() => { void dictation.onFocus(); }}
+            status={dictation.status} cancelsListening={dictation.cancelsListening} onCancel={() => { void dictation.onDiscard(); }} onFocus={() => { void dictation.onFocus(); }}
             onPress={() => { void dictation.onFocus(); void dictation.onPress(); }} />
     </View></View>;
 }

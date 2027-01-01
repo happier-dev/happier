@@ -35,6 +35,7 @@ export type TextInputDictationNotice = Readonly<{
 export type TextInputDictation = Readonly<{
     status: ReturnType<typeof useVoiceDictation>['status'];
     available: boolean;
+    cancelsListening: boolean;
     failure: ReturnType<typeof useVoiceDictation>['failure'];
     notice: TextInputDictationNotice | null;
     onDismissNotice(): void;
@@ -64,9 +65,16 @@ export function useTextInputDictation(input: Readonly<{
         authorityRef.current = { ...authorityRef.current, controlId: '', enabled: false, presented: false, editable: false };
     }, [input.controlId]);
     const dictation = useVoiceDictation(input.controlId || undefined, input.presented, input.enabled && input.editable, input.transcriptionSessionId);
+    const cancelsListening = useSettingsSelector(settings => {
+        const available = (operation: 'finish' | 'cancel') => resolveActionSurfaceAvailability({
+            actionId: `ui.voice_global.dictation.${operation}`, surface: 'ui', settings: settings.actionsSettingsV1,
+        }).available;
+        return !available('finish') && available('cancel');
+    }, ['actionsSettingsV1']);
     const available = useSettingsSelector(settings => resolveActionSurfaceAvailability({
-        actionId: dictation.status === 'listening' ? 'ui.voice_global.dictation.finish'
-            : dictation.status === 'transcribing' ? 'ui.voice_global.dictation.cancel' : 'ui.voice_global.dictation.start',
+        actionId: dictation.status === 'listening' && !cancelsListening ? 'ui.voice_global.dictation.finish'
+            : dictation.status === 'listening' || dictation.status === 'transcribing'
+                ? 'ui.voice_global.dictation.cancel' : 'ui.voice_global.dictation.start',
         surface: 'ui', settings: settings.actionsSettingsV1,
     }).available, ['actionsSettingsV1']);
     const dictationRef = React.useRef(dictation);
@@ -232,9 +240,9 @@ export function useTextInputDictation(input: Readonly<{
         }
         const status = dictationRef.current.getSnapshot().status;
         if (status !== 'idle' && status !== 'listening') return;
-        const operation = status === 'listening' ? 'finish' : 'start';
+        const operation = status === 'idle' ? 'start' : cancelsListening ? 'cancel' : 'finish';
         setNotice(null);
-        const actionId = operation === 'start' ? 'ui.voice_global.dictation.start' : 'ui.voice_global.dictation.finish';
+        const actionId = `ui.voice_global.dictation.${operation}` as const;
         try {
             let outcome = await invokeAction(operation, admittedKey, account);
             if (!outcome.ok && presentActionTurnedOffNoticeIfOff(outcome, actionId)) return;
@@ -289,8 +297,8 @@ export function useTextInputDictation(input: Readonly<{
             const key = resolveVoiceDictationStartErrorTranslationKey(error);
             showMessage(t(key ?? 'errors.dictationFailed'));
         }
-    }, [execute, invokeAction, input.controlId, showMessage, showMicrophoneRefused]);
+    }, [cancelsListening, execute, invokeAction, input.controlId, showMessage, showMicrophoneRefused]);
     pressRef.current = onPress;
-    return { status: dictation.status, available, failure: dictation.failure, notice, onDismissNotice, onOpenSetup,
+    return { status: dictation.status, available, cancelsListening, failure: dictation.failure, notice, onDismissNotice, onOpenSetup,
         onPress, onFocus, onRetry, onDiscard };
 }

@@ -101,7 +101,7 @@ function resolveDictationCaptureFailure(
         || error.reason === 'too_many_sessions'
         || error.reason === SERVER_UNREACHABLE_ERROR_CODE || error.reason === 'model_incompatible'
         || error.reason === 'runtime_unavailable' || error.reason === 'stt_language_unavailable'
-        || error.reason === 'transcription_failed') {
+        || error.reason === 'transcription_failed' || error.reason === 'recorded_audio_limit_exceeded') {
         reason = error.reason;
     } else if (error.kind === 'mic_ended' || error.kind === 'mic_permission_revoked'
         || error.kind === 'speech_recognition_unavailable') {
@@ -821,11 +821,8 @@ export function createVoiceDictationController(deps: Readonly<{
             return await finishAttempt(attempt, invocation);
         },
         dismissFailure: (failureId) => {
-            if (snapshot.failure?.id !== failureId) return;
-            if (active?.retryableRecording) {
-                void cancel(active.sessionId);
-                return;
-            }
+            // Only Discard releases a recording that can still be retried.
+            if (snapshot.failure?.id !== failureId || active?.retryableRecording) return;
             publish({ sessionId: null, status: 'idle' });
         },
         getSnapshot: () => snapshot,
