@@ -124,7 +124,7 @@ function readHostedBrokerRefreshModes(manifest, { pluginId, entry, oauth }) {
     }
     const moduleFile = join(packageDirectory, source);
     const sourceOptions = workspaceSource
-        ? ['--conditions=happier-source', '--import', fileURLToPath(sourceRuntime)]
+        ? ['--conditions=happier-source', '--import', sourceRuntime.href]
         : [];
     return JSON.parse(execFileSync(process.execPath, [
         ...sourceOptions, '--input-type=module', '-e', readRefreshModesFromEntry,

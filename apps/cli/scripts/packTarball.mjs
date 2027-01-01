@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import fs, { cpSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path, { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { createRequire } from 'node:module';
 
@@ -1061,7 +1061,7 @@ export async function packTarball(options = {}) {
       if (fs.existsSync(registryGenerator)) {
         const publication = spawnSync(process.execPath, [
           '--conditions=happier-source', '--experimental-strip-types',
-          '--import', resolve(sourceRepoRoot, 'packages/cli-common/registerSourceRuntime.mjs'),
+          '--import', pathToFileURL(resolve(sourceRepoRoot, 'packages/cli-common/registerSourceRuntime.mjs')).href,
           registryGenerator, '--packaged-registry-root', snapshotRoot,
         ], { cwd: sourceRepoRoot, env: heldLockEnv, stdio: 'inherit' });
         if (publication.error) throw publication.error;
