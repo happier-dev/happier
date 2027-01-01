@@ -239,7 +239,21 @@ test('tracked changes and comments stay in the text without boxes beside the pap
             const allPlaceless = () => page.evaluate(() => window.word.allPlaceless!.at(-1));
             // Not for a moment either, from its opening through every layout since.
             expect(await page.evaluate(() => window.word.allPlaceless)).not.toContain(true);
-            await open('/placeless.docx');
+            await marks.nth(1).press('Enter');
+            await expect.poll(pressed).toEqual(both);
+            // They belong to the letter before: they close when the next one comes, once and for good.
+            expect(await page.evaluate(async () => {
+                const next = new Uint8Array(await (await fetch('/placeless.docx')).arrayBuffer());
+                const seen: boolean[] = [];
+                const { adapter } = window.word;
+                const opened = adapter.open(next);
+                const stop = adapter.onRemarks!(remarks => { seen.push(remarks !== null); });
+                document.querySelector<HTMLElement>('.docx-editor__scroll-container')!.style.paddingTop = '40px';
+                window.dispatchEvent(new Event('resize'));
+                await opened;
+                stop();
+                return seen.includes(true);
+            })).toBe(false);
             await expect.poll(allPlaceless, { timeout: 20_000 }).toBe(true);
             expect(await marks.count()).toBe(0);
             await page.evaluate(() => window.word.adapter.openRemarks?.());

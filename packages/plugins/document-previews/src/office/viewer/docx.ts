@@ -234,6 +234,10 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
         allPlaceless = placeless;
         for (const listener of remarkListeners) listener(next, placeless);
     }
+    function closeRemarks() {
+        if (layers.pressedRemarks) updateLayers({ ...layers, pressedRemarks: undefined });
+        publishRemarks(null);
+    }
     /** Opens what people wrote at a point of the letter, or closes it where nobody wrote anything. */
     function pressRemarks(x: number, y: number) {
         const there = placedRemarks.filter(({ rects }) => rects.some(rect => x >= rect.x && x <= rect.x + rect.width && y >= rect.y && y <= rect.y + rect.height));
@@ -463,6 +467,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
             const opening = staged.signal;
             api = undefined;
             publish(null);
+            closeRemarks();
             const [{ DocxEditor, defineDocxPlugin }, fonts, { canRenderFont }, { reportWordFonts, wordStandIns }] = await Promise.all([
                 import('@betteroffice/docx-react'), import('@betteroffice/fonts'), import('@betteroffice/docx/utils'), import('./wordFonts.js'),
                 import('@betteroffice/docx-react/styles.css'), startupFiles(container),
@@ -633,10 +638,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
             updateLayers({ ...layers, pressedRemarks: threads });
             publishRemarks({ remarks: [], placeless: threads.flatMap(thread => thread.remarks), rects: [] });
         },
-        closeRemarks() {
-            if (layers.pressedRemarks) updateLayers({ ...layers, pressedRemarks: undefined });
-            publishRemarks(null);
-        },
+        closeRemarks,
         clearSelection() {
             if (active) {
                 active.pointed = false;
