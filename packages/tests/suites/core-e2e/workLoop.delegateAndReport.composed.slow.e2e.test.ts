@@ -10,7 +10,7 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { InternalTaskListOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { INTERNAL_TASK_CREATE_ACTION_ID_V1, INTERNAL_TASK_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
 import { prepareActionCompletionV1 } from '@happier-dev/protocol/actions/actionCompletion';
-import { ActionExecuteResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, ActionExecuteResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { ExecutionRunGetResponseSchema, ExecutionRunListResponseSchema, ExecutionRunStartResponseSchema, ExecutionRunWaitResultSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { SessionTranscriptGetSemanticSuccessSchema } from '@happier-dev/protocol/actions/specs/session/transcript';
@@ -32,6 +32,8 @@ import { readRequestOrigin, REQUEST_ORIGIN_HEADER } from '@happier-dev/protocol/
 import { TaskPlanBatchRequestV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { TEAM_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
+import { ApprovalRequestGetResultV1Schema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
+import { WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
@@ -53,6 +55,203 @@ const nativeTurnWaitMs = 60_000;
 const journeyTimeoutMs = 900_000;
 const quietIntervalMinutes = 1;
 const quietIntervalMs = quietIntervalMinutes * 60_000;
+
+it('returns a Workflow failure through the Run that started it and reopens the Session answer', { timeout: journeyTimeoutMs }, async () => {
+  let checkpoint = 'start the Home and computer';
+  onTestFailed(() => { console.info(`Nested return checkpoint: ${checkpoint}`); });
+  const testDir = run.testDir('work-loop-nested-return');
+  const features = { HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' };
+  const home = await startProjectDaemonFixture({
+    testDir, dbProvider: 'sqlite', personActionSurface: 'coreAction', serverEnv: features,
+  });
+  let traceNestedReturn: (() => Promise<void>) | undefined;
+  try {
+    const account = await home.createAccount('nested-return');
+    const native = await createIsolatedFakeClaudeControlShim({
+      testDir, captureEnvironmentKeys: [], logFullStdin: true, scenario: 'organise-nested-return',
+    });
+    const machine = await home.enrollDaemon(account, { env: { ...features, HAPPIER_CLAUDE_PATH: native.executablePath } });
+    const { sessionId } = await home.assertKnownGoodSessionControl(account, machine, {
+      surface: 'person', permissionMode: 'default',
+    });
+    const context = { defaultSessionId: sessionId };
+    const request = 'Check whether the offer can be published.';
+    checkpoint = 'send the request and let the two Agents start their own work';
+    await account.withPersonActionClient(async (_execute, compose) => {
+      expect(await compose(sessionId, request)).toMatchObject({ type: 'success' });
+    });
+    const log = () => readFakeClaudeLogEvents(native.logPath);
+    const readStart = async (requestId: string) => {
+      const start = () => log().then(events => events.find(event =>
+        event.type === 'session_mcp_action_result' && event.requestId === requestId));
+      await waitFor(async () => (await start()) !== undefined,
+        { context: `${requestId} is attempted`, timeoutMs: nativeTurnWaitMs });
+      const event = (await start())!;
+      const result = ActionExecuteResultSchema.parse(event.result);
+      if (!result.ok) throw new Error(`${requestId} refused: ${JSON.stringify(result)}`);
+      return { result, invocationId: event.invocationId };
+    };
+    const delegation = await readStart('nested-return-run');
+    const completion = prepareActionCompletionV1(getActionSpec('subagents.delegate.start').completion, delegation.result);
+    if (completion.kind !== 'awaiting' || completion.state.awaitedRuns?.length !== 1) {
+      throw new Error(`Expected an admitted Run: ${JSON.stringify(completion)}`);
+    }
+    const runId = completion.state.awaitedRuns[0]!.runId;
+    const workflowStart = await readStart('nested-return-workflow');
+    expect(workflowStart.invocationId).not.toBe(delegation.invocationId);
+    const { artifactId, actionId } = ActionApprovalRequestCreatedResultSchema.parse(workflowStart.result.result);
+    expect(actionId).toBe('workflow.run.start');
+
+    checkpoint = 'observe that the waiting helper Run retains its continuation';
+    await account.withPersonActionClient(async execute => {
+      const settled = await execute('execution.run.wait', {
+        sessionId, runId, condition: 'terminal', timeoutSeconds: 60,
+      }, context);
+      expect(settled, JSON.stringify(settled)).toMatchObject({ ok: true });
+      const observed = await execute('execution.run.get', { sessionId, runId }, context);
+      expect(observed, JSON.stringify(observed)).toMatchObject({
+        ok: true, result: { run: { runId, status: 'succeeded', lifecycle: { state: 'recoverable_with_input' } } },
+      });
+    });
+
+    checkpoint = 'approve the Workflow that the helper Run asked to start';
+    const workflowId = await account.withPersonActionClient(async execute => {
+      const observed = await execute('approval.request.get', { artifactId }, context);
+      if (!observed.ok) throw new Error(`The Run’s Ask could not be opened: ${observed.errorCode}`);
+      expect(ApprovalRequestGetResultV1Schema.parse(observed.result).request).toMatchObject({
+        status: 'open', actionId: 'workflow.run.start', executionOriginV1: {
+          surface: 'agent', sessionId, runId, caller: { kind: 'session', sessionId },
+        },
+      });
+      const decision = await execute('approval.request.decide', { artifactId, decision: 'approve' }, context);
+      expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+      const receipt = await execute('approval.request.get', { artifactId }, context);
+      if (!receipt.ok) throw new Error(`The Run’s approval could not be reopened: ${receipt.errorCode}`);
+      const { request: settled } = ApprovalRequestGetResultV1Schema.parse(receipt.result);
+      return WorkflowRunStartResultV1Schema.parse(settled.execution?.result).run.id;
+    });
+
+    checkpoint = 'observe the approved Workflow reaching terminal failure';
+    await account.withPersonActionClient(async execute => {
+      const workflow = await execute('workflow.run.wait', {
+        runId: workflowId, conditions: ['terminal'], timeoutSeconds: 180,
+      }, context);
+      expect(workflow, JSON.stringify(workflow)).toMatchObject({
+        ok: true, result: { observation: 'terminal', run: { id: workflowId, state: 'failed', errorCode: 'command_failed' } },
+      });
+    });
+    checkpoint = 'observe the helper Run receiving its exact Workflow failure';
+    const isFailurePrompt = (text: string) => text.includes(`worker_id=${JSON.stringify(workflowId)}`)
+      && text.includes('owner_state="failed"');
+    traceNestedReturn = async () => {
+      const events = await log();
+      const helperInvocations = new Set([workflowStart.invocationId]);
+      for (const event of events) {
+        if (event.type === 'sdk_stdin' && event.invocationId !== delegation.invocationId
+          && typeof event.userText === 'string' && isFailurePrompt(event.userText)) {
+          helperInvocations.add(event.invocationId);
+        }
+      }
+      for (const event of events) {
+        if (!helperInvocations.has(event.invocationId) || typeof event.turn !== 'number') continue;
+        const identity = { invocationId: event.invocationId, turn: event.turn };
+        if (event.type === 'sdk_stdin' && typeof event.userText === 'string') {
+          const afterContext = event.userText.split('</happier_session_run>')[1]?.trimStart().slice(0, 300);
+          console.info('Nested return helper turn', JSON.stringify({ ...identity, input: event.userText.slice(0, 200),
+            submittedPrompt: event.submittedPromptPreview, updateFields: event.submittedUpdateFields, afterContext }));
+        } else if (event.messageType === 'assistant' || event.messageType === 'result') {
+          console.info('Nested return helper turn', JSON.stringify({ ...identity,
+            answer: event.assistantText, result: event.resultText, subtype: event.messageSubtype }));
+        }
+      }
+    };
+    try {
+      await waitFor(async () => (await log()).some(event => event.type === 'sdk_stdin'
+        && event.invocationId !== delegation.invocationId && typeof event.userText === 'string'
+        && isFailurePrompt(event.userText)),
+      { context: 'the helper Run gets its Workflow failure', timeoutMs: nativeTurnWaitMs });
+    } catch (error) {
+      const turns = (await log()).filter(event => event.type === 'sdk_stdin').map(event => {
+        const input = typeof event.userText === 'string' ? event.userText : '';
+        return {
+          invocationId: event.invocationId,
+          lead: event.invocationId === delegation.invocationId,
+          originalHelper: event.invocationId === workflowStart.invocationId,
+          exactWorkflow: input.includes(workflowId),
+          failurePrompt: isFailurePrompt(input),
+          updates: input.split(/\r?\n/u).filter(line => /^(worker_kind|worker_id|owner_state|meant_for)=/u.test(line)),
+        };
+      });
+      console.info('Nested return turns', JSON.stringify(turns));
+      await account.withPersonActionClient(async execute => {
+        const response = await execute('execution.run.get', { sessionId, runId, includeStructured: true }, context);
+        const run = response.ok ? ExecutionRunGetResponseSchema.parse(response.result).run : undefined;
+        console.info('Nested return Run', JSON.stringify(run
+          ? { status: run.status, lifecycle: run.lifecycle, error: run.error }
+          : { errorCode: response.ok ? undefined : response.errorCode }));
+      }).catch(diagnosticError => { console.info('Nested return Run read failed', diagnosticError); });
+      throw error;
+    }
+
+    checkpoint = 'observe the reply retained by the exact starting Run';
+    const failureReport = 'NESTED_RETURN_WORKFLOW_FAILURE';
+    await account.withPersonActionClient(async execute => {
+      let observed: unknown;
+      try {
+        await waitFor(async () => {
+          const response = await execute('execution.run.get', { sessionId, runId, includeStructured: true }, context);
+          if (!response.ok) throw new Error(`The helper Run could not be opened: ${response.errorCode}`);
+          const { run, structuredMeta } = ExecutionRunGetResponseSchema.parse(response.result);
+          const report = DelegateOutputV1Schema.safeParse(structuredMeta?.payload).data;
+          observed = { status: run.status, lifecycle: run.lifecycle, error: run.error, summary: report?.summary ?? run.summary };
+          return run.status === 'succeeded' && report?.summary === failureReport;
+        }, { context: 'the exact starting Run retains its Workflow failure report', timeoutMs: nativeTurnWaitMs });
+      } catch (error) {
+        console.info('Nested return settled Run', JSON.stringify(observed));
+        throw error;
+      }
+    });
+    checkpoint = 'observe the original Session receiving the exact Run’s report';
+    const leadReports = async () => (await log()).filter(event => event.type === 'sdk_stdin'
+      && event.invocationId === delegation.invocationId && typeof event.userText === 'string'
+      && event.userText.includes(failureReport) && event.userText.includes(`worker_id=${JSON.stringify(runId)}`));
+    try {
+      await waitFor(async () => (await leadReports()).length > 0,
+        { context: 'the original Session receives the exact Run report', timeoutMs: nativeTurnWaitMs });
+    } catch (error) {
+      const turns = (await log()).filter(event => event.type === 'sdk_stdin').map(event => {
+        const input = typeof event.userText === 'string' ? event.userText : '';
+        return {
+          lead: event.invocationId === delegation.invocationId, exactRun: input.includes(runId),
+          failureReport: input.includes(failureReport),
+          returnedAnswer: input.includes('<happier_returned_answer v="1">'),
+          updates: input.split(/\r?\n/u).filter(line => /^(worker_kind|worker_id|owner_state)=/u.test(line)),
+        };
+      });
+      console.info('Nested return report delivery', JSON.stringify(turns));
+      throw error;
+    }
+
+    checkpoint = 'reopen the Session answer after its Run reports';
+    const answer = 'The offer cannot be published because the workflow failed.';
+    await account.withPersonActionClient(async execute => {
+      const transcript = async () => {
+        const response = await execute('session.transcript.get', { sessionId, scope: 'main' }, context);
+        if (!response.ok) throw new Error(`Reopening the return refused: ${response.errorCode}`);
+        return SessionTranscriptGetSemanticSuccessSchema.parse(response.result).items;
+      };
+      await waitFor(async () => (await transcript()).some(item => item.role === 'assistant' && item.text === answer),
+        { context: 'the starting Session answers after the Run report', timeoutMs: nativeTurnWaitMs });
+      const reopened = await transcript();
+      expect(reopened.filter(item => item.role === 'assistant' && item.text === answer)).toHaveLength(1);
+      expect(reopened.some(item => item.role === 'user' && item.text === request)).toBe(true);
+    });
+    expect(await leadReports()).toHaveLength(1);
+  } finally {
+    await traceNestedReturn?.().catch(error => { console.info('Nested return helper trace could not be read', error); });
+    await home.stop();
+  }
+});
 
 it('organises two helpers from ordinary Send and takes each saved Task before provider input with Always', {
   timeout: journeyTimeoutMs + 2 * quietIntervalMs,

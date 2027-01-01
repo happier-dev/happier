@@ -427,6 +427,7 @@ async function runSdkStreamUntilEof() {
   let userPromptSubmitCallbackIds = [];
   let initialized = false;
   let turn = 0;
+  let nestedReturnInputTurn = 0;
   let triageCurrentUiPhase = null;
   let stagedTriageCurrentUiCommand = null;
   let turnUserMessageUuids = [];
@@ -446,6 +447,13 @@ async function runSdkStreamUntilEof() {
       ts: Date.now(),
       messageType: obj?.type ?? null,
       messageSubtype: obj?.subtype ?? null,
+      ...(scenario === 'organise-nested-return' && nestedReturnInputTurn > 0 && {
+        turn: nestedReturnInputTurn,
+        ...(obj.type === 'assistant' && {
+          assistantText: obj.message.content.filter(block => block.type === 'text').map(block => block.text).join('\n'),
+        }),
+        ...(obj.type === 'result' && { resultText: obj.result }),
+      }),
     });
   }
 
@@ -638,6 +646,66 @@ async function runSdkStreamUntilEof() {
     return result;
   }
 
+  let failedNestedWorkflowId;
+  async function answerNestedReturnPrompt(prompt) {
+    const failureReport = JSON.stringify({ summary: 'NESTED_RETURN_WORKFLOW_FAILURE', deliverables: [] });
+    const updates = Array.from(prompt.matchAll(/<worker_update>\r?\n([\s\S]*?)\r?\n<\/worker_update>/gu), ([, update]) => update);
+    let reply;
+    if (updates.some(update => /^worker_kind="execution_run"$/mu.test(update)
+      && update.includes('NESTED_RETURN_WORKFLOW_FAILURE'))) {
+      reply = 'The offer cannot be published because the workflow failed.';
+    } else if (updates.some(update => /^worker_kind="workflow_run"$/mu.test(update)
+      && /^owner_state="failed"$/mu.test(update))) {
+      const failure = updates.find(update => /^worker_kind="workflow_run"$/mu.test(update)
+        && /^owner_state="failed"$/mu.test(update));
+      failedNestedWorkflowId = /^worker_id="([^"]+)"$/mu.exec(failure)?.[1];
+      reply = failureReport;
+    } else if (prompt.includes('<happier_session_run>') && prompt.includes('"actionId":"workflow.run.start"')
+      && prompt.includes('"status":"executed"') && prompt.includes('"artifactId":')) {
+      // The separate approval receipt can arrive after this same Workflow has already failed.
+      reply = failedNestedWorkflowId && prompt.includes(JSON.stringify(failedNestedWorkflowId))
+        ? failureReport : 'NESTED_RETURN_WAITING';
+    } else if (prompt.includes('Check whether the offer can be published.')) {
+      const delegate = await executeRecordedSessionAction({
+        requestId: 'nested-return-run',
+        actionId: 'subagents.delegate.start',
+        input: {
+          backendTargetKeys: ['agent:claude'],
+          instructions: 'Check the nested offer publication.',
+          permissionMode: 'default',
+          retentionPolicy: 'resumable',
+          notifyParentOnCompletion: true,
+        },
+      });
+      reply = delegate.ok ? 'The offer check is in progress.' : `The offer check could not start (${delegate.errorCode}).`;
+    } else if (prompt.includes('Check the nested offer publication.')) {
+      const workflow = await executeRecordedSessionAction({
+        requestId: 'nested-return-workflow',
+        actionId: 'workflow.run.start',
+        input: {
+          executionTarget: { kind: 'session' },
+          source: { kind: 'inline', definition: {
+            version: 1,
+            inputs: [],
+            blocks: [{
+              kind: 'action',
+              id: 'fail-publish',
+              actionId: 'machines.command.run',
+              onFailure: { then: 'stop' },
+              input: { command: { kind: 'literal', value: 'exit 7' } },
+            }],
+          } },
+        },
+      });
+      reply = workflow.ok ? 'NESTED_RETURN_WAITING' : `The nested Workflow could not start (${workflow.errorCode}).`;
+    } else {
+      return false;
+    }
+    emitSdk(createAssistantMessage([{ type: 'text', text: reply }]));
+    emitSdk(createResultSuccess());
+    return true;
+  }
+
   const offerReports = new Set();
   let winterPageRunId;
   async function answerOfferPrompt(prompt) {
@@ -827,10 +895,17 @@ async function runSdkStreamUntilEof() {
     }
 
     const promptText = extractUserTextFromSdkMessage(msg);
+    const submittedPrompt = readSubmittedPromptText(msg) ?? promptText;
     safeAppendJsonl(logPath, {
       type: 'sdk_stdin',
       invocationId,
       ts: Date.now(),
+      ...(scenario === 'organise-nested-return' && promptText && {
+        turn: ++nestedReturnInputTurn,
+        submittedPromptPreview: submittedPrompt.slice(0, 200),
+        submittedUpdateFields: submittedPrompt.split(/\r?\n/u).filter(line =>
+          /^(<\/?worker_update>|worker_kind=|worker_id=|owner_state=)/u.test(line)),
+      }),
       messageType: msg?.type ?? null,
       messageRole: msg?.message?.role ?? null,
       hasUserText: Boolean(promptText),
@@ -870,12 +945,12 @@ async function runSdkStreamUntilEof() {
     if (replayUserMessages && submittedUuid) {
       emitSdk({ type: 'command_lifecycle', command_uuid: submittedUuid, state: 'started', uuid: randomUUID(), session_id: sessionId });
     }
-    const submittedPrompt = readSubmittedPromptText(msg) ?? promptText;
     const sessionActionMarker = 'SESSION_MCP_ACTION_JSON:';
     const sessionActionIndex = promptText.indexOf(sessionActionMarker);
     // The real CLI finishes SessionStart before it takes the first message.
     if (scenario === 'auth-refused-while-stale-token' || scenario === 'usage-limit-once' || scenario === 'usage-limit-on-pool-account'
         || scenario === 'delegate-json' || scenario === 'delegate-evidence-json' || scenario === 'voice-resume'
+        || scenario === 'organise-nested-return'
         || echoesAndDrivesSessionMcp) await sessionStartReported;
     let promptBlocked = false;
     for (const callbackId of userPromptSubmitCallbackIds) {
@@ -1300,6 +1375,8 @@ async function runSdkStreamUntilEof() {
       emitSdk(createResultSuccess());
       continue;
     }
+
+    if (scenario === 'organise-nested-return' && await answerNestedReturnPrompt(submittedPrompt)) continue;
 
     const offerPage = scenario === 'organise-offer' && /Check the (spring|autumn|winter) offer sale page\./u.exec(submittedPrompt);
     const offerPictures = scenario === 'organise-offer' && /Recommend the (spring|autumn|winter) offer pictures\./u.exec(submittedPrompt);
