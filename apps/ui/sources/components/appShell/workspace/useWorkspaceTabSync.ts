@@ -142,17 +142,33 @@ export function useWorkspaceTabSync(input: Readonly<{
             shouldContinue, normalizeRecord,
             destinationIdentity: target => workspaceRestoredResourceKey(target, scope)
                 ?? workspaceDestinationAdmissionIdentity(target, latest.current.catalog),
-            findRestoreAlias: record => {
+            findRestoreAliases: record => {
                 const { initialTab, local, catalog } = latest.current;
                 const state = local.getState();
                 const focused = state.tabs[state.groups[state.focusedGroupId].activeTabId];
                 // An ordinary Session open can mount a preview before the shared slot arrives.
-                const current = focused.preview && focused.target.kind === 'session' ? focused
+                const focusedPreview = focused.preview && focused.target.kind === 'session' ? focused
                     : initialTab && readWorkspaceColdPreview(state, initialTab.target, initialTab.id, catalog, scope);
-                if (!current || record.tabsById[current.id]) return undefined;
-                const restored = findWorkspaceRestoredTab(current.target,
-                    record.order.map(id => record.tabsById[id]), catalog, scope);
-                return restored && !state.tabs[restored.id] ? { id: current.id, restoredId: restored.id } : undefined;
+                const available = record.order.filter(id => !Object.hasOwn(state.tabs, id));
+                const byResource = new Map<string, string>();
+                for (const id of available) {
+                    const key = workspaceRestoredResourceKey(record.tabsById[id].target, scope);
+                    if (key !== null && !byResource.has(key)) byResource.set(key, id);
+                }
+                const aliases: { id: string; restoredId: string }[] = [];
+                for (const tab of [focused, ...Object.values(state.tabs).filter(tab => tab.id !== focused.id)]) {
+                    if (Object.hasOwn(record.tabsById, tab.id)) continue;
+                    const key = workspaceRestoredResourceKey(tab.target, scope);
+                    const restoredId = tab.preview
+                        ? tab === focusedPreview
+                            ? findWorkspaceRestoredTab(tab.target, available.map(id => record.tabsById[id]), catalog, scope)?.id
+                            : undefined
+                        : key === null ? undefined : byResource.get(key);
+                    if (restoredId === undefined) continue;
+                    aliases.push({ id: tab.id, restoredId });
+                    if (key !== null) byResource.delete(key);
+                }
+                return aliases;
             },
             getLocalRecord: () => projectWorkspaceSharedTabs(latest.current.local.getState()),
             onRecord: (_record, localRecord) => {

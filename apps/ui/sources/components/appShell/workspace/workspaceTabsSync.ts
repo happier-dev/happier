@@ -28,8 +28,8 @@ export function createWorkspaceTabsSync(input: Readonly<{
     transport: WorkspaceTabsTransport;
     onRecord: (record: SharedWorkspaceTabs, localRecord: SharedWorkspaceTabs) => void;
     getLocalRecord?: () => SharedWorkspaceTabs;
-    /** The page of a cold address has drawn but does not yet belong to the portable record. */
-    findRestoreAlias?: (record: SharedWorkspaceTabs) => Readonly<{ id: string; restoredId: string }> | undefined;
+    /** Local panes that represent shared tabs under their own IDs. */
+    findRestoreAliases?: (record: SharedWorkspaceTabs) => readonly Readonly<{ id: string; restoredId: string }>[];
     shouldContinue?: () => boolean;
     onStatus?: (snapshot: WorkspaceTabsSyncSnapshot) => void;
     enroll?: () => readonly WorkspaceTabIntent[];
@@ -121,9 +121,8 @@ export function createWorkspaceTabsSync(input: Readonly<{
                 localIds.set(sharedId, id);
             }
         }
-        const restored = input.findRestoreAlias?.(value);
-        if (restored && retainTabAlias(restored.id, restored.restoredId)) {
-            localIds.set(restored.restoredId, restored.id);
+        for (const { id, restoredId } of input.findRestoreAliases?.(value) ?? []) {
+            if (retainTabAlias(id, restoredId)) localIds.set(restoredId, id);
         }
         if (!localIds.size) return value;
         const localId = (id: string) => localIds.get(id) ?? id;

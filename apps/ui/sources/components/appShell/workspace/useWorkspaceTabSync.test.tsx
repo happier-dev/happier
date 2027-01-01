@@ -24,7 +24,9 @@ import { admitWorkspaceSingletonState, workspaceSingletonDestinationIds } from '
 import { createWorkspaceNavigationAdapter } from './workspaceNavigationAdapter';
 import { resolveCompactAppDestinations, resolveDestinationRefFromHref } from '../destinations/compactAppDestinationCatalog';
 import { randomUUID } from '@/platform/randomUUID';
-import { workspaceLayoutScopeKey } from './workspacePersistence';
+import { EMPTY_PERSISTED_PANE_SCOPE_STATE } from '@/components/appShell/panes/model/paneScopePersistenceSchema';
+import { buildProjectPaneScopeId } from '@/components/projects/detail/projectPaneScope';
+import { parseWorkspaceLayout, workspaceLayoutScopeKey } from './workspacePersistence';
 import type { CompactAppDestination } from '../destinations/compactAppDestinationCatalog';
 
 vi.mock('socket.io-client', async (importOriginal) => (
@@ -41,7 +43,7 @@ vi.mock('@/sync/domains/state/storage', importOriginal => createStorageModuleMoc
     useActiveServerAccountScope: () => boundary.scope,
     useSetting: createUseSettingMock({ values: { get workspaceTabsSyncEnabled() { return boundary.enabled; } } }),
 } }));
-const { workspaceLayoutsState } = await import('@/sync/domains/state/filePaneUiState');
+const { paneUiState, workspaceLayoutsState } = await import('@/sync/domains/state/filePaneUiState');
 Object.defineProperty(boundary, 'layouts', {
     get: () => workspaceLayoutsState.readAll(),
     set: (layouts: Record<string, unknown>) => {
@@ -118,11 +120,11 @@ async function mountHome(serverUrl: string) {
     return connection.home;
 }
 
-function Probe() {
+function Probe({ addressTab }: { addressTab?: typeof initialTab }) {
     const singletonPolicyKey = JSON.stringify([...workspaceSingletonDestinationIds(boundary.catalog)].sort());
     const admitState = React.useCallback((state: WorkspaceState, retainedState?: WorkspaceState) => admitWorkspaceSingletonState(state, boundary.catalog, randomUUID, retainedState), [singletonPolicyKey]);
-    const local = useWorkspaceState({ initialTab, windowId: 'test-window', admitState });
-    const owner = useWorkspaceTabSync({ local, enabled: true, catalog: boundary.catalog });
+    const local = useWorkspaceState({ initialTab: addressTab ?? initialTab, windowId: 'test-window', admitState });
+    const owner = useWorkspaceTabSync({ local, initialTab: addressTab, enabled: true, catalog: boundary.catalog });
     boundary.observations.push({ accountId: boundary.scope.accountId, ids: owner.sharedTabs?.order ?? null });
     return React.createElement('WorkspaceOwner', { owner });
 }
@@ -130,6 +132,156 @@ function Probe() {
 describe('live workspace tab sync hook', () => {
     beforeEach(() => { boundary.layouts = {}; });
     afterEach(async () => { vi.useRealTimers(); standardCleanup(); await connection?.dispose(); connection = null; restoreModuleLoader?.(); restoreModuleLoader = null; resetRuntimeFetch(); boundary.layouts = {}; boundary.enabled = true; boundary.ready = true; boundary.observations = []; boundary.catalog = []; });
+    it.each(['draft', 'tab switch'] as const)('restores one shared Project pane after persisting its layout by %s', async persistBy => {
+        const home = await mountHome('https://workspace-shared-draft.test');
+        boundary.scope = { serverId: home.id, accountId: 'alice' };
+        boundary.catalog = resolveCompactAppDestinations({
+            builtins: { externalSessions: false, inbox: true, workflows: true, friends: false }, pages: [],
+        });
+        const target = resolveDestinationRefFromHref(boundary.catalog, '/projects/project-1/code?initialFile=kiln-notes.md')!;
+        const layoutKey = workspaceLayoutScopeKey({ ...boundary.scope, windowId: 'test-window' });
+        const shared: SharedWorkspaceTabs = { ...record('peer', 'other'), tabsById: {
+            peer: { id: 'peer', target, pinned: false }, other: portableTab('other'),
+        } };
+        const writes = servePortableKv(shared);
+        const mount = (id: string) => renderScreen(<InjectedAuthProvider credentials={credentials}>
+            <Probe addressTab={{ id, target, preview: true, pinned: false }} />
+        </InjectedAuthProvider>);
+        let screen = await mount('address-before');
+        const owner = (): ReturnType<typeof useWorkspaceTabSync> => screen.root.findByType('WorkspaceOwner').props.owner;
+        const projectTabs = () => Object.values(owner().state.groups).flatMap(group => group.tabIds)
+            .filter(id => owner().state.tabs[id].target.kind === 'project');
+        await vi.waitFor(() => expect(owner().tabSyncStatus).toBe('synced'));
+        expect(projectTabs()).toEqual(['address-before']);
+        expect(owner().state.tabs['address-before'].preview).toBe(false);
+        expect(workspaceLayoutsState.readStrict(layoutKey)).toBeUndefined();
+
+        await act(async () => {
+            if (persistBy === 'tab switch') {
+                owner().dispatch({ type: 'activateTab', groupId: 'group:1', tabId: 'other' });
+                owner().dispatch({ type: 'activateTab', groupId: 'group:1', tabId: 'address-before' });
+            } else {
+                owner().persistDraftPreview('address-before');
+            }
+        });
+        expect.soft(parseWorkspaceLayout(workspaceLayoutsState.readStrict(layoutKey))?.groups['group:1'].activeTabId)
+            .toBe('address-before');
+        expect.soft(owner().sharedTabs).toEqual(shared);
+        await screen.unmount();
+        screen = await mount('address-after');
+        await vi.waitFor(() => expect(owner().tabSyncStatus).toBe('synced'));
+        expect.soft(projectTabs(), 'only the pane that owns the draft is in the strip').toEqual(['address-before']);
+        expect.soft(owner().state.groups['group:1'].activeTabId).toBe('address-before');
+        expect.soft(owner().sharedTabs).toEqual(shared);
+        expect(writes, 'saving a draft or changing focus never edits workspace:tabs:v1').toEqual([]);
+        await screen.unmount();
+    });
+
+    it.each(['visible', 'background'] as const)('reconciles a peer close with a %s draft pane', async visibility => {
+        const home = await mountHome('https://workspace-closed-draft.test');
+        boundary.scope = { serverId: home.id, accountId: 'alice' };
+        boundary.catalog = resolveCompactAppDestinations({
+            builtins: { externalSessions: false, inbox: true, workflows: true, friends: false }, pages: [],
+        });
+        const target = resolveDestinationRefFromHref(boundary.catalog, '/projects/project-1/code?initialFile=kiln-notes.md')!;
+        const layoutKey = workspaceLayoutScopeKey({ ...boundary.scope, windowId: 'test-window' });
+        const other = portableTab('other');
+        const closed = record('other');
+        let replace!: (value: SharedWorkspaceTabs) => void;
+        const writes = servePortableKv({ ...record('peer', 'other'), tabsById: {
+            peer: { id: 'peer', target, pinned: false }, other,
+        } }, update => { replace = update; });
+        const mount = (id: string, address = target) => renderScreen(<InjectedAuthProvider credentials={credentials}>
+            <Probe addressTab={{ id, target: address, preview: true, pinned: false }} />
+        </InjectedAuthProvider>);
+        let screen = await mount('editing');
+        const owner = (): ReturnType<typeof useWorkspaceTabSync> => screen.root.findByType('WorkspaceOwner').props.owner;
+        const draftScope = (id: string) => buildProjectPaneScopeId('project-1', home.id, id);
+        const draft = { editorText: 'unsaved kiln notes' };
+        const empty = EMPTY_PERSISTED_PANE_SCOPE_STATE;
+        try {
+            await vi.waitFor(() => expect(owner().tabSyncStatus).toBe('synced'));
+            expect(owner().state.groups['group:1'].activeTabId).toBe('editing');
+
+            paneUiState.set(draftScope('editing'), { ...empty, details: { ...empty.details, tabState: { 'file:kiln-notes.md': draft } } });
+            await act(async () => {
+                owner().persistDraftPreview('editing');
+                if (visibility === 'background') owner().dispatch({ type: 'activateTab', groupId: 'group:1', tabId: 'other' });
+            });
+            expect.soft(parseWorkspaceLayout(workspaceLayoutsState.readStrict(layoutKey))?.tabs.editing).toBeDefined();
+            replace(closed);
+            await act(async () => {
+                await dispatchKvBatchUpdate({ kvUpdate: { changes: [{ key: 'workspace:tabs:v1', value: null, version: 2 }] }, credentials,
+                    shouldContinue: () => true });
+            });
+            await vi.waitFor(() => expect(owner().sharedTabs).toEqual(closed));
+            const expected = visibility === 'visible' ? ['editing', 'other'] : ['other'];
+            expect.soft(owner().state.groups['group:1'].tabIds).toEqual(expected);
+            await screen.unmount();
+            screen = await mount('after-close', visibility === 'visible' ? target : other.target);
+            await vi.waitFor(() => expect(owner().tabSyncStatus).toBe('synced'));
+            const group = owner().state.groups['group:1'];
+            expect.soft(group.tabIds).toEqual(expected);
+            expect.soft(group.activeTabId).toBe(visibility === 'visible' ? 'editing' : 'other');
+            if (visibility === 'visible') {
+                expect.soft(paneUiState.readOwn(draftScope(group.activeTabId))?.details.tabState['file:kiln-notes.md']).toEqual(draft);
+            }
+            expect(owner().sharedTabs).toEqual(closed);
+            expect(writes).toEqual([]);
+        } finally {
+            await screen.unmount();
+            paneUiState.remove(draftScope('editing'));
+        }
+    });
+
+    it('restores a background Project draft alongside the addressed Project', async () => {
+        const home = await mountHome('https://workspace-two-projects.test');
+        boundary.scope = { serverId: home.id, accountId: 'alice' };
+        boundary.catalog = resolveCompactAppDestinations({
+            builtins: { externalSessions: false, inbox: true, workflows: true, friends: false }, pages: [],
+        });
+        const background = resolveDestinationRefFromHref(boundary.catalog, '/projects/background/code?initialFile=kiln-notes.md')!;
+        const addressed = resolveDestinationRefFromHref(boundary.catalog, '/projects/addressed/code?initialFile=report.md')!;
+        const localBackground = { id: 'local-background', target: background, preview: false, pinned: false };
+        const localAddressed = { id: 'local-addressed', target: addressed, preview: false, pinned: false };
+        const shared: SharedWorkspaceTabs = { ...record('peer-addressed', 'peer-background'), tabsById: {
+            'peer-addressed': { id: 'peer-addressed', target: addressed, pinned: true },
+            'peer-background': { id: 'peer-background', pinned: true,
+                target: { ...background, params: { ...background.params, initialFile: 'another-file.md' } } },
+        } };
+        const layoutKey = workspaceLayoutScopeKey({ ...boundary.scope, windowId: 'test-window' });
+        const saved = reduceWorkspaceState(createWorkspaceState(localBackground), {
+            type: 'openTab', groupId: 'group:1', tab: localAddressed,
+        });
+        workspaceLayoutsState.set(layoutKey, saved);
+        const writes = servePortableKv(shared);
+        const draftScope = (id: string) => buildProjectPaneScopeId('background', home.id, id);
+        const draft = { editorText: 'unsaved background kiln notes' };
+        const empty = EMPTY_PERSISTED_PANE_SCOPE_STATE;
+        paneUiState.set(draftScope(localBackground.id), { ...empty,
+            details: { ...empty.details, tabState: { 'file:kiln-notes.md': draft } } });
+        const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}>
+            <Probe addressTab={{ ...localAddressed, id: 'address-after', preview: true }} />
+        </InjectedAuthProvider>);
+        try {
+            const owner = (): ReturnType<typeof useWorkspaceTabSync> => screen.root.findByType('WorkspaceOwner').props.owner;
+            await vi.waitFor(() => expect(owner().tabSyncStatus).toBe('synced'));
+            const group = owner().state.groups['group:1'];
+            expect.soft(group.tabIds).toEqual([localAddressed.id, localBackground.id]);
+            expect.soft(group.activeTabId).toBe(localAddressed.id);
+            expect.soft(owner().state.tabs[localAddressed.id]?.pinned).toBe(true);
+            expect.soft(owner().state.tabs[localBackground.id]?.pinned).toBe(true);
+            const backgroundId = group.tabIds.find(id => owner().state.tabs[id].target.params.workspaceRefId === 'background');
+            expect.soft(backgroundId).toBe(localBackground.id);
+            expect.soft(backgroundId && paneUiState.readOwn(draftScope(backgroundId))?.details.tabState['file:kiln-notes.md']).toEqual(draft);
+            expect(owner().sharedTabs).toEqual(shared);
+            expect(writes).toEqual([]);
+        } finally {
+            await screen.unmount();
+            paneUiState.remove(draftScope(localBackground.id));
+        }
+    });
+
     it('restores shared tabs through the focused Home’s published client certificate', async () => {
         const origin = 'https://workspace-protected-kv.test:8443';
         const home = await mountHome(origin);
