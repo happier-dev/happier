@@ -97,7 +97,9 @@ function DatedResultRow({ cameBack, ...row }: ReturnedRowProps & Readonly<{ came
     const conversation = useConversationName(cameBack.to?.serverId ?? '', cameBack.to?.sessionId);
     const run = useReturnedRunName(cameBack.by ? { by: cameBack.by } : null);
     const age = useWorkRelativeTime(cameBack.at);
-    return <ReturnedResultRow {...row} origin={joinHappierFacts(run ?? conversation, age)} />;
+    // A narrow line breaks inside the name, never before the age: "now" doesn't stand alone.
+    const from = run ?? conversation;
+    return <ReturnedResultRow {...row} origin={from && age ? `${from}\u00a0·\u00a0${age}` : joinHappierFacts(from, age)} />;
 }
 
 /** Who can see a kept result, as its Home says it on the row this device holds; null while that isn't known. */
