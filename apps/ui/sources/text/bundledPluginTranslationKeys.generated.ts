@@ -5635,6 +5635,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.documentPreviews.officePage.cell'
     | 'plugins.documentPreviews.officePage.cells'
     | 'plugins.documentPreviews.officePage.change'
+    | 'plugins.documentPreviews.officePage.changedSinceEdit'
     | 'plugins.documentPreviews.officePage.checkAgain'
     | 'plugins.documentPreviews.officePage.clearSelection'
     | 'plugins.documentPreviews.officePage.copied'
@@ -18537,6 +18538,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.documentPreviews.officePage.cell",
   "plugins.documentPreviews.officePage.cells",
   "plugins.documentPreviews.officePage.change",
+  "plugins.documentPreviews.officePage.changedSinceEdit",
   "plugins.documentPreviews.officePage.checkAgain",
   "plugins.documentPreviews.officePage.clearSelection",
   "plugins.documentPreviews.officePage.copied",

@@ -5637,6 +5637,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.officePage.cell": "{sheet}，{cell}",
   "plugins.documentPreviews.officePage.cells": "{sheet}，{from} 至 {to}",
   "plugins.documentPreviews.officePage.change": "更改",
+  "plugins.documentPreviews.officePage.changedSinceEdit": "这次编辑之后，文件又有更改。你看到的是它现在的样子。",
   "plugins.documentPreviews.officePage.checkAgain": "重新检查",
   "plugins.documentPreviews.officePage.clearSelection": "清除所选内容",
   "plugins.documentPreviews.officePage.copied": "已复制",
