@@ -14,6 +14,8 @@ import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessi
 import { buildForkSessionMetadata } from '@/session/fork/providerNativeForkDispatch';
 import { applyAgentAuthoredSessionStateUpdatesToMetadata } from '@/agent/runtime/state/agentAuthoredSessionStateUpdates';
 import { writeSessionStateFieldToMetadata } from '@happier-dev/agents/session/state/metadataWriters';
+import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { readRetainedSessionPlacement } from '@/session/creation/retainedSessionPlacement';
 import { FIRST_PROMPT_FORK_STRATEGY } from '@happier-dev/protocol/sessions/metadata/sessionForkV1';
 import type { SelectedForkDraft } from '@/session/fork/resolveForkCutoffSeqInclusive';
 
@@ -58,10 +60,9 @@ export async function createReplayForkSession(params: Readonly<{
     /** The fork's history lease; it reads the parent chain only, never the child. */
     history?: Parameters<typeof resolveReplaySeedDraft>[0]['history'];
 }>): Promise<ForkLifecycleResult> {
-    const forkBirth = prepareForkSessionBirth(params);
-    const managedForkDirectory = forkBirth?.directoryKind === 'managed' ? forkBirth : null;
-    const inPlaceForkDirectory = forkBirth?.managedTargetPlacement ? forkBirth : null;
-    const replayForkContinuation = !inPlaceForkDirectory && params.forkSurface?.resolveReplayChildLaunch
+    const parentRecipe = readSessionCreationCorrespondence(params.parentMetadata)?.recipe;
+    const placement = parentRecipe ? readRetainedSessionPlacement(parentRecipe, params.directory) : undefined;
+    const replayForkContinuation = !placement && params.forkSurface?.resolveReplayChildLaunch
         ? await params.forkSurface.resolveReplayChildLaunch({
             parentSessionId: params.parentSessionId,
             parentMetadata:
@@ -78,6 +79,14 @@ export async function createReplayForkSession(params: Readonly<{
         'fork.replayLaunch.sessionStateUpdates',
     );
     const replayChildDirectory = replayForkContinuation?.directory ?? params.directory;
+    const launchProfile = params.inheritedForkOverrides.nativeLaunchProfile;
+    const forkBirth = prepareForkSessionBirth(params, {
+        directory: replayChildDirectory,
+        profile: launchProfile,
+        permissionMode: params.inheritedForkOverrides.spawn.permissionMode,
+    });
+    const managedForkDirectory = forkBirth?.directoryKind === 'managed' ? forkBirth : null;
+    const inPlaceForkDirectory = forkBirth?.managedTargetPlacement ? forkBirth : null;
     const replayRuntimeDescriptorV1 = readRuntimeDescriptorV1FromMetadata(replayLaunchMetadata) ?? undefined;
     // Replay commits the child row before attaching its runner. The attach carries no birth facts.
     const { initialWorkCapacityLimit, agentAccountSettings, ...inheritedSpawn } = params.inheritedForkOverrides.spawn;
@@ -167,6 +176,7 @@ export async function createReplayForkSession(params: Readonly<{
                 managedTargetPlacement: forkBirth.managedTargetPlacement,
             } : {}),
             backendTarget: params.forkBackendResolution.backendTargetV2,
+            ...launchProfile,
             ...(parentMachineId ? { machineId: parentMachineId } : {}),
             approvedNewDirectoryCreation: true,
             spawnNonce: params.spawnNonce,
@@ -210,6 +220,7 @@ export async function createReplayForkSession(params: Readonly<{
                         ? { environmentVariables: { ...replayForkContinuation.environmentVariables } }
                         : {}),
                     ...inheritedForkOverrides.spawn,
+                    ...(launchProfile ? { spawnActionContext: { surface: 'rpc' as const } } : {}),
                     ...forkBirth,
                     // A rejoined child keeps the identity persisted by its
                     // first creation; the canonical creator supplies it on

@@ -1,6 +1,8 @@
 import { expectTeamAsk, startWithTeamAsk } from '@/session/creation/teamAsk.testkit';
 import { resolveForkInheritedOverridesFromMetadata } from '@/session/fork/resolveForkInheritedOverridesFromMetadata';
 import { createServer } from 'node:http';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createReplayMessagesPage } from '@/session/replay/replayMessagesFixture.testkit';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -96,7 +98,7 @@ function createBuiltInForkResolution(): ForkBackendResolution {
 async function withReplayHome<T>(
   machineId: string,
   run: () => Promise<T>,
-  selectedMessage?: Readonly<{ sessionId: string; seq: number }>,
+  selectedMessage?: Readonly<{ sessionId: string; seq: number; replay?: boolean }>,
 ): Promise<T> {
   const server = createServer((request, response) => {
     let body: object;
@@ -104,18 +106,23 @@ async function withReplayHome<T>(
       body = { accessKey: 'fixture-key' };
     } else if (request.method === 'POST' && request.url === '/v2/sessions/lookup-by-tags') {
       body = { sessions: [] };
+    } else if (request.method === 'GET' && request.url === '/v1/account/encryption/currentness') {
+      body = createAccountEncryptionCurrentnessFixture({ mode: 'plain', version: 1, updatedAt: 1 });
     } else if (request.method === 'GET' && selectedMessage) {
       const url = new URL(request.url ?? '/', 'http://127.0.0.1');
       if (url.pathname !== `/v1/sessions/${selectedMessage.sessionId}/messages`
         || url.searchParams.get('beforeSeq') !== String(selectedMessage.seq + 1)
-        || url.searchParams.get('limit') !== '1') {
+        || (!selectedMessage.replay && url.searchParams.get('limit') !== '1')) {
         response.writeHead(404).end();
         return;
       }
-      body = { messages: [{
-        id: 'selected-agent-row', seq: selectedMessage.seq, createdAt: 2,
-        content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'Completed turn' } } },
-      }] };
+      const messages = [{
+        id: 'selected-row', seq: selectedMessage.seq, createdAt: 2,
+        content: { t: 'plain' as const, v: selectedMessage.replay
+          ? { role: 'user', content: { type: 'text', text: 'Continue the fixture conversation' } }
+          : { role: 'agent', content: { type: 'text', text: 'Completed turn' } } },
+      }];
+      body = selectedMessage.replay ? createReplayMessagesPage({ messages, hasMore: false }) : { messages };
     } else {
       response.writeHead(404).end();
       return;
@@ -543,6 +550,58 @@ describe('createReplayForkSession', () => {
     expect(result).toMatchObject({ ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST });
     expect(providerFork).not.toHaveBeenCalled();
     expect(spawnSession).not.toHaveBeenCalled();
+  });
+
+  it.each(['person', 'Crew row'] as const)('keeps the Preset chosen by the %s when Replay starts in the provider’s child directory', async (chosenBy) => {
+    const parentSessionId = 'parent-with-a-preset';
+    const forkBackendResolution = createBuiltInForkResolution();
+    const profileId = chosenBy === 'person' ? 'owner-preset' : null;
+    const secretReferenceOverlay = { v: 1 as const, bindings: { EXAMPLE_API_KEY: { ref: 'saved-secret-1' } } };
+    const admittedPresetSecretBindingsV1 = { ...(chosenBy === 'Crew row' ? { presetId: 'crew-preset' } : {}),
+      requirements: [], bindings: secretReferenceOverlay.bindings };
+    const directory = '/tmp/parent';
+    const childDirectory = '/tmp/provider-child';
+    const sessionCreationCorrespondenceV1 = buildSessionCreationCorrespondence({
+      identity: { sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'test', creationKey: 'parent-preset' }) },
+      recipe: {
+        execution: { machineId: 'machine', directory: { kind: 'path', path: directory } },
+        organization: { folderId: null, tagIds: [] },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+        profileId, secretReferenceOverlay, admittedPresetSecretBindingsV1,
+      },
+    });
+    const parentMetadata = { flavor: 'codex', machineId: 'machine', path: directory, profileId, sessionCreationCorrespondenceV1 };
+    fetchSessionByIdCompatMock.mockResolvedValue({
+      id: parentSessionId, seq: 3, encryptionMode: 'plain', dataEncryptionKey: null, metadata: JSON.stringify(parentMetadata),
+    });
+    const { resolveReplaySeedDraft } = await vi.importActual<typeof import('@/session/replay/resolveReplaySeedDraft')>('@/session/replay/resolveReplaySeedDraft');
+    resolveReplaySeedDraftMock.mockImplementationOnce(resolveReplaySeedDraft);
+    const spawnSession = vi.fn<ForkSpawnSession>().mockResolvedValue({ type: 'success', sessionId: 'child-session' });
+    const result = await withReplayHome('machine', () => createReplayForkSession({
+      credentials: { token: 'machine-owner', encryption: null },
+      parentSessionId, parentMetadata, directory, effectiveCutoffSeqInclusive: 3, spawnNonce: 'owner-replay',
+      forkPointType: 'seq', replaySummaryRunner: null, replayMaxSeedChars: undefined, maxTextChars: undefined,
+      forkBackendResolution,
+      inheritedForkOverrides: resolveForkInheritedOverridesFromMetadata(parentMetadata, forkBackendResolution.backendTargetV2),
+      forkSurface: { resolveReplayChildLaunch: async () => ({ directory: childDirectory }) },
+      spawnSession,
+    }), { sessionId: parentSessionId, seq: 3, replay: true });
+
+    expect(result).toEqual({ ok: true, childSessionId: 'child-session' });
+    expect(getOrCreateSessionByTagMock.mock.calls[0]?.[0]).toMatchObject({
+      launchProfileId: profileId ?? undefined,
+      metadata: {
+        ...(profileId ? { profileId } : {}),
+        path: childDirectory,
+        sessionCreationCorrespondenceV1: { recipe: { profileId, admittedPresetSecretBindingsV1,
+          execution: { directory: { kind: 'path', path: childDirectory } } } },
+      },
+    });
+    expect(spawnSession.mock.calls[0]?.[0]).toMatchObject({
+      ...(profileId ? { profileId, secretReferenceOverlay } : {}),
+      directory: childDirectory,
+      spawnActionContext: { admittedPresetSecretBindingsV1 },
+    });
   });
 
   it('uses the caller spawn nonce and forwards the starting Account choice', async () => {

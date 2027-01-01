@@ -1,3 +1,4 @@
+import { buildScopedSessionBirthMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { retainAgentAccountStartSettingsV1 } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
 import { describe, expect, it } from 'vitest';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
@@ -78,6 +79,26 @@ describe('moveSessionByRecap', () => {
         expect(await world.move(OWN, { targetPath: '/home/ada/app' })).toMatchObject({ ok: true });
         expect(world.resumed[0]?.[1]).toEqual({ machineId: OWN, basePath: '/home/ada/app' });
         expect(world.metadata()).toMatchObject({ machineId: OWN, moveRecapV1: { machineId: OWN, path: '/home/ada/app', seenSeq: 7 } });
+    });
+
+    it.each([
+        { operation: 'Full access Replay fork', restricted: false, copy: true },
+        { operation: 'Restricted Replay fork', restricted: true, copy: true },
+        { operation: 'Move between shared computers', restricted: true, copy: false },
+    ])('carries the requester’s birth Preset into $operation', async ({ restricted, copy }) => {
+        const profileId = 'ada-work-preset';
+        const start = { directory: { kind: 'path', path: '/home/ada/app' } as const, profileId };
+        const world = sessionWorld(buildScopedSessionBirthMetadata(BENS, start));
+        const destination = copy ? BENS : 'machine-other';
+        expect(await world.move(destination, {
+            readForeignMachineRole: () => 'manage',
+            isForeignMachineRestricted: () => restricted,
+            targetPath: '/project',
+            ...(copy ? { copy: { upToSeqInclusive: 4, firstPrompt: false } } : {}),
+        })).toMatchObject({ ok: true });
+        expect(world.started[0]?.[0].start).toMatchObject({
+            profileId, executionTarget: { machineId: destination },
+        });
     });
 
     it('passes the retained Team choice of the selected Pool Agent to another borrowed Machine', async () => {

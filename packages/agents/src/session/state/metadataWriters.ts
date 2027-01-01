@@ -567,6 +567,7 @@ export function buildScopedSessionBirthMetadata(
             initialSessionRolesV1?: SessionRolesV1;
             agentModeId?: string;
             configuration?: AgentSessionConfigurationSnapshotV1;
+            profileId?: string | null;
             directory: SessionDirectoryIntentV1;
             configuredAgent?: Pick<AcpCatalogDefinitionV1, 'id' | 'title' | 'updatedAt'>;
         }>,
@@ -576,6 +577,7 @@ export function buildScopedSessionBirthMetadata(
     const modeId = start.agentModeId ?? configuration?.mode.value;
     // The other Machine keeps this person's work in their own private folder, also inside a Dev Container.
     const chosen = applySessionConfigOptionOverridesToMetadata(applyBirthChoices({ machineId,
+        ...(start.profileId ? { profileId: start.profileId } : {}),
         ...(directory.kind === 'path' ? { path: directory.path } : { sessionDirectoryV1: { v: 1 as const, kind: 'managed' as const } }),
     }, start), configuration ? buildSessionConfigOptionOverridesFromServerStart(configuration) : null);
     const birth = applyInitialSessionCreationFactsToMetadata(modeId ? applyAcpSessionModeIntentSessionMetadata(chosen, {

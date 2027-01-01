@@ -35,6 +35,9 @@ import { socketRpcCodec } from '@happier-dev/sync-client';
 import { openExternalActionInvocationTransportKeyV1, openManagedControllerActionCodecV1, openSessionRunStartWorkKeyV1, SessionRunStartWorkKeyHandoffV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { AUTHORING_MEMORY_ROUTE_V1 } from '@happier-dev/protocol/account/authoringMemory';
+import { PROFILE_RECORD_READ_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, PROFILE_ROWS_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { PROFILE_TRANSFER_ROUTE_V1, sealProfileTransferContentV1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { digestScopedSessionKey } from '@happier-dev/protocol/crypto/scopedSessionKeyDigestV1';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
@@ -54,6 +57,7 @@ import { sendSessionMessage } from '@/session/services/sendSessionMessage';
 import { PEER_SESSION_RETURN_BINDING_META_KEY, SessionMessageReplyAdmissionV1Schema, type SessionMessageReplyProgressV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { SESSION_OPEN_REQUEST_V1 } from '@happier-dev/protocol/sessions/pending/sessionOpenRequestV1';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
+import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { answerOtherComputerSignIn, createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
 import { createAccountEncryptionCurrentnessRequestFixture, createCurrentSessionProjectionRecordFixture, createSessionNotificationContextFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createCliActionDeps } from './createCliActionDeps';
@@ -158,6 +162,7 @@ function answerKeptRunAction(params: {
 
 it.each([
   { mode: 'plain', held: false, scenario: 'reads the reply for a plain Account' },
+  { mode: 'e2ee', held: false, scenario: 'keeps the Preset refusal on a Full Replay fork', forkMode: 'deleted-preset' },
   { mode: 'e2ee', held: false, scenario: 'reads the reply for an encrypted Account' },
   { mode: 'e2ee', held: true, scenario: 'explains the held Session to Send and Open' },
   { mode: 'e2ee', held: false, scenario: 'forks a running Session with Replay', forkMode: 'running' },
@@ -175,6 +180,13 @@ it.each([
       const sessionId = 'cmwiqxdcs00r2mcnz01awx7f5', localId = 'guest-input', turnId = 'accepted-turn', answerId = 'answer-message';
       const secret = new Uint8Array(32).fill(1);
       const material = { type: 'legacy' as const, secret };
+      const profileTransfer = forkMode === 'deleted-preset' ? {
+        status: 'present', revision: 1,
+        content: sealProfileTransferContentV1({
+          mode: 'e2ee', material, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+          record: { v: 1, phase: 'active', sourceSettingsVersion: 1, migratedLogicalRevision: 0, inventory: [] },
+        }),
+      } : undefined;
       const provenance = forkMode
         ? { v: 1, kind: 'account', authority: 'present_user' }
         : { v: 1, kind: 'terminal', authority: 'account_automation' };
@@ -193,7 +205,9 @@ it.each([
       const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }),
         credentials, accountEncryptionMode: mode, storedContentMode: mode,
         ...(mode === 'e2ee' ? sourceEncryption : {}),
-        metadata: { machineId, path: '/repo', lifecycleState: 'running', ...(forkMode ? { flavor: 'opencode',
+        metadata: { machineId, path: '/repo', lifecycleState: 'running',
+          ...(forkMode === 'deleted-preset' ? { profileId: 'deleted-preset' } : {}),
+          ...(forkMode ? { flavor: 'opencode',
           sessionModeOverrideV1: { v: 1, updatedAt: 5, modeId: 'plan', resumeModeId: 'ask-first' },
           work: { sessionStartSettingsV1: retainAgentAccountStartSettingsV1(undefined, agentAccountSettings) },
           sessionConfigOptionOverridesV1: { v: 1, updatedAt: 5, overrides: { reasoning_effort: { updatedAt: 5, value: 'high' } } } } : {}) }, agentState: null });
@@ -250,6 +264,13 @@ it.each([
         if (pathname === '/v1/account/encryption/currentness') return { status: 200, data: { mode, version: 1, updatedAt: 1,
           signingKeyFingerprint: null, contentKeyFingerprint, ...(mode === 'e2ee' ? { pqEnrollmentAvailable: true } : {}) } };
         if (pathname === '/v2/account/settings') return { status: 200, data: { content: null, version: 1 } };
+        if (profileTransfer) {
+          if (pathname === PROFILE_TRANSFER_ROUTE_V1) return { status: 200, data: profileTransfer };
+          if (pathname === PROFILE_ROWS_ROUTE_V1) return { status: 200, data: { status: 'listed', rows: [],
+            nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: 1, transferControl: profileTransfer } };
+          if (pathname === PROFILE_REFERENCE_GUARD_ROUTE_V1) return { status: 200, data: { status: 'ready', revision: 1 } };
+          if (pathname === AUTHORING_MEMORY_ROUTE_V1 + '/lastUsedProfile') return { status: 200, data: { status: 'absent' } };
+        }
         if (forkMode && pathname === '/v1/account/profile') return { status: 200, data: { id: 'guest' } };
         if (forkMode && (pathname === '/v1/account/entity-rows/connected-accounts/purposes'
           || pathname === '/v1/account/entity-rows/prompt-library')) return { status: 200, data: { status: 'absent' } };
@@ -278,7 +299,9 @@ it.each([
         if (pathname === `/v1/sessions/${sessionId}/messages`) return { status: 200, data: { hasMore: false, messages: [
           row(answerId, 2, { role: 'agent', content: { type: 'text', text: 'The answer' } })] } };
         if (pathname === '/v2/sessions' || pathname === '/v2/sessions/archived') return { status: 200, data: { sessions: [], nextCursor: null, hasNext: false } };
-        if (pathname === '/v1/artifacts') return { status: 200, data: { items: [], hasUnclassified: false } };
+        if (profileTransfer && pathname === '/v1/account/entity-rows/mcp') return { status: 200, data: { status: 'absent' } };
+        if (pathname === '/v1/artifacts') return { status: 200,
+          data: profileTransfer ? artifactListResponse(String(url), []) : { items: [], hasUnclassified: false } };
         unexpected.push(`GET ${pathname}`);
         throw notFound('not found');
       });
@@ -286,6 +309,10 @@ it.each([
         const { pathname } = new URL(String(url), home);
         const otherSignIn = answerOtherComputerSignIn(String(url), body, config as { headers?: unknown });
         if (otherSignIn) return otherSignIn;
+        if (profileTransfer && pathname === PROFILE_RECORD_READ_ROUTE_V1) {
+          expect(body).toEqual({ id: 'deleted-preset', includeTransferControl: true });
+          return { status: 200, data: { row: { status: 'deleted', revision: 1 }, transferControl: profileTransfer } };
+        }
         if (pathname === '/v1/kv' && body?.mutations?.[0]?.key === requesterMachineNoticeKey(machineId)) {
           refusedMachineNoticeWrites();
           return { status: 503, data: { error: 'unavailable' } };
@@ -434,6 +461,13 @@ it.each([
         const forked = await executor.execute('session.fork',
           { sessionId, forkPoint: { type: 'latest' }, strategy: 'replay' },
           { surface: 'cli', authority: 'present_user' });
+        if (forkMode === 'deleted-preset') {
+          expect(forked, JSON.stringify({ forked, unexpected })).toMatchObject({
+            ok: false, errorCode: 'target_unavailable', details: { reason: 'profile_unavailable' },
+          });
+          expect(signedActions).toEqual([]);
+          return;
+        }
         if (forkMode === 'restricted') {
           expect(forked).toMatchObject({ ok: false });
           expect(signedActions).toEqual([]);

@@ -75,6 +75,7 @@ export async function prepareScopedReplayFork(params: Readonly<{
       agentTarget: backend.agentTarget,
       directory: readSessionDirectoryKind(ownerMetadata) === 'managed' ? { kind: 'managed' } : { kind: 'path', path: directory },
       ...(inherited.metadata.summary?.text ? { title: inherited.metadata.summary.text } : {}),
+      ...(inherited.nativeLaunchProfile ? { profileId: inherited.nativeLaunchProfile.profileId } : {}),
       ...(approvalProfileId !== undefined ? { approvalProfileId } : {}),
       ...(permissionMode === undefined ? {} : { permissionMode }),
       ...(modelSelection === undefined ? {} : { modelSelection }),

@@ -1610,6 +1610,11 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       // Only the source is read with a key a Plain Account kept. The new Session is created on the requester's own sign-in.
       const sourceCredentials = admittedRequester?.olderSourceCredentials ?? params.credentials;
       if (sourceContext && resumeActionRequest !== true) {
+        // Without the requester's own sign-in, the source would be read as this computer's owner.
+        if (startsForAnotherAccount && readAccountIdFromToken(sourceCredentials.token) === startAuthorization.binding.custodianAccountId) {
+          return { type: 'error', retryable: false, code: startAuthorization.binding.accountEncryptionMode === 'plain'
+            ? 'permission_denied' : 'session_data_key_unavailable' };
+        }
         let sourceAuthority: Awaited<ReturnType<typeof resolveReplaySourceContextAuthority>>;
         try {
           const { resolveReplaySourceContextAuthority } = await import("@/session/replay/resolveReplaySourceContextAuthority");
