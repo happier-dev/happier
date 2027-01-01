@@ -10,7 +10,7 @@ import {
     captureActiveServerAccountScopeLifetime,
     type ActiveServerAccountScopeLifetime,
 } from '@/sync/domains/scope/activeServerAccountScope';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { readServerAccountScopeOwnerLifetime, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
@@ -36,7 +36,7 @@ type ActivePluginCollectionChangeWatch = Readonly<{
     readBasis?: Readonly<{ owner: object; key: string }>;
     contractDigest?: string;
     indexSelection?: Readonly<{ indexId: string; prefixes: readonly string[] }>;
-}> & { lastObservedCursor: number | null; acquiringReads: number; pendingChangeCursor: number | null };
+}> & { lastObservedCursor: number | null; acquiringReads: number; pendingInvalidation: number | 'reconnect' | null };
 
 const activeWatches = new Set<ActivePluginCollectionChangeWatch>();
 
@@ -61,7 +61,7 @@ export function registerActivePluginCollectionChangeWatch(input: Readonly<{
     indexSelection?: Readonly<{ indexId: string; prefixes: readonly string[] }>;
 }>): PluginCollectionChangeWatchV1 {
     const watch: ActivePluginCollectionChangeWatch = {
-        ...input, lastObservedCursor: input.acquisitionCursor ?? null, acquiringReads: 0, pendingChangeCursor: null,
+        ...input, lastObservedCursor: input.acquisitionCursor ?? null, acquiringReads: 0, pendingInvalidation: null,
     };
     let disposed = false;
     let retirement: Readonly<{ dispose(): void }> | null = null;
@@ -83,7 +83,12 @@ export function registerActivePluginCollectionChangeWatch(input: Readonly<{
     } else if (watch.collectionId !== undefined) {
         unsubscribeHome = subscribeHomeAccountChange(event => {
             // Secondary Homes have no local change cursor. Re-read on their socket wakes
-            // and reconnects. A Home with catch-up supplies the exact change below.
+            // and reconnects. On the primary Home the feed covers changes, and
+            // the reconnect only wakes a read the observation missed.
+            if (event.source === 'connected' && event.changesCatchUp) {
+                notifyWatches([watch]);
+                return;
+            }
             if ((event.source !== 'socket' && event.source !== 'connected') || event.changesCatchUp) return;
             if (event.changeKinds && !event.changeKinds.includes('pluginDomain')) return;
             if (event.entityIds && !event.entityIds.some(entityId => {
@@ -92,36 +97,55 @@ export function registerActivePluginCollectionChangeWatch(input: Readonly<{
                     && identity.pluginId === watch.pluginId && identity.collectionId === watch.collectionId);
             })) return;
             notifyWatches([watch]);
-        }, { serverIds: [watch.lifetime.scope.serverId] });
+        }, { serverIds: [watch.lifetime.scope.serverId],
+            reconnect: { readNotCurrent: () => watch.pendingInvalidation === 'reconnect' } });
     }
     retirement = input.lifetime.onRetire(dispose);
     if (!input.lifetime.isCurrent()) dispose();
     return Object.freeze({ dispose });
 }
 
-/** A successful first-page snapshot covers only its incumbent, bound selectors. */
-export function captureActivePluginCollectionReadBasis(input: Readonly<{
+type CollectionReadSelection =
+    | Readonly<{ rowId: string }>
+    | Readonly<{ readBasis: NonNullable<ActivePluginCollectionChangeWatch['readBasis']>; firstPage: boolean }>;
+
+type CollectionReadSettlement = number | 'complete' | 'reconnect';
+
+/** A first-page snapshot covers its exact selectors. Broad watches only receive invalidations. */
+export function captureActivePluginCollectionRead(input: Readonly<{
     pluginId: string;
     collectionId: string;
     lifetime: ActiveServerAccountScopeLifetime;
-    readBasis: Readonly<{ owner: object; key: string }>;
-}>): (changeCursor?: number) => void {
-    const watches = [...activeWatches].filter(watch => watch.pluginId === input.pluginId
-        && watch.collectionId === input.collectionId && watch.lifetime === input.lifetime
-        && watch.readBasis?.owner === input.readBasis.owner && watch.readBasis.key === input.readBasis.key);
-    const acquiring = new Set(watches.filter(watch => watch.lastObservedCursor === null));
-    for (const watch of acquiring) watch.acquiringReads++;
+}> & CollectionReadSelection): (result?: CollectionReadSettlement) => void {
+    const owner = readServerAccountScopeOwnerLifetime(input.lifetime);
+    const watches = [...activeWatches].flatMap(watch => {
+        if (watch.pluginId !== input.pluginId || watch.collectionId !== input.collectionId) return [];
+        const broad = watch.readBasis === undefined && watch.rowId === undefined;
+        if (broad) return readServerAccountScopeOwnerLifetime(watch.lifetime) === owner ? [{ watch, broad, acquiring: false }] : [];
+        if (watch.lifetime !== input.lifetime) return [];
+        if ('rowId' in input) {
+            return watch.rowId === input.rowId ? [{ watch, broad, acquiring: false }] : [];
+        }
+        if (watch.readBasis?.owner !== input.readBasis.owner || watch.readBasis.key !== input.readBasis.key) return [];
+        const acquiring = input.firstPage && watch.lastObservedCursor === null;
+        if (acquiring) watch.acquiringReads++;
+        return [{ watch, broad, acquiring }];
+    });
     let settled = false;
-    return changeCursor => {
+    return result => {
         if (settled) return;
         settled = true;
-        for (const watch of watches) {
+        for (const { watch, broad, acquiring } of watches) {
             if (!activeWatches.has(watch) || !watch.lifetime.isCurrent()) continue;
-            if (changeCursor !== undefined) watch.lastObservedCursor = Math.max(watch.lastObservedCursor ?? 0, changeCursor);
-            if (acquiring.has(watch)) watch.acquiringReads--;
-            if ((watch.acquiringReads !== 0 && watch.lastObservedCursor === null) || watch.pendingChangeCursor === null) continue;
-            const pendingCursor = watch.pendingChangeCursor;
-            watch.pendingChangeCursor = null;
+            if (!broad && typeof result === 'number') watch.lastObservedCursor = Math.max(watch.lastObservedCursor ?? 0, result);
+            if (acquiring) watch.acquiringReads--;
+            if (result === 'reconnect' && watch.pendingInvalidation === null) watch.pendingInvalidation = 'reconnect';
+            if (!broad && result !== undefined && result !== 'reconnect' && watch.pendingInvalidation === 'reconnect') {
+                watch.pendingInvalidation = null;
+            }
+            if ((watch.acquiringReads !== 0 && watch.lastObservedCursor === null) || typeof watch.pendingInvalidation !== 'number') continue;
+            const pendingCursor = watch.pendingInvalidation;
+            watch.pendingInvalidation = null;
             if (watch.lastObservedCursor !== null && pendingCursor <= watch.lastObservedCursor) continue;
             watch.lastObservedCursor = pendingCursor;
             notifyWatches([watch], Object.freeze({ kind: 'changed', changeCursor: pendingCursor }));
@@ -129,9 +153,18 @@ export function captureActivePluginCollectionReadBasis(input: Readonly<{
     };
 }
 
+export function settleActivePluginCollectionReadUnavailable(
+    settle: (result?: CollectionReadSettlement) => void,
+    outcome: Readonly<{ reason: string; currentnessReadRetryable?: true }>,
+): void {
+    settle(outcome.reason === 'transport-unavailable' || outcome.currentnessReadRetryable ? 'reconnect' : 'complete');
+}
+
 function notifyWatches(watches: Iterable<ActivePluginCollectionChangeWatch>, invalidation?: PluginCollectionInvalidation, change?: PluginAccountDataChangeV1): void {
     for (const watch of watches) {
         if (!activeWatches.has(watch) || !watch.lifetime.isCurrent()) continue;
+        // A feed change or reset satisfies the same pending read demand.
+        if (watch.pendingInvalidation === 'reconnect') watch.pendingInvalidation = null;
         try {
             watch.onInvalidated(invalidation, change);
         } catch {
@@ -235,7 +268,9 @@ export function publishActivePluginCollectionChanges(
                     // Let the pending initial snapshot establish whether this
                     // feed row precedes acquisition. A later fact is delivered
                     // once when that read settles, including read failure.
-                    watch.pendingChangeCursor = Math.max(watch.pendingChangeCursor ?? 0, parsed.data.cursor);
+                    watch.pendingInvalidation = Math.max(
+                        typeof watch.pendingInvalidation === 'number' ? watch.pendingInvalidation : 0, parsed.data.cursor,
+                    );
                 } else {
                     affected.set(watch, Math.max(affected.get(watch) ?? parsed.data.cursor, parsed.data.cursor));
                 }

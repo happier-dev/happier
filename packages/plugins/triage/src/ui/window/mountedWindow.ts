@@ -318,12 +318,14 @@ export function acquireTriageListWindow(
               for (const listener of listeners) listener(read);
               void read.then(records => {
                 if (controller.signal.aborted) return;
-                if (listeners.some(listener => configuredSourceListeners.has(listener))) return;
                 const latest = store.observationSnapshot();
                 if (latest.window === undefined || latest.configuredSourcesReady !== true) {
+                  // The shell can display the recovered controls, but it has no roster to reconcile
+                  // against until the list window retries its initial read.
                   store.refreshObservedRoster();
                   return;
                 }
+                if (listeners.some(listener => configuredSourceListeners.has(listener))) return;
                 const accountDataSources = [...clients.values()].find(
                   client => client.accountDataSources.length > 0,
                 )?.accountDataSources ?? [];

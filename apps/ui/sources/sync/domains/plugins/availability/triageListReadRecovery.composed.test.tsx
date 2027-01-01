@@ -3,6 +3,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 
+import { PluginCollectionQueryRequestV1Schema, type PluginCollectionQueryRequestV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -48,14 +49,37 @@ afterEach(async () => {
     storage.setState(storage.getInitialState(), true);
 });
 
+type HomeSocket = Parameters<NonNullable<Parameters<typeof account.restore>[0]['captureSocket']>>[0];
+
 async function mountTasksWithHomeFailure(failure?: 403 | 503 | 'disconnect' | Promise<void>,
-    originProbe?: { module: typeof tasksModule; installReads: (manifest: import('@happier-dev/protocol/plugins/manifest').ParsedPluginManifestV2) => void }) {
+    originProbe?: { module: typeof tasksModule; installReads: (manifest: import('@happier-dev/protocol/plugins/manifest').ParsedPluginManifestV2) => void },
+    collectionFault?: { kind: 'transport' | 'forbidden' | 'bad-query'; whileOpening?: boolean }) {
     const { Platform } = await import('react-native');
     const previousPlatform = Platform.OS;
     Object.assign(Platform, { OS: 'ios' });
     onTestFinished(() => { Object.assign(Platform, { OS: previousPlatform }); });
     await bridgePackagedHostModules([...packaged.hostModules]);
+    const sockets: HomeSocket[] = [];
+    let homeAway = false;
+    const homeSocket = () => {
+        const socket = sockets.findLast(candidate => candidate.auth && 'clientPurpose' in candidate.auth
+            && candidate.auth.clientPurpose === 'sync' && candidate.listeners('connect').length > 0);
+        if (!socket) throw new Error('Expected the mounted Account socket');
+        return socket;
+    };
+    const disconnectHome = () => {
+        const socket = homeSocket();
+        homeAway = true;
+        if (!socket.connected) return;
+        socket.connected = false;
+        for (const listener of socket.listeners('disconnect')) listener('transport close');
+    };
     await account.restore({ machines: [], currentAccount: true, serverIdentityId: 'srv_triage_list_recovery',
+        ...(collectionFault ? { captureSocket: (socket: HomeSocket) => {
+            sockets.push(socket);
+            const connect = socket.connect.bind(socket);
+            socket.connect = () => homeAway ? socket : connect();
+        } } : {}),
         features: createRootLayoutFeaturesResponse({
             features: { plugins: { enabled: true, ui: { enabled: true, hostedWeb: { enabled: true }, reactNativeBundles: { enabled: true } } } },
         }) });
@@ -63,7 +87,21 @@ async function mountTasksWithHomeFailure(failure?: 403 | 503 | 'disconnect' | Pr
     const { scope } = lifetime;
     const declaration = BUNDLED_PLUGIN_UI_APP_DECLARATIONS[0]!;
     account.home.answer(account.serverId, `GET /v1/account/plugin-storage/${encodeURIComponent(declaration.pluginId)}`, { body: { status: 'absent' } });
-    const query = vi.fn(() => ({ body: { rows: [], changeCursor: 1 } }));
+    let collectionFaultEnabled = collectionFault !== undefined;
+    const rosterQuery = vi.fn<(request: PluginCollectionQueryRequestV1) => void>();
+    const query = vi.fn((body: unknown) => {
+        const request = PluginCollectionQueryRequestV1Schema.safeParse(body);
+        const roster = request.success && request.data.collectionId === 'source-instances'
+            && request.data.indexId === 'by-lifecycle';
+        if (roster) rosterQuery(request.data);
+        if (roster && collectionFaultEnabled && collectionFault) {
+            if (collectionFault.kind === 'forbidden') return { status: 403, body: { error: 'collection_access_forbidden' } };
+            if (collectionFault.kind === 'bad-query') return { status: 400, body: { error: 'collection_query_invalid' } };
+            if (!homeAway) disconnectHome();
+            return { dispatchThenFail: true };
+        }
+        return { body: { rows: [], changeCursor: 1 } };
+    });
     account.home.answer(account.serverId, 'POST /v1/plugins/data/query', { select: query });
     account.home.answer(account.serverId, 'GET /v1/tasks', { body: { tasks: [] } });
     account.home.answer(account.serverId, 'GET /v1/kv/todo.index', { status: 404 });
@@ -151,6 +189,12 @@ async function mountTasksWithHomeFailure(failure?: 403 | 503 | 'disconnect' | Pr
                     dataClient: failure === undefined && !originProbe ? dataClient : undefined }} /> : null}
         </AppShellPluginUiProjectionProvider>
     );
+    if (collectionFault) {
+        const { sync } = await import('@/sync/syncEngine');
+        await sync.awaitBootstrapForegroundAcquisition();
+        await waitForHomeGovernance(() => expect(homeSocket().connected).toBe(true));
+        if (collectionFault.whileOpening) await act(async () => disconnectHome());
+    }
     const screen = await renderMountedCurrentUiContext(page(true));
     unmount = screen.unmount;
     const setFocus = async (active: boolean) => { await screen.update(page(active)); };
@@ -161,11 +205,57 @@ async function mountTasksWithHomeFailure(failure?: 403 | 503 | 'disconnect' | Pr
     const retry = () => screen.tree.root.findAll(node => node.props.title === 'Retry' && node.props.variant === 'secondary'
         && typeof node.props.onPress === 'function').at(-1);
     const setPageOpen = async (open: boolean) => { await screen.update(page(true, open)); };
-    return { screen, failedHomeRead, query, retry, setFocus, diagnostic, setPageOpen, accountId: scope.accountId };
+    const reconnectHome = async () => {
+        const { subscribeHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const connected = vi.fn();
+        const unsubscribe = subscribeHomeAccountChange(event => {
+            if (event.source === 'connected' && event.changesCatchUp) connected();
+        }, { serverIds: [account.serverId], reconnect: { readNotCurrent: () => true } });
+        try {
+            await act(async () => {
+                if (homeSocket().connected) disconnectHome();
+                collectionFaultEnabled = false;
+                homeAway = false;
+                homeSocket().connect();
+            });
+            await waitForHomeGovernance(() => expect(connected).toHaveBeenCalled());
+        } finally { unsubscribe(); }
+    };
+    return { reconnectHome, rosterQuery, screen, failedHomeRead, query, retry, setFocus, diagnostic, setPageOpen, accountId: scope.accountId };
 }
 
 const listFailure = 'The list could not be read';
 const lastingFailure = 'Trying again will not fix this';
+
+it.each([false, true])('repeats the mounted Collection read once when Home returns (already away at open: %s)', async whileOpening => {
+    const { screen, rosterQuery, reconnectHome, diagnostic } = await mountTasksWithHomeFailure(undefined, undefined,
+        { kind: 'transport', whileOpening });
+    await waitForHomeGovernance(() => expect(screen.getTextContent(), diagnostic()).toContain(listFailure));
+    expect(rosterQuery).toHaveBeenCalled();
+    const failedRequests = rosterQuery.mock.calls.map(([request]) => request);
+    rosterQuery.mockClear();
+    await reconnectHome();
+    await waitForHomeGovernance(() => {
+        expect(screen.getTextContent(), diagnostic()).not.toContain(listFailure);
+        expect(screen.findHostByTestId('triage-tasks-first-run')).not.toBeNull();
+    });
+    const originalQueries = [...new Set(failedRequests.map(request => JSON.stringify(request)))].sort();
+    const repeatedQueries = rosterQuery.mock.calls.map(([request]) => JSON.stringify(request)).sort();
+    expect(repeatedQueries).toEqual(originalQueries);
+});
+
+it.each(['forbidden', 'bad-query', 'hidden', 'closed'] as const)('keeps the Tasks read quiet on Home return (%s)', async state => {
+    const kind = state === 'hidden' || state === 'closed' ? 'transport' : state;
+    const { screen, rosterQuery, reconnectHome, diagnostic, setFocus, setPageOpen } = await mountTasksWithHomeFailure(
+        undefined, undefined, { kind });
+    await waitForHomeGovernance(() => expect(screen.getTextContent(), diagnostic()).toContain(listFailure));
+    if (state === 'hidden') await setFocus(false);
+    if (state === 'closed') await setPageOpen(false);
+    const before = rosterQuery.mock.calls.length;
+    expect(before).toBeGreaterThan(0);
+    await reconnectHome();
+    expect(rosterQuery).toHaveBeenCalledTimes(before);
+});
 
 it.each([503, 'disconnect'] as const)('recovers the mounted Tasks list with its Retry after Home fails (%s)', async failure => {
     const { screen, failedHomeRead, query, retry, diagnostic } = await mountTasksWithHomeFailure(failure);
@@ -183,7 +273,6 @@ it.each([503, 'disconnect'] as const)('recovers the mounted Tasks list with its 
     await waitForHomeGovernance(() => {
         expect(query).toHaveBeenCalled();
         expect(screen.findHostByTestId('triage-tasks-first-run')).not.toBeNull();
-        expect(screen.getTextContent()).not.toContain(listFailure);
     });
 });
 

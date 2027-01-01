@@ -10,6 +10,7 @@ import type {
 } from '@happier-dev/plugin-sdk/collections';
 import { mergeAbortSignals } from '@happier-dev/plugin-sdk/async';
 import { apiSocket } from '@/sync/api/session/apiSocket';
+import { readHomeTransportFailure } from '@/sync/http/client';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import {
     captureActiveServerAccountScopeLifetime,
@@ -36,7 +37,8 @@ import {
     registerActivePluginCollectionChangeWatch,
     resetActivePluginCollectionChanges,
     captureActivePluginCollectionChangeReset,
-    captureActivePluginCollectionReadBasis,
+    captureActivePluginCollectionRead,
+    settleActivePluginCollectionReadUnavailable,
     type PluginCollectionChangeWatchV1,
     type WatchActivePluginCollectionChangesInput,
 } from './pluginCollectionChangeWatch';
@@ -316,10 +318,11 @@ async function executeCapturedActivePluginCollectionUiQuery(
         signal?: AbortSignal;
     }>,
 ): Promise<PluginCollectionUiQueryOutcomeV1> {
-    const commitReadBasis = options?.cursor === undefined ? captureActivePluginCollectionReadBasis({
+    const firstPage = options?.cursor === undefined;
+    const settle = captureActivePluginCollectionRead({
         pluginId: captured.request.pluginId, collectionId: captured.request.collectionId,
-        lifetime: captured.lifetime, readBasis: queryReadBasis(captured.request, captured.lifetime),
-    }) : undefined;
+        lifetime: captured.lifetime, readBasis: queryReadBasis(captured.request, captured.lifetime), firstPage,
+    });
     const request = options?.cursor === undefined
         ? captured.request
         : { ...captured.request, cursor: options.cursor };
@@ -330,9 +333,10 @@ async function executeCapturedActivePluginCollectionUiQuery(
                 request,
                 [captured.signal, options?.signal],
             );
-            if ('rows' in outcome) commitReadBasis?.(outcome.changeCursor);
+            if ('status' in outcome) settleActivePluginCollectionReadUnavailable(settle, outcome);
+            else settle('rows' in outcome && firstPage ? outcome.changeCursor : 'complete');
             return outcome;
-        } finally { commitReadBasis?.(); }
+        } finally { settle(); }
     }
     const controller = new AbortController();
     const abort = () => controller.abort();
@@ -352,7 +356,10 @@ async function executeCapturedActivePluginCollectionUiQuery(
             serverUrl: authority.context.targetServerUrl,
             declaration: PLUGIN_DATA_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
         });
-        if (compatibility.status === 'unavailable') return compatibility;
+        if (compatibility.status === 'unavailable') {
+            settle('complete');
+            return compatibility;
+        }
 
         const response = await readPluginCollectionHttpResponse({
             authority,
@@ -371,6 +378,7 @@ async function executeCapturedActivePluginCollectionUiQuery(
         assertLifetimeCurrent(captured.lifetime);
         assertServerGenerationCurrent(captured.serverSnapshot);
         if (!response.ok) {
+            settle('complete');
             const error = PluginCollectionUiQueryErrorV1Schema.safeParse(body);
             if (error.success) return error.data;
             throw new Error(`Plugin collection UI query request failed with status ${response.httpStatus}.`);
@@ -381,10 +389,13 @@ async function executeCapturedActivePluginCollectionUiQuery(
         assertServerGenerationCurrent(captured.serverSnapshot);
         const validated = validatePluginCollectionUiQueryResultV1(captured.input.descriptor, result);
         validateResponseIdentity(validated, request);
-        commitReadBasis?.(validated.changeCursor);
+        settle(firstPage ? validated.changeCursor : 'complete');
         return validated;
+    } catch (error) {
+        if (!controller.signal.aborted && readHomeTransportFailure(error) !== null) settle('reconnect');
+        throw error;
     } finally {
-        commitReadBasis?.();
+        settle();
         await releaseCompletedServerRequest(authority);
         for (const signal of signals) signal?.removeEventListener('abort', abort);
         retirement.dispose();

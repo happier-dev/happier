@@ -149,6 +149,54 @@ describe('Collection acquisition cursor publication', () => {
         });
     });
 
+    it('repeats only the failed mounted get on its Home reconnect', async () => {
+        const reads = vi.fn();
+        let homeAway = true;
+        await withRowReadClient(request => {
+            if (request.path === '/v2/cursor') return Response.json(CurrentCursorResponseSchema.parse({ cursor: 1, changesFloor: 0 }));
+            if (request.path !== '/v1/plugins/data/get') return undefined;
+            const { rowId } = PluginCollectionGetRequestV1Schema.parse(request.body);
+            reads(rowId);
+            if (homeAway && rowId === 'link') throw new TypeError('Network request failed');
+            return Response.json({ row: null, absenceEpoch: 0 });
+        }, async () => {
+            const lifetime = captureActiveServerAccountScopeLifetime();
+            if (!lifetime) throw new Error('Expected Account lifetime');
+            const collectionRef = { ...ref, contractDigest: rowReadContract.contractDigest };
+            const readAvailability = () => createPluginAccountAvailabilityReader({ scope: lifetime.scope, snapshot: {
+                availabilityCursor: 1, materializations: [], snapshots: [], intentReads: [{ pluginId, response: {
+                    availabilityCursor: 1, packageAssets: [], hostingCapability: { enabled: true, maxArtifactBytes: 1024, maxAccountBytes: 2048 },
+                    intent: { pluginId, desiredVersion: '1.0.0', enabled: true, offlineUiHosting: 'disabled', revision: 'one',
+                        writableCollections: [collectionRef] },
+                    release: { ref: { pluginId, version: '1.0.0' }, archiveDigestSha256: `sha256:${'a'.repeat(64)}`,
+                        normalizedManifest: manifest, collectionContracts: [collectionRef], uiSlots: [],
+                        packageAssetArchive: { archiveDigestSha256: `sha256:${'b'.repeat(64)}`, resources: [] } }, uiArtifacts: [],
+                } }],
+            } });
+            const collection = createPluginUiDataClient({ pluginId, accountLifetime: lifetime, readAvailability }).collection(rowReadDefinition);
+            const reread = vi.fn(() => collection.get('link'));
+            const watch = collection.watch({ kind: 'row', rowId: 'link' }, () => { void reread().catch(() => undefined); });
+            const other = vi.fn();
+            const otherWatch = collection.watch({ kind: 'row', rowId: 'other' }, other);
+            try {
+                await expect(collection.get('link')).rejects.toMatchObject({ code: 'plugin_account_storage_unavailable' });
+                await expect(collection.get('other')).resolves.toBeNull();
+                expect(reads.mock.calls).toEqual([['link'], ['other']]);
+                const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+                const connected = { source: 'connected', changesCatchUp: true } as const;
+                homeAway = false;
+                reads.mockClear();
+                publishHomeAccountChange(lifetime.scope.serverId, undefined, connected);
+                await vi.waitFor(() => expect(reread).toHaveBeenCalledOnce());
+                await expect(reread.mock.results[0]!.value).resolves.toBeNull();
+                expect(reads.mock.calls).toEqual([['link']]);
+                publishHomeAccountChange(lifetime.scope.serverId, undefined, connected);
+                expect(reread).toHaveBeenCalledOnce();
+                expect(other).not.toHaveBeenCalled();
+            } finally { watch.dispose(); otherWatch.dispose(); }
+        });
+    });
+
     it('binds sharing to the active Account transport and preserves the server revocation refusal', async () => {
         let revoked = false;
         await withRowReadClient(request => {
