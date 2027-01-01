@@ -16310,17 +16310,25 @@ export async function startDaemonSessionControlRuntime(
               } } };
             }
             const requester = trackedSession?.requesterSessionRuntimeContext;
-            // A runner can read its admitted ACP launch. A scoped start also carries its own prompts and Skills.
+            // A scoped runner can read its admitted launch and Session capabilities without opening an Account.
             const scopedRequester = trackedSession?.scopedSessionRequester;
             if (!requester && trackedSession && operation.kind === 'admitted_facts.read'
               && (operation.demand.kind === 'configured_acp_launch' || (scopedRequester
-                && (operation.demand.kind === 'session_prompt_sources' || operation.demand.kind === 'selected_mcp'
+                && (operation.demand.kind === 'session_native_mcp_requester'
+                  || operation.demand.kind === 'session_prompt_sources' || operation.demand.kind === 'selected_mcp'
                   || operation.demand.kind === 'selected_skills' || operation.demand.kind === 'selected_skill_body')))) {
               if (request.context.executionRunSnapshotId || trackedSession.happySessionId !== sessionId) return unavailable;
               const isCurrent = async () => !context.signal?.aborted
                 && isCurrentTrackedSession(params.trackedSessionsByKey, trackedSession) && await context.isCurrent();
               if (operation.demand.kind === 'configured_acp_launch') return await readAdmittedConfiguredAcpLaunch(isCurrent);
               if (!scopedRequester) return unavailable;
+              if (operation.demand.kind === 'session_native_mcp_requester') {
+                if (scopedRequester.attribution.machineId !== params.machineId || !await isCurrent()) return unavailable;
+                return { ok: true, result: { kind: 'admitted_facts', facts: {
+                  kind: 'session_native_mcp_requester', requester: scopedRequester.attribution,
+                  homeServerIdentityId: scopedRequester.homeServerIdentityId,
+                } } };
+              }
               if (operation.demand.kind === 'selected_mcp') {
                 if (!await isCurrent()) return unavailable;
                 const [{ refuseStartToolServers }, { publishLocalSessionCapabilityNotice }] = await Promise.all([

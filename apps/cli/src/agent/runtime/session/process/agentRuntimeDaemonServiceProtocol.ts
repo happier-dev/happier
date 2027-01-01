@@ -50,6 +50,7 @@ import { SessionIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { RunnerDaemonPluginServicesPreparationCauseV1Schema, SessionRuntimeCarrierFailureV1Schema, SessionRuntimeTeamCredentialDenialDetailsV1Schema, SessionRuntimeFailureCauseV1Schema, SessionRuntimeUsageLimitDetailsV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { RetainedCrewRunStartsV1Schema } from '@happier-dev/protocol/sessions/crews/crewRowStartAvailabilityV1';
 import { BoundSessionHelperAdmissionV1Schema } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { RequesterWorkAttributionV1Schema } from '@happier-dev/protocol/machines/requesterWorkAttributionV1';
 import { asHostProtocolZod } from '@/plugins/runtime/protocolComposableZodAdapter';
 import { WorkflowProjectTargetV1Schema } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { McpRequestAuthOpenV1Schema, McpRequestAuthCloseV1Schema, McpRequestAuthResultV1Schema, McpRequestAuthClosedV1Schema } from '@/mcp/runtime/mcpRequestAuth';
@@ -236,6 +237,7 @@ const AdmittedFactsDemandSchema = z.discriminatedUnion('kind', [
   }).check(z.refine(demand => demand.accountChangesCursor === undefined || demand.lifecycle === 'observe',
     { message: 'Only selected Skills observation accepts an Account wake' })),
   z.strictObject({ kind: z.literal('session_home') }),
+  z.strictObject({ kind: z.literal('session_native_mcp_requester') }),
   z.strictObject({ kind: z.literal('session_project_prompt') }),
   z.strictObject({ kind: z.literal('session_prompt_sources'), includeProject: z.boolean() }),
   z.strictObject({ kind: z.literal('workspace_worker_preferences') }),
@@ -290,6 +292,8 @@ const AdmittedFactsSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('selected_skill_body'), outcome: ActionExecuteResultSchema }),
   z.strictObject({ kind: z.literal('record_skill_use') }),
   z.strictObject({ kind: z.literal('session_home'), homeServerIdentityId: OpaqueIdSchema, serverHttpBaseUrl: CanonicalOriginSchema }),
+  z.strictObject({ kind: z.literal('session_native_mcp_requester'), homeServerIdentityId: OpaqueIdSchema,
+    requester: asHostProtocolZod(RequesterWorkAttributionV1Schema) }),
   z.strictObject({ kind: z.literal('session_project_prompt'), ...SessionProjectPromptShape }),
   z.strictObject({ kind: z.literal('session_prompt_sources'),
     project: z.nullable(SessionProjectPromptOutcomeSchema), sources: z.nullable(SessionPromptLibrarySourcesSchema) }),

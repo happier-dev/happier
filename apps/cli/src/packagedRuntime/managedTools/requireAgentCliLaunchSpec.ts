@@ -1,4 +1,4 @@
-import { AgentCliNotFoundError } from './agentCliNotFoundError';
+import { AgentCliNotFoundError, configuredAgentCommandUnavailable } from './agentCliNotFoundError';
 import { buildQualifiedPluginContributionKey, createPluginContributionIdentity } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { resolveDeclaredAgentCliLaunch } from '@/plugins/runtime/exec/system/tools/agentCliBinding';
 import { projectPluginSystemToolContributions } from '@/plugins/runtime/exec/system/tools/definitions';
@@ -77,7 +77,7 @@ export async function resolveAdmittedConfiguredAcpLaunchSpec(
   const launch = await configured.hostLaunchFromMaterial(admitted.material, { cwd: opts.cwd });
   if (!commandExistsOnPath(launch.command, { cwd: opts.cwd,
     env: { ...(opts.processEnv ?? sessionProcessEnvironment()), ...launch.env } })) {
-    throw new AgentCliNotFoundError(agentId, `Agent '${configured.configuredBackend.title}' is not installed or its configured command is unavailable.`);
+    throw configuredAgentCommandUnavailable(agentId, configured.configuredBackend.title);
   }
   const spec = buildAgentCliLaunchSpecFromResolution({ command: launch.command,
     source: configured.configuredBackend.launch.kind === 'command' ? 'system' : 'managed' }, opts);

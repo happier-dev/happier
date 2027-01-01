@@ -1,9 +1,45 @@
+import type { RunnerAdmittedFacts } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import type { readAgentIsolationNativeIdentity } from '@/daemon/agentIsolation/agentIsolationNativeIdentity';
 import { requireAgentIsolationMaterialNativeIdentity } from '@/daemon/agentIsolation/agentLaunchMaterials';
 import { isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
 import type { AgentRuntimeRunnerBootstrapLaunchV1 } from '@/agent/runtime/session/process/agentRuntimeRunnerProtocol';
 import type { AgentLaunchMaterialization } from '@/daemon/agentIsolation/agentLaunchMaterials';
 import { refuseMcpExecutionSource, type McpExecutionSource } from './mcpExecutionSource';
+
+/** Resolve the source before binding the runner's protected native placement. */
+export async function prepareSessionMcpNativeLaunch(input: Readonly<{
+  launch: Pick<AgentRuntimeRunnerBootstrapLaunchV1, 'agentIsolationMemberIdentity' | 'agentIsolationRuntimeHome'> | undefined;
+  isolationEnabled: boolean;
+  readExecutionHome(): string | null | undefined;
+  readExecutionSource(): Promise<McpExecutionSource>;
+  readScopedRequester?(signal?: AbortSignal): Promise<Extract<RunnerAdmittedFacts, { kind: 'session_native_mcp_requester' }> | null>;
+  signal?: AbortSignal;
+}>) {
+  const { launch, isolationEnabled, signal } = input;
+  if (!launch?.agentIsolationMemberIdentity && !launch?.agentIsolationRuntimeHome && !isolationEnabled) {
+    return { source: { kind: 'local_user' as const }, material: null };
+  }
+  // Withheld Sessions have an admitted requester for placement, but no
+  // credential or Account transport with which to resolve user MCP servers.
+  const source: McpExecutionSource = input.readScopedRequester
+    ? await readScopedNativeMcpSource(input.readScopedRequester, signal)
+    : await input.readExecutionSource();
+  const material = await resolveSessionMcpNativeLaunchMaterial({
+    launch, isolationEnabled, source, homeServerIdentityId: input.readExecutionHome(), signal,
+  });
+  return { source, material };
+}
+
+async function readScopedNativeMcpSource(
+  readRequester: NonNullable<Parameters<typeof prepareSessionMcpNativeLaunch>[0]['readScopedRequester']>,
+  signal?: AbortSignal,
+): Promise<McpExecutionSource> {
+  const admitted = await readRequester(signal);
+  signal?.throwIfAborted();
+  if (!admitted) return refuseMcpExecutionSource('requester_authority_unavailable');
+  return { kind: 'requester', identity: { kind: 'isolated', separationRequired: true, requester: admitted.requester },
+    hostHomeServerIdentityId: admitted.homeServerIdentityId };
+}
 
 /** Consume the protected launch placement and the Session owner's captured
  * requester authority; metadata alone cannot describe the executing native UID. */

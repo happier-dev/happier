@@ -16,7 +16,7 @@ import { createProviderErrorV1, ProviderErrorCodeV1Schema } from '@happier-dev/p
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { readDirectTeamSignInResourceId } from '@/agent/runtime/sessionConnectedServicesBindingsEnv';
 import { teamCredentialRefusalCodeV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
-import { resolveSessionMcpNativeLaunchMaterial } from '@/mcp/runtime/sessionMcpNativeLaunchMaterial';
+import { prepareSessionMcpNativeLaunch } from '@/mcp/runtime/sessionMcpNativeLaunchMaterial';
 import { resolveAgentLaunchNativeHomeDirectory } from '@/daemon/agentIsolation/agentLaunchNativeHome';
 import { randomUUID } from 'node:crypto';
 import { resolveWorkerReportHold } from '@/session/services/transcript/typedSender';
@@ -3818,11 +3818,13 @@ async function runHostedSessionRuntime(
       : undefined;
     const isolationEnabled = config.machineMetadata.agentIsolation?.enabled === true;
     agentRunsAsAnotherUser ||= launch?.agentIsolationRuntimeHome !== undefined;
-    const nativeExecutionSource = launch?.agentIsolationMemberIdentity || launch?.agentIsolationRuntimeHome || isolationEnabled
-      ? await readSessionAgentExecutionSource() : { kind: 'local_user' as const };
-    const isolatedMaterial = await resolveSessionMcpNativeLaunchMaterial({
-      launch, isolationEnabled, homeServerIdentityId: session.getExecutionHomeIdentity(),
-      source: nativeExecutionSource,
+    const { source: nativeExecutionSource, material: isolatedMaterial } = await prepareSessionMcpNativeLaunch({
+      launch, isolationEnabled, readExecutionHome: () => session.getExecutionHomeIdentity(),
+      readExecutionSource: readSessionAgentExecutionSource,
+      ...(isSessionAccountWithheld() ? { readScopedRequester: async (signal?: AbortSignal) => {
+        const facts = await daemonTurnContributionsBridge?.readAdmittedFacts?.({ kind: 'session_native_mcp_requester' }, signal);
+        return facts?.kind === 'session_native_mcp_requester' ? facts : null;
+      } } : {}),
       signal: startupRegistrationLifetime.signal,
     });
     const isolatedIdentity = isolatedMaterial?.identity;

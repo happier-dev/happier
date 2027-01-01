@@ -70,12 +70,12 @@ export async function resolveMemberConfiguredAcpExecutable(input: Readonly<{
   const { resolveAcpLaunch } = await import('@/agent/acp/catalog/configured/resolveAcpLaunch');
   const resolved = await resolveAcpLaunch({ accountId, definition, cwd,
     platform: process.platform, arch: process.arch, env: processEnv });
-  if (resolved.kind !== 'ready') return null;
+  if (resolved.kind !== 'ready') return { launch: null };
   const command = resolveExecutableCommand(resolved.command, { cwd, env: processEnv });
-  if (!command) return null;
+  if (!command) return { launch: null, commandMissing: true as const };
   const launch = buildMemberCliLaunchSpec({ command, source: definition.launch.kind === 'command' ? 'system' : 'managed' },
     processEnv, cwd);
-  if (!launch) return null;
-  return { spec: { ...launch, args: [...launch.args, ...resolved.args] },
-    env: resolved.env, ...(resolved.runtimeEnv ? { runtimeEnv: resolved.runtimeEnv } : {}) };
+  if (!launch) return { launch: null };
+  return { launch: { spec: { ...launch, args: [...launch.args, ...resolved.args] },
+    env: resolved.env, ...(resolved.runtimeEnv ? { runtimeEnv: resolved.runtimeEnv } : {}) } };
 }

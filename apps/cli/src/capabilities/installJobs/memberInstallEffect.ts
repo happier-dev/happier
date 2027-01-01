@@ -58,8 +58,8 @@ export async function runMemberAgentInstallEffect(input: Readable, output: Writa
       }
       completion = (async () => {
         if (operation.kind === 'resolveConfiguredAcp') {
-          const launch = await resolveMemberConfiguredAcpExecutable(operation, { ...environment });
-          write({ t: 'configuredAcpResolved', launch });
+          const result = await resolveMemberConfiguredAcpExecutable(operation, { ...environment });
+          write({ t: 'configuredAcpResolved', ...result });
           return;
         }
         if (operation.kind === 'probeAuth') {

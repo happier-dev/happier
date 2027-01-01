@@ -6498,6 +6498,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     /** The person has Restricted access here, so their sign-in stays on their device. */
     restricted?: true;
     memberCustomAcp?: 'requester' | 'owner-only';
+    memberCommandMissing?: boolean;
     workflowStep?: true;
     /** The start's Preset fills this name from a saved secret of the person who starts. */
     presetKeyName?: string;
@@ -6566,7 +6567,9 @@ describe('Custom ACP fresh daemon launch composition', () => {
     const memberCommand = './picked-agent';
     if (input.memberCustomAcp) {
       await mkdir(memberDirectory, { recursive: true });
-      await writeExecutableShim({ dir: memberDirectory, fileName: 'picked-agent', contents: '#!/bin/sh\nexit 0\n' });
+      if (!input.memberCommandMissing) {
+        await writeExecutableShim({ dir: memberDirectory, fileName: 'picked-agent', contents: '#!/bin/sh\nexit 0\n' });
+      }
     }
     const startValues = input.memberCustomAcp === 'requester' ? RestrictedSessionStartValuesV1Schema.parse({
       agent: { id: memberDefinitionId, name: memberDefinitionId, title: 'Requester Agent', createdAt: 1, updatedAt: 1,
@@ -6823,9 +6826,10 @@ describe('Custom ACP fresh daemon launch composition', () => {
     const accountTargets = new ConnectedServiceRuntimeRegistry();
     const unusedHost = async (): Promise<never> => { throw new Error('This Session must not join the shared host'); };
     try {
-      const completesStart = input.runs || refusedReplacement || input.memberCustomAcp === 'requester';
+      const startsMember = input.memberCustomAcp === 'requester' && !input.memberCommandMissing;
+      const completesStart = input.runs || refusedReplacement || startsMember;
       if (completesStart) storage.runnerWrapperPid = process.pid;
-      if (input.memberCustomAcp === 'requester') {
+      if (startsMember) {
         runner = new ChildProcess();
         Object.defineProperty(runner, 'pid', { value: storage.runnerWrapperPid });
         runner.kill = () => true;
@@ -6997,6 +7001,17 @@ describe('Custom ACP fresh daemon launch composition', () => {
       }
     },
   );
+
+  it.skipIf(process.platform !== 'linux')('gives a separate Linux member the configured command refusal before launching the runner', async () => {
+    const observed = await launchWithPickedAccount({
+      grant: 'served', restricted: true, memberCustomAcp: 'requester', memberCommandMissing: true,
+    });
+    expect(observed.result).toMatchObject({ type: 'error', errorCode: 'agent_cli_missing',
+      errorMessage: "Agent 'Requester Agent' is not installed or its configured command is unavailable." });
+    expect(observed.memberBootstrap).toBeUndefined();
+    expect(observed.memberLaunches).toEqual([]);
+    expect(observed.ownerReads).toEqual([]);
+  });
 
   it.each([['Restricted', true], ['sealed Full', undefined]] as const)(
     'opens a sandbox as the guest after birth and cleans up a placement refusal with %s access',

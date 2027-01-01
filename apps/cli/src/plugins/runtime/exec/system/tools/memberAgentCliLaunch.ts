@@ -20,6 +20,7 @@ import { runMemberAgentEffect } from '@/daemon/agentIsolation/runMemberNativeOpe
 import { buildMemberAgentInstallEnvironment } from '@/capabilities/installJobs/memberInstallEnvironment';
 import { readMemberAgentSharedManagedToolsRoot } from '@/capabilities/installJobs/memberResolveEffect';
 import type { AcpLaunchDefinition, AcpLaunchResolution } from '@/agent/acp/catalog/configured/resolveAcpLaunch';
+import { configuredAgentCommandUnavailable } from '@/packagedRuntime/managedTools/agentCliNotFoundError';
 import type { AgentCliLaunchSpec } from '@/packagedRuntime/managedTools/agentCliLaunchSpec';
 
 export type MemberAgentCliLaunchContext = Readonly<{
@@ -108,6 +109,7 @@ const resolvedRecord = z.strictObject({ t: z.literal('resolved'), launch: member
 const configuredAcpResolvedRecord = z.strictObject({ t: z.literal('configuredAcpResolved'),
     launch: z.strictObject({ spec: memberLaunchSpecSchema, env: z.record(z.string(), z.string()),
         runtimeEnv: z.record(z.string(), z.string()).optional() }).nullable(),
+    commandMissing: z.literal(true).optional(),
 });
 
 const authRecord = z.object({ t: z.literal('auth'), installed: z.boolean(),
@@ -161,6 +163,7 @@ export async function resolveMemberConfiguredAcpLaunch(params: Readonly<{
         kind: 'resolveConfiguredAcp', definition, accountId, cwd,
         sharedManagedToolsRoot: readMemberAgentSharedManagedToolsRoot(params.processEnv),
     }, record => configuredAcpResolvedRecord.parse(record));
+    if (result.launch === null && result.commandMissing) throw configuredAgentCommandUnavailable(params.agentId, definition.title);
     const { spec, ...env } = requireRunnableMemberLaunch(result.launch, params.agentId, definition.title);
     return { spec, resolved: { kind: 'ready', command: spec.command, args: spec.args, ...env } };
 }
