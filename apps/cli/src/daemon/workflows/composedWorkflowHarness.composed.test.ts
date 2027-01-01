@@ -1,3 +1,4 @@
+import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { readWorkflowRunEditedLeafV1, readWorkflowRunStepSettingsV1, workflowRunUpdateRequestDigestV1, type WorkflowRunEditedLeafV1 } from '@happier-dev/protocol/workflows/workflowRunRevisionV1';
 import { openWorkflowRunRevisionRecordV1, sealWorkflowRunRevisionStoredEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import {
@@ -913,16 +914,17 @@ it.each([
   } finally { await machine.shutdown(); }
 }, 30_000);
 
-it.each(['missing', 'materialized'] as const)('surfaces reclaimed admission without an observed input instead of waiting forever (%s)', async evidence => {
+it.each(['never-sent', 'materialized'] as const)('goes on with a reclaimed admission and sends its input at most once (%s)', async evidence => {
   const channel = await createRequesterCurrentnessSocketHarness();
   onTestFinished(() => channel.close());
   const directory = await projectDirectory();
   const runId = '59595959-5959-4595-8595-595959595959';
   const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: retainedConversationDefaults(),
-    blocks: [step('first'), ...(evidence === 'missing' ? [step('must-not-admit')] : [])] };
+    blocks: [step('first')] };
   const acceptedEnvelope = await sealDirectAccepted({ runId, definition, directory });
   const kit = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
   let lost = false;
+  const sentInputIds: string[] = [];
   const coordinate = workflowDaemonProcess({ directory, readActualConversation: true, storage: {
     execute: async (operation, options) => {
       const response = await kit.execute(operation, options);
@@ -933,22 +935,26 @@ it.each(['missing', 'materialized'] as const)('surfaces reclaimed admission with
       }
       return response;
     },
-  }, machineAdmissionTransport: async () => { throw new Error('Ambiguous admission must not replay input'); } });
+  }, machineAdmissionTransport: async request => {
+    sentInputIds.push(request.localId);
+    return { status: 'accepted', localId: request.localId };
+  } });
   await expect(coordinate({ runId, attempt: 0, expectedRevision: 0, accountCurrentness: currentness, acceptedEnvelope }))
     .rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
   expect(rowFor(kit, 'first')?.lifecycle).toBe('admitting');
   expect(openRowProgress(kit, rowFor(kit, 'first')!)).not.toHaveProperty('execution');
   const controller = new AbortController();
   let interruptWait: ReturnType<typeof setImmediate> | undefined;
-  let inputReads = 0;
+  // A newly sent input is answered at its first read, a reclaimed one while its turn still runs.
+  let inputReads = evidence === 'never-sent' ? 1 : 0;
   let observedInputId = '';
   const inputMessage = () => ({ id: 'observed-workflow-input', seq: 1, localId: observedInputId,
     createdAt: 1, updatedAt: 1, content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'first' } } } });
   vi.spyOn(axios, 'get').mockImplementation(async url => {
     if (new URL(String(url)).pathname.endsWith('/reply')) return await readSessionReadiness(String(url));
     if (String(url).includes('/messages/by-local-id/')) {
-      inputReads++;
-      if (evidence === 'materialized') {
+      if (evidence === 'materialized' || sentInputIds.length > 0) {
+        inputReads++;
         observedInputId = decodeURIComponent(String(url).split('/').at(-1)!);
         return { status: 200, data: { message: inputMessage() } };
       }
@@ -968,7 +974,7 @@ it.each(['missing', 'materialized'] as const)('surfaces reclaimed admission with
       // End an incorrect unbounded observer at its first event wait, allowing
       // RED to assert the missing visible result without a test timeout. Each
       // observation reads this list once before it looks for its input.
-      if (evidence === 'missing' || inputReads > 1) interruptWait = setImmediate(() => controller.abort());
+      if (inputReads > 1) interruptWait = setImmediate(() => controller.abort());
       return { status: 200, data: { pending: [] } };
     }
     return await readSessionReadiness(String(url));
@@ -976,14 +982,50 @@ it.each(['missing', 'materialized'] as const)('surfaces reclaimed admission with
   try {
     const result = coordinate({ runId, attempt: 0, expectedRevision: kit.run().revision,
       accountCurrentness: currentness, acceptedEnvelope, signal: controller.signal });
-    await expect(result).resolves.toMatchObject(evidence === 'missing'
-      ? { state: 'interrupted', reason: 'workflow_admission_ack_uncertain' } : { state: 'succeeded' });
-    expect(inputReads).toBeGreaterThan(0);
-    expect(rowFor(kit, 'first')?.lifecycle).toBe(evidence === 'missing' ? 'needs_attention' : 'completed');
-    expect(openRowProgress(kit, rowFor(kit, 'first')!)).toMatchObject(evidence === 'missing'
-      ? { reason: { code: 'workflow_admission_ack_uncertain' } } : { result: 'original input completed' });
-    expect(rowFor(kit, 'must-not-admit')).toBeUndefined();
+    await expect(result).resolves.toMatchObject({ state: 'succeeded' });
+    expect(rowFor(kit, 'first')).toMatchObject({ lifecycle: 'completed', attempt: '0' });
+    expect(openRowProgress(kit, rowFor(kit, 'first')!)).toMatchObject({ result: 'original input completed' });
+    const inputId = deriveWorkflowSessionInputLocalIdV2({ purpose: 'invocation', runId, invocationRecordId: rowFor(kit, 'first')!.id });
+    expect(observedInputId).toBe(inputId);
+    expect(sentInputIds).toEqual(evidence === 'never-sent' ? [inputId] : []);
   } finally { if (interruptWait) clearImmediate(interruptWait); controller.abort(); }
+});
+
+it('waits for an input Home still holds while its Session comes back after the computer stopped', async () => {
+  const directory = await projectDirectory();
+  const runId = '59595959-5959-4595-8595-595959595961';
+  const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: retainedConversationDefaults(), blocks: [step('first')] };
+  const acceptedEnvelope = await sealDirectAccepted({ runId, definition, directory });
+  const kit = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
+  // Home took the input and the computer stopped before it could note that.
+  const held: string[] = [];
+  const input = sessionInputBoundary();
+  const observe = input.observe.getMockImplementation()!;
+  input.enqueue.mockImplementationOnce(async request => {
+    held.push(deriveWorkflowSessionInputLocalIdV2(request.workflow!));
+    throw new WorkflowRuntimeInterruption();
+  });
+  const waits: boolean[] = [];
+  input.observe.mockImplementation(async request => {
+    waits.push(request.snapshotAtMs === undefined);
+    // The Session takes the input only once it is back, after a snapshot would have answered.
+    if (request.snapshotAtMs !== undefined) return { ok: true, sessionId, localId: request.localId, result: { kind: 'pending' } } as never;
+    held.length = 0;
+    return await observe(request);
+  });
+  const queueReads = vi.spyOn(axios, 'get').mockImplementation(async url => String(url).includes('/pending')
+    ? { status: 200, data: { pending: held.map(localId => ({ localId, status: 'queued', deliveryStatus: { status: 'queued' } })) } }
+    : await readSessionReadiness(String(url)));
+  onTestFinished(() => queueReads.mockRestore());
+  const coordinate = workflowDaemonProcess({ storage: kit, directory, sessionInput: input });
+  await expect(coordinate({ runId, attempt: 0, expectedRevision: 0, accountCurrentness: currentness, acceptedEnvelope }))
+    .rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
+  expect(rowFor(kit, 'first')?.lifecycle).toBe('admitting');
+  await expect(coordinate({ runId, attempt: 0, expectedRevision: kit.run().revision, accountCurrentness: currentness, acceptedEnvelope }))
+    .resolves.toMatchObject({ state: 'succeeded' });
+  expect(rowFor(kit, 'first')).toMatchObject({ lifecycle: 'completed', attempt: '0' });
+  expect(input.enqueue).toHaveBeenCalledOnce();
+  expect(waits).toEqual([true]);
 });
 
 it.each(['success', 'failure', 'already-stopped', 'foreign-session', 'success-during-recovery'] as const)('keeps cancelled cold startup custody until its original operation answers (%s)', async outcome => {
@@ -3169,7 +3211,7 @@ it('preserves JSON and If progress when reclaim finds an admitting reply with no
     { kind: 'if', id: 'ready-branch', when: { kind: 'compare', operator: 'eq',
       left: { kind: 'result', producer: { blockId: 'named-ready', scope: { kind: 'current' } }, path: ['ready'] },
       right: { kind: 'literal', value: true } }, then: [step('if-reply')], otherwise: [step('wrong-branch')] },
-    step('must-not-admit'),
+    step('after-branch'),
   ] };
   const acceptedEnvelope = await sealDirectAccepted({ runId, definition, directory });
   const kit = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
@@ -3198,30 +3240,20 @@ it('preserves JSON and If progress when reclaim finds an admitting reply with no
   expect(openRowProgress(kit, admitting)).not.toHaveProperty('execution');
   expect(firstInput.enqueue.mock.calls.map(([request]) => leafLabel(request.text))).toEqual(['named-ready']);
 
-  const reclaimed = new AbortController();
-  let interruptWait: ReturnType<typeof setImmediate> | undefined;
-  vi.spyOn(axios, 'get').mockImplementation(async url => {
-    if (String(url).includes('/messages/by-local-id/')) return { status: 200, data: { message: null } };
-    if (String(url).includes('/pending')) {
-      // Only an incorrectly unbounded observer reaches an event wait. Retire
-      // that wait without inventing a product deadline or a test sleep.
-      interruptWait = setImmediate(() => reclaimed.abort());
-      return { status: 200, data: { pending: [] } };
-    }
-    return await readSessionReadiness(String(url));
-  });
-  const resumed = workflowDaemonProcess({ storage: kit, directory, readActualConversation: true,
-    machineAdmissionTransport: async () => { throw new Error('Reclaim must not dispatch the ambiguous input'); } });
-  try {
-    await expect(resumed({ runId, attempt: 0, expectedRevision: kit.run().revision,
-      accountCurrentness: currentness, acceptedEnvelope, signal: reclaimed.signal }))
-      .resolves.toMatchObject({ state: 'interrupted', reason: 'workflow_admission_ack_uncertain' });
-    expect(rowFor(kit, 'named-ready')).toMatchObject({ id: completed.id, lifecycle: 'completed', contentRevision: completed.contentRevision });
-    expect(rowFor(kit, 'if-reply')).toMatchObject({ id: admitting.id, attempt: '0', lifecycle: 'needs_attention' });
-    expect(openRowProgress(kit, rowFor(kit, 'if-reply')!)).toMatchObject({ reason: { code: 'workflow_admission_ack_uncertain' } });
-    expect(rowFor(kit, 'wrong-branch')).toBeUndefined();
-    expect(rowFor(kit, 'must-not-admit')).toBeUndefined();
-  } finally { if (interruptWait) clearImmediate(interruptWait); reclaimed.abort(); }
+  vi.spyOn(axios, 'get').mockImplementation(async url => String(url).includes('/pending')
+    ? { status: 200, data: { pending: [] } } : await readSessionReadiness(String(url)));
+  const secondInput = sessionInputBoundary();
+  const observe = secondInput.observe.getMockImplementation()!;
+  // Home has no such input until this computer sends it.
+  secondInput.observe.mockImplementation(async request => secondInput.enqueue.mock.calls.length > 0 ? await observe(request)
+    : { ok: true, sessionId, localId: request.localId, result: { kind: 'pending' } } as never);
+  const resumed = workflowDaemonProcess({ storage: kit, directory, sessionInput: secondInput });
+  await expect(resumed({ runId, attempt: 0, expectedRevision: kit.run().revision,
+    accountCurrentness: currentness, acceptedEnvelope })).resolves.toMatchObject({ state: 'succeeded' });
+  expect(rowFor(kit, 'named-ready')).toMatchObject({ id: completed.id, lifecycle: 'completed', contentRevision: completed.contentRevision });
+  expect(rowFor(kit, 'if-reply')).toMatchObject({ id: admitting.id, attempt: '0', lifecycle: 'completed' });
+  expect(rowFor(kit, 'wrong-branch')).toBeUndefined();
+  expect(secondInput.enqueue.mock.calls.map(([request]) => leafLabel(request.text))).toEqual(['if-reply', 'after-branch']);
 });
 
 describe('composed Workflow front door and claimed execution', () => {

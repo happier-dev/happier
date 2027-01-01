@@ -136,7 +136,7 @@ import { isWorkflowInlineAccountReadAction, isWorkflowInlineAccountReadWithoutRe
 import { WorkflowInvocationSettlementFailure } from './invocationSettlementFailure';
 import { createWorkflowActionRequestIdV1 } from '@happier-dev/protocol/workflows/workflowSessionScopeV1';
 import { readFailedWorkflowSessionStartup, readWorkflowSessionStartupError } from './workflowSessionStartupFailure';
-import { decodeWorkflowStepResultObservation, isWorkflowAgentFailureTerminal, projectWorkflowRefusedToolNotice, readWorkflowProjectSetupConsentHold, readWorkflowSessionReplyFailureCode, resolveWorkflowObservationDeadline, workflowSessionQuotaWaitFact, workflowPersonStoppedStepOutcome } from './stepExecution';
+import { decodeWorkflowStepResultObservation, isWorkflowAgentFailureTerminal, projectWorkflowRefusedToolNotice, readWorkflowProjectSetupConsentHold, readWorkflowSessionReplyFailureCode, resolveWorkflowObservationDeadline, workflowSessionQuotaWaitFact, workflowPersonStoppedStepOutcome, WORKFLOW_INPUT_NOT_SENT } from './stepExecution';
 import { validateExecutionRunProfileResult } from '@happier-dev/protocol/execution/runs/resultContract';
 import type { ExecutionRunResultDecodeResult } from '@happier-dev/protocol/execution/runs/resultContract';
 import { isAuthoritativeAutomationRunCancellation } from '@/daemon/automation/automationRunCancellation';
@@ -7431,6 +7431,13 @@ async function executeStepBlock(
       });
       nativeTerminalCommitted = true;
       return result;
+    }
+    if (rejoining && !durableExecution && execution.kind === 'needs_attention' && execution.code === WORKFLOW_INPUT_NOT_SENT) {
+      // Nobody was asked yet, so the step starts again. The same record keeps the same input id.
+      await context.deps.store.commitFact({ key, lifecycle: 'pending' });
+      nativeTerminalCommitted = true;
+      releaseAdmission();
+      return await executeStepBlock(step, scope, frame, context, parentKey, memberOrdinal, supplementalInputValues);
     }
     const generationContinuationRefused = execution.kind === 'needs_attention' && !rejoining && !durableExecution
       && (execution.code === 'continuation_unavailable' || execution.code === 'workflow_conversation_unavailable');

@@ -93,6 +93,7 @@ import {
   type ReadWorkflowSessionInputContinuation,
   type WorkflowSessionInputObservation,
   workflowRuntimeFailureKind,
+  WORKFLOW_INPUT_NOT_SENT,
 } from './stepExecution';
 import { resolveWorkflowConversationSelection, WorkflowSessionCompositionError, type WorkflowConversationBinding } from './workflowConversation';
 export { WorkflowSessionCompositionError } from './workflowConversation';
@@ -1084,6 +1085,12 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
         case 'turn_cancel_unavailable': return { kind: 'needs_attention' as const, code: cancelled.code };
       }
     };
+    /** Where Home's queue holds this exact input. `null` once the transcript has it, or when it never arrived. */
+    const readQueuedInput = async (sessionId: string, localId: string) => {
+      if (isEnrolledRunCredentials(deps.credentials)) await admitEnrolledStepSessionCalls({ credentials: deps.credentials, sessionId });
+      return await readPendingQueueV2DeliveryStatusByLocalIdFromServer({ token: deps.credentials.token, sessionId, localId,
+        ...(params.signal ? { signal: params.signal } : {}) });
+    };
     /** Withdraws an earlier prompt that still waits in its Session. True when the Agent took it and has not finished it. */
     const agentHasEarlierInput = async (earlier: Readonly<{ sessionId: string; localInputId: string }>) => {
       const input = { token: deps.credentials.token, sessionId: earlier.sessionId, localId: earlier.localInputId,
@@ -1535,12 +1542,14 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
         },
         ...(params.signal ? { signal: params.signal } : {}),
       });
-      // An admitting row can survive interruption before the send. Snapshot
-      // its exact input first: without materialization proof, waiting with no
-      // authored deadline can never distinguish that gap from active work.
-      let observed = await observe(!params.invocation.execution);
+      // An admitting row can survive interruption before the send. Ask Home for
+      // its exact input: one it holds is waited for while the Session comes back,
+      // one it never got is sent by a new admission with the same id. Home moves
+      // an input from its queue to the transcript, so the queue is read first.
+      const queued = params.invocation.execution ? null : await readQueuedInput(conversation.sessionId, localId);
+      let observed = await observe(!params.invocation.execution && !queued);
       if (observed.ok && observed.result.kind === 'pending' && !params.invocation.execution) {
-        if (!materialized) return { kind: 'needs_attention', code: 'workflow_admission_ack_uncertain' };
+        if (!materialized) return { kind: 'needs_attention', code: WORKFLOW_INPUT_NOT_SENT };
         observed = await observe(false);
       }
       if (!observed.ok) return observed.code === 'cancelled'

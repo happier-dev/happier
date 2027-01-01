@@ -45,6 +45,9 @@ import { SESSION_REVIEW_INPUT_META_KEY, type SessionReviewInput } from '@/agent/
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import type { MentionRefV1, PortableComposerAttachmentV1, ExecutionRunResultContractV1, SessionInputAdmissionResultV1, SessionInputSourceAuthorityV1, SessionInputWorkflowV2 } from '@happier-dev/protocol';
 
+/** The computer stopped before it sent this step's input: Home knows nothing of its id. */
+export const WORKFLOW_INPUT_NOT_SENT = 'workflow_input_not_sent';
+
 export function workflowPersonStoppedStepOutcome(step: WorkflowStep | undefined, workflowStopping: boolean) {
   if (workflowStopping) return { kind: 'cancelled', code: 'session_input_cancelled' } as const;
   if (step?.onFailure?.then === 'continue') return { kind: 'failed', code: WORKFLOW_STEP_STOPPED_BY_PERSON } as const;
