@@ -397,7 +397,7 @@ describe('Try it report', () => {
     { met: [false, true], shown: 'first-check' },
     { met: [true, true], shown: 'second-check' },
   ])('shows each occurrence at the check that decided it, not at what the tester did afterwards ($shown)', ({ met, shown }) => {
-    const done = (requestId: string, kind: string, check?: boolean) => ({ requestId, actionId: `browser.automation.${kind}`, status: 'succeeded' as const,
+    const done = (requestId: string, kind: 'check' | 'tap', check?: boolean) => ({ requestId, actionId: `browser.automation.${kind}` as const, status: 'succeeded' as const,
       timelineEntryId: requestId, ...(check === undefined ? {} : { check: { met: check, expected: 'Saved', observed: check ? 'Saved' : 'Not saved' } }) });
     const ids = ['first-check', 'second-check', 'tap'];
     const named = (occurrence: number) => ids.map(id => `${id}-${occurrence}`);
