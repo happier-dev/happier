@@ -210,12 +210,12 @@ it('tells Tasks with the same title apart by their state, agent and age', async 
   });
 });
 
-it('says a Task is ready for review once the agent that has it is finished, as its row does', async () => {
+it('says a Task is ready for review once it was returned, not when the agent that has it ends a turn', async () => {
   const now = Date.now();
   const day = 86_400_000;
   const taken = (id: string, sessionId: string) => bindTodoClaimV1(
     createTodoItemV1({ id, title: 'Accept every postcode' }, now - 9 * day), { sessionId }, now - 2 * day);
-  await mountTaskChoice([taken('first', 'finished'), taken('second', 'worker')], 'finished');
+  await mountTaskChoice([transitionTodoItemV1(taken('first', 'returned'), 'ready_for_review', now - 2 * day), taken('second', 'finished')], 'finished');
   await vi.waitFor(() => {
     expect(document.body.textContent).toContain('Ready for review · Claude · 2 days ago');
     expect(document.body.textContent).toContain('In progress · Claude · 2 days ago');
@@ -256,6 +256,22 @@ it('keeps the started and left counts beside the issues that require a choice or
   expect(text).toContain('1 started, 3 could not be used');
   expect(text).toContain('Somebody changed or took this task first');
   expect(text).toMatch(/Issue A.*several of your Tasks.*First.*Second.*Issue B.*several of your Tasks.*Third.*Fourth/su);
+});
+
+it('opens the one Session that started beside the issue somebody else has', async () => {
+  const taken = refusedStart('Stock count').unit.entries[0]!;
+  const free = refusedStart('Gift wrap').unit.entries[0]!;
+  const unit = { creationKey: 'all', entries: [taken, { ...free, entryRef: testkitEntryRef({ entryId: 'free' }) }] };
+  const start = { v: 1, type: 'linked', sessionId: 'both', disposition: 'created', finalOpen: 'deferred', delivery: 'accepted',
+    outsideTakeRefusals: [{ entryRef: taken.entryRef, refusal: {
+      status: 'task_claimed', task: { ownerAccountId: 'owner', taskId: 'task' }, holder: { sessionId: 'other' },
+    } }],
+  } as const;
+  await mountBar({ kind: 'settled', results: [{ unit, status: 'settled', outcome: { start, entries: projectTriageBulkEntryOutcomesV1({
+    entries: unit.entries, start, secondaryLinks: ['created'], compose: 'notRequested',
+  }) } }], selectionKeys: ['Stock count', 'Gift wrap'], unavailableKeys: [], refusals: [] }, ['Stock count', 'Gift wrap']);
+  await vi.waitFor(() => expect(document.body.textContent).toMatch(/Started · Gift wrap.*Stock count.*Already taken/su));
+  await expect(fixture!.getByRole('button', { name: 'Open' })).resolves.toBeDefined();
 });
 
 it.each([true, false])('names the refused issue and uses only a readable holder title (%s)', async (readable) => {

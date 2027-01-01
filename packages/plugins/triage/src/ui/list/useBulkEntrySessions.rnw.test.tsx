@@ -1003,6 +1003,8 @@ describe('shared Session from a mounted bulk work command', () => {
             expect(controller?.retryable).toBe(false);
         } else {
             expect(events.slice(0, 3), JSON.stringify(answers)).toEqual(['task_claimed', 'applied', 'send']);
+            // The page stays where the left-out issue is named.
+            expect(events).not.toContain('open');
             expect(sends.size).toBe(1);
             const [sent] = sends.values();
             expect(sent).toMatchObject({ sessionId: 'session-a', attachments: [expect.anything()] });

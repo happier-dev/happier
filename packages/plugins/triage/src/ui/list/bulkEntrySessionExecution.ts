@@ -341,7 +341,8 @@ export async function runTriageBulkEntrySessionStartsV1(input: Readonly<{
                 const refusals = [...retainedRefusals, ...(result.outsideTakeRefusals ?? [])];
                 if (refusals.length > 0) completed = { ...result, outsideTakeRefusals: refusals };
             }
-            if (completed.type === 'linked' && completed.finalOpen === 'deferred') {
+            // Opening the Session leaves the list, and only the list says what was left out and who has it.
+            if (completed.type === 'linked' && completed.finalOpen === 'deferred' && completed.outsideTakeRefusals === undefined) {
                 const opened = await openLinkedSession({
                     execute: async (actionId, actionInput, options) => await input.host.executeAction(
                         actionId,

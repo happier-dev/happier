@@ -1814,6 +1814,7 @@
   "plugins.triage.cameBack.earlierCode": "Wcześniejszy stan kodu",
   "plugins.triage.closing.thisIssue": "to zgłoszenie",
   "plugins.triage.closing.inYourName": "To pojawi się tam w Twoim imieniu:",
+  "plugins.triage.closing.ifYouComment": "Jeśli dodasz komentarz, pojawi się tam w Twoim imieniu.",
   "plugins.triage.closing.canChange": "możesz to zmienić",
   "plugins.triage.closing.posting": "wysyłanie…",
   "plugins.triage.closing.posted": "wysłano",

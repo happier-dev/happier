@@ -1812,6 +1812,7 @@
   "plugins.triage.cameBack.earlierCode": "以前の時点のコード",
   "plugins.triage.closing.thisIssue": "この Issue",
   "plugins.triage.closing.inYourName": "あなたの名前で次の内容が投稿されます：",
+  "plugins.triage.closing.ifYouComment": "コメントを書くと、あなたの名前で投稿されます。",
   "plugins.triage.closing.canChange": "変更できます",
   "plugins.triage.closing.posting": "投稿中…",
   "plugins.triage.closing.posted": "投稿済み",

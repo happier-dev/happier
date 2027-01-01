@@ -58,14 +58,21 @@ export function readTriageTaskChoicesV1(start: TriageStartEntrySessionResultV1) 
     return start.type === 'linkPending' && start.outsideTake?.status === 'task_choices' ? start.outsideTake.choices : null;
 }
 
-/** The one Session a press started, with nothing left out: it is named and opened, not counted. */
-export function readTriageOnlyStartedSessionV1(phase: TriageBulkSessionsPhaseV1) {
+/** The one Session a press started, by the first entry it works on. What was left out is said beside it. */
+export function readTriageOneStartedSessionV1(phase: TriageBulkSessionsPhaseV1) {
     if (phase.kind !== 'settled' || phase.results.length !== 1 || phase.unavailableKeys.length > 0 || phase.refusals.length > 0) return null;
     const result = phase.results[0]!;
-    if (result.status !== 'settled' || result.outcome.entries.some(isTriageBulkEntryOutcomeIncompleteV1)) return null;
-    const { start } = result.outcome;
-    const title = result.unit.entries[0]?.presentation.label;
+    if (result.status !== 'settled') return null;
+    const { start, entries } = result.outcome;
+    const refused = new Set(entries.flatMap(entry => entry.takeRefusal === undefined ? [] : [triageEntryRowKey(entry.entryRef)]));
+    const title = result.unit.entries.find(entry => !refused.has(triageEntryRowKey(entry.entryRef)))?.presentation.label;
     return title === undefined || (start.type !== 'linked' && start.type !== 'opened') ? null : { sessionId: start.sessionId, title };
+}
+
+/** The one Session a press started, with nothing left out: it is named and opened, not counted. */
+export function readTriageOnlyStartedSessionV1(phase: TriageBulkSessionsPhaseV1) {
+    return phase.kind === 'settled' && phase.results.some(result => result.status === 'settled'
+        && result.outcome.entries.some(isTriageBulkEntryOutcomeIncompleteV1)) ? null : readTriageOneStartedSessionV1(phase);
 }
 
 /** Pressing this Take again can change nothing: its Session started, or somebody else has the Task. */

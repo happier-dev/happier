@@ -50,7 +50,7 @@ export function TriageClosingCard({ story, answerTo, line, narrow, closeNotice }
 
   const button = (title: string, onPress: () => void, options: Readonly<{ variant?: 'primary'; disabled?: boolean }> = {}) =>
     <Button key={title} variant="secondary" {...options} title={title} onPress={onPress} />;
-  const comment = (when: string, edit = false) => draft.trim() === '' && !edit ? null : (
+  const comment = (when: string | undefined, edit = false) => draft.trim() === '' && !edit ? null : (
     <Row gap="small" align="flex-start">
       <Avatar name={you} {...(accountId === undefined ? {} : { accountId })} />
       <Stack grow>
@@ -58,7 +58,7 @@ export function TriageClosingCard({ story, answerTo, line, narrow, closeNotice }
           <Stack gap="xsmall">
             <Row gap="small" align="baseline">
               <Text variant="label" emphasis="semiBold" value={you} />
-              <Text variant="meta" tone="secondary" value={when} />
+              {when === undefined ? null : <Text variant="meta" tone="secondary" value={when} />}
             </Row>
             {edit ? <TextField presentation="document" multiline minLines={1}
               label={text('plugins.triage.sourceWrite.comment.label', 'Comment')} value={draft} onChange={story.edit} />
@@ -136,7 +136,9 @@ export function TriageClosingCard({ story, answerTo, line, narrow, closeNotice }
   }
 
   const busy = outcome.kind !== 'draft' && outcome.kind !== 'commentRefused';
-  const inYourName = text('plugins.triage.closing.inYourName', 'This would go there in your name:');
+  const empty = draft.trim() === '';
+  const inYourName = empty ? text('plugins.triage.closing.ifYouComment', 'If you add a comment, it goes there in your name.')
+    : text('plugins.triage.closing.inYourName', 'This would go there in your name:');
   const refusal = outcome.kind !== 'commentRefused' ? undefined
     : outcome.reason.kind === 'failed' && outcome.reason.failure !== undefined
       ? { title: sourceWriteFailureSentence(text, outcome.reason.failure.class, source), description: undefined }
@@ -146,15 +148,15 @@ export function TriageClosingCard({ story, answerTo, line, narrow, closeNotice }
       : answerTo.name === undefined ? text('plugins.triage.closing.answer', 'Nothing to fix. Send this answer?')
         : text('plugins.triage.closing.answerTo', 'Nothing to fix. Send this to {name}?', { name: answerTo.name });
   const said = refusal !== undefined ? [refusal.title, refusal.description].filter(part => part !== undefined).join(' ')
-    : answerTo !== undefined ? text('plugins.triage.closing.answerGoes', 'It would go to {issue} in your name:', { issue })
+    : answerTo !== undefined && !empty ? text('plugins.triage.closing.answerGoes', 'It would go to {issue} in your name:', { issue })
       : line === undefined ? inYourName : `${line} ${inYourName}`;
-  const submitLabel = draft.trim() === '' ? story.closeLabel
+  const submitLabel = empty ? story.closeLabel
     : moveTo !== undefined ? text('plugins.triage.closing.commentAndMove', 'Comment and move to {status}', { status: moveTo })
       : answerTo !== undefined ? text('plugins.triage.closing.commentAndCloseIt', 'Comment and close')
         : text('plugins.triage.closing.commentAndClose', 'Comment and close {issue}', { issue });
   return card(title, said, comment(
     outcome.kind === 'closing' ? posted : busy ? text('plugins.triage.closing.posting', 'posting…')
-      : text('plugins.triage.closing.canChange', 'you can change it'), !busy), [
+      : empty ? undefined : text('plugins.triage.closing.canChange', 'you can change it'), !busy), [
     button(text('plugins.triage.closing.leaveOpen', 'Leave it open'), story.leave, { disabled: busy }),
     button(busy ? working : submitLabel, () => { setPressed('submit'); void story.submit(); }, { variant: 'primary', disabled: story.disabled }),
   ]);

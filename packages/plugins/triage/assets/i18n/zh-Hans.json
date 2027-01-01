@@ -1812,6 +1812,7 @@
   "plugins.triage.cameBack.earlierCode": "代码的较早状态",
   "plugins.triage.closing.thisIssue": "这个议题",
   "plugins.triage.closing.inYourName": "将以你的名义在那里发布：",
+  "plugins.triage.closing.ifYouComment": "如果你添加评论，它会以你的名义在那里发布。",
   "plugins.triage.closing.canChange": "你可以修改",
   "plugins.triage.closing.posting": "正在发布…",
   "plugins.triage.closing.posted": "已发布",

@@ -1848,9 +1848,10 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
       ...(released === undefined ? {} : { replaceAttempt: released.attemptBinding }) } });
   }, [bulkSelection, releasedClaims, runBulkAction, takeAction, window.readOwner]);
   React.useEffect(() => {
-    if (takePress.current === null || bulkSessions.phase.kind !== 'settled') return;
-    // The row leaves Ready, or shows who has it.
+    if (bulkSessions.phase.kind !== 'settled') return;
+    // Each row shows the agent that now works on it; a taken one leaves Ready, or shows who has it.
     refresh();
+    if (takePress.current === null) return;
     // Started, or taken by somebody else: the row is let go so the others can be taken, and the bar keeps the result.
     if (isTriageTakeOverV1(bulkSessions.phase)) bulkSelection.exit();
   // Once per settled press: the callbacks change with the list this read replaces.

@@ -1814,6 +1814,7 @@
   "plugins.triage.cameBack.earlierCode": "Более раннее состояние кода",
   "plugins.triage.closing.thisIssue": "эту задачу",
   "plugins.triage.closing.inYourName": "Это появится там от вашего имени:",
+  "plugins.triage.closing.ifYouComment": "Если добавить комментарий, он появится там от вашего имени.",
   "plugins.triage.closing.canChange": "можно изменить",
   "plugins.triage.closing.posting": "отправляется…",
   "plugins.triage.closing.posted": "отправлено",

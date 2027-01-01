@@ -1812,6 +1812,7 @@
   "plugins.triage.cameBack.earlierCode": "Un estado anterior del código",
   "plugins.triage.closing.thisIssue": "esta incidencia",
   "plugins.triage.closing.inYourName": "Esto se publicaría allí en tu nombre:",
+  "plugins.triage.closing.ifYouComment": "Si añades un comentario, se publicará allí en tu nombre.",
   "plugins.triage.closing.canChange": "puedes cambiarlo",
   "plugins.triage.closing.posting": "publicando…",
   "plugins.triage.closing.posted": "publicado",

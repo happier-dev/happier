@@ -36,7 +36,7 @@ import { describeTriageEntrySessionPhaseV1 } from '../header/sessionStartOutcome
 import { useTriagePluralCount } from '../pluralCount.js';
 import { useLinkedSessionOpen } from '../detail/useLinkedSessionOpen.js';
 import type { TriageBulkSessionDestinationV1 } from './bulkSessionPlan.js';
-import { TRIAGE_BULK_UNAVAILABLE_COPY_V1, TRIAGE_TASK_TAKEN_FIRST_COPY_V1, isTriageTakeOverV1, readTriageOnlyStartedSessionV1, readTriageTaskChoicesV1, summarizeTriageBulkSettlementV1, wasTriageTaskTakenFirstV1, type TriageBulkSettlementSummaryV1 } from './bulkSessionOutcome.js';
+import { TRIAGE_BULK_UNAVAILABLE_COPY_V1, TRIAGE_TASK_TAKEN_FIRST_COPY_V1, isTriageTakeOverV1, readTriageOneStartedSessionV1, readTriageOnlyStartedSessionV1, readTriageTaskChoicesV1, summarizeTriageBulkSettlementV1, wasTriageTaskTakenFirstV1, type TriageBulkSettlementSummaryV1 } from './bulkSessionOutcome.js';
 import type {
   TriageBulkSessionsPhaseV1,
   TriageBulkSettledPhaseV1,
@@ -457,7 +457,9 @@ function TriageBulkPhaseStatus(props: Readonly<{
         </Stack>
       )];
     });
+    const startedOne = takeNotices.length > 0 ? readTriageOneStartedSessionV1(phase) : null;
     const settlement = single && takeNotices.length > 0 ? null
+      : startedOne !== null ? <TriageStartedSessionNotice {...startedOne} />
       : <TriageBulkSettlementLine phase={phase} summary={summary} counts={counts(summary)} />;
     if (takeNotices.length === 0 && phase.retryRefusal === undefined && phase.folder === undefined && props.onClose === undefined) return settlement;
     const result = (

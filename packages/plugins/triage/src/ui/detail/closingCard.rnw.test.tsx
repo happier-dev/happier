@@ -22,10 +22,10 @@ function Card() {
   const story = useTriageIssueCompletion();
   return story === null ? null : <TriageClosingCard story={story} line="Merging didn’t close it." />;
 }
-async function open(moveTo?: string, openExternalLink = vi.fn()) {
+async function open(moveTo?: string, openExternalLink = vi.fn(), draft = 'Fixed. Thank you, Sam!') {
   await act(async () => {
     kit = await createPluginUiTestkit({ identity: { instanceId: 'closing', mountNonce: 'closing' }, authorPlugin: { id: 'happier.triage', version: '0.0.0' },
-      surface: defineUiSurface(() => <TriageIssueCompletionScope suggested issue="#47" sourceName="GitHub" draft="Fixed. Thank you, Sam!" comment={offer}
+      surface: defineUiSurface(() => <TriageIssueCompletionScope suggested issue="#47" sourceName="GitHub" draft={draft} comment={offer}
         sourceUrl="https://forge.example/issues/47" readIssue={async () => 'open'}
         transition={{ label: 'Close #47', disabled: false, ...(moveTo === undefined ? {} : { moveTo }), close: answers.close }}><Card /></TriageIssueCompletionScope>),
       surfaceContext: createSurfaceContextFixture(), adapter: createPluginUiRnwSemanticSurfaceAdapter(), handlers: { openExternalLink } });
@@ -88,4 +88,11 @@ it('leaves the issue open on request and closes it after all, without a comment'
 it('names the state a tracker moves to instead of closing', async () => {
   await open('Done');
   await expect(kit!.getByRole('button', { name: 'Comment and move to Done' })).resolves.toBeDefined();
+});
+
+it('doesn’t announce a comment nobody wrote yet', async () => {
+  await open(undefined, undefined, '');
+  await says('#47 is still openMerging didn’t close it. If you add a comment, it goes there in your name.');
+  expect(document.body.textContent).not.toContain('you can change it');
+  await expect(kit!.getByRole('button', { name: 'Close #47' })).resolves.toBeDefined();
 });

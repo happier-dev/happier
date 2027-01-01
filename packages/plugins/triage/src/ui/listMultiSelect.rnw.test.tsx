@@ -1668,8 +1668,11 @@ describe('selecting several PRs & Issues rows', () => {
         expect(document.body.textContent).not.toMatch(/unconfirmed|not started|could not be used/u);
     });
 
-    it('names the one Session a selection started and opens it from there', async () => {
-        const harness = createHarness({ actions: { v: 1, actions: [{
+    it('names the one Session a selection started, shows its agent on the row and opens it from there', async () => {
+        const harness = createHarness({ sessionStates: { 'session-1': {
+            sessionId: 'session-1', lifecycle: 'active', runtime: 'working', operational: 'working', pendingPermissions: [],
+            workStatus: { state: 'thinking', bucket: 'working', tone: 'neutral', attentionType: null, word: 'Working' },
+        } }, actions: { v: 1, actions: [{
             actionId: 'send-each', label: 'Send each', enabled: true, appliesTo: ['pullRequest'], profileId: null,
             workspaceMode: 'reference_only', target: { kind: 'agent', promptInvocationId: 'prompt-1', delivery: 'send' },
         }] } });
@@ -1679,6 +1682,10 @@ describe('selecting several PRs & Issues rows', () => {
         await settle();
 
         expect(document.body.textContent).toContain('Started · Replace the duplicated normalizer');
+        await vi.waitFor(async () => {
+            await act(async () => { await Promise.resolve(); });
+            expect(document.body.textContent).toContain('With an agent');
+        });
         expect(harness.lifecycle).not.toContain('session.open');
         await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Open' })); });
         await settle();
