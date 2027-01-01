@@ -109,7 +109,9 @@ export function HandOverPage({ sessionId, lifetime, scopeId }: Readonly<{ sessio
         return outcomes;
     };
     const several = savedJobs.length > 1;
-    const jobFacts = React.useMemo(() => several && selectedJob && taskItems ? readJobFacts(facts, readSavedJobTaskKeys(taskItems, selectedJob)) : facts, [facts, selectedJob, several, taskItems]);
+    const jobFacts = React.useMemo(() => selectedJob && taskItems && (several || taskItems.items.complete)
+        ? readJobFacts(facts, readSavedJobTaskKeys(taskItems, selectedJob), { includeChatContext: !several })
+        : facts, [facts, selectedJob, several, taskItems]);
     const jobChoices = several && (choosingJob || selectedJob) ? <View style={styles.jobs}>
         <Text accessibilityRole="header" style={styles.jobsTitle}>{t('stayInCharge.whichJob')}</Text>
         {savedJobs.map(address => {

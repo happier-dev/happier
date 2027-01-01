@@ -18,7 +18,10 @@ import { createCompactSessionListRowFixture, createSessionReadBatchFetchBoundary
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { Pressable } from 'react-native';
-import type { WorkPiece } from '@/components/sessions/work/workPieces';
+import { projectSessionWorkTaskPieces } from '@/components/sessions/work/sessionWorkTaskItems';
+import { projectWorkPieces, type WorkPiece } from '@/components/sessions/work/workPieces';
+import type { PluginWorkItemV1 } from '@happier-dev/protocol/plugins/contributions/workItems';
+import { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
 import { useSaveWorkAsTasks } from '@/components/sessions/work/useSaveWorkAsTasks';
 import { WorkTasksPressProvider } from '@/components/sessions/work/workTasksPress';
 import { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccountScopeBinding, useServerCredentialAccountScopes } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -827,6 +830,56 @@ it('asks the person without moving anything, shows it again when reopened, and t
     await again.pressByTestIdAsync('hand-over-take-back');
     await vi.waitFor(() => expect(again.findByTestId('hand-over-choose')).not.toBeNull(), SLOW);
     expect(home.calls.at(-1)).toEqual(['edit', 'take_back']);
+});
+
+it('counts only the single saved job’s parts for a person and all the parts for another chat', async () => {
+    homeWithJob({ group: true });
+    const scope = { serverId: account.home.id, accountId: 'account_a' };
+    const lead = { serverId: scope.serverId, sessionId: 'lead' };
+    const task = (taskId: string, title: string, facts: Partial<NonNullable<PluginWorkItemV1['task']>>): PluginWorkItemV1 => ({
+        title, category: null, linkedSessions: [lead],
+        task: { address: { ownerAccountId: scope.accountId, taskId }, state: 'unstarted', ...facts },
+    });
+    const job = task('job', 'Gift cards', { group: true, savedTaskHandover: { leadSessionId: 'lead', expectedVersion: 4 } });
+    const children = ['Artwork', 'Envelopes', 'Printing', 'Addresses'].map((title, index) =>
+        task(`part-${index}`, title, { parent: { itemId: 'job', title: job.title } }));
+    const outside = task('postage', 'Weigh the parcels', {
+        parent: { itemId: 'other-job', title: 'Postage' }, state: 'started', claim: { sessionId: 'lead' },
+    });
+    const rows = [job, ...children, outside];
+    const linkedRefs = rows.map(row => ({ kind: 'task', pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1,
+        qualifiedId: { serverId: scope.serverId, id: row.task!.address.taskId } }) as const);
+    const items = new Map(linkedRefs.map((ref, index) => [buildWorkBoardItemKeyV1(ref), rows[index]!]));
+    const taskItems = { sessionId: 'lead', scope, links: [], items: { refs: linkedRefs, linkedRefs, items, complete: true, settled: true } };
+    const projection = { ...work.projection, ...projectWorkPieces(projectSessionWorkTaskPieces(taskItems), work.projection.sessions) };
+    work = { ...work, projection, taskItems: { ...taskItems,
+        items: { ...taskItems.items, complete: false, settled: false, nativeTasksRead: 'loading' },
+    } };
+    const screen = await openPage();
+    await screen.pressByTestIdAsync('hand-over-person');
+    await vi.waitFor(() => expect(screen.findByTestId('hand-over-ask')).not.toBeNull(), SLOW);
+    expect(screen.findByTestId('hand-over:tasks')).not.toBeNull();
+    expect(screen.getTextContent()).toContain(t('stayInCharge.stillToDo', { count: 5 }));
+
+    await act(async () => { changeWork({ ...work, taskItems }); });
+    expect(screen.findByTestId('hand-over:tasks')).toBeNull();
+    expect.soft(screen.getTextContent()).toContain(t('stayInCharge.stillToDo', { count: 4 }));
+    expect.soft(screen.getTextContent()).toContain(t('stayInCharge.personGets', { person: 'Sam', count: 4 }));
+    await screen.pressByTestIdAsync('hand-over-summary');
+    const personMessage = screen.findByTestId('hand-over-message')!.props.value;
+    for (const { title } of children) expect(personMessage).toContain(title);
+    expect.soft(personMessage).not.toContain(outside.title);
+
+    await screen.pressByTestIdAsync('hand-over-choose');
+    const chooser = vi.mocked(Modal.show).mock.calls.at(-1)?.[0].props as {
+        readPage: SessionSelectionPageReader; onSelectSession: (choice: { sessionId: string }) => void;
+    };
+    const signal = new AbortController().signal;
+    const first = await chooser.readPage.read(null, signal);
+    await chooser.readPage.read(first.nextCursor, signal);
+    await act(async () => { chooser.onSelectSession({ sessionId: 'next-lead' }); });
+    expect(screen.getTextContent()).toContain(t('stayInCharge.stillToDo', { count: 5 }));
+    expect(screen.findByTestId('hand-over-message')!.props.value).toContain(outside.title);
 });
 
 it('says what the person gets before the press, gives it, and only then asks', async () => {

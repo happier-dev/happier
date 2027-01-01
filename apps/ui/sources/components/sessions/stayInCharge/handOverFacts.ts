@@ -51,10 +51,11 @@ export function readHandOverFacts({ projection, metadata, question }: Readonly<{
     };
 }
 
-/** What belongs to one of several saved jobs. The chat's own goal and who asks here can't be told apart by job, so they stay out. */
-export function readJobFacts(facts: HandOverFacts, tasks: ReadonlySet<string>): HandOverFacts {
+/** Only the selected job's parts. A chat with several jobs can't attribute its goal, pauses or questions to one job. */
+export function readJobFacts(facts: HandOverFacts, tasks: ReadonlySet<string>, { includeChatContext }: Readonly<{ includeChatContext: boolean }>): HandOverFacts {
     const inJob = ({ ref }: WorkPiece) => ref.kind === 'task' && tasks.has(buildTaskAddressKeyV1(ref));
-    return { helpers: facts.helpers, goal: null, back: facts.back.filter(inJob), todo: facts.todo.filter(inJob), paused: [], asking: [], question: null, asker: null };
+    const context = includeChatContext ? facts : { helpers: facts.helpers, goal: null, paused: [], asking: [], question: null, asker: null };
+    return { ...context, back: facts.back.filter(inJob), todo: facts.todo.filter(inJob) };
 }
 
 /** What the new lead, or the person asked, is told before the person changes a word of it. */
