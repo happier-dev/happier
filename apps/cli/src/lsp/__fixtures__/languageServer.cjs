@@ -8,6 +8,15 @@ const record = value => fs.appendFileSync(log, JSON.stringify(value) + '\n');
 const send = value => { const json = JSON.stringify({jsonrpc:'2.0', ...value}); process.stdout.write(`Content-Length: ${Buffer.byteLength(json)}\r\n\r\n${json}`); };
 const reply = (id, result) => send({id, result});
 const range = {start:{line:0,character:0},end:{line:0,character:1}};
+const importedDiagnostics = uri => {
+  const dependency = documents.get(new URL('numbers.ts', uri).href);
+  return dependency?.text.includes('"changed"') ? [{range,severity:1,message:'Imported input is not a number',code:2322}] : [];
+};
+const publishImportedDiagnostics = () => {
+  for (const [uri, document] of documents) {
+    if (uri.endsWith('/main.ts')) send({method:'textDocument/publishDiagnostics',params:{uri,version:document.version,diagnostics:importedDiagnostics(uri)}});
+  }
+};
 const answer = message => {
   if (message.method === 'shutdown') {reply(message.id,null);return;}
   const uri = message.params?.textDocument?.uri;
@@ -69,6 +78,9 @@ const answer = message => {
     send({id:'server-edit',method:'workspace/applyEdit',params:{edit:{changes:{[target]:[{range:{start:{line:0,character:0},end:{line:0,character:3}},newText:'fixed'}]}}}});
   }
   if (message.method === 'textDocument/diagnostic') {
+    if (options.dependencyDiagnostics && uri.endsWith('/main.ts')) {
+      reply(message.id, {kind:'full',items:importedDiagnostics(uri)});return;
+    }
     if (externalDiagnosticMessage && options.failRefreshDiagnosticPath && uri?.endsWith('/'+options.failRefreshDiagnosticPath)) send({id:message.id,error:{code:-32000,message:'fixture refresh failed'}});
     else {
       const problemLine = document?.text.split('\n').findIndex(line => line.includes('broken')) ?? -1;
@@ -113,6 +125,10 @@ const receive = (message, fromQueue = false) => {
     const previous=documents.get(uriOf(message));const change=message.params.contentChanges[0];
     if (previous) {const offset=p=>previous.text.split(/\r\n|\r|\n/).slice(0,p.line).reduce((a,l)=>a+l.length+1,0)+p.character;previous.text=change.range?previous.text.slice(0,offset(change.range.start))+change.text+previous.text.slice(offset(change.range.end)):change.text;previous.version=message.params.textDocument.version;}
   }
+  if (options.dependencyDiagnostics) {
+    if (options.diagnosticsMode === 'push' && ['textDocument/didOpen','textDocument/didChange'].includes(message.method)) publishImportedDiagnostics();
+    if (message.method === 'workspace/didChangeWatchedFiles') return;
+  }
   if (message.method === 'workspace/didChangeWatchedFiles') {externalDiagnosticMessage=options.externalDiagnosticMessage;send({id:'refresh',method:'workspace/diagnostic/refresh'});}
   if (message.method === '$/cancelRequest') {const request=pending.get(message.params.id);if(request){pending.delete(message.params.id);send({id:request.id,error:{code:-32800,message:'RequestCancelled'}});}}
   if (message.method === 'fixture/release') {
@@ -127,6 +143,11 @@ const receive = (message, fromQueue = false) => {
   if (message.method === 'fixture/progress') {
     if (message.params.kind === 'begin') {progressRequest={id:message.id,token:message.params.token};send({id:'progress-create',method:'window/workDoneProgress/create',params:{token:message.params.token}});}
     else {send({method:'$/progress',params:{token:message.params.token,value:{kind:'end'}}});reply(message.id,null);}
+  }
+  if (message.method === 'fixture/watchFiles') {
+    const method = 'workspace/didChangeWatchedFiles';
+    if (message.params.enabled) send({id:'watch-files',method:'client/registerCapability',params:{registrations:[{id:'files',method,registerOptions:{watchers:[{globPattern:'**/*'}]}}]}});
+    else send({id:'watch-files',method:'client/unregisterCapability',params:{unregisterations:[{id:'files',method}]}});
   }
   if (message.method === 'fixture/barrier') reply(message.id,null);
   if (message.method === 'fixture/unsolicitedEdit') { commandRequest=message;send({id:'server-edit',method:'workspace/applyEdit',params:{edit:{changes:{[message.params.uri]:[{range,newText:'bad'}]}}}}); }

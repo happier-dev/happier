@@ -11,6 +11,7 @@ import type { HappierProcessRootSource } from '@/daemon/processes/roots/listHapp
 import type { RequesterWorkAttributionV1 } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { resolveCanonicalAbsolutePathComparisonIdentity } from '@/utils/path/expandHomeDirPath';
 import { logger } from '@/ui/logger';
+import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { disposePluginProtocolClientGracefullyForHost } from '@/plugins/runtime/invocation/services/exec';
 import { resolveLanguageServerDocumentLanguageId, type LanguageServerDefinition } from './languageServerDefinitions';
 import type { ReadLanguageServerInitializationOptions } from './managedProtocol';
@@ -20,7 +21,7 @@ import type { z } from 'zod/mini';
 import { applyDocumentTextEdit } from './documentText';
 import { createDiagnosticsPullScheduler } from './diagnosticsPull';
 import { normalizeLspDiagnostics, readLspObject } from './languageServerResults';
-import { workspacePathToUri, workspaceUriToPath, type WorkspacePathContext } from './workspaceUris';
+import { resolveWorkspacePath, workspacePathToUri, workspaceUriToPath, type WorkspacePathContext } from './workspaceUris';
 import { readSemanticTokenBaseline, selectSemanticTokenRange, type SemanticTokenBaseline } from './semanticTokens';
 export type LanguageServerDocument = Readonly<{
     path: string;
@@ -36,6 +37,7 @@ export function normalizeLanguageServerDocumentVersion(previous: LanguageServerD
     return previous.text === next.text && previous.languageId === next.languageId
         ? previous.version : Math.max(next.version, previous.version + 1);
 }
+type HeldDocument = LanguageServerDocument & { references: number };
 export type LanguageServerChange = Readonly<{
     path: string;
     version: number;
@@ -113,9 +115,7 @@ export function createServerSession(options: CreateServerSessionOptions): Server
     // later shared queries must not relabel an existing native service.
     const requesterWorkAttributionV1 = options.requesterWorkAttributionV1
         ? Object.freeze({ ...options.requesterWorkAttributionV1 }) : undefined;
-    const documents = new Map<string, LanguageServerDocument & {
-        references: number;
-    }>();
+    const documents = new Map<string, HeldDocument>();
     const diagnostics = new Map<string, LanguageIntelligenceDiagnosticsEntry & { nativeItems?: JsonValue[] }>();
     const hiddenDiagnostics: ReadonlyMap<string, LanguageIntelligenceDiagnosticsEntry> = new Map();
     const platform = options.platform ?? process.platform;
@@ -236,6 +236,14 @@ export function createServerSession(options: CreateServerSessionOptions): Server
     const notifySnapshot = async (document: LanguageServerDocument) => {
         if (syncKind !== 0)
             await protocol?.client.notify('textDocument/didChange', { textDocument: { uri: uri(document.path), version: document.version }, contentChanges: [{ text: document.text }] });
+    };
+    const replaceSnapshot = async (document: LanguageServerDocument, previous: HeldDocument) => {
+        const accepted = { ...document, version: normalizeLanguageServerDocumentVersion(previous, document) };
+        const changed = accepted.version !== previous.version;
+        if (changed) forgetItems(document.path);
+        documents.set(document.path, { ...accepted, references: previous.references });
+        if (state === 'ready' && changed) await notifySnapshot(accepted);
+        return accepted;
     };
     async function start(): Promise<void> {
         if (disposed || stopping)
@@ -537,14 +545,8 @@ export function createServerSession(options: CreateServerSessionOptions): Server
         snapshot: document => enqueue(async () => {
             const previous = documents.get(document.path);
             if (!previous) throw new LanguageServerSessionError('document_out_of_sync');
-            const accepted = { ...document, version: normalizeLanguageServerDocumentVersion(previous, document) };
-            const changed = accepted.version !== previous.version;
-            if (changed) forgetItems(document.path);
-            documents.set(document.path, { ...accepted, references: previous.references });
-            if (state === 'ready' && changed) {
-                await notifySnapshot(accepted);
-                pullSoon(document.path);
-            }
+            const accepted = await replaceSnapshot(document, previous);
+            if (state === 'ready' && accepted.version !== previous.version) pullSoon(document.path);
             return accepted;
         }),
         change: input => enqueue(async () => {
@@ -568,8 +570,37 @@ export function createServerSession(options: CreateServerSessionOptions): Server
         } documents.delete(path); semanticBaselines.delete(path); forgetItems(path); pulls.cancel(path); diagnostics.delete(path); if (state === 'ready')
             await protocol!.client.notify('textDocument/didClose', { textDocument: { uri: uri(path) } }); changed([path]); }); if (documents.size === 0)
             await stop(); },
-        external: (paths, workspaceRoot) => enqueue(async () => { if (state === 'ready' && capabilities.acceptsExternalChanges)
-            await protocol!.client.notify('workspace/didChangeWatchedFiles', { changes: paths.map(path => ({ uri: workspacePathToUri({ ...uriContext, rootPath: workspaceRoot ?? options.workspaceRoot }, path), type: 2 })) }); }),
+        external: (paths, workspaceRoot) => enqueue(async () => {
+            if (state !== 'ready' || paths.length === 0) return;
+            const source = currentWorkspaceSource();
+            const eventContext = { ...uriContext, rootPath: workspaceRoot ?? options.workspaceRoot };
+            const changes = paths.map(path => ({ uri: workspacePathToUri(eventContext, path), type: 2 }));
+            let updated = false;
+            for (const change of changes) {
+                const location = workspaceUriToPath(uriContext, change.uri);
+                if (location.outsideWorkspace) continue;
+                const held = documents.get(location.path);
+                if (!held || held.unsaved) continue;
+                // The native server reads an open buffer before it reads the disk.
+                let text: string;
+                try {
+                    const path = resolveWorkspacePath(uriContext, held.path);
+                    text = (await source.readFile(path)).toString('utf8');
+                } catch (error) {
+                    logger.debug('[LSP] Could not read an externally changed document', { serverId: options.definition.id, error });
+                    continue;
+                }
+                if (held.text === text) continue;
+                await replaceSnapshot({ ...held, text }, held);
+                updated = true;
+            }
+            const forwardsWatchedFiles = capabilities.acceptsExternalChanges;
+            if (forwardsWatchedFiles) await protocol!.client.notify('workspace/didChangeWatchedFiles', { changes });
+            if (updated || forwardsWatchedFiles) {
+                // A dependency can affect any open document, even at the same document version.
+                for (const path of documents.keys()) pullSoon(path);
+            }
+        }),
         async query(input) {
             if (input.signal?.aborted)
                 throw new LanguageServerSessionError('cancelled');

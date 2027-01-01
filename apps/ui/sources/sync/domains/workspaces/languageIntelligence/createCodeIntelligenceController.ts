@@ -222,8 +222,16 @@ export function createCodeIntelligenceController(input: CodeIntelligenceControll
             const servers = reconcileServers(previousServers, documentServerIds
                 ? response.servers.filter(server => documentServerIds?.has(server.serverId))
                 : response.servers);
+            let capabilities = snapshot.capabilities;
+            // Native registrations can change after the document's sync acknowledgement.
+            if (capabilities && servers !== previousServers && servers.every(server => server.capabilities)) {
+                const acceptsExternalChanges = servers.some(server => server.capabilities?.acceptsExternalChanges === true);
+                if (capabilities.acceptsExternalChanges !== acceptsExternalChanges) {
+                    capabilities = { ...capabilities, acceptsExternalChanges };
+                }
+            }
             if (snapshot.mode !== 'server' || servers !== previousServers || diagnostics.entries !== previousEntries) {
-                publish({ ...snapshot, mode: 'server', servers,
+                publish({ ...snapshot, mode: 'server', servers, capabilities,
                     diagnostics: diagnostics.entries === previousEntries ? snapshot.diagnostics : selectCodeDiagnostics(diagnostics) });
             }
             if (becameReady(previousServers, servers) && loadingQuery) {

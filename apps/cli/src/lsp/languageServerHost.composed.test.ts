@@ -126,6 +126,113 @@ async function fixture(rootPath: string, count = 1, behavior: Record<string, unk
     return { host, open, query, call, callApply, executor, protocolHandles, setDefinitionCount: (definitionCount: number) => { registry = registryFor(definitionCount); }, messages: async () => String(await readFile(log, 'utf8')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line) as Record<string, unknown>) };
 }
 describe('language intelligence composed host', () => {
+    it.skipIf(process.env.HAPPIER_NATIVE_LSP_SMOKE !== '1').each(['open', 'closed', 'dirty', 'batch'] as const)('updates open Problems after external dependency changes (%s)', async mode => {
+        await withTempDir('happier-native-lsp-crossfile-', async rootPath => {
+            const dependency = 'export const input = 37;\n';
+            const brokenDependency = 'export const input = "changed";\n';
+            const main = 'import { input } from "./numbers";\nexport const result: number = input;\n';
+            const second = 'import { input } from "./other";\nexport const result: number = input;\n';
+            await writeFile(join(rootPath, 'tsconfig.json'), JSON.stringify({
+                compilerOptions: { strict: true, module: 'esnext', target: 'esnext', moduleResolution: 'bundler' }, include: ['*.ts'],
+            }));
+            await writeFile(join(rootPath, 'numbers.ts'), dependency);
+            await writeFile(join(rootPath, 'other.ts'), dependency);
+            await writeFile(join(rootPath, 'main.ts'), main);
+            await writeFile(join(rootPath, 'second.ts'), second);
+            const f = await fixture(rootPath, 1, { nativeTypeScript: true });
+            const watch = async (sinceRevision?: number, signal?: AbortSignal) => {
+                const reply = DaemonLspWatchResponseSchema.parse(await f.call(RPC_METHODS.DAEMON_LSP_WATCH, { rootPath, sinceRevision }, signal));
+                if (reply.status !== 'ok') throw new Error('Expected open Problems watch');
+                return reply;
+            };
+            const external = async (paths: string[]) => {
+                expect(await f.call(RPC_METHODS.DAEMON_LSP_SYNC, { rootPath, op: { op: 'external', paths } }))
+                    .toMatchObject({ status: 'ok' });
+            };
+            const check = (path: string) => f.query('diagnostics', path, { text: 'held' });
+            const signal = new AbortController();
+            try {
+                await f.open('main.ts', main);
+                if (mode === 'dirty') await f.open('numbers.ts', 'export const input = 99;\n', 1, true);
+                else if (mode !== 'closed') await f.open('numbers.ts', dependency);
+                if (mode === 'batch') await f.open('other.ts', dependency);
+                if (mode === 'dirty' || mode === 'batch') await f.open('second.ts', second);
+                expect(await check('main.ts')).toMatchObject({ status: 'ok', diagnostics: [] });
+                const first = await watch();
+                if (mode === 'dirty' || mode === 'batch') {
+                    expect(first.diagnostics['second.ts']?.['fixture/server0']).toMatchObject({ state: 'ready', items: [] });
+                }
+                const paths = mode === 'dirty' || mode === 'batch' ? ['numbers.ts', 'other.ts'] : ['numbers.ts'];
+                const pending = watch(first.revision, signal.signal);
+                void pending.catch(() => undefined);
+                await Promise.all(paths.map(path => writeFile(join(rootPath, path), brokenDependency)));
+                await external(paths);
+                await vi.waitFor(async () => {
+                    const { diagnostics } = await watch();
+                    expect(diagnostics['main.ts']?.['fixture/server0']).toMatchObject({
+                        state: 'ready', items: mode === 'dirty' ? [] : [{ code: 2322 }],
+                    });
+                    if (mode === 'dirty' || mode === 'batch') expect(diagnostics['second.ts']?.['fixture/server0'])
+                        .toMatchObject({ state: 'ready', items: [{ code: 2322 }] });
+                }, { timeout: 2_000 });
+                expect((await pending).revision).toBeGreaterThan(first.revision);
+                if (mode === 'dirty') {
+                    expect(await f.query('hover', 'numbers.ts', { text: 'held', position: { line: 0, character: 13 } }))
+                        .toMatchObject({ status: 'ok', sections: [{ markdown: expect.stringContaining('99') }] });
+                }
+                await Promise.all(paths.map(path => writeFile(join(rootPath, path), dependency)));
+                await external(paths);
+                await vi.waitFor(async () => {
+                    const { diagnostics } = await watch();
+                    expect(diagnostics['main.ts']?.['fixture/server0']).toMatchObject({ state: 'ready', items: [] });
+                    if (mode === 'dirty' || mode === 'batch') expect(diagnostics['second.ts']?.['fixture/server0'])
+                        .toMatchObject({ state: 'ready', items: [] });
+                }, { timeout: 2_000 });
+            } finally { signal.abort(); await f.host.dispose(); }
+        });
+    });
+
+    it.each(['pull', 'push'] as const)('updates open Problems through %s diagnostics after a settled dependency write', async diagnosticsMode => {
+        await withTempDir('happier-lsp-crossfile-', async rootPath => {
+            const dependency = 'export const input = 37;\n';
+            const main = 'import { input } from "./numbers";\nexport const result: number = input;\n';
+            await writeFile(join(rootPath, 'numbers.ts'), dependency);
+            const f = await fixture(rootPath, 1, { diagnosticsMode, dependencyDiagnostics: true, watching: false });
+            const controller = createCodeIntelligenceController({
+                scope: { serverId: 'home', machineId: 'machine', rootPath }, path: 'main.ts', languageId: 'typescript',
+                accountLifetime: { scope: { serverId: 'home', accountId: 'account' }, isCurrent: () => true,
+                    onRetire: () => ({ dispose() {} }) },
+                getText: () => main, getUnsaved: () => false,
+                query: async () => { throw new Error('Expected language server diagnostics'); }, openLocation() {},
+                languageServer: {
+                    sync: async (request, signal) => DaemonLspSyncResponseSchema.parse(await f.call(RPC_METHODS.DAEMON_LSP_SYNC, request, signal)),
+                    query: async (request, signal) => DaemonLspQueryResponseSchema.parse(await f.call(RPC_METHODS.DAEMON_LSP_QUERY, request, signal)),
+                    watch: async (request, signal) => DaemonLspWatchResponseSchema.parse(await f.call(RPC_METHODS.DAEMON_LSP_WATCH, request, signal)),
+                    restart: async () => { throw new Error('External changes must not restart the server'); },
+                },
+            });
+            try {
+                await f.open('numbers.ts', dependency);
+                await controller.checkProblems();
+                await vi.waitFor(() => expect(controller.getSnapshot().diagnostics).toMatchObject({ state: 'ready', items: [] }));
+                expect(controller.getSnapshot().capabilities?.acceptsExternalChanges).toBe(false);
+                const client = f.protocolHandles[0].client;
+                await client.notify('fixture/watchFiles', { enabled: true });
+                await vi.waitFor(() => expect(controller.getSnapshot().servers?.[0]?.capabilities?.acceptsExternalChanges).toBe(true));
+                await writeFile(join(rootPath, 'numbers.ts'), 'export const input = "changed";\n');
+                await controller.external(['numbers.ts']);
+                await vi.waitFor(() => expect(controller.getSnapshot().diagnostics).toMatchObject({
+                    state: 'ready', items: [{ path: 'main.ts', code: 2322 }],
+                }));
+                await writeFile(join(rootPath, 'numbers.ts'), dependency);
+                await controller.external(['numbers.ts']);
+                await vi.waitFor(() => expect(controller.getSnapshot().diagnostics).toMatchObject({ state: 'ready', items: [] }));
+                await client.notify('fixture/watchFiles', { enabled: false });
+                await vi.waitFor(() => expect(controller.getSnapshot().capabilities?.acceptsExternalChanges).toBe(false));
+            } finally { controller.dispose(); await f.host.dispose(); }
+        });
+    });
+
     it('serves visible semantic ranges from a delta-only server through the strict registered transport', async () => {
         await withTempDir('happier-lsp-host-semantic-delta-', async rootPath => {
             await writeFile(join(rootPath, 'a.ts'), 'abc\ndef');
