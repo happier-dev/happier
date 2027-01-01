@@ -2398,7 +2398,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       parameterValue = { kind: 'base64', mime, data: encodeBase64(new Uint8Array(await value.arrayBuffer())) };
     } else parameterValue = value;
     let failure: unknown;
-    await enqueue(async (snapshot, refuse, _retrying, keepReopen) => {
+    let attemptedFrameRevision: number | undefined;
+    await enqueue(async (snapshot, refuse, retrying, keepReopen) => {
       const { frameId, nodeId } = placement;
       const frame = snapshot.frames[frameId];
       if (!frame) return;
@@ -2413,7 +2414,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       }
       const { operations, asset } = plan;
       if (operations.length > 0) {
-        await writeLayers(snapshot, frameId, frame.frameRevision, operations, refuse, {
+        attemptedFrameRevision ??= frame.frameRevision;
+        const expectedFrameRevision = retrying === 'replace-frame' ? frame.frameRevision : attemptedFrameRevision;
+        await writeLayers(snapshot, frameId, expectedFrameRevision, operations, refuse, {
           asset: asset && !snapshot.assets.includes(asset.assetId) ? asset : undefined, keepReopen,
         });
       }

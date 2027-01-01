@@ -720,7 +720,8 @@ describe('hosted Design editor mounted observation', () => {
     });
 
 
-    it('edits typed parameters on only the selected Library placement and undoes the layer edit', async () => {
+    it.each(['ordinary', 'peer edits placement', 'peer edits sibling'] as const)(
+        'edits typed Library placement parameters with %s', async scenario => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
         document.body.append(host);
@@ -756,7 +757,13 @@ describe('hosted Design editor mounted observation', () => {
         let opened: DesignArtifactEditorOpened = { artifactId: 'work', revision, title: 'Pricing', work: source, canEdit: true,
             media: decodeDesignPackageV1(packageBytes) };
         const system = { v: 1, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, designMarkdown: '', tokenModes: [], provenance: [], specimens: [], assets: [initialImage.assetId], blocks: [block] };
-        const statuses: string[] = [];
+        const status = vi.fn<NonNullable<DesignEditorMountInput['onStatus']>>();
+        const versions = new Map([[1, source]]);
+        const peerFrameId = scenario === 'peer edits sibling' ? 'checkout' : frameId;
+        const peerText = Object.entries(scenario === 'peer edits sibling'
+            ? source.frames[peerFrameId]!.layerTree.nodes : first.layerTree.nodes)
+            .find(([, node]) => node.kind === 'text' && (scenario === 'peer edits sibling' || node.text === 'Default headline'))!;
+        let refuseFirstEdit = scenario !== 'ordinary';
         const boundary = { signal: lifetime.signal, accountScope: { serverId: 'home', accountId: 'owner' },
             services: { actions: { async execute(id: string, value: unknown, options?: { artifactBinaryTransfer?: NonNullable<
                 import('@happier-dev/plugin-sdk/actions').ActionExecutionOptions['artifactBinaryTransfer']> }) {
@@ -770,10 +777,12 @@ describe('hosted Design editor mounted observation', () => {
                 }
                 if (id !== 'artifact.update') throw new Error(id);
                 const update = value as { uploadHandle: string; expectedRevision: typeof opened.revision };
+                expect(update.expectedRevision).toEqual(opened.revision);
                 packageBytes = options!.artifactBinaryTransfer!.consume!({ artifactId: 'work', ...update })!.bytes;
                 const media = decodeDesignPackageV1(packageBytes);
                 opened = { ...opened, work: DesignWorkV1Schema.parse(JSON.parse(media.snapshot)), media,
                     revision: { ...opened.revision, bodyVersion: opened.revision.bodyVersion + 1 } };
+                versions.set(opened.revision.bodyVersion, opened.work);
                 return { artifactId: 'work', revision: opened.revision };
             } } } } as unknown as PluginAccountActionContext;
         let detach: (() => void) | undefined;
@@ -784,12 +793,24 @@ describe('hosted Design editor mounted observation', () => {
             vi.unstubAllGlobals();
         });
         await act(async () => { detach = mountDesignEditor({ element: host, signal: lifetime.signal, serverId: 'home', chrome: 'studio',
-            opened, reopen: async () => opened, onStatus: message => { statuses.push(message); },
+            opened, reopen: async () => opened, onStatus: status,
             editorOptions: { initialSelection: { frameId, layerId: first.layerTree.roots[0]! } },
             async executeAction(id, value) {
                 if (id === 'discussion.list') return emptyDiscussions;
                 if (id === DESIGN_BLOCK_ACTION_IDS.list) return designBlockActions[id].run(value, boundary);
-                if (id === DESIGN_ACTION_IDS.edit) return designActions[id].run(value, boundary);
+                if (id === DESIGN_ACTION_IDS.edit) {
+                    if (refuseFirstEdit) {
+                        refuseFirstEdit = false;
+                        await designActions[id].run({
+                            ref: { serverId: 'home', artifactId: 'work' },
+                            expectedRevision: opened.revision, frameId: peerFrameId, mutationId: 'peer-library-text',
+                            expectedFrameRevision: opened.work.frames[peerFrameId]!.frameRevision,
+                            operations: [{ op: 'set_text', nodeId: peerText[0], text: 'Peer text' }],
+                        }, boundary);
+                        throw new PluginError({ code: 'action_failed', message: 'Save refused.' });
+                    }
+                    return designActions[id].run(value, boundary);
+                }
                 throw new Error(id);
             },
         }); });
@@ -806,6 +827,29 @@ describe('hosted Design editor mounted observation', () => {
         const nodes = () => opened.work.frames[frameId]!.layerTree.nodes;
         const textByCopy = (copy: string) => Object.entries(nodes()).filter(([id]) => id.startsWith(`${copy}-`))
             .flatMap(([, node]) => node.kind === 'text' ? [node.text] : []);
+        if (scenario !== 'ordinary') {
+            const retry = () => {
+                const action = status.mock.lastCall?.[1];
+                expect(action?.label).toBe('Retry');
+                return act(async () => action!.run());
+            };
+            expect(opened.revision.bodyVersion).toBe(2);
+            await retry();
+            if (scenario === 'peer edits placement') {
+                expect(textByCopy('first')).toContain('Peer text');
+                expect(opened.revision.bodyVersion).toBe(2);
+                expect(status.mock.lastCall?.[0]).toContain('Retry replaces the other version');
+                await retry();
+            } else {
+                expect(opened.work.frames[peerFrameId]!.layerTree.nodes[peerText[0]]).toMatchObject({ text: 'Peer text' });
+            }
+            expect(textByCopy('first')).toContain('Local headline');
+            expect(opened.revision.bodyVersion).toBe(3);
+            expect(versions.get(2)!.frames[peerFrameId]!.layerTree.nodes[peerText[0]]).toMatchObject({ text: 'Peer text' });
+            await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')?.click(); });
+            expect(textByCopy('first')).toContain('Local headline');
+            return;
+        }
         expect(textByCopy('first')).toContain('Local headline');
         expect(textByCopy('second')).toContain('Default headline');
         await act(async () => parameters!.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Show badge"]')!.click());
@@ -844,7 +888,7 @@ describe('hosted Design editor mounted observation', () => {
         expect(stylesByCopy('first')).toContain('none');
         expect(imageByCopy('first')).toMatchObject({ assetId: initialImage.assetId });
         expect(textByCopy('first')).toContain('Local headline');
-        expect(statuses.filter(Boolean)).toEqual([]);
+        expect(status.mock.calls.map(([message]) => message).filter(Boolean)).toEqual([]);
     });
 
     it('shows a refused library update in Studio and reports removed parameters after retry', async () => {
