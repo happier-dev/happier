@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MediaStageItem } from '@/components/ui/media/stage/mediaStageItems';
 import { createDeferred, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { buildUiActionDispatchRequestV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
+import { BrowserContextMessagePayloadV1Schema } from '@happier-dev/protocol/browser/context/v1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createActionExecutor} from '@happier-dev/protocol/actions/actionExecutor';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -536,7 +537,7 @@ describe('Session draft append through the real Action executor', () => {
         const scope = { serverId, accountId: 'alice' };
         const ref = { kind: 'session' as const, sessionId: 'lead' };
         writeExistingSessionDraft({ scope, sessionId: ref.sessionId, patch: { text: 'Existing draft' } });
-        const browserContext = {
+        const browserContext = BrowserContextMessagePayloadV1Schema.parse({
             contexts: [{ v: 1, kind: 'browserPageReference', contextId: 'page', sourceViewId: 'capture',
                 sourceAdapterKind: 'userBrowserExtension', fidelity: 'injectedPage', redactionLevel: 'metadataOnly',
                 lifecycleState: 'available', capturedAtMs: 1, navigationGeneration: 0,
@@ -544,7 +545,7 @@ describe('Session draft append through the real Action executor', () => {
             attachments: [{ v: 1, attachmentId: 'attachment', contextId: 'page', sourceViewId: 'capture',
                 capturedNavigationGeneration: 0, currentNavigationGeneration: 0, state: 'available',
                 requiresReconfirmBeforeSend: false }],
-        };
+        });
         const executeCaptureAction = createUiClientActionReverseHandler({ serverId, accountId: 'alice', isCurrent: () => true });
         const context = { surface: 'ui', authority: 'account_automation' } as const;
         const rpcContext = { signal: new AbortController().signal };
