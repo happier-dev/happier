@@ -1945,8 +1945,22 @@ describe('original Session input reply custody', () => {
             expect(pending).toMatchObject({ authorAccountId: requester.id,
                 inputAdmissionReceipt: { issuer: 'authenticatedAccount', actorAccountId: requester.id },
                 replyProgress: { ...reply, disposition: 'observing' } });
-            expect((await app.inject({ method: 'POST', url: `/v2/sessions/${target.id}/messages/by-local-id/${localId}/reply`,
-                headers: agentHeaders, payload: { kind: 'release' } })).json()).toMatchObject({ ok: true, progress: { disposition: 'return_pending' } });
+            const mutateSource = (turnId: string, mutation: { action: 'wait' | 'complete' } |
+                { action: 'begin'; transcriptAnchors: { continuesTurnId: string } }) =>
+                applySessionTurnMutation({ actorUserId: requester.id, authentication, mutation: {
+                    v: 1, sessionId: source.id, turnId, mutationId: randomUUID(), observedAt: Date.now(), ...mutation,
+                } });
+            expect(await mutateSource(sourceTurn, { action: 'wait' })).toMatchObject({ ok: true });
+            const readPendingReply = () => db.sessionPendingMessage.findUniqueOrThrow({
+                where: { sessionId_localId: { sessionId: target.id, localId } },
+            });
+            expect(await readPendingReply()).toMatchObject({ replyProgress: { disposition: 'observing' } });
+            const continuation = randomUUID();
+            expect(await mutateSource(continuation, { action: 'begin',
+                transcriptAnchors: { continuesTurnId: sourceTurn } })).toMatchObject({ ok: true });
+            expect(await readPendingReply()).toMatchObject({ replyProgress: { disposition: 'observing' } });
+            expect(await mutateSource(continuation, { action: 'complete' })).toMatchObject({ ok: true });
+            expect(await readPendingReply()).toMatchObject({ replyProgress: { disposition: 'return_pending' } });
             const settledContent = sealSessionStoredContent({ ...targetCodec, payload: { ...plainQuestion.v, meta: {
                 ...withSessionInputAuthorityV1(plainQuestion.v.meta,
                     settleSessionInputRequestV1({ request, currentSessionPermissionCeiling: 'default', inputAdmissionReceipt: pending.inputAdmissionReceipt })),
@@ -1995,8 +2009,6 @@ describe('original Session input reply custody', () => {
             if (!answerWrite.ok) throw new Error(`The target publisher could not write its answer: ${answerWrite.error}`);
             const answer = answerWrite.message;
             const answerPayload = { role: 'agent', content: { type: 'text', text: answerText } };
-            expect(await applySessionTurnMutation({ actorUserId: requester.id, authentication, mutation: { v: 1, sessionId: source.id,
-                turnId: sourceTurn, mutationId: randomUUID(), action: 'complete', observedAt: Date.now() } })).toMatchObject({ ok: true });
             await getSocketHandler(socket, 'session-runtime-activity-snapshot')({ sessionId: target.id, mutationId: randomUUID(),
                 snapshot: { state: 'idle', activeCount: 0 } }, () => {});
             let acknowledgement: unknown;
@@ -2046,7 +2058,8 @@ describe('original Session input reply custody', () => {
             expect(pendingInputs).toEqual([expect.objectContaining({ localId: returnedLocalId, status: 'queued', content: sealedReturn })]);
             expect(openSessionStoredContent({ ...sourceCodec, content: pendingInputs[0].content })).toMatchObject(returnPayload);
             expect((await sourceRead(colleague.id)).statusCode).toBe(404);
-            expect(await db.sessionTurn.count({ where: { sessionId: source.id } })).toBe(1);
+            const sourceTurns = await db.sessionTurn.findMany({ where: { sessionId: source.id }, select: { turnId: true } });
+            expect(sourceTurns.map(row => row.turnId).sort()).toEqual([sourceTurn, continuation].sort());
             expect((await inventory(requester.id, sourceMachine.id)).json()).toMatchObject({ entries: [] });
         });
     });

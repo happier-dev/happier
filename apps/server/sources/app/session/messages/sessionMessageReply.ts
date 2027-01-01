@@ -1519,7 +1519,11 @@ export async function projectSessionInputRepliesFromTurnInTx(tx: Tx, turn: Reado
         }
         await writeOriginal(tx, original, progress);
     }
-    if (terminal && lateAcceptedLocalId === undefined) await releaseSessionInputReplyObserversForSourceInTx(tx, turn.sessionId, turn.turnId);
+    if (terminal && lateAcceptedLocalId === undefined) {
+        for (const sourceTurnId of sourceTurns.keys()) {
+            await releaseSessionInputReplyObserversForSourceInTx(tx, turn.sessionId, sourceTurnId);
+        }
+    }
 }
 
 async function releaseSessionInputReplyObserversForSourceInTx(tx: Tx, sessionId: string, turnId: string): Promise<void> {
