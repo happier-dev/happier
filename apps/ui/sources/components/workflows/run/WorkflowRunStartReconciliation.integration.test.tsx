@@ -73,10 +73,19 @@ afterEach(async () => {
     vi.unstubAllGlobals();
 });
 
-async function harness(outcome: 'approval' | 'approval_canceled' | 'approval_rejected' | 'admitted' | 'not-sent' | 'unknown' | 'delayed' | 'refused' | 'admission-unavailable' | 'not-admitted' | 'stop-before-issue' | 'stop-after-issue' | 'stop-unreachable' | 'managed-computer' | 'offline-missing-key' | 'online-missing-key' | 'offline-home-refusal', holdFirstMissingRead = false, anotherRound = false, inlineRound = false, newSession = false) {
+function withAdditiveFields(value: unknown): unknown {
+    if (Array.isArray(value)) return value.map(withAdditiveFields);
+    if (!value || typeof value !== 'object') return value;
+    return { ...Object.fromEntries(Object.entries(value).map(([field, child]) => [field, withAdditiveFields(child)])),
+        futureField: true };
+}
+
+async function harness(outcome: 'approval' | 'approval_canceled' | 'approval_rejected' | 'admitted' | 'not-sent' | 'unknown' | 'delayed' | 'refused' | 'admission-unavailable' | 'not-admitted' | 'stop-before-issue' | 'stop-after-issue' | 'stop-unreachable' | 'managed-computer' | 'offline-missing-key' | 'online-missing-key' | 'offline-home-refusal' | 'additive-start' | 'additive-recovery', holdFirstMissingRead = false, anotherRound = false, inlineRound = false, newSession = false) {
     vi.stubGlobal('React', React);
     installShippedNativeFrameScheduler();
     await loadSyncSingletonForTests();
+    const additive = outcome === 'additive-start' || outcome === 'additive-recovery';
+    const revision = { headerVersion: 1, bodyVersion: 1 };
     const entries = new Map<string, { run: ReturnType<typeof createWorkflowRunSummaryFixture>; acceptedEnvelope: string }>();
     let admissions = 0;
     let reads = 0;
@@ -198,7 +207,14 @@ async function harness(outcome: 'approval' | 'approval_canceled' | 'approval_rej
             if (path !== '/v3/automations/runs/workflow-storage') return json({}, 404);
             const operation = JSON.parse(String(init?.body)) as Readonly<Record<string, unknown>>;
             if (operation.operation === 'get') reads++;
-            try { return json(await storageBoundary(operation)); }
+            try {
+                const stored = await storageBoundary(operation);
+                if (additive && operation.operation === 'get' && 'acceptedEnvelope' in stored) {
+                    // The stored payload and recipient census have their own exact contracts.
+                    return json({ ...stored, futureField: true, run: withAdditiveFields(stored.run) });
+                }
+                return json(stored);
+            }
             catch (error) {
                 if (error instanceof Error && 'code' in error && error.code === 'run_not_found') {
                     if (holdFirstMissingRead && reads === 1) await firstMissingRead.promise;
@@ -210,7 +226,10 @@ async function harness(outcome: 'approval' | 'approval_canceled' | 'approval_rej
     disposals.push(account.dispose);
     const owner = createWorkflowAccountRunActionOwner({
         storage: { execute: storageBoundary }, resolveAccountId: async () => accountId,
-        definitions: { get: async () => { throw new Error('inline_has_no_artifact'); } },
+        definitions: { get: async ({ definitionId }) => {
+            if (!additive || definitionId !== sharedWorkflowId) throw new Error('unexpected_saved_workflow');
+            return { definitionId, revision, definition, metadata: null };
+        } },
         resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
         normalizeAbsolutePath: resolveAbsolutePath,
         randomBytes: () => { throw new Error('plain_has_no_keys'); },
@@ -222,7 +241,9 @@ async function harness(outcome: 'approval' | 'approval_canceled' | 'approval_rej
     const priorId = '33333333-3333-4333-8333-333333333333';
     let priorDetail: ReturnType<typeof WorkflowRunGetResultV1Schema.parse> | null = null;
     let admittedRunId = runId;
-    let source: Parameters<typeof WorkflowRunStartRequestV1Schema.parse>[0] = { runId, source: { kind: 'inline', definition } };
+    let source: Parameters<typeof WorkflowRunStartRequestV1Schema.parse>[0] = {
+        runId, source: { kind: 'inline', definition, ...(additive ? { sourceArtifactId: sharedWorkflowId } : {}) },
+    };
     if (anotherRound) {
         const priorDefinition = { ...definition, blocks: [...definition.blocks], inputs: [
             { name: 'participants', valueType: 'json' as const, required: true },
@@ -273,6 +294,11 @@ async function harness(outcome: 'approval' | 'approval_canceled' | 'approval_rej
                 throw new Error('Start response lost before delayed delivery');
             }
             return owner.execute({ actionId: 'workflow.run.start', input: actual, context });
+        }
+        if (currentOutcome === 'additive-start' || currentOutcome === 'additive-recovery') {
+            const result = await owner.execute({ actionId: 'workflow.run.start', input: actual, context });
+            expect(result).toMatchObject({ admission: 'created', run: { id: admittedRunId } });
+            if (currentOutcome === 'additive-start') return withAdditiveFields(result);
         }
         if (currentOutcome === 'admitted') {
             await expect(owner.execute({ actionId: 'workflow.run.start', input: actual, context })).resolves.toMatchObject({ admission: 'created', run: { id: admittedRunId } });
@@ -701,6 +727,17 @@ describe('Run start response-loss through the real composer, authenticated HTTP 
         expect(h.counts().admissions).toBe(1);
         expect(h.counts().dispatches).toBe(1);
         expect(h.readModals()).toEqual([]);
+    });
+
+    it.each([
+        { outcome: 'additive-start', admission: 'created', reads: 0 },
+        { outcome: 'additive-recovery', admission: 'existing', reads: 1 },
+    ] as const)('opens a saved Workflow Run from the $outcome reply', async ({ outcome, admission, reads }) => {
+        const h = await harness(outcome);
+        await h.screen.pressByTestIdAsync('workflow-run-inputs-run');
+        await act(async () => { await h.pending(); });
+        expect(h.counts()).toEqual({ admissions: 1, dispatches: 1, reads });
+        expect(h.opened).toHaveBeenCalledWith(expect.objectContaining({ admission, run: expect.objectContaining({ id: runId }) }));
     });
 
     it('opens the admitted Run after the Start response is lost, without a failure or second start', async () => {

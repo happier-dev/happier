@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { StoredJsonContentEnvelopeSchema, type StoredJsonContentEnvelope } from '../storage/storedJsonContentEnvelope.js';
 import { BinaryBlobReferenceV1Schema } from '../storage/binaryBlobV1.js';
@@ -78,10 +79,10 @@ const storedBuild = {
   bytes: z.number().check(z.int(), z.nonnegative()),
 };
 
-export const ArtifactDesignBuildSummariesV1Schema = lazyZodSchema(() => z.strictObject({
+export const ArtifactDesignBuildSummariesV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   builds: z.array(z.strictObject(storedBuild)),
   newestBuildNumber: z.optional(z.nullable(ArtifactDesignBuildNumberV1Schema)),
-}));
+})));
 export type ArtifactDesignBuildSummaryV1 = z.infer<typeof ArtifactDesignBuildSummariesV1Schema>['builds'][number];
 
 export const ArtifactDesignBuildStoredV1Schema = lazyZodSchema(() => z.strictObject({
@@ -104,9 +105,9 @@ export type ArtifactDesignBuildStoredV1 = z.infer<typeof ArtifactDesignBuildStor
 export const ArtifactDesignBuildListV1Schema = lazyZodSchema(() => z.strictObject({
   builds: z.array(ArtifactDesignBuildStoredV1Schema),
 }));
-export const ArtifactDesignBuildNumberResultV1Schema = lazyZodSchema(() => z.strictObject({
+export const ArtifactDesignBuildNumberResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   number: ArtifactDesignBuildNumberV1Schema,
-}));
+})));
 
 /** Open the decision projection independently in each client using the admitted Artifact codec. */
 export async function openArtifactDesignBuildDecisionData(

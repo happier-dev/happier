@@ -45,6 +45,20 @@ describe('exact runtime model discovery acknowledgement', () => {
         expect(readDynamicModelProbeCache('cold-runtime')).not.toHaveProperty('value');
     });
 
+    it('reports an unavailable configured model when the machine adds reply fields', async () => {
+        const value = response(true);
+        invoke.mockResolvedValue({
+            ...value, response: { ...value.response, result: {
+                ...value.response.result, source: 'dynamic',
+                configuredDefaultModel: { cwd: '/repo', modelId: 'missing-model', futureField: true },
+            } },
+        });
+        expect(await discoverMachineModels(request)).toMatchObject({
+            kind: 'success',
+            unavailableConfiguredDefaultModel: { cwd: '/repo', modelId: 'missing-model' },
+        });
+    });
+
     it('promotes an acknowledged exact-runtime response and preserves requests without a descriptor', async () => {
         invoke.mockResolvedValue(response(true));
         expect(await discoverMachineModels(request)).toMatchObject({ kind: 'success', value: { availableModels } });

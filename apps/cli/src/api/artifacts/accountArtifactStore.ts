@@ -124,6 +124,7 @@ import { openResourceBinaryContent, sealResourceBinaryContent } from '@/api/encr
 import { isArtifactReadHeaderVersionAvailableV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
 import { artifactHtmlBundleFromBodyV1, isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { writeArtifactVersionLocationV1, type ArtifactVersionLocationWriteV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { listArtifactHeadersV1, requireArtifactKindCoverageV1, requireArtifactSharedFolderListScopeV1, type ArtifactListPageOptionsV1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import { REPORT_SNAPSHOT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reports/reportSnapshotV1';
 import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, LAUNCH_PROFILE_ARTIFACT_KIND_V1, tryDeriveArtifactStoredKindV1, isWorkflowPublicationHeaderV1, ArtifactKindCoverageV1Schema, deriveArtifactKindWriteItemV1, resolveArtifactDataKeyPurposeV1,
@@ -387,6 +388,8 @@ function readWriteFailure(response: Readonly<{ status: number; data: unknown }>)
 }
 
 export const ARTIFACT_ENCRYPTION_MATERIAL_UNAVAILABLE = 'artifact_encryption_material_unavailable' as const;
+const artifactKindCoverageAnswer = answerReader(ArtifactKindCoverageV1Schema);
+
 export type ArtifactQueryHintBackfillResult = ArtifactKindCoverageV1
   | Readonly<{ status: 'unsupported' | 'retired' }>
   | Readonly<{ status: 'unavailable'; reason: 'read_unavailable' | 'write_unavailable' | 'write_refused' }>;
@@ -1889,7 +1892,7 @@ export function createAccountArtifactStore(params: Readonly<{
     const rows: unknown = filtered && data && typeof data === 'object' ? Reflect.get(data, 'items') : data;
     const hasUnclassified: unknown = filtered && data && typeof data === 'object' ? Reflect.get(data, 'hasUnclassified') : undefined;
     const wireCoverage: unknown = filtered && data && typeof data === 'object' ? Reflect.get(data, 'coverage') : undefined;
-    const kindCoverage = wireCoverage === undefined ? undefined : ArtifactKindCoverageV1Schema.parse(wireCoverage);
+    const kindCoverage = wireCoverage === undefined ? undefined : artifactKindCoverageAnswer.parse(wireCoverage);
     if (options?.sharedFolderId !== undefined) requireArtifactKindCoverageV1(kindCoverage);
     if (!Array.isArray(rows) || (filtered && typeof hasUnclassified !== 'boolean')) {
       throw Object.assign(new Error('artifact_list_failed'), { code: 'list_failed', status: response.status });

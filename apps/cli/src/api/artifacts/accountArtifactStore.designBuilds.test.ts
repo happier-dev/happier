@@ -22,7 +22,7 @@ const design = { artifactId: 'ledger-design', serverId: 'home' };
 const sessionId = 'capture-session';
 const selection = z.array(ArtifactDesignBuildPictureV1Schema);
 
-function buildHome() {
+function buildHome(options?: Readonly<{ extraReplyFields: boolean }>) {
     const row = {
         id: design.artifactId, ownerAccountId: 'owner', access: 'owner', publicAudience: 'none',
         encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
@@ -77,7 +77,7 @@ function buildHome() {
             },
         });
         uploads.push(upload);
-        return { status: 200, data: { number: uploads.length } };
+        return { status: 200, data: { number: uploads.length, ...(options?.extraReplyFields ? { futureField: true } : {}) } };
     });
     return { uploads, blobs, parentReads };
 }
@@ -150,7 +150,14 @@ it('reuses the newest retained matching reference bytes and still uploads fresh 
     expect(blobs.size).toBe(5);
 });
 
+it('saves a numbered Build when the Home adds a field to the upload reply', async () => {
+    buildHome({ extraReplyFields: true });
+    const images = new Map([['reference.png', Buffer.from('Reference PNG bytes')]]);
+    await expect(save(buildService(images), images)).resolves.toEqual({ number: 1 });
+});
+
 it.each([
+    { response: { futureField: true, builds: [{ number: 3, createdAt: 1, bytes: 42, futureField: true }] }, newest: 3 },
     { response: { newestBuildNumber: 20, builds: [] }, newest: 20 },
     { response: { builds: [{ number: 2, createdAt: 1, bytes: 42 }] }, newest: 2 },
     { response: { newestBuildNumber: null, builds: [] }, newest: undefined },

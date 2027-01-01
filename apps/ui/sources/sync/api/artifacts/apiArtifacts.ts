@@ -6,7 +6,7 @@ import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invoc
 import { randomUUID } from '@/platform/randomUUID';
 import { ArtifactTemplateAcceptedVersionResponseV1Schema, readArtifactWriteAccessRefusalV1, type ArtifactTemplateAcceptedVersionInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ArtifactKindCoverageV1Schema, type ArtifactCoarseKindV1, type ArtifactKindCoverageV1, type ArtifactKindWriteBatchInputV1, type ArtifactTeamResourceKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { createAnswerReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
+import { answerReader, createAnswerReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { requireArtifactKindCoverageV1, requireArtifactSharedFolderListScopeV1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import type { ApprovalArtifactStateV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { ArtifactRestoreHttpSuccessV1Schema } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
@@ -58,6 +58,7 @@ import {
     runCoalescedConditionalHttpRequest,
     writeConditionalHttpCache,
 } from '@/sync/api/httpConditionalCache';
+const artifactAcceptedVersionsAnswer = answerReader(ArtifactAcceptedVersionsV1Schema);
 const ArtifactKindCoverageAnswerSchema = createAnswerReadSchema(ArtifactKindCoverageV1Schema);
 
 /** The /v1/artifacts transport cursor; shared by complete sync and Action paging. */
@@ -209,7 +210,7 @@ function readArtifactListItem(value: unknown, credentials: AuthCredentials): Art
     }
     const artifact = readArtifactResponse(value, credentials);
     const acceptedVersions: unknown = Reflect.get(artifact, 'acceptedVersions');
-    return acceptedVersions === undefined ? artifact : { ...artifact, acceptedVersions: ArtifactAcceptedVersionsV1Schema.parse(acceptedVersions) };
+    return acceptedVersions === undefined ? artifact : { ...artifact, acceptedVersions: artifactAcceptedVersionsAnswer.parse(acceptedVersions) };
 }
 
 export type ArtifactApiOptions = Readonly<{

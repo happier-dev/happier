@@ -131,6 +131,17 @@ describe('Artifact coarse-kind transport', () => {
         });
         expect(page.kindCoverage).toEqual(coverage);
     });
+    it('keeps list rows with additive accepted version fields', async () => {
+        const version = { bodyVersion: 3, acceptedAt: 12, actor: { kind: 'person' } };
+        const page = await fetchArtifactListPage({ token: 't' }, {
+            includeAcceptedVersions: true, retry: 'none',
+            request: async () => Response.json([{ ...row, acceptedVersions: [
+                { ...version, futureField: true, actor: { ...version.actor, futureField: true } },
+            ] }]),
+        });
+
+        expect(page.items.map(item => 'acceptedVersions' in item ? item.acceptedVersions : undefined)).toEqual([[version]]);
+    });
     it.each([false, true])('rejects exact-kind HTTP without typed coverage with hasUnclassified=%s', async hasUnclassified => {
         let requests = 0;
         await expect(fetchArtifactListPage({ token: 't' }, { kinds: ['prompt_doc.v2'],
