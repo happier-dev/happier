@@ -13,7 +13,7 @@ import { createAccountTokenForTests } from '../../../../../ui/sources/dev/testki
 import {
     prepareInstalledBrokerEntry, prepareInstalledBrokerPress, sealInstalledBrokerOperand,
 } from '../../../../../ui/sources/sync/ops/actions/actionAccountAutomationArming';
-import { prepareInstalledBrokerPermission } from '../../../../../ui/sources/sync/ops/actions/actionBrokerSchedulePermission';
+import { prepareInstalledBrokerPermission, prepareInstalledSealedResultBrokerPress } from '../../../../../ui/sources/sync/ops/actions/actionBrokerSchedulePermission';
 import { createBrokerTestDatabase } from './privateBroker.testFixture';
 import { createPrivateDeploymentBroker } from './privateDeploymentBroker';
 
@@ -87,6 +87,17 @@ it.each(['signed', 'unsupported', 'home-token'] as const)('registers GitLab push
         });
         if (!signed) throw new Error('Expected the App to sign the registration');
         if (mode === 'signed') {
+            const sealedRegistration = await prepareInstalledSealedResultBrokerPress(authority, {
+                brokerId, wrappingKey, proofLifetimeMs, entries: [entry], actionId, input: signed.input, operationId: randomUUID(),
+            });
+            if (!sealedRegistration) throw new Error('Expected the App to sign the sealed registration');
+            try {
+                const refusal = await send(BROKER_JOBS_PATH_V1, sealedRegistration.job);
+                expect(refusal.statusCode, refusal.body).toBe(403);
+                expect(requests).toEqual([]);
+            } finally {
+                sealedRegistration.close();
+            }
             const tokenId = randomUUID();
             const wrappingSecret = randomBytes(32);
             try {

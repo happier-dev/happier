@@ -1216,8 +1216,10 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
         { current: null, configuration: null };
     const { BrokerEntrySubmissionV1Schema, BrokerJobV1Schema, HOME_BROKER_ENTRIES_PATH_V1, HOME_BROKER_JOBS_PATH_V1,
         computeBrokerEntryDigestV1, createBrokerEntrySealContextV1, createBrokerEntrySigningInputV1,
-        createBrokerPressSigningInputV1, readBrokerEntryHeaderV1, verifyBrokerOwnerSignatureV1 } =
+        createBrokerPressSealContextV1, createBrokerPressSigningInputV1, readBrokerEntryHeaderV1, verifyBrokerOwnerSignatureV1 } =
         await import('@happier-dev/protocol/broker/brokerJobV1');
+    const { BROKER_PERSON_JOB_ANSWER_KIND_V1 } = await import('@happier-dev/protocol/broker/brokerPermissionV1');
+    const { sealBrokerAnswerV1 } = await import('@happier-dev/protocol/broker/brokerOAuthV1');
     const { decodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
     const { openXWingBoxV1WithPortableKem } = await import('@happier-dev/protocol/crypto/xWingBoxV1');
     const { ACCOUNT_PLAIN_BROKER_SIGNING_KEY_PATH_V1, SignedPlainBrokerSigningNominationV1Schema,
@@ -1303,13 +1305,25 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
                 return Response.json({ ok: true, entryDigest: digest });
             }
             if (brokerRecipient && request.pathname === HOME_BROKER_JOBS_PATH_V1) {
-                const { press } = BrokerJobV1Schema.parse(await new Response(init?.body).json());
+                const { press, sealedInput } = BrokerJobV1Schema.parse(await new Response(init?.body).json());
                 const current = enrolled.at(-1);
                 if (!current) throw new Error('No typed entry to use');
                 expect(press.request.entries).toEqual([{ entryDigest: current.digest }]);
                 expect(await verifyBrokerOwnerSignatureV1(current.entry.ownerSigningPublicKey, press.signature,
-                    createBrokerPressSigningInputV1(press.request))).toBe(true);
-                return Response.json({ ok: true, result: { status: 'published' } });
+                    createBrokerPressSigningInputV1(press.request, sealedInput))).toBe(true);
+                if (!sealedInput) return Response.json({ ok: true, result: { status: 'published' } });
+                const opened = await openXWingBoxV1WithPortableKem({ recipient: brokerRecipient, purpose: 'private-deployment-broker',
+                    context: createBrokerPressSealContextV1(press.request, sealedInput.keyId),
+                    envelope: decodeBase64(sealedInput.ciphertext, 'base64url') });
+                if (!opened) throw new Error('Broker could not open the answer key');
+                try {
+                    const answerKey = decodeBase64(JSON.parse(new TextDecoder().decode(opened)), 'base64url');
+                    try {
+                        const sealedAnswer = sealBrokerAnswerV1(answerKey, press.request.operationId, BROKER_PERSON_JOB_ANSWER_KIND_V1,
+                            { status: 'sealed-publish' }, length => globalThis.crypto.getRandomValues(new Uint8Array(length)));
+                        return Response.json({ ok: true, result: { sealedAnswer } });
+                    } finally { answerKey.fill(0); }
+                } finally { opened.fill(0); }
             }
             if (probe && request.origin === probe.origin) {
                 expect(request.pathname).toBe(probe.path);
@@ -1597,8 +1611,11 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
                 const broker = createUiConnectedAccountBroker(fresh);
                 if (!kept || !broker) throw new Error('Could not reopen the saved Broker entry');
                 expect(kept.entryDigest).toBe(enrolled.at(-1)?.digest);
-                await expect(broker.press(kept, { actionId: formatQualifiedPluginActionId({ pluginId: service.pluginId,
-                    localId: 'post-publish' }), operationId: randomUUID(), input: {} })).resolves.toEqual({ status: 'published' });
+                const actionId = formatQualifiedPluginActionId({ pluginId: service.pluginId, localId: 'post-publish' });
+                await expect(broker.press(kept, { actionId, operationId: randomUUID(), input: {} }))
+                    .resolves.toEqual({ status: 'published' });
+                await expect(broker.press(kept, { actionId, operationId: randomUUID(), input: {}, sealResult: true }))
+                    .resolves.toEqual({ status: 'sealed-publish' });
                 return saved.current.ref;
             } finally { fresh.dispose(); }
         };

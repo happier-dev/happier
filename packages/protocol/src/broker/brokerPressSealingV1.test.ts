@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { BROKER_DATA_VIEW_DELIVERY_SCHEDULED_READING_ANSWER_KIND_V1 } from '../dataViews/brokerDataViewDeliveryV1.js';
 import { HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1 } from '../dataViews/hostedDataViewActionIdsV1.js';
 import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_OBSERVATION_GET_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
+import { formatQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { brokerCanonicalBytesV1 } from './brokerEntryV1.js';
 import {
     BrokerJobV1Schema, BrokerPressV1Schema, createBrokerPressSealContextV1, createBrokerPressSigningInputV1,
@@ -58,12 +59,24 @@ describe('Broker owner press operands', () => {
         expect(context).not.toEqual(createBrokerPressSealContextV1({
             ...request, operationId: '18a49a87-8415-4259-a39d-04b4ea796ac5',
         }, sealedInput.keyId));
+        expect(context).not.toEqual(createBrokerPressSealContextV1({
+            ...request, requester: { ...request.requester, accountId: 'other-account' },
+        }, sealedInput.keyId));
         expect(context).not.toEqual(createBrokerPressSealContextV1(request, 'other'));
     });
 
-    it('reserves sealed owner operands for the deployment bindings action', () => {
+    it('admits sealed owner operands for deployment bindings and unscheduled installed Actions', () => {
         const job = { press: { request, signature: 'c2ln' }, input: {}, sealedInput };
+        const installed = {
+            ...request, actionId: formatQualifiedPluginActionId({ pluginId: 'test.broker-fixture', localId: 'read' }),
+        };
         expect(BrokerJobV1Schema.safeParse(job).success).toBe(true);
+        expect(BrokerJobV1Schema.safeParse({ ...job, press: { ...job.press, request: installed } }).success).toBe(true);
+        expect(BrokerJobV1Schema.safeParse({
+            ...job, press: { ...job.press, request: {
+                ...installed, schedulePermission: { permissionId: request.operationId, permissionDigest: request.inputDigest },
+            } },
+        }).success).toBe(false);
         expect(BrokerJobV1Schema.safeParse({
             ...job, press: { ...job.press, request: { ...request, actionId: DEPLOYMENT_OBSERVATION_GET_ACTION_ID_V1 } },
         }).success).toBe(false);

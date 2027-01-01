@@ -30,7 +30,7 @@ import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/man
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { randomUUID } from '@/platform/randomUUID';
 import {
-    plainBrokerSignerOnAnotherDevice, verifySelectedBrokerEntry, withInstalledBrokerJobSigningSeed,
+    plainBrokerSignerOnAnotherDevice, prepareInstalledBrokerPress, verifySelectedBrokerEntry, withInstalledBrokerJobSigningSeed,
     type InstalledBrokerJobAuthority, type SelectedBrokerEntry,
 } from './actionAccountAutomationArming';
 
@@ -223,6 +223,42 @@ async function prepareInstalledBrokerPermissions<Permission extends BrokerPermis
     });
 }
 
+function openInstalledBrokerJobResult(answerKey: Uint8Array, operationId: string, value: unknown) {
+    const answer = BrokerPersonJobSealedAnswerV1Schema.safeParse(value);
+    return answer.success ? openBrokerAnswerV1(answerKey, operationId, BROKER_PERSON_JOB_ANSWER_KIND_V1, answer.data.sealedAnswer, {
+        safeParse(value) {
+            const parsed = StrictJsonValueSchema.safeParse(value);
+            return parsed.success ? { success: true, data: { result: parsed.data } } : { success: false };
+        },
+    }) : null;
+}
+
+export async function prepareInstalledSealedResultBrokerPress(authority: InstalledBrokerJobAuthority,
+    input: Omit<Parameters<typeof prepareInstalledBrokerPress>[1], 'seal' | 'schedulePermission'> & Readonly<{
+        operationId: string;
+        wrappingKey: Readonly<{ keyId: string; publicKey: string }>;
+    }>,
+) {
+    const { wrappingKey, ...press } = input;
+    const answerKey = getRandomBytes(32);
+    let returned = false;
+    try {
+        const job = await prepareInstalledBrokerPress(authority, {
+            ...press, seal: { wrappingKey, value: encodeBase64(answerKey, 'base64url') },
+        });
+        if (!job) return null;
+        returned = true;
+        return {
+            job,
+            openResult: (value: unknown) => openInstalledBrokerJobResult(answerKey, input.operationId, value),
+            close: () => answerKey.fill(0),
+        };
+    } finally {
+        if (!returned) answerKey.fill(0);
+    }
+}
+
+
 export async function prepareInstalledBrokerPersonPress(authority: InstalledBrokerJobAuthority, input: Readonly<{
     enrollment: SignedBrokerPermissionV1;
     ownerSigningPublicKey: string;
@@ -286,17 +322,8 @@ export async function prepareInstalledBrokerPersonPress(authority: InstalledBrok
             if (!job.success || Date.now() >= input.expiresAt) return false as const;
             return {
                 job: job.data,
-                openResult(result: unknown) {
-                    const answer = BrokerPersonJobSealedAnswerV1Schema.safeParse(result);
-                    return answer.success ? openBrokerAnswerV1(answerKey, input.operationId,
-                        BROKER_PERSON_JOB_ANSWER_KIND_V1, answer.data.sealedAnswer, {
-                            safeParse(value) {
-                                const parsed = StrictJsonValueSchema.safeParse(value);
-                                return parsed.success ? { success: true, data: { result: parsed.data } } : { success: false };
-                            },
-                        }) : null;
-                },
-                close() { answerKey.fill(0); },
+                openResult: (value: unknown) => openInstalledBrokerJobResult(answerKey, input.operationId, value),
+                close: () => answerKey.fill(0),
             };
         });
         if (prepared === false) return null;

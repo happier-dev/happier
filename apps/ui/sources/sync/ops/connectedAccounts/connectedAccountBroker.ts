@@ -28,7 +28,7 @@ import {
 import type { TeamCredentialSourceBindingV1 } from '@happier-dev/protocol/teams/credentials/sourceBindingV1';
 import { openTeamCredentialShareRecord } from '@/sync/ops/teams/teamCredentialShareRecord';
 import { TeamCredentialResourceErrorV1Schema, TeamCredentialResourcePageV1Schema } from '@happier-dev/protocol/teams';
-import { prepareInstalledBrokerPersonPermissions, prepareInstalledBrokerPersonPress } from '@/sync/ops/actions/actionBrokerSchedulePermission';
+import { prepareInstalledBrokerPersonPermissions, prepareInstalledBrokerPersonPress, prepareInstalledSealedResultBrokerPress } from '@/sync/ops/actions/actionBrokerSchedulePermission';
 import { homeDomainActionTransportV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -636,12 +636,24 @@ export function createBoundUiConnectedAccountBroker(bound: Extract<ReturnType<ty
             }
         },
         async press(entry: BrokerConnectedAccountCredentialV1,
-            input: Pick<Parameters<typeof prepareInstalledBrokerPress>[1], 'actionId' | 'input' | 'operationId' | 'sessionId'>) {
-            const job = await prepareInstalledBrokerPress(await authority(), { ...input, entries: [entry], brokerId, proofLifetimeMs });
-            if (!job) return connectedAccountBrokerFailure('broker_signer_unavailable');
-            const answer = brokerJobAnswer.safeParse(await post(HOME_BROKER_JOBS_PATH_V1, job));
-            if (!answer.success) return connectedAccountBrokerFailure('broker_operation_unavailable');
-            return answer.data.result;
+            input: Pick<Parameters<typeof prepareInstalledBrokerPress>[1], 'actionId' | 'input' | 'sessionId'>
+                & Readonly<{ sealResult: true; operationId: string } | { sealResult?: undefined; operationId?: string }>) {
+            const { sealResult, ...request } = input;
+            const installed = await authority();
+            const press = { ...request, entries: [entry], brokerId, proofLifetimeMs };
+            const sealed = input.sealResult
+                ? await prepareInstalledSealedResultBrokerPress(installed, { ...press, operationId: input.operationId, wrappingKey }) : undefined;
+            try {
+                const job = sealResult ? sealed?.job : await prepareInstalledBrokerPress(installed, press);
+                if (!job) return connectedAccountBrokerFailure('broker_signer_unavailable');
+                const answer = brokerJobAnswer.safeParse(await post(HOME_BROKER_JOBS_PATH_V1, job));
+                if (!answer.success) return connectedAccountBrokerFailure('broker_operation_unavailable');
+                if (!sealed) return answer.data.result;
+                const opened = sealed.openResult(answer.data.result);
+                return opened ? opened.result : connectedAccountBrokerFailure('broker_operation_unavailable');
+            } finally {
+                sealed?.close();
+            }
         },
         async withdraw(row: QualifiedConnectedAccountCredentialSnapshotV4) {
             const entry = await persistence.openBrokerCredential(row);

@@ -17,7 +17,7 @@ import {
     BROKER_WITHDRAWAL_ANSWER_KIND_V1, BROKER_WITHDRAWAL_REPLACEMENT_KIND_V1,
     computeSignedBrokerWithdrawalDigestV1, createBrokerWithdrawalSealContextV1,
     computeBrokerEntryDigestV1, computeBrokerSealedSecretDigestV1, createBrokerEntrySigningInputV1,
-    createBrokerPressSigningInputV1, createBrokerWithdrawalSigningInputV1, readBrokerEntryHeaderV1,
+    createBrokerPressSealContextV1, createBrokerPressSigningInputV1, createBrokerWithdrawalSigningInputV1, readBrokerEntryHeaderV1,
     hasValidBrokerPressTime, verifyBrokerOwnerSignatureV1, type BrokerEntryHeaderV1, type BrokerJobV1, type BrokerPressV1, type BrokerWithdrawalV1, type BrokerSealedSecretV1, type BrokerScopedOwnerV1,
 } from '@happier-dev/protocol/broker/brokerJobV1';
 import {
@@ -44,7 +44,8 @@ import { HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1 } from '@happier-dev/protocol/dat
 import { deriveKey } from '@happier-dev/protocol/crypto/keyDerivation';
 import { WorkflowCheckReadingV1Schema } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import { isJsonObject, type JsonObject, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import type { z } from 'zod/mini';
+import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { z } from 'zod/mini';
 import { isPluginError } from '@happier-dev/protocol/plugins/errorPredicate';
 import { readHostedBrokerContributions, type HostedBrokerOperatorOptions } from '@/app/plugins/readHostedBrokerContributions';
 import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSignal';
@@ -157,6 +158,7 @@ export type HostedBrokerContribution = Readonly<{
     readOAuth?(service: string, authenticationModeId: string): HostedBrokerOAuth | undefined;
     signIn?: readonly HostedBrokerSignIn[];
 }>;
+const brokerAnswerKeyBytes = z.pipe(z.string(), z.transform(value => decodeCanonicalBase64UrlFixedLength(value, 32)));
 const signerUnavailable = () => brokerFailure('broker_signer_unavailable');
 const withdrawn = () => brokerFailure('broker_credential_withdrawn');
 const scopedReplacementStatus = (code: string) => code === 'broker_signer_unavailable' ? 403 : 409;
@@ -807,18 +809,20 @@ export function registerPrivateBrokerJobRoutes(
         const delegated = 'permission' in payload;
         const apiKey = 'apiKeyPress' in payload;
         const delegatedCredential = delegated || apiKey;
-        const ownerSealed = !scheduled && !delegated && !apiKey && payload.sealedInput !== undefined;
+        const ownerSealedInput = !scheduled && !delegated && !apiKey ? payload.sealedInput : undefined;
         const scope = scheduled ? payload.occurrence : apiKey ? payload.apiKeyPress.request : payload.press.request;
-        if (!matchesHome(scope, request) || ((delegatedCredential || ownerSealed) && loadMedia)) return reply.code(403).send(brokerUnavailable());
+        if (!matchesHome(scope, request) || ((delegatedCredential || ownerSealedInput) && loadMedia)) return reply.code(403).send(brokerUnavailable());
+        // Deployment variables use the existing built-in handler for their sealed operand.
+        const installedSealedInput = scope.actionId === DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 ? undefined : ownerSealedInput;
         if (scheduled && scope.actionId === HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1) {
             return loadMedia ? reply.code(403).send(brokerUnavailable()) : executeDataViewDelivery(payload, request, reply);
         }
-        if (!loadMedia && !delegated && !apiKey && (!scheduled || payload.runtime === undefined)) {
+        if (!loadMedia && !delegatedCredential && !installedSealedInput && (!scheduled || payload.runtime === undefined)) {
             const builtIn = scheduled ? settings.runBuiltInScheduled?.(payload, request, reply, outbound.fetch, readCredential)
                 : settings.runBuiltInPress?.(payload, request, reply, outbound.fetch, readCredential);
             if (builtIn) return await builtIn;
         }
-        if (ownerSealed) return reply.code(403).send(brokerUnavailable());
+        if (ownerSealedInput && !installedSealedInput) return reply.code(403).send(brokerUnavailable());
         const operand = apiKey ? readPrivateBrokerApiKeyHostedAction(scope.actionId, payload.input) : undefined;
         if (apiKey && !operand) return reply.code(403).send(brokerUnavailable());
         const selection = await readAction(operand?.actionId ?? scope.actionId);
@@ -833,10 +837,12 @@ export function registerPrivateBrokerJobRoutes(
         if (admittedKey && !admittedKey.ok) return reply.code(403).send(admittedKey);
         const admittedPermission = person ?? admittedKey;
         const input = 'input' in payload ? payload.input : person?.input;
+        let installedAnswerKey: Uint8Array | undefined;
         try {
             return await executeHostedJob(selection);
         } finally {
             person?.answerKey.fill(0);
+            installedAnswerKey?.fill(0);
         }
 
         async function executeHostedJob(selection: HostedSelection) {
@@ -863,7 +869,7 @@ export function registerPrivateBrokerJobRoutes(
             if (!run) return reply.code(403).send(brokerUnavailable());
             const registration = operation.registration !== undefined;
             if (operation.personSetupOnly && (scheduled || delegatedCredential)) return reply.code(403).send(brokerUnavailable());
-            if (registration && (scheduled || delegated || apiKey || loadMedia || operation.effect !== 'write'
+            if (registration && (scheduled || delegated || apiKey || installedSealedInput || loadMedia || operation.effect !== 'write'
                 || payload.press.request.entries.length !== 1 || payload.press.request.schedulePermission
                 || payload.press.request.requester.sessionId !== null)) return reply.code(403).send(brokerUnavailable());
             let manualScheduleResourceId: string | undefined;
@@ -877,7 +883,7 @@ export function registerPrivateBrokerJobRoutes(
                 }
             } else {
                 const admitted = await admitBrokerPress({
-                    job: { press: apiKey ? payload.apiKeyPress : payload.press, input },
+                    job: apiKey ? { press: payload.apiKeyPress, input } : delegated ? { press: payload.press, input } : payload,
                     store: registration ? { readEntries: digests => store.readEntries(digests, { exactEntry: true }) } : store,
                     settings, authenticatedHome: settings.authenticatedHome(request), readOAuthMode,
                     operation: apiKey ? { actionId: scope.actionId } : operation,
@@ -888,6 +894,13 @@ export function registerPrivateBrokerJobRoutes(
                 });
                 if (!admitted.ok) return reply.code(403).send(admitted);
                 const { request: job } = apiKey ? payload.apiKeyPress : payload.press;
+                if (installedSealedInput) {
+                    const wrapping = readBrokerEntryWrappingKey(settings, installedSealedInput.keyId);
+                    const key = wrapping && await openBrokerEntrySecret(wrapping,
+                        createBrokerPressSealContextV1(job, wrapping.keyId), installedSealedInput, brokerAnswerKeyBytes);
+                    if (!key) return reply.code(403).send(brokerUnavailable());
+                    installedAnswerKey = key;
+                }
                 if (job.schedulePermission) {
                     if (person) return reply.code(403).send(brokerUnavailable());
                     manualScheduleResourceId = await admitPrivateBrokerSchedulePress(store, job);
@@ -916,14 +929,15 @@ export function registerPrivateBrokerJobRoutes(
             const operationSignal = permissionResourceId ? closing.signal : createRequestAbortSignal(reply);
             let invocationStarted = false;
             const progress = createPrivateBrokerJobProgress(store, operationId, manualScheduleResourceId);
+            const answerKey = person?.answerKey ?? installedAnswerKey;
             const readRetainedResult = async (previousOperationId: string) => {
-                if (delegatedCredential || previousOperationId === operationId) return undefined;
+                if (answerKey || delegatedCredential || previousOperationId === operationId) return undefined;
                 const previous = await createPrivateBrokerJobProgress(store, previousOperationId).readOutcome();
                 return BrokerJobSuccessV1Schema.safeParse(previous?.result).data?.result;
             };
             const openScopedCredential = scopedCredentialOpener(selection, scope, operationId, operationSignal);
-            const projectResult = (result: unknown) => person
-                ? { sealedAnswer: sealBrokerAnswerV1(person.answerKey, operationId, BROKER_PERSON_JOB_ANSWER_KIND_V1, result, randomBytes) }
+            const projectResult = (result: unknown) => answerKey
+                ? { sealedAnswer: sealBrokerAnswerV1(answerKey, operationId, BROKER_PERSON_JOB_ANSWER_KIND_V1, result, randomBytes) }
                 : result;
             const invoke = async (rows: readonly BrokerPinnedEntryRow[]) => {
                 if (scheduled && !rows.every(validCredential)) return brokerUnavailable();
@@ -951,9 +965,9 @@ export function registerPrivateBrokerJobRoutes(
                             openScopedCredential: delegatedCredential ? async () => { throw new PluginError({ code: 'broker_operation_unavailable' }); }
                                 : openScopedCredential,
                             ...('press' in authority && authority.press ? { press: authority.press } : {}),
-                            publishProgress: person
+                            publishProgress: answerKey
                                 ? result => operation.effect === 'read' ? Promise.resolve()
-                                    : progress.publish({ sealedAnswer: sealBrokerAnswerV1(person.answerKey, operationId,
+                                    : progress.publish({ sealedAnswer: sealBrokerAnswerV1(answerKey, operationId,
                                         BROKER_PERSON_JOB_ANSWER_KIND_V1, result, randomBytes) })
                                 : progress.publish,
                             readRetainedResult,
