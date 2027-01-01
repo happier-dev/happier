@@ -5,6 +5,7 @@ export const TEAM_CREDENTIAL_UPDATE_ACTION_ID_V1 = 'teams.credentials.update';
 export const TEAM_CREDENTIAL_AUDIENCE_SET_ACTION_ID_V1 = 'teams.credentials.audience.set';
 export const TEAM_CREDENTIAL_DELETE_ACTION_ID_V1 = 'teams.credentials.delete';
 export const TEAM_CREDENTIAL_USAGE_QUERY_ACTION_ID_V1 = 'teams.credentials.usage.query';
+export const TEAM_CREDENTIAL_BROKER_SHARE_VALUE_ACTION_ID_V1 = 'teams.credentials.broker.shareValue';
 export const TEAM_CREDENTIAL_EXTERNAL_KEY_CREATE_ACTION_ID_V1 = 'teams.credentials.externalKeys.create';
 
 export function isTeamCredentialRetainedLabelActionIdV1(actionId: string):

@@ -207,6 +207,30 @@ export async function admitPrivateBrokerMachinePermission(
     };
 }
 
+/** Use the enrolled person key, including the existing withdrawal and replacement rules. */
+export async function readPrivateBrokerValueRecipientKeys(store: Store, input: Readonly<{
+    homeId: string; brokerId: string; ownerAccountId: string; teamId: string; resourceId: string;
+    entryDigest: string; restoredAt?: number; recipients: readonly Readonly<{ accountId: string; permissionRef: BrokerPermissionRefV1 }>[];
+}>): Promise<{ ok: true; keys: ReadonlyMap<string, string> }
+    | ReturnType<typeof brokerUnavailable> | ReturnType<typeof heldBack>> {
+    const rows = new Map((await readPermissions(store.pool, input.recipients.map(({ permissionRef }) =>
+        permissionRef.permissionId))).map(row => [row.target.permission.permissionId, row]));
+    const now = Date.now();
+    const keys = new Map<string, string>();
+    for (const { accountId, permissionRef } of input.recipients) {
+        const row = rows.get(permissionRef.permissionId);
+        if (!matchesPermission(row, permissionRef, input)) return brokerUnavailable();
+        const { permission } = row.target;
+        const { subject, entries, issuedAt, startsAt } = permission;
+        if (('computerStart' in permission && permission.computerStart === true) || subject.kind !== 'person' || subject.accountId !== accountId || subject.teamId !== input.teamId
+            || subject.resourceId !== input.resourceId || now < startsAt || !isAfterBrokerRestore(issuedAt, input.restoredAt)
+            || entries.length !== 1 || entries[0]?.entryDigest !== input.entryDigest || keys.has(accountId)) return brokerUnavailable();
+        if (row.withdrawn) return heldBack(row);
+        keys.set(accountId, subject.signingPublicKey);
+    }
+    return { ok: true, keys };
+}
+
 /** What an owner's signing key still allows, or allowed until its last change. Ended, used and withdrawn permissions are not in it. */
 export async function listStandingBrokerPermissions(
     client: PoolClient, scope: PermissionScope, signingPublicKey: string, settings: Pick<BrokerPressTimeSettings, 'restoredAt'>,

@@ -18,6 +18,7 @@ import {
 
 import {
     filterTeamCredentialDirectPoolMembers,
+    projectBrokerHeldTeamCredentialDirectSource,
     projectConnectedAccountSourceResolution,
     projectConnectedPoolSourceResolution,
     projectProviderConnectionSourceResolution,
@@ -168,6 +169,7 @@ export type TeamCredentialSourceMemberCurrentness =
         sourceMember: TeamCredentialSourceMemberV1;
         sourceCredentialIncarnation: string | null;
         sourceVersion: string | null;
+        brokerHeld?: true;
         directExportSupport: "supported" | "unsupported";
     }>
     | Readonly<{ status: "unavailable"; reason: "invalid_source_binding" | "source_missing" | "source_changed" | "unsupported_direct_source" }>;
@@ -207,6 +209,8 @@ export function projectTeamCredentialDirectSourceCurrentnesses(
             }) : connectedAccountSourceVersion, directExportSupport: 'supported' as const };
     };
     if (binding.kind === 'connected_account' && currentness.kind === 'connected_account') {
+        const brokerSource = projectBrokerHeldTeamCredentialDirectSource(binding, currentness.identity);
+        if (brokerSource) return [brokerSource];
         if (resolution.directExportSupport === 'unsupported') return [];
         return [projectAccount(currentness.identity, binding.target.account)].filter((value): value is NonNullable<typeof value> => value !== null);
     }
@@ -300,7 +304,8 @@ export async function resolveTeamCredentialSourceMembersCurrentnessInTx(
         };
         const expectedKey = computeTeamCredentialSourceMemberKeyV1(sourceMember);
         const contributionContractVersion = directContributionContractVersion(readConnectedAccountSourceDirectExport(source, current));
-        const matchedResult: TeamCredentialSourceMemberCurrentness = contributionContractVersion === null
+        const brokerSource = params.deliveryMode === 'direct' ? projectBrokerHeldTeamCredentialDirectSource(source, current) : null;
+        const matchedResult: TeamCredentialSourceMemberCurrentness = brokerSource ?? (contributionContractVersion === null
             ? (params.deliveryMode === 'brokered'
                 ? {
                     status: "current",
@@ -324,7 +329,7 @@ export async function resolveTeamCredentialSourceMembersCurrentnessInTx(
                     contributionContractVersion,
                 }),
                 directExportSupport: "supported",
-            };
+            });
         for (const key of distinctKeys) {
             results.set(key, key === expectedKey ? matchedResult : { status: "unavailable", reason: "source_changed" });
         }
@@ -488,6 +493,8 @@ export async function resolveTeamCredentialSourceMemberCurrentnessInTx(
         if (computeTeamCredentialSourceMemberKeyV1(sourceMember) !== params.sourceMemberKey) {
             return { status: "unavailable", reason: "source_changed" };
         }
+        const brokerSource = params.deliveryMode === 'direct' ? projectBrokerHeldTeamCredentialDirectSource(source, current) : null;
+        if (brokerSource) return brokerSource;
         const contributionContractVersion = directContributionContractVersion(readConnectedAccountSourceDirectExport(source, current));
         if (contributionContractVersion === null) {
             if (params.deliveryMode === 'brokered') return {

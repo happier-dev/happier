@@ -157,7 +157,7 @@ export async function createTeamCredentialResourceInTx(tx: Tx, input: CreateTeam
         ...body.memberGrants.map(grant => grant.allowedRoutes),
         ...(body.accountGrants ?? []).map(grant => grant.allowedRoutes),
     ].some(routes => routes?.includes('direct'));
-    if (requestsDirect && source.directExportSupport === "unsupported") {
+    if (requestsDirect && (source.directExportSupport === "unsupported" || (body.teamId === null && source.brokerHeldDirect))) {
         return { ok: false, error: "disclosure_not_allowed" };
     }
     if (body.teamId !== null) {

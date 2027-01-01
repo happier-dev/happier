@@ -46,6 +46,7 @@ import {
     resolveTeamCredentialResourceSourcesInTx,
     type TeamCredentialResourceSourceResolution,
 } from "./resourceSourceResolver";
+import { teamCredentialDirectRowSourceKey } from './recipientMaterialStorage';
 import { projectTeamCredentialBrokerAccountSource } from './sourceResolution';
 import { brokerPermissionWithdrawalRowSelect, readActiveTeamCredentialBrokerPermission, readTeamCredentialBrokerRecipientKey, teamCredentialBrokerRecipientKeySelect } from './privateBrokerRecipient';
 import { projectSourceAuthenticationReadiness, sourceRequiresReconnect } from './sourceReadiness';
@@ -679,24 +680,31 @@ function projectCurrentDirectMaterialReferences(input: Readonly<{
     const published = parsePublishedTeamCredentialSourceVersions(input.row.directSourceVersionsJson);
     const publishedForDirect = published !== null && Object.keys(published).length > 0;
     const recipientBinding = input.recipientBinding;
+    const brokerHeld = input.sourceResolution?.status === 'current' && input.sourceResolution.brokerHeldDirect === true;
+    const projectKey = (key: string) => teamCredentialDirectRowSourceKey(key, brokerHeld);
+    const publishedRowKeys = brokerHeld && published ? new Set(Object.keys(published).map(projectKey)) : null;
+    const materialCount = publishedRowKeys
+        ? input.materials.filter(material => publishedRowKeys.has(material.sourceMemberKey)).length
+        : input.materials.length;
     if (!recipientBinding || published === null || input.source === null) {
-        return { current: [], materialCount: input.materials.length, publishedForDirect };
+        return { current: [], materialCount, publishedForDirect };
     }
-    const currentByKey = new Map(projectTeamCredentialDirectSourceCurrentnesses(input.source, input.sourceResolution).map(current => [
-        computeTeamCredentialSourceMemberKeyV1(current.sourceMember), current,
-    ]));
+    const currentByKey = new Map(projectTeamCredentialDirectSourceCurrentnesses(input.source, input.sourceResolution).map(current => {
+        const sourceMemberKey = computeTeamCredentialSourceMemberKeyV1(current.sourceMember);
+        return [projectKey(sourceMemberKey), { ...current, sourceMemberKey }] as const;
+    }));
     return {
         current: input.materials.flatMap(material => {
             const current = currentByKey.get(material.sourceMemberKey);
-            if (!current || published[material.sourceMemberKey] !== material.sourceVersion
+            if (!current || published[current.sourceMemberKey] !== material.sourceVersion
                 || (current.sourceVersion !== null && !matchesTeamCredentialSourceVersionBasisV1(material.sourceVersion, current.sourceVersion))
                 || !matchesTeamCredentialRecipientBinding(material, recipientBinding)) return [];
-            return [{ sourceMemberKey: material.sourceMemberKey, sourceVersion: material.sourceVersion,
+            return [{ sourceMemberKey: current.sourceMemberKey, sourceVersion: material.sourceVersion,
                 ...(current.sourceMember.kind === 'connected_account' ? { disclosedMember: {
                     service: current.sourceMember.service, accountId: current.sourceMember.connectedAccountId,
                 } } : {}) }];
         }),
-        materialCount: input.materials.length,
+        materialCount,
         publishedForDirect,
     };
 }
@@ -1718,8 +1726,17 @@ export async function readTeamCredentialSourceResourceAdministrationInTx(tx: Tx,
     const nextCursor = candidateWindow.length > limit && lastProcessedCandidate ? encodeTeamCredentialResourcesCursorV1({
         queryKey, id: lastProcessedCandidate.id,
     }) : null;
+    const parsedSources = pageRows.map(row => {
+        const parsed = readTeamCredentialSourceBinding(row.sourceBindingJson);
+        return parsed.success ? parsed.data : null;
+    });
+    const sourceResolutions = await resolveTeamCredentialResourceSourcesInTx(tx, pageRows.map((row, index) => ({
+        custodianAccountId: row.custodianAccountId, source: parsedSources[index],
+    })));
     if (input.scope === 'custodian' && input.projection === 'sources') {
-        const directSources = pageRows.flatMap(row => {
+        const directSources = pageRows.flatMap((row, index) => {
+            const resolution = sourceResolutions[index];
+            if (resolution?.status === 'current' && projectTeamCredentialBrokerAccountSource(resolution)) return [];
             if (row.teamId !== null && !actors.get(row.teamId)?.qualification.ok) return [];
             const source = readTeamCredentialSourceBinding(row.sourceBindingJson);
             const delivery = readTeamCredentialDeliveryConfiguration(row.disclosureCeiling);
@@ -1729,13 +1746,6 @@ export async function readTeamCredentialSourceResourceAdministrationInTx(tx: Tx,
         // Source eligibility/currentness is checked on preparation and publication.
         return { ok: true as const, readinessResources: [], page: { resources: [], nextCursor }, directSources };
     }
-    const parsedSources = pageRows.map(row => {
-        const parsed = readTeamCredentialSourceBinding(row.sourceBindingJson);
-        return parsed.success ? parsed.data : null;
-    });
-    const sourceResolutions = await resolveTeamCredentialResourceSourcesInTx(tx, pageRows.map((row, index) => ({
-        custodianAccountId: row.custodianAccountId, source: parsedSources[index],
-    })));
     if (brokerPermissions) {
         const brokerPermissionSources = pageRows.flatMap((row, index) => {
             const source = parsedSources[index];

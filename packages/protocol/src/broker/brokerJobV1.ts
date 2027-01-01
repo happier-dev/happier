@@ -16,6 +16,7 @@ import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { decodeCanonicalBase64UrlFixedLength } from '../machines/peer/mediation/strictBase64Url.js';
 import { parseQualifiedPluginActionId, QualifiedPluginActionIdSchema } from '../plugins/actions/qualifiedActionId.js';
+import { TEAM_CREDENTIAL_BROKER_SHARE_VALUE_ACTION_ID_V1 } from '../teams/credentials/actionIdsV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { BrokerPermissionPublicKeyV1Schema, BrokerPermissionRefV1Schema } from './brokerPermissionReferenceV1.js';
 export { BrokerPermissionRefV1Schema, type BrokerPermissionRefV1 } from './brokerPermissionReferenceV1.js';
@@ -86,7 +87,7 @@ export const BrokerPressV1Schema = lazyZodSchema(() => z.strictObject({
     ...fields(), ...time(), operationId: z.uuid(),
     entries: z.array(BrokerEntryPinV1Schema).check(z.minLength(1), z.refine(pins =>
         pins.every((pin, index) => index === 0 || pins[index - 1]!.entryDigest < pin.entryDigest))),
-    actionId: z.union([ActionIdSchema, QualifiedPluginActionIdSchema]), inputDigest: digest,
+    actionId: z.union([ActionIdSchema, QualifiedPluginActionIdSchema, z.literal(TEAM_CREDENTIAL_BROKER_SHARE_VALUE_ACTION_ID_V1)]), inputDigest: digest,
     schedulePermission: z.optional(BrokerPermissionRefV1Schema),
     requester: z.strictObject({ accountId: id, sessionId: z.nullable(id) }),
 }));
@@ -146,8 +147,10 @@ export const BrokerJobV1Schema = lazyZodSchema(() => z.strictObject({
     rentalRouting: z.optional(BrokerRentalRoutingV1Schema),
     sealedInput: z.optional(BrokerSealedSecretV1Schema),
 }).check(z.refine(({ press: { request }, sealedInput }) =>
-    sealedInput === undefined || request.actionId === DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1
-    || (request.schedulePermission === undefined && parseQualifiedPluginActionId(request.actionId) !== null))));
+    request.actionId === TEAM_CREDENTIAL_BROKER_SHARE_VALUE_ACTION_ID_V1
+        ? sealedInput !== undefined && request.schedulePermission === undefined
+        : sealedInput === undefined || request.actionId === DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1
+            || (request.schedulePermission === undefined && parseQualifiedPluginActionId(request.actionId) !== null))));
 export type BrokerJobV1 = z.output<typeof BrokerJobV1Schema>;
 export const BrokerJobSuccessV1Schema = lazyZodSchema(() => z.strictObject({ ok: z.literal(true), result: StrictJsonValueSchema }));
 

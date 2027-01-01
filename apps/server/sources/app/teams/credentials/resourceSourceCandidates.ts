@@ -1,4 +1,5 @@
 import { TeamCredentialSourceBindingV1Schema } from '@happier-dev/protocol/teams/credentials/sourceBindingV1';
+import { isBrokerTypedAccountModeV1 } from '@/app/deployments/privateBroker/privateBrokerTypedAccountMode';
 import { projectConnectedPoolSourceResolution } from './sourceResolution';
 import { readTeamCredentialSourceBinding } from './sourceBindingRead';
 import { TeamCredentialSourceCandidateV1Schema, teamCredentialSourceCandidateIdV1, type TeamCredentialSourceCandidateV1 } from '@happier-dev/protocol/teams';
@@ -134,6 +135,8 @@ export async function listTeamCredentialSourceCandidatesInTx(
 
     for (const account of accounts) {
         if (account.secretLocation === 'broker' && input.brokerSources !== 'v1') continue;
+        const brokerHeldDirect = account.secretLocation === 'broker' && input.teamId !== null
+            && isBrokerTypedAccountModeV1(account.ref.service, account.authenticationModeId);
         const source = TeamCredentialSourceBindingV1Schema.parse({
             v: 1,
             kind: "connected_account",
@@ -150,8 +153,8 @@ export async function listTeamCredentialSourceCandidatesInTx(
             label: account.label,
             ...(account.secretLocation === 'broker' ? { secretLocation: 'broker' as const } : {}),
             memberCount: null,
-            directExportSupport: account.directExportSupport,
-            ...(account.directExportFailure ? { directExportFailure: account.directExportFailure } : {}),
+            directExportSupport: brokerHeldDirect ? 'supported' : account.directExportSupport,
+            ...(!brokerHeldDirect && account.directExportFailure ? { directExportFailure: account.directExportFailure } : {}),
             offeredByResourceId: offeredByCandidateId.get(candidateId) ?? null,
         }));
     }

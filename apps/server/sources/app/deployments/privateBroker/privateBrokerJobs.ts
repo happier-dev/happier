@@ -44,6 +44,8 @@ import { HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1 } from '@happier-dev/protocol/dat
 import { deriveKey } from '@happier-dev/protocol/crypto/keyDerivation';
 import { WorkflowCheckReadingV1Schema } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import { isJsonObject, type JsonObject, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { TEAM_CREDENTIAL_BROKER_SHARE_VALUE_ACTION_ID_V1 } from '@happier-dev/protocol/teams/credentials/actionIdsV1';
+import { TeamCredentialBrokerShareValueInputV1Schema } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { z } from 'zod/mini';
 import { isPluginError } from '@happier-dev/protocol/plugins/errorPredicate';
@@ -54,6 +56,7 @@ import { createOutboundFetch, type OutboundIdentityFetch, type ResolveAddresses 
 import { registerPrivateBrokerOperatorAppFacts } from './privateBrokerOperatorAppFacts';
 import { registerPrivateBrokerStream, type BrokerStreamDeclaration } from './privateBrokerStream';
 import { BROKER_BINARY_CONTENT_TYPE } from './privateBrokerBinaryBody';
+import { readPrivateBrokerShareValue } from './privateBrokerShareValue';
 import { registerPrivateBrokerSocialMedia } from './privateBrokerSocialMedia';
 import { openPrivateBrokerDataViewDeliveryOperand, runPrivateBrokerDataViewDelivery } from './privateBrokerDataViewDelivery';
 import { createPrivateBrokerJobProgress } from './privateBrokerJobProgress';
@@ -799,6 +802,41 @@ export function registerPrivateBrokerJobRoutes(
         }), projectDataViewSettlementForHome(request));
     }
 
+    function openInstalledAnswerKey(request: BrokerPressV1, sealedInput: BrokerSealedSecretV1) {
+        const wrapping = readBrokerEntryWrappingKey(settings, sealedInput.keyId);
+        return wrapping && openBrokerEntrySecret(wrapping,
+            createBrokerPressSealContextV1(request, wrapping.keyId), sealedInput, brokerAnswerKeyBytes);
+    }
+
+    function sealPersonResult(answerKey: Uint8Array, operationId: string, result: unknown) {
+        return { sealedAnswer: sealBrokerAnswerV1(answerKey, operationId, BROKER_PERSON_JOB_ANSWER_KIND_V1, result, randomBytes) };
+    }
+
+    async function executeShareValue(job: BrokerJobV1, sealedInput: BrokerSealedSecretV1, request: FastifyRequest, reply: FastifyReply) {
+        const input = TeamCredentialBrokerShareValueInputV1Schema.safeParse(job.input);
+        const { request: press } = job.press;
+        if (!input.success || press.entries.length !== 1 || job.rentalRouting) return reply.code(403).send(brokerUnavailable());
+
+        const admitted = await admitBrokerPress({
+            job, store: { readEntries: digests => store.readEntries(digests, { exactEntry: true }) },
+            settings, authenticatedHome: settings.authenticatedHome(request),
+            operation: { actionId: TEAM_CREDENTIAL_BROKER_SHARE_VALUE_ACTION_ID_V1 },
+        });
+        if (!admitted.ok) return reply.code(403).send(admitted);
+
+        const answerKey = await openInstalledAnswerKey(press, sealedInput);
+        if (!answerKey) return reply.code(403).send(brokerUnavailable());
+        try {
+            const result = await readPrivateBrokerShareValue(store, settings, press, admitted.entries[0]!, input.data);
+            if (!result.ok) return reply.code(403).send(result);
+            return reply.header('Cache-Control', 'no-store').send({
+                ok: true, result: sealPersonResult(answerKey, press.operationId, result.result),
+            });
+        } finally {
+            answerKey.fill(0);
+        }
+    }
+
     async function executeJob(request: FastifyRequest, reply: FastifyReply, body: unknown,
         loadMedia?: () => Promise<readonly BrokerSocialMediaSource[] | ReturnType<typeof brokerFailure>>,
     ) {
@@ -822,6 +860,10 @@ export function registerPrivateBrokerJobRoutes(
         if (!matchesHome(scope, request) || ((delegatedCredential || ownerSealedInput) && loadMedia)) return reply.code(403).send(brokerUnavailable());
         // Deployment variables use the existing built-in handler for their sealed operand.
         const installedSealedInput = scope.actionId === DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 ? undefined : ownerSealedInput;
+        if (scope.actionId === TEAM_CREDENTIAL_BROKER_SHARE_VALUE_ACTION_ID_V1) {
+            if (scheduled || delegated || apiKey || !installedSealedInput) return reply.code(403).send(brokerUnavailable());
+            return executeShareValue(payload, installedSealedInput, request, reply);
+        }
         if (scheduled && scope.actionId === HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1) {
             return loadMedia ? reply.code(403).send(brokerUnavailable()) : executeDataViewDelivery(payload, request, reply);
         }
@@ -903,9 +945,7 @@ export function registerPrivateBrokerJobRoutes(
                 if (!admitted.ok) return reply.code(403).send(admitted);
                 const { request: job } = apiKey ? payload.apiKeyPress : payload.press;
                 if (installedSealedInput) {
-                    const wrapping = readBrokerEntryWrappingKey(settings, installedSealedInput.keyId);
-                    const key = wrapping && await openBrokerEntrySecret(wrapping,
-                        createBrokerPressSealContextV1(job, wrapping.keyId), installedSealedInput, brokerAnswerKeyBytes);
+                    const key = await openInstalledAnswerKey(job, installedSealedInput);
                     if (!key) return reply.code(403).send(brokerUnavailable());
                     installedAnswerKey = key;
                 }
@@ -945,7 +985,7 @@ export function registerPrivateBrokerJobRoutes(
             };
             const openScopedCredential = scopedCredentialOpener(selection, scope, operationId, operationSignal);
             const projectResult = (result: unknown) => answerKey
-                ? { sealedAnswer: sealBrokerAnswerV1(answerKey, operationId, BROKER_PERSON_JOB_ANSWER_KIND_V1, result, randomBytes) }
+                ? sealPersonResult(answerKey, operationId, result)
                 : result;
             const invoke = async (rows: readonly BrokerPinnedEntryRow[]) => {
                 if (scheduled && !rows.every(validCredential)) return brokerUnavailable();
@@ -975,8 +1015,7 @@ export function registerPrivateBrokerJobRoutes(
                             ...('press' in authority && authority.press ? { press: authority.press } : {}),
                             publishProgress: answerKey
                                 ? result => operation.effect === 'read' ? Promise.resolve()
-                                    : progress.publish({ sealedAnswer: sealBrokerAnswerV1(answerKey, operationId,
-                                        BROKER_PERSON_JOB_ANSWER_KIND_V1, result, randomBytes) })
+                                    : progress.publish(sealPersonResult(answerKey, operationId, result))
                                 : progress.publish,
                             readRetainedResult,
                             manualResults: await Promise.all(manualOperationIds.map(readRetainedResult)),

@@ -137,7 +137,9 @@ function brokerMemberShare(row: TeamShareRow) {
     if (row.principal.ref.kind !== 'team' || row.phase.kind !== 'shared') return null;
     const candidate = row.phase.shared.offer?.candidate.candidate;
     if (candidate?.secretLocation !== 'broker' || candidate.source.kind !== 'connected_account') return null;
-    return { source: candidate.source, teamId: row.principal.ref.teamId, resourceId: row.phase.shared.resourceId };
+    const { resourceId, revision, routes } = row.phase.shared;
+    return { source: candidate.source, teamId: row.principal.ref.teamId, resourceId,
+        ...(routes?.includes('direct') ? { giveValue: { resourceRevision: revision } } : {}) };
 }
 
 function accountGrantRowKey(resourceId: string, accountId: string): string {
@@ -608,9 +610,21 @@ export function useCredentialTeamShareController(input: Readonly<{
                 } } }];
             })));
         };
+        const finishShare = async (resourceRevision: number) => {
+            const candidate = offer?.candidate.candidate;
+            if (address && change.saving === 'level' && change.widening
+                && candidate?.secretLocation === 'broker' && candidate.source.kind === 'connected_account') {
+                const failure = await submitTeamCredentialBrokerShare({
+                    scope, source: candidate.source, teamId: address.teamId, resourceId: shared.resourceId,
+                    giveValue: { resourceRevision },
+                });
+                if (failure) { refused(failure.code, credentialFailureMessage(failure)); return; }
+            }
+            saved(resourceRevision);
+        };
         try {
             const handlers = {
-                onApprovalSucceeded: ({ revision }: { revision: number }) => saved(revision),
+                onApprovalSucceeded: ({ revision }: { revision: number }) => finishShare(revision),
                 onApprovalFailed: (code: string) => refused(code, credentialApprovalFailureMessage(code)),
             };
             const common = { scope, resourceId: shared.resourceId, expectedRevision: shared.revision, handlers,
@@ -657,7 +671,7 @@ export function useCredentialTeamShareController(input: Readonly<{
                 } } : {}),
             });
             if (outcome.kind === 'failed') { refused(outcome.failure.code, credentialFailureMessage(outcome.failure)); return; }
-            saved(outcome.value.revision);
+            await finishShare(outcome.value.revision);
         } catch (cause) {
             // The row stays saving until its approval settles through the handlers above.
             if (isTeamActionApprovalPendingError(cause)) { requestApproval(cause.registration); return; }

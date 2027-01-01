@@ -2467,6 +2467,7 @@ export async function listQualifiedConnectedAccountSourceOffersInTx(
     credentialIncarnation: string;
     label: string;
     secretLocation?: 'broker';
+    authenticationModeId: string;
     directExportSupport: "supported" | "unsupported";
     directExportFailure?: ConnectedAccountDirectExportProjectionV1['directExportFailure'];
 }>>> {
@@ -2486,6 +2487,7 @@ export async function listQualifiedConnectedAccountSourceOffersInTx(
         return {
             ref: profile.ref,
             credentialIncarnation: incarnation,
+            authenticationModeId: profile.authenticationModeId,
             label,
             ...(profile.secretLocation === 'broker' ? { secretLocation: 'broker' as const } : {}),
             directExportSupport,

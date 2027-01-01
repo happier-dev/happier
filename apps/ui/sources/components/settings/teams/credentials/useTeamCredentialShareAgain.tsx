@@ -169,10 +169,11 @@ export function useTeamCredentialShareAgain(input: Readonly<{
                     selectedAccountIds.push(member.value.accountId);
                 }
             }
-            const finishShare = async (): Promise<ShareAgainResult> => {
+            const finishShare = async (resourceRevision: number): Promise<ShareAgainResult> => {
                 const failure = hostedCandidate ? await submitTeamCredentialBrokerShare({
                     scope, source: hostedCandidate, teamId: address.teamId, resourceId: needed.id,
                     selectedAccountIds, existingOffer: true,
+                    ...(needed.deliveryPolicy.preferredAllowedModes.includes('direct') ? { giveValue: { resourceRevision } } : {}),
                 }) : null;
                 if (failure) return failed(failure.code, credentialFailureMessage(failure));
                 if (mounted.current) onShared();
@@ -195,8 +196,8 @@ export function useTeamCredentialShareAgain(input: Readonly<{
                 // Always the Team the person has open and read about; another one is answered as changed.
                 share: { ...shareInput, teamId: address.teamId },
                 handlers: {
-                    onApprovalSucceeded: async () => {
-                        const result = await finishShare();
+                    onApprovalSucceeded: async value => {
+                        const result = await finishShare(value.revision);
                         if (mounted.current && result.kind === 'failed') setNotice(result.message);
                     },
                     onApprovalFailed: code => { if (mounted.current) setNotice(credentialApprovalFailureMessage(code)); },
@@ -204,7 +205,7 @@ export function useTeamCredentialShareAgain(input: Readonly<{
             });
             if (outcome.kind === 'failed' && outcome.failure.code === 'resource_changed') onChanged();
             if (outcome.kind === 'failed') return failed(outcome.failure.code, credentialFailureMessage(outcome.failure));
-            return await finishShare();
+            return await finishShare(outcome.value.revision);
         } catch (cause) {
             if (isTeamActionApprovalPendingError(cause)) {
                 context.requestApproval(cause.registration);

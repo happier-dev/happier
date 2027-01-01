@@ -494,6 +494,7 @@ export function registerTeamCredentialResourceRoutes(
         const queryData = query.data;
         if (queryData.view === 'broker-permission-preparation') {
             const prepare = () => inReadSnapshot(tx => prepareTeamCredentialBrokerPermissionsInTx(tx, {
+                giveValue: queryData.giveValue === 'true',
                 ...params.data, actorAccountId: request.userId, cursor: queryData.cursor ?? null,
                 authentication: readTeamOperationAuthenticationFromRequest(request),
             }), { transactionClass: 'teams.credentials.broker-permission.prepare' });
@@ -571,6 +572,7 @@ export function registerTeamCredentialResourceRoutes(
             source: result.source,
             sourceMember: result.sourceMember,
             sourceCredentialIncarnation: result.sourceCredentialIncarnation,
+            ...(result.brokerSourceVersion ? { brokerSourceVersion: result.brokerSourceVersion } : {}),
             publishedSourceVersion: result.publishedSourceVersion,
             recipients: result.recipients,
             nextCursor: result.nextCursor,

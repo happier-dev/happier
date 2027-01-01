@@ -1,10 +1,11 @@
 import { readHomeDomainActionErrorV1 } from '@happier-dev/protocol/actions';
+import { BROKER_PERMISSION_UNCONFIRMED_V1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import type { TeamCredentialSourceBindingV1 } from '@happier-dev/protocol/teams/credentials/sourceBindingV1';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import type { TeamCredentialResourceCreateInputV1, TeamCredentialResourceSummaryV1 } from '@happier-dev/protocol/teams';
 
-import type { HomeDomainFailure } from '@/sync/api/home/homeServerActionTransport';
+import type { HomeDomainErrorCode, HomeDomainFailure } from '@/sync/api/home/homeServerActionTransport';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
 import type { TeamCredentialShareInput } from '@/sync/domains/teams/teamCredentialShareContract';
@@ -38,7 +39,7 @@ export type TeamCredentialOfferInput = Readonly<{
 
 export type TeamCredentialOfferOutcome =
     | TeamCredentialOutcome<TeamCredentialResourceSummaryV1>
-    | Readonly<{ kind: 'failed'; failure: HomeDomainFailure<'encryption_unavailable'> }>
+    | Readonly<{ kind: 'failed'; failure: HomeDomainFailure<HomeDomainErrorCode | 'encryption_unavailable' | 'outcome_unknown' | 'recipient_binding_changed'> }>
     | Readonly<{ kind: 'name_unsealed' }>;
 
 export async function submitTeamCredentialBrokerShare(input: Readonly<{
@@ -48,9 +49,10 @@ export async function submitTeamCredentialBrokerShare(input: Readonly<{
     teamId: string;
     resourceId: string;
     shareAgainForAccountId?: string;
+    giveValue?: Readonly<{ resourceRevision: number }>;
     /** An existing offer does not project the custodian’s secret location. */
     existingOffer?: true;
-}>): Promise<HomeDomainFailure | null> {
+}>): Promise<HomeDomainFailure<HomeDomainErrorCode | 'outcome_unknown' | 'recipient_binding_changed'> | null> {
     const { scope, existingOffer, ...share } = input;
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     let account: Awaited<ReturnType<typeof captureLazyActionAccountContext>> | undefined;
@@ -72,8 +74,12 @@ export async function submitTeamCredentialBrokerShare(input: Readonly<{
     } catch (error) {
         const refusal = parseActionExecuteFailure(error);
         if (!refusal) return { kind: 'unreachable', code: null, retryable: true };
-        const code = readHomeDomainActionErrorV1({ error: refusal.errorCode })?.code ?? null;
-        return { kind: 'conflict', code, retryable: code === 'broker_unavailable', details: refusal,
+        const { errorCode } = refusal;
+        const code = errorCode === 'outcome_unknown' || errorCode === 'recipient_binding_changed'
+            || errorCode === 'broker_credential_withdrawn' || errorCode === BROKER_PERMISSION_UNCONFIRMED_V1
+            ? errorCode : readHomeDomainActionErrorV1({ error: errorCode })?.code ?? null;
+        return { kind: code === 'outcome_unknown' ? 'outcome_unknown' : 'conflict',
+            code, retryable: code === 'broker_unavailable', details: refusal,
             requestId: refusal.requestId, effectAttempted: refusal.effectAttempted, failureCause: refusal.failureCause };
     } finally { account?.dispose(); }
 }
@@ -108,8 +114,9 @@ export async function submitTeamCredentialOffer(input: TeamCredentialOfferInput)
     }
     const { source, address, scope, handlers } = input;
     const prepareBrokerPermission = input.secretLocation === 'broker' && address && source.kind === 'connected_account'
-        ? () => submitTeamCredentialBrokerShare({ scope, source, teamId: address.teamId, resourceId,
-            selectedAccountIds: input.selectedBrokerAccountIds })
+        ? (resourceRevision: number) => submitTeamCredentialBrokerShare({ scope, source, teamId: address.teamId, resourceId,
+            selectedAccountIds: input.selectedBrokerAccountIds,
+            ...(input.deliveryPolicy.preferredAllowedModes.includes('direct') ? { giveValue: { resourceRevision } } : {}) })
         : null;
     const outcome = await createTeamCredentialResource({
         ...(input.confirmedByPresentUser ? { confirmedByPresentUser: true } : {}),
@@ -131,7 +138,7 @@ export async function submitTeamCredentialOffer(input: TeamCredentialOfferInput)
         ...(prepareBrokerPermission ? { handlers: {
             ...handlers,
             async onApprovalSucceeded(value) {
-                const failure = await prepareBrokerPermission();
+                const failure = await prepareBrokerPermission(value.revision);
                 if (failure) handlers?.onApprovalFailed?.(failure.code ?? 'broker_unavailable');
                 else {
                     delete attempt.preparedName;
@@ -141,7 +148,7 @@ export async function submitTeamCredentialOffer(input: TeamCredentialOfferInput)
         } } : handlers ? { handlers } : {}),
     });
     if (outcome.kind === 'succeeded') {
-        const failure = await prepareBrokerPermission?.();
+        const failure = await prepareBrokerPermission?.(outcome.value.revision);
         if (failure) return { kind: 'failed', failure };
         delete attempt.preparedName;
     } else if (outcome.failure.kind !== 'outcome_unknown' && !outcome.failure.retryable) {

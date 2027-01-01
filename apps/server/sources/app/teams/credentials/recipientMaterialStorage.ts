@@ -31,6 +31,11 @@ function recipientMaterialKeyPath(key: RecipientMaterialKey): string[] {
     return ["storage", "team_credential_recipient_material", key.resourceId, key.recipientAccountId, key.sourceMemberKey, "v1"];
 }
 
+/** Broker standing permission and its one-way value have independent lifetimes in the same offer. */
+export function teamCredentialDirectRowSourceKey(sourceMemberKey: string, brokerHeld: boolean | undefined): string {
+    return brokerHeld ? `broker-direct:${sourceMemberKey}` : sourceMemberKey;
+}
+
 export function readPlainTeamCredentialRecipientMaterialStorageRefusal(): "broker_operation_unavailable" | null {
     return isHappierCloudCredentialDeployment() ? "broker_operation_unavailable" : null;
 }
