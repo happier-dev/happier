@@ -3,8 +3,8 @@ title: Public API surface
 description: Every symbol the Plugin SDK exports and the entrypoint it comes from — generated from the SDK's own api-surface projection.
 ---
 
-The SDK exports **5,527 symbols** across **71 entrypoints**:
-2,163 values and 3,364 types. This page is the index — it answers
+The SDK exports **5,528 symbols** across **71 entrypoints**:
+2,164 values and 3,364 types. This page is the index — it answers
 "does this exist, and where do I import it from", which is the question a type
 definition file cannot answer until you already know the answer.
 
@@ -88,7 +88,7 @@ catch.
 | `@happier-dev/plugin-sdk/sessions/file-stores/identity` | author | daemon | 2 | 0 |
 | `@happier-dev/plugin-sdk/sessions/subagents` | author | any | 5 | 11 |
 | `@happier-dev/plugin-sdk/sessions/work-state` | author | any | 48 | 36 |
-| `@happier-dev/plugin-sdk/settings` | author | daemon | 3 | 15 |
+| `@happier-dev/plugin-sdk/settings` | author | daemon | 4 | 15 |
 | `@happier-dev/plugin-sdk/storage` | author | daemon | 4 | 26 |
 | `@happier-dev/plugin-sdk/testing` | author | daemon | 27 | 81 |
 | `@happier-dev/plugin-sdk/ui` | author | any | 93 | 235 |
@@ -646,11 +646,11 @@ Anywhere. Source: `src/sessions/work-state/index.ts`.
 
 </Accordion>
 
-<Accordion title="@happier-dev/plugin-sdk/settings — 18 exports">
+<Accordion title="@happier-dev/plugin-sdk/settings — 19 exports">
 
 Daemon only. Source: `src/settings/index.ts`.
 
-**Values** — `PLUGIN_ACCOUNT_SETTINGS_LIMITS_V1`, `PluginSettingFieldSchemaV2Schema`, `resolveClaudeUnifiedTerminalResponseLocations`
+**Values** — `buildPluginSettingsFieldQualifiedId`, `PLUGIN_ACCOUNT_SETTINGS_LIMITS_V1`, `PluginSettingFieldSchemaV2Schema`, `resolveClaudeUnifiedTerminalResponseLocations`
 
 **Types** — `PluginSettingFieldIdV2`, `PluginSettingFieldSchemaV2`, `PluginSettingsActionDeclaration`, `PluginSettingsActionInput`, `PluginSettingsActionResult`, `PluginSettingsActionRuntime`, `PluginSettingsContribution`, `ScopedSettingsService`, `SettingDescriptor`, `SettingField`, `SettingsChange`, `SettingsMutationResult`, `SettingsScopeRef`, `SettingsService`, `SettingsSnapshot`
 
