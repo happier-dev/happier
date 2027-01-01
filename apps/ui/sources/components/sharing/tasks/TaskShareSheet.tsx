@@ -20,6 +20,8 @@ export type TaskShareSheetProps = Readonly<{
   presentation?: ShareSheetPresentation;
   onRequestClose?: () => void;
   onAccessChanged?: () => void;
+  /** A pane's measured height: the list scrolls within it. */
+  maxHeight?: number;
   testID?: string;
 }>;
 
@@ -62,6 +64,7 @@ function ScopedTaskShareSheet(
       presentation={props.presentation ?? 'full'}
       onRequestClose={props.onRequestClose}
       testID={props.testID ?? DEFAULT_TEST_ID}
+      {...(props.maxHeight === undefined ? {} : { maxHeight: props.maxHeight })}
     />
   );
 }

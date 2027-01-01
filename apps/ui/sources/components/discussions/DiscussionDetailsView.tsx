@@ -1,4 +1,4 @@
-import { buildTriageEntryRouteSegmentV1, isInternalTaskReferenceV1, TRIAGE_DISCUSSION_TASK_DETAILS_LOCAL_ID_V1,
+import { buildTriageEntryRouteSegmentV1, internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1, TRIAGE_DISCUSSION_TASK_DETAILS_LOCAL_ID_V1,
     TRIAGE_RESOURCE_DETAILS_LOCAL_ID_V1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -1099,6 +1099,11 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const taskSources = useDiscussionTaskSources(props.accountLifetime, taskEntries, threadViewed && !accessRevoked && !sourceRefused && taskEntries.length > 0);
     const taskTitle = discussion ? readTaskDiscussionTitle(discussion, taskSources.resolve) : null;
     useDestinationPageTitle(props.standaloneSurface ? taskTitle ?? openedTitle : undefined);
+    const taskShareRef = React.useMemo(() => {
+        const entry = discussion?.anchor?.kind === 'task' && isInternalTaskReferenceV1(discussion.anchor.entry) ? discussion.anchor.entry : null;
+        const ownerAccountId = entry && internalTaskOwnerAccountIdV1(entry, props.scope.accountId);
+        return entry && ownerAccountId ? { taskId: entry.entryId, ownerAccountId, scope: props.scope } : null;
+    }, [discussion?.anchor, props.scope]);
     const currentTaskSourceHref = React.useRef(taskSources.resolveEntryHref);
     React.useLayoutEffect(() => { currentTaskSourceHref.current = taskSources.resolveEntryHref; }, [taskSources.resolveEntryHref]);
     // A Task opens beside the conversation it belongs to; without that pane it opens in Tasks.
@@ -2063,6 +2068,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const rightSidebarPanels = React.useMemo(() => (
         internalComposer && railHosted && hasDiscussion && discussionId ? {
             discussionParticipants: <DiscussionParticipantsPanel
+                taskShareRef={taskShareRef}
                 scope={props.scope}
                 accountLifetime={props.accountLifetime}
                 onChanged={refreshRoster}
@@ -2090,7 +2096,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                     onOpenTaskSource={openTaskSource} onOpenMessage={openQuotedMessage} />} /> : null,
         } : railHosted ? draftSidebarPanels : null
     ), [
-        canManageParticipants, closeSurface, discussionId, discussionTitle, draftSidebarPanels, hasDiscussion,
+        canManageParticipants, closeSurface, discussionId, discussionTitle, draftSidebarPanels, hasDiscussion, taskShareRef,
         internalComposer, leaveDiscussion, lifecycleActions, inviteManagement, participantProfiles.accounts,
         presentAccountIds, props.accountLifetime, props.detailsPresented, props.scope, props.target.address.serverId, railHosted,
         refreshRoster, resolveAccountLabel, roster, storageSource, messages, openQuotedMessage, openTaskSource, taskSources.resolve, work,
@@ -2293,6 +2299,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     };
     const participantsPopover = (
         <DiscussionParticipantsPopover
+            taskShareRef={taskShareRef}
             scope={props.scope}
             accountLifetime={props.accountLifetime}
             onChanged={refreshRoster}
@@ -2326,8 +2333,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     // Who is in it and who can read it: the same facts and faces in the phone's band and the header of a wide page.
     const rosterSummary = roster ? summarizeDiscussionRoster(roster) : null;
     // Whoever may open a Task reads its comments, and the roster doesn't know them: it says nothing about them here.
-    const readByTask = discussion.anchor?.kind === 'task' && isInternalTaskReferenceV1(discussion.anchor.entry);
-    const rosterFacts = rosterSummary && !readByTask ? {
+    const rosterFacts = rosterSummary && !taskShareRef ? {
         who: { key: 'roster', text: formatDiscussionRosterLine(rosterSummary), testID: 'session-discussion-roster' },
         audience: { key: 'audience', icon: rosterSummary.inherited ? 'users' as const : 'lock' as const,
             text: t(rosterSummary.inherited ? 'session.collaboration.discussion.participants.teamCanRead' : 'session.collaboration.discussion.participants.invitedOnly') },

@@ -46,6 +46,9 @@ import { useDiscussionCrewGroups } from './useDiscussionCrewGroups';
 import type { useDiscussionParticipantManagement } from './useDiscussionParticipantManagement';
 import { ShareRowAction } from '@happier-dev/plugin-ui/components';
 import type { SharePrincipalPresentation } from '@/components/sharing/shareSheetTypes';
+import { showTaskShareSheet } from '@/components/sharing/tasks/showTaskShareSheet';
+import { TaskShareSheet, type TaskShareSheetProps } from '@/components/sharing/tasks/TaskShareSheet';
+import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
 import { renderSelectionListAccessory, SelectionList, type SelectionListOption, type SelectionListSectionDescriptor } from '@/components/ui/selectionList';
 import type { AuthoredExecutableParticipantSelectionV1, ExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
 import { ContextualStartComposerBody, useContextualStartComposer, useContextualStartParticipantSource,
@@ -124,6 +127,9 @@ const styles = StyleSheet.create((theme) => ({
   },
   resolutionArchive: { marginTop: theme.space.s8 },
 }));
+
+/** A Task's comments are read by whoever may open the Task: its own sharing window says who, the roster can't. */
+type DiscussionTaskShareRef = Pick<TaskShareSheetProps, 'taskId' | 'ownerAccountId' | 'scope'>;
 
 /** What the roster says about this Discussion: who reads it, and who may answer. */
 export type DiscussionRosterFacts = Readonly<{
@@ -319,8 +325,10 @@ export const DiscussionParticipantsPopover = React.memo(
       canManage?: boolean;
       /** The owner handed the Discussion over and left. */
       onLeft?: () => void;
+      taskShareRef?: DiscussionTaskShareRef | null;
     }>,
   ) {
+    const { taskShareRef } = props;
     const [open, setOpen] = React.useState(false);
     const anchorRef = React.useRef<View>(null);
     const management = props.management ?? null;
@@ -353,7 +361,11 @@ export const DiscussionParticipantsPopover = React.memo(
             tooltipHidden={open}
             expanded={open}
             hasPopup="dialog"
-            onPress={() => (open ? close() : setOpen(true))}
+            onPress={(event) => {
+              if (taskShareRef) showTaskShareSheet({ ...taskShareRef, anchor: resolvePressTriggerAnchor(event) });
+              else if (open) close();
+              else setOpen(true);
+            }}
           />
         </View>
         {open ? (
@@ -1080,6 +1092,7 @@ export function DiscussionParticipantsPanel(
     onLeave?: () => void;
     management?: DiscussionParticipantManagement | null;
     onLeft?: () => void;
+    taskShareRef?: DiscussionTaskShareRef | null;
   }>,
 ) {
   const management = props.management ?? null;
@@ -1103,6 +1116,8 @@ export function DiscussionParticipantsPanel(
             resolveAccountLabel={props.resolveAccountLabel}
             onLeft={() => props.onLeft?.()}
           />
+        ) : props.taskShareRef ? (
+          <TaskShareSheet {...props.taskShareRef} presentation="inline" {...(bodyHeight === null ? {} : { maxHeight: bodyHeight })} />
         ) : props.roster ? (
           <DiscussionRoster
             scope={props.scope}

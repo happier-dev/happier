@@ -5087,7 +5087,7 @@ it.each(['empty', 'returned Tasks'] as const)('shows only populated work groups 
 });
 
 it('names a Task’s comments after the Task, leads to it and claims no readers of its own', async () => {
-    const { serverId, client, fixture } = await prepareDiscussionHome(undefined, { signedInActions: true });
+    const { serverId, scope, client, fixture } = await prepareDiscussionHome(undefined, { signedInActions: true });
     const { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } = await import('@happier-dev/protocol/tasks/entryRefV1');
     const { defaultDiscussionTaskTitleV1 } = await import('@happier-dev/protocol/actions/discussionActionFamily');
     const { TaskResourcesListResponseV1Schema } = await import('@happier-dev/protocol/actions/internalTaskActions');
@@ -5107,22 +5107,42 @@ it('names a Task’s comments after the Task, leads to it and claims no readers 
     const shell = { pluginUiProjection: EMPTY_PLUGIN_UI_PROJECTION, pluginBrowserProjection: null, phase: 'current' as const,
         interactionEnabled: true, machineId: null, serverId, platform: 'web' as const, accountLifetime: captureActiveServerAccountScopeLifetime(),
         reloadConnectedAccountProjection: () => {}, clientExecutableActivation: { status: 'ready' as const }, reloadClientExecutables: () => {} };
-    const screen = await renderScreen(<AppPaneProvider><AppShellPluginUiProjectionValueProvider value={shell}>
-        <DiscussionDetailsView target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} active standaloneSurface />
-    </AppShellPluginUiProjectionValueProvider></AppPaneProvider>);
+    const grants = homes.requestsFor('/v1/tasks/alice/fence/grants').length;
+    homes.answer(serverId, 'GET /v1/tasks/alice/fence/grants', { body: { taskId: 'fence', ownerAccountId: 'alice', access: 'owner', grants: [] } });
+    const show = vi.spyOn(Modal, 'show').mockReturnValue('task-readers');
+    const discussion = <DiscussionDetailsView target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} active standaloneSurface />;
+    const screen = await renderScreen(<AppPaneProvider><AppShellPluginUiProjectionValueProvider value={shell}>{discussion}</AppShellPluginUiProjectionValueProvider></AppPaneProvider>);
     try {
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Order the fence'));
         expect(screen.getTextContent()).not.toContain(defaultDiscussionTaskTitleV1(entry));
         expect(screen.getTextContent(screen.findHostByTestId('session-discussion-anchor')!)).toContain(t('sessionWork.cameBack.toTask.openTask'));
-        // The roster names only this person; the Task's other readers aren't in it.
+        // The roster names only this person: who reads a Task's comments is in the Task's own sharing window.
         await screen.pressByTestIdAsync('discussion-participants-toggle');
-        await vi.waitFor(() => expect(screen.findHostByTestId('discussion-participants-done')).not.toBeNull());
-        await vi.waitFor(() => expect(homes.requestsFor('/v1/discussions/committed-thread/participants').length).toBeGreaterThan(0));
+        expect(show).toHaveBeenCalledWith(expect.objectContaining({ props: expect.objectContaining({
+            taskId: 'fence', ownerAccountId: 'alice', scope }) }));
+        expect(screen.findHostByTestId('discussion-participants-done')).toBeNull();
         const header = screen.getTextContent(screen.findHostByTestId('session-discussion-header')!);
         expect(header).not.toContain(formatDiscussionRosterLine({ peopleCount: 1, agentCount: 0, inherited: false }));
         expect(header).not.toContain(t('session.collaboration.discussion.participants.invitedOnly'));
     } finally {
+        show.mockRestore();
         await screen.unmount();
+    }
+
+    // Beside its page the People tab is that same window.
+    const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
+    const { DiscussionPaneHost } = await import('./DiscussionRightSidebar');
+    const pane = { current: null as ReturnType<typeof useAppPaneScope> | null };
+    function PaneControls() { pane.current = useAppPaneScope('discussion:committed-thread'); return null; }
+    const page = await renderScreen(<AppPaneProvider><AppShellPluginUiProjectionValueProvider value={shell}><PaneControls />
+        <DiscussionPaneHost discussionId="committed-thread" scope={scope} main={discussion} /></AppShellPluginUiProjectionValueProvider></AppPaneProvider>);
+    try {
+        await act(async () => { pane.current!.openRight({ tabId: 'discussionParticipants' }); });
+        await vi.waitFor(() => expect(homes.requestsFor('/v1/tasks/alice/fence/grants').length).toBeGreaterThan(grants));
+        expect(page.findByTestId('discussion-participants-tab')).not.toBeNull();
+        expect(page.getTextContent()).not.toContain(t('session.collaboration.discussion.participants.privateNote'));
+    } finally {
+        await page.unmount();
     }
 });
 
