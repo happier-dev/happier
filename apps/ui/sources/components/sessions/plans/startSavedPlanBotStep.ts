@@ -78,12 +78,13 @@ export async function startSavedPlanBotStep(
             return { kind: 'uncertain', reason: 'task_write_unconfirmed', grantApplied: false };
         }
         const delivery = 'deliveryResult' in result ? result.deliveryResult : undefined;
-        return refusal(('takeRefusal' in result ? result.takeRefusal : undefined)
+        const reason = ('takeRefusal' in result ? result.takeRefusal : undefined)
             ?? (delivery && 'code' in delivery ? delivery.code : undefined)
             ?? ('deliveryFailure' in result ? result.deliveryFailure?.diagnostic.codes?.[0] : undefined)
             ?? ('failure' in result ? result.failure?.codes?.[0] : undefined)
             ?? ('failureCode' in result ? result.failureCode : undefined)
-            ?? ('reason' in result ? result.reason : undefined) ?? 'action_failed');
+            ?? ('reason' in result ? result.reason : undefined);
+        return refusal(typeof reason === 'string' ? reason : 'action_failed');
     } catch (error) {
         const code = readActionErrorCodeV1(error);
         return code ? refusal(code) : { kind: 'uncertain', reason: 'task_write_unconfirmed', grantApplied: false };

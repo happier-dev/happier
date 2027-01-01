@@ -13,7 +13,7 @@ export function usePlanPageNavigation(): ((page: string) => void) | undefined {
     const source = useOptionalSessionTranscriptSource();
     const router = useRouter();
     // A Run's own page has no transcript around it. A transcript without navigation opens nothing.
-    return source ? source.navigate : (page: string) => router.push(page as never);
+    return source ? source.navigate ?? undefined : (page: string) => router.push(page as never);
 }
 
 export function useOpenPlanPage(href: string | null): (() => void) | undefined {
