@@ -5088,7 +5088,13 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }, ({ result, inverse, entry }) => {
       if (!inverse.every(step => committed?.frames[step.frameId]?.frameRevision === step.frameRevision)) return;
       const first = inverse[0];
-      if (first) recordSavedLayerHistory({ ...first, group: inverse }, result, { direction, entry });
+      if (!first) return;
+      const opposite = { ...first, group: inverse };
+      if (repo && committed) {
+        const saved = DesignWorkV1Schema.parse(isRecord(result) ? result.work : undefined);
+        if (historyLost(opposite, saved, committed)) return;
+      }
+      recordSavedLayerHistory(opposite, result, { direction, entry });
     });
   }
 

@@ -4873,7 +4873,7 @@ function linkedFillWork() {
   return work;
 }
 
-async function mountCheckoutFill(diagnosed = false, configure?: (work: ReturnType<typeof linkedFillWork>) => void) {
+async function mountCheckoutFill(diagnosed = false, configure?: (work: ReturnType<typeof linkedFillWork>) => { assets: ReturnType<typeof createDesignPackageAssetV1>[] } | void) {
   const directory = await mkdtemp(join(tmpdir(), 'happier-design-studio-fill-'));
   onTestFinished(() => rm(directory, { recursive: true, force: true }));
   const disk = await openLocalWorktreeCheckout({ rootPath: directory, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY });
@@ -4883,8 +4883,8 @@ async function mountCheckoutFill(diagnosed = false, configure?: (work: ReturnTyp
   } };
   const manifestPath = join(directory, REPO.path);
   const work = linkedFillWork();
-  configure?.(work);
-  await copyDesignWorkToRepo(checkout, { ref: REPO, title: 'Source design', work });
+  const media = configure?.(work);
+  await copyDesignWorkToRepo(checkout, { ref: REPO, title: 'Source design', work, ...(media ? { media } : {}) });
   const manifest = decodeDesignRepoManifest(await readFile(manifestPath)).value;
   const framePath = (frameId: string) => join(dirname(manifestPath), manifest.frames[frameId]!.file);
   if (diagnosed) {
@@ -5099,6 +5099,11 @@ it.each([
       }
     }
   });
+  const peerFile = async () => {
+    const path = join(fixture.directory, REPO.path);
+    const manifest = decodeDesignRepoManifest(await readFile(path)).value;
+    return join(dirname(path), manifest.frames.checkout!.file);
+  };
   let nextRead: (() => void) | undefined;
   const studio = await fixture.mount(REPO.path, async (id, value) => {
     const result = await fixture.invoke(id, value);
@@ -5131,7 +5136,7 @@ it.each([
   }
   await vi.waitFor(() => expect(button(studio.root, 'Undo').disabled).toBe(false));
 
-  const file = join(dirname(join(fixture.directory, REPO.path)), fixture.manifest.frames.checkout!.file);
+  const file = await peerFile();
   const original = await readFile(file, 'utf8');
   expect(original).toContain('Team plan');
   await writeFile(file, original.replace('Team plan', 'Peer plan'));
@@ -5149,13 +5154,111 @@ it.each([
     await vi.waitFor(() => expect(button(studio.root, direction).disabled).toBe(false));
     await press(direction);
     await expectSaved(value);
-    expect(await readFile(file, 'utf8')).toContain('Peer plan');
+    expect(await readFile(await peerFile(), 'utf8')).toContain('Peer plan');
   }
   await vi.waitFor(() => expect(button(studio.root, 'Redo').disabled).toBe(true));
   await studio.unmount();
   const reopened = await fixture.mount();
   expect(mountedFillHeadline(reopened.root)).toBe(fills[1].headline);
   await expectSaved(fills[1]);
+});
+
+it.each(['parameter label', 'unrelated frame'] as const)('reopens grouped picture Undo after a peer changes the %s', async change => {
+  const original = createDesignPackageAssetV1('image/png', decodeBase64('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC'));
+  const replacement = createDesignPackageAssetV1('image/png', decodeBase64('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC'));
+  const fixture = await mountCheckoutFill(false, work => {
+    const markup = { repo: { issue: () => {}, frameStyles: () => {} } };
+    for (const id of [FRAME, 'checkout']) {
+      const tree = importDesignHtml('<img data-node-id="photo" data-design-param="photo" alt="Bound picture">'
+        + (id === FRAME ? '<img data-node-id="other-photo" alt="Unbound picture">' : ''), markup);
+      const photo = tree.nodes.photo;
+      const other = tree.nodes['other-photo'];
+      if (photo?.kind !== 'element') throw new Error('Missing fixture picture.');
+      photo.assetId = original.assetId;
+      if (other?.kind === 'element') other.assetId = replacement.assetId;
+      work.frames[id]!.layerTree = tree;
+    }
+    work.frames.welcome!.layerTree = importDesignHtml('<p data-node-id="peer">Initial greeting</p>', markup);
+    work.assets = [original.assetId, replacement.assetId];
+    work.parameters = [{ kind: 'image', key: 'photo', label: 'Photo', required: false, defaultAssetId: original.assetId }];
+    return { assets: [original, replacement] };
+  });
+  let beforeRead: (() => Promise<void>) | undefined;
+  let undoWrites = 0;
+  let watchingUndo = false;
+  let peerSaved = false;
+  const studio = await fixture.mount(REPO.path, async (id, value) => {
+    if (id === DESIGN_ACTION_IDS.read && beforeRead && undoWrites > 0) {
+      const peerSave = beforeRead;
+      beforeRead = undefined;
+      await peerSave();
+    }
+    const result = await fixture.invoke(id, value);
+    if (id === DESIGN_ACTION_IDS.edit && watchingUndo) undoWrites++;
+    return result;
+  });
+  const press = (label: string) => act(async () => button(studio.root, label).click());
+  const pictureState = (work: Awaited<ReturnType<typeof fixture.open>>['work'], assetId: string, label: string) => {
+    expect(work.parameters).toEqual([expect.objectContaining({ label, defaultAssetId: assetId })]);
+    for (const id of [FRAME, 'checkout']) expect(work.frames[id]!.layerTree.nodes.photo).toMatchObject({ assetId });
+  };
+  await press('Fill');
+  await press('Single');
+  const picker = studio.root.querySelector<HTMLInputElement>('input[aria-label="Replace Photo"]')!;
+  const bytes = Uint8Array.from(replacement.bytes);
+  const file = new File([bytes], 'replacement.png', { type: 'image/png' });
+  Object.defineProperty(file, 'arrayBuffer', { value: async () => bytes.buffer });
+  await act(async () => {
+    Object.defineProperty(picker, 'files', { value: [file] });
+    picker.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await press('Create design');
+  await vi.waitFor(async () => pictureState((await fixture.open()).work, replacement.assetId, 'Photo'));
+  await press('Design');
+  await openMore(studio.root);
+  await press('Refresh checkout');
+  const refreshed = DesignRepoWorkReadResultSchema.parse(await fixture.invoke(DESIGN_ACTION_IDS.read, { ref: REPO, includeAssets: 'scene' }));
+  expect(decodeDesignRepoActionMedia(DesignRepoActionMediaSchema.parse(refreshed.media)).assets.has(original.assetId)).toBe(false);
+
+  await vi.waitFor(() => expect(button(studio.root, 'Undo').disabled).toBe(false));
+  beforeRead = async () => {
+    const current = await fixture.open();
+    pictureState(current.work, original.assetId, 'Photo');
+    if (change === 'parameter label') {
+      await fixture.invoke(DESIGN_ACTION_IDS.update, { ref: REPO, repoSaveBasis: current.repoSaveBasis,
+        parameters: [{ ...(current.work.parameters![0]!), label: 'Peer photo' }] });
+    } else {
+      const path = join(fixture.directory, REPO.path);
+      const manifest = decodeDesignRepoManifest(await readFile(path)).value;
+      const frame = join(dirname(path), manifest.frames.welcome!.file);
+      const html = await readFile(frame, 'utf8');
+      expect(html).toContain('Initial greeting');
+      await writeFile(frame, html.replace('Initial greeting', 'Peer greeting'));
+    }
+    peerSaved = true;
+  };
+  watchingUndo = true;
+  await press('Undo');
+  await act(async () => vi.waitFor(() => expect(peerSaved, studio.root.textContent ?? '').toBe(true), { timeout: 5000 }));
+  watchingUndo = false;
+  expect(undoWrites).toBe(1);
+  expect(beforeRead).toBeUndefined();
+  await openMore(studio.root);
+  await act(async () => vi.waitFor(() => expect([...studio.root.querySelectorAll('button')].some(item => item.textContent?.trim() === 'Refresh checkout' && !item.disabled)).toBe(true)));
+  if (change === 'parameter label') {
+    pictureState((await fixture.open()).work, original.assetId, 'Peer photo');
+    expect(button(studio.root, 'Redo').disabled).toBe(true);
+  } else {
+    expect(button(studio.root, 'Redo').disabled).toBe(false);
+    await openMore(studio.root);
+    await press('Redo');
+    await act(async () => vi.waitFor(async () => {
+      const { work } = await fixture.open();
+      pictureState(work, replacement.assetId, 'Photo');
+      expect(Object.values(work.frames.welcome!.layerTree.nodes)).toContainEqual({ kind: 'text', text: 'Peer greeting' });
+    }));
+  }
+  await studio.unmount();
 });
 
 it.each(['unchanged', 'earlier edit', 'new edit'] as const)(
