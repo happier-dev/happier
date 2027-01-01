@@ -48,6 +48,10 @@ export const CLAUDE_NON_TRANSCRIPT_RECORD_TYPES = new Set<string>([
     'tools-used',
     // Claude Code 2.1.353 names the account a conversation was opened with.
     'session-owner',
+    // Claude Code 2.1.358 lists the conversations one was started from, and the tools
+    // and responses whose data went into it: ids only, no message.
+    'derived-from',
+    'data-flow-records',
     // Claude Code 2.1.353 marks when a tool call began running. The call itself is the
     // assistant's `tool_use` with the same id, which is already in the conversation.
     'call-started',

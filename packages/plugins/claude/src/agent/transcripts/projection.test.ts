@@ -128,6 +128,9 @@ describe('Claude JSONL projection', () => {
         { type: 'session-owner', accountUuid: 'qa-account', sessionId: 'qa-native-session' },
         { type: 'call-started', sessionId: 'qa-native-session', timestamp: '2026-12-24T02:00:00.000Z', toolUseId: 'toolu_1', name: 'Bash', input: { command: 'ls' }, promptUuid: 'p1', lastRowUuid: 'r1' },
         { type: 'file-history-delta', messageId: 'm1', snapshotMessageId: 'm0', timestamp: '2026-12-24T14:45:17.342Z', trackingPath: 'plan.md', backup: {} },
+        // Claude Code 2.1.358, one short answer: three unsupported-content messages around it.
+        { type: 'derived-from', v: 1, sessionId: 'qa-native-session', sessions: [{ type: 'session', id: 'earlier', via: 'start', started: '2027-01-01T08:55:47.237Z' }] },
+        { type: 'data-flow-records', v: 1, sessionId: 'qa-native-session', snapshot: true, records: [{ tool_name: 'Read', event_id: 'e1', plugin_id: 'p1' }] },
     ])('recognizes observed native bookkeeping without losing transcript continuity: $type', lineValue => {
         expect(projectClaudeJsonlLineRecord({ fileRelPath: 'session.jsonl', lineStartOffsetBytes: 42, lineValue }))
             .toEqual({ disposition: 'known_non_transcript', items: [] });
