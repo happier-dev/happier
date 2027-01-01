@@ -226,6 +226,9 @@ it('says at the file why the change she approved was not made, until she puts it
         expect(screen.getTextContent()).toContain(reason);
         // Its end says what to do.
         expect(lineLimit(screen.findByTestId('office-file-refused'))).toBeUndefined();
+        await screen.pressByTestIdAsync('office-file-refused-open');
+        // Her phone last showed this Session's files.
+        expect(new URLSearchParams(String(vi.mocked(useRouter().push).mock.lastCall?.[0]).split('?')[1]).get('mobileSurface')).toBe('chat');
         await screen.pressByTestIdAsync('office-file-refused-close');
         expect(screen.findByTestId('office-file-refused')).toBeNull();
     } finally { await screen.unmount(); }
@@ -259,6 +262,7 @@ it('says that she is waited for when the question is about another file, and lea
         await vi.waitFor(() => expect(screen.findByTestId('office-file-waiting')).not.toBeNull());
         await screen.pressByTestIdAsync('office-file-waiting-open');
         expect(String(vi.mocked(useRouter().push).mock.lastCall?.[0])).toContain(`/session/${fixture.session.id}`);
+        expect(new URLSearchParams(String(vi.mocked(useRouter().push).mock.lastCall?.[0]).split('?')[1]).get('mobileSurface')).toBe('chat');
         // A question about this file has its card in the composer under it.
         await ask(path, 2);
         await vi.waitFor(() => expect(screen.findByTestId('office-file-waiting')).toBeNull());

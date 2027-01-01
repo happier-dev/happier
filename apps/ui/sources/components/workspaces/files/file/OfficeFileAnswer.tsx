@@ -134,13 +134,15 @@ export function useOfficeFileAnswer({ sessionId, serverId, accountServerId, path
     const failed = !openRequestId && asked?.path === path ? composerApprovals.find(({ artifact, approval }) =>
         artifact.id === asked.id && (approval.status === 'failed' || approval.status === 'outcome_unknown'))?.approval : undefined;
 
+    /** Without a message to jump to, a phone would keep showing the Session's files. */
+    const conversation = buildScopedSessionRouteHref({ sessionId, serverId, query: { mobileSurface: 'chat' } });
     const waits = (question: string | null) => ({ waiting: true, line: <OfficeFileLine testID="office-file-waiting" mark={<PendingPromptDot />} waiting
         words={t('session.transcriptNavigation.waitingForYou')} onOpen={() => {
             const transcript = question ? storage.getState().sessionMessages[sessionId] : undefined;
             const location = question && transcript ? resolvePermissionToolCallLocations({
                 permissionIds: [question], messageIdsOldestFirst: transcript.messageIdsOldestFirst, messagesById: transcript.messagesById,
             }).get(question) ?? null : null;
-            router.pushRetainingCurrent(buildPermissionToolCallRoute({ sessionId, serverId, location }) as Href);
+            router.pushRetainingCurrent(location ? buildPermissionToolCallRoute({ sessionId, serverId, location }) as Href : conversation);
         }} /> });
     if (canAnswer && (asks === 'elsewhere' || !facts)) return waits(null);
     if (facts && (facts.asks || openApproval)) {
@@ -152,14 +154,13 @@ export function useOfficeFileAnswer({ sessionId, serverId, accountServerId, path
         const reason = readFailedApprovalReason(isTargetActionRequest(failed) ? { family: 'target_action', request: failed } : { family: 'built_in', request: failed });
         return { waiting: false, line: <OfficeFileLine testID="office-file-refused" mark={<Icon name="info" size={16} color={theme.colors.text.secondary} />}
             words={reason ?? t('approvals.failureNoReason')} whole onClose={() => followRequest(null)}
-            onOpen={() => router.pushRetainingCurrent(buildScopedSessionRouteHref({ sessionId, serverId }))} /> };
+            onOpen={() => router.pushRetainingCurrent(conversation)} /> };
     }
     if (!facts?.words) return NOTHING;
     const seq = facts.seq;
     return { waiting: false, line: <OfficeFileLine testID="office-file-answer" mark={<AgentMarkGlyph agentId={facts.agentId} size={16} />}
-        words={facts.words} whole={facts.failed} onClose={() => follow(null)} onOpen={() => router.pushRetainingCurrent(buildScopedSessionRouteHref({
-            sessionId, serverId, ...(seq === null ? {} : { query: { jumpSeq: seq } }),
-        }))} /> };
+        words={facts.words} whole={facts.failed} onClose={() => follow(null)} onOpen={() => router.pushRetainingCurrent(seq === null
+            ? conversation : buildScopedSessionRouteHref({ sessionId, serverId, query: { jumpSeq: seq } }))} /> };
 }
 
 function OfficeFileLine({ testID, mark, words, waiting, whole, onOpen, onClose }: Readonly<{
