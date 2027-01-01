@@ -24,6 +24,7 @@ import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerS
 import { t } from '@/text';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import type { PlanChangeSource } from './planChangeRoute';
+import { planTaskChoiceProps } from './OfferedPlanTasks';
 import { PlanSteps } from './PlanCard';
 import { readPlanStepAgent } from './planStepPresentation';
 import { PlanTaskSave } from './PlanTaskSave';
@@ -82,7 +83,8 @@ function PlanChange({ sessionId, serverId, source, plan }: PlanChangePageProps &
     const current = state.kind === 'changed' ? state.change ?? null : null;
     if (current && current !== shown) setShown(current);
     const using = state.kind === 'saving' && shown !== null;
-    const change = current ?? (using ? shown : null);
+    const choosing = state.kind === 'choosing';
+    const change = current ?? (using || choosing ? shown : null);
 
     const leave = React.useCallback(() => safeRouterBack({ router, fallbackHref: buildScopedSessionRouteHref({ sessionId, serverId }) }), [router, serverId, sessionId]);
     const openTask = React.useCallback((taskId: string) => { const href = taskHref(taskId); if (href) router.push(href as never); }, [router, taskHref]);
@@ -102,17 +104,18 @@ function PlanChange({ sessionId, serverId, source, plan }: PlanChangePageProps &
                 <Text style={styles.reasonWords} numberOfLines={REASON_LINES}>{[reason, suggests].filter(Boolean).join(' ')}</Text>
             </View> : undefined}
             answers={change ? [
-                <RoundButton key="leave" testID="plan-change-leave" size="small" display="secondary" disabled={using} title={t('session.planOutput.leaveAsIs')} onPress={leave} />,
-                <RoundButton key="use" testID="plan-change-use" size="small" loading={using} disabled={using} title={t('session.planOutput.useNewPlan')} action={async () => { await changeJob(stepAgents.draftTasks); }} />,
+                <RoundButton key="leave" testID="plan-change-leave" size="small" display="secondary" disabled={using || choosing} title={t('session.planOutput.leaveAsIs')} onPress={leave} />,
+                <RoundButton key="use" testID="plan-change-use" size="small" loading={using} disabled={using || choosing} title={t('session.planOutput.useNewPlan')} action={async () => { await changeJob(stepAgents.draftTasks); }} />,
             ] : undefined}
         >
+            {choosing ? <PlanTaskSave flat state={state} count={plan.tasks.length} testID="plan-change-state" {...planTaskChoiceProps(save, serverId, 'plan-change-state')} /> : null}
             {change ? <PlanVersionChangeView change={change} onOpenTask={openTask} renderNewTaskAgent={renderNewTaskAgent} testID="plan-change" />
                 : state.kind === 'unsaved' && save.known ? <View style={styles.unread}>
                     <Text style={styles.words}>{t('session.planOutput.changesUnavailable')}</Text>
                     <RoundButton testID="plan-change-again" size="small" display="secondary" title={t('common.retry')} action={compare} />
                 </View>
                 : state.kind === 'unsaved' || (state.kind === 'changed' && state.look !== 'failed') || used ? <ActivitySpinner size="small" color={theme.colors.text.secondary} />
-                : <>
+                : choosing ? null : <>
                     {canCopyPlanTasks(state) ? <PlanSteps steps={steps} leadMark={lead?.mark} renderAgentPicker={stepAgents.renderPicker} /> : null}
                     <PlanTaskSave flat state={state} count={plan.tasks.length} testID="plan-change-state"
                         onOpen={openHref ? () => router.push(openHref as never) : undefined}

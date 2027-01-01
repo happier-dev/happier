@@ -1,4 +1,14 @@
-import type { PiecePictureMark } from '@happier-dev/plugin-ui/presentation';
+import type { PieceGroupInput, PiecePictureMark } from '@happier-dev/plugin-ui/presentation';
+
+/** One of the person's own Tasks about the issue a plan's Task is about. */
+export type PlanTaskChoice = Readonly<{
+    task: Readonly<{ ownerAccountId: string; taskId: string }>;
+    title: string;
+    /** What tells it from the others; missing where it couldn't be read. */
+    facts?: Readonly<{ state: NonNullable<PieceGroupInput['state']>; readiness?: PieceGroupInput['readiness']; updatedAt: number; createdAt: number; sessionId?: string;
+        /** That Session took the Task, so what it finished is ready for review. */
+        atWork?: true }>;
+}>;
 
 /** One phase of the job as it would stand. A job without phases has one without a title. */
 export type PlanVersionPhase = Readonly<{
@@ -37,6 +47,8 @@ export type PlanVersionChange = Readonly<{
 export type PlanTaskSaveState =
     | Readonly<{ kind: 'unsaved' }>
     | Readonly<{ kind: 'saving' }>
+    /** Several of the person's Tasks are about the issue of the plan's Task `title`, and one of them comes into the job. */
+    | Readonly<{ kind: 'choosing'; title: string }>
     /** The reply was lost, so it may have been saved. */
     | Readonly<{ kind: 'unsure' }>
     | Readonly<{ kind: 'checking' }>
@@ -58,4 +70,4 @@ export const canCopyPlanTasks = (state: PlanTaskSaveState) => state.kind === 'ch
 
 /** The Tasks part first needs an answer from the person, so Start waits. */
 export const planTasksHoldStart = (state: PlanTaskSaveState) =>
-    state.kind === 'unsure' || state.kind === 'checking' || state.kind === 'changed' || state.kind === 'deleted';
+    state.kind === 'choosing' || state.kind === 'unsure' || state.kind === 'checking' || state.kind === 'changed' || state.kind === 'deleted';

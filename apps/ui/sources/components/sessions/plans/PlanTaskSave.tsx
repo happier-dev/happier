@@ -26,6 +26,7 @@ function lineFor(state: PlanTaskSaveState, count: number, titles: readonly strin
     switch (state.kind) {
         case 'unsaved': return { icon: 'check-square', title: t('session.planOutput.tasksPreview', { names: titles }) };
         case 'saving': return { icon: 'check-square', title: t('session.planOutput.savingTasks', { count }) };
+        case 'choosing': return { icon: 'check-square', title: state.title, detail: t('plugins.triage.tasks.job.moveWhichIssue') };
         case 'unsure': return { icon: 'warning-circle', title: t('session.planOutput.saveUnsure'), detail: t('session.planOutput.saveUnsureDetail') };
         case 'checking': return { icon: 'check-square', title: t('session.planOutput.checkingSave') };
         case 'absent': return { icon: 'warning-circle', title: t('session.planOutput.notSaved'), detail: t('session.planOutput.notSavedDetail') };
@@ -55,6 +56,9 @@ export function PlanTaskSave(props: Readonly<{
     onSaveAsNew?: () => void | Promise<void>;
     /** Shows what this plan would do to the saved job. Changes nothing. */
     onCompare?: () => void;
+    /** Which of the person's Tasks comes into the job, and the way back out of the question. */
+    choices?: React.ReactNode;
+    onCancelChoice?: () => void;
     testID?: string;
 }>) {
     const styles = stylesheet;
@@ -74,6 +78,8 @@ export function PlanTaskSave(props: Readonly<{
         ? <RoundButton testID={`${testID}-open`} size="small" display="secondary" title={t('session.planOutput.openSavedTasks')} onPress={props.onOpen} /> : null;
     const again = (state.kind === 'absent' || state.kind === 'refused') && props.onSave
         ? <RoundButton testID={`${testID}-again`} size="small" display="secondary" title={t('session.planOutput.saveTasks')} action={async () => { await props.onSave?.(); }} /> : null;
+    const cancel = state.kind === 'choosing' && props.onCancelChoice
+        ? <RoundButton testID={`${testID}-cancel`} size="small" display="secondary" title={t('common.cancel')} onPress={props.onCancelChoice} /> : null;
     const Row = props.flat ? View : PlanCardRule;
     return (
         <Row testID={testID} style={styles.row}>
@@ -84,7 +90,8 @@ export function PlanTaskSave(props: Readonly<{
                     {line.detail ? <Text style={styles.quiet}>{line.detail}</Text> : null}
                 </View>
             </View>
-            {check || again || compare || saveAsNew || open ? <View style={styles.actions}>{check}{again}{compare}{saveAsNew}{open}</View> : null}
+            {state.kind === 'choosing' && props.choices ? <View style={styles.choices}>{props.choices}</View> : null}
+            {cancel || check || again || compare || saveAsNew || open ? <View style={styles.actions}>{cancel}{check}{again}{compare}{saveAsNew}{open}</View> : null}
         </Row>
     );
 }
@@ -118,5 +125,6 @@ const stylesheet = StyleSheet.create((theme) => ({
     text: { flex: 1, minWidth: 0, gap: theme.space.s2 },
     title: { color: theme.colors.text.primary, ...Typography.variant('body', 'semiBold') },
     quiet: { color: theme.colors.text.secondary, ...Typography.variant('body') },
+    choices: { flexBasis: '100%', minWidth: 0 },
     actions: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8, marginLeft: 'auto' },
 }));

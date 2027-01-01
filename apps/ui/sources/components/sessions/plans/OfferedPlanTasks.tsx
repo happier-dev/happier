@@ -4,6 +4,7 @@ import { useOptionalSessionTranscriptSource } from '@/components/sessions/transc
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { t } from '@/text';
 import type { PlanCardProps } from './PlanCard';
+import { PlanTaskChoices } from './PlanTaskChoices';
 import { PlanTaskSave } from './PlanTaskSave';
 import type { usePlanTaskSave } from './usePlanTaskSave';
 
@@ -25,6 +26,14 @@ export function savedPlanTasks(save: ReturnType<typeof usePlanTaskSave> | null |
     return save?.state.kind === 'saved' ? { count: save.state.count, open: <OpenSavedTasks save={save} /> } : undefined;
 }
 
+/** The question which of the person's Tasks a plan's Task is, as the save's row asks it. */
+export function planTaskChoiceProps(save: ReturnType<typeof usePlanTaskSave>, serverId: string | null | undefined, testID: string) {
+    return save.taskChoice ? {
+        choices: <PlanTaskChoices choices={save.taskChoice.choices} serverId={serverId} testID={`${testID}-choice`} onChoose={task => void save.chooseTask(task)} />,
+        onCancelChoice: save.cancelTaskChoice,
+    } : {};
+}
+
 /** The Tasks part of an offered plan, with what the person can do about them. */
 export function OfferedPlanTasks({ save, titles, fromEarlierPlan, onSaveAsNew }: Readonly<{
     save: ReturnType<typeof usePlanTaskSave>;
@@ -42,5 +51,6 @@ export function OfferedPlanTasks({ save, titles, fromEarlierPlan, onSaveAsNew }:
         onCheck={async () => { await save.check(); }}
         onSaveAsNew={onSaveAsNew === undefined ? async () => { await save.saveAsNew(); } : onSaveAsNew ?? undefined}
         onCompare={openChange}
+        {...planTaskChoiceProps(save, save.account?.scope.serverId, 'plan-task-save')}
     />;
 }

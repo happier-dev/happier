@@ -5,15 +5,19 @@ import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest
 import { readRecord } from '../inputs/inputRecords.js';
 import { retainStoredFields } from '../json/retainStoredFields.js';
 import { replaceStoredObject } from '../json/storedReadSchema.js';
+import { sameTriageEntryReference } from '../tasks/entryRefV1.js';
+import type { TaskResourceAddressV1 } from './taskResourceV1.js';
+import { findTodoJobIssueMatchesV1 } from './todoReadinessGraphV1.js';
 import { TaskResourceClientErrorV1, type OpenedTaskResourceV1, type TaskResourceClientV1 } from './taskResourceClientV1.js';
 import type { AccountJsonKvCollectionPort } from './todoActionOperationsV1.js';
-import { bindTodoClaimV1, createTodoItemV1, hasTodoEarlierWorkV1, rememberTodoWorker, resolveTodoStateV1, TodoIndexV1StoredSchema, TodoItemV1StoredSchema, type TodoItemV1 } from './todoSessionLinkV1.js';
+import { bindTodoClaimV1, createTodoItemV1, hasTodoEarlierWorkV1, rememberTodoWorker, resolveTodoStateV1, selectTodoOutsideTakeV1, TodoIndexV1StoredSchema, TodoItemV1StoredSchema, type TodoItemV1 } from './todoSessionLinkV1.js';
 
 type TodoPlan = z.infer<typeof InternalTaskPlanCreateInputSchema>['plan'];
 type Applied = z.infer<typeof InternalTaskPlanCreateAppliedSchema>;
 type Changed = z.infer<typeof InternalTaskPlanChangedSchema>;
 type ReferenceRefusal = { reason: 'task_plan_reference_missing'; taskId: string; referencedTaskId: string };
 type TodoPlanSaveOutput = Applied | Changed | { status: 'refused' | 'uncertain'; reason: string }
+  | { status: 'task_choices'; planTaskId: string; choices: { task: TaskResourceAddressV1; title: string }[] }
   | ({ status: 'refused' } & (ReferenceRefusal | { reason: 'task_has_discussion'; taskId: string }));
 
 const LOOK_UP_IDS_PER_REQUEST = 50;
@@ -29,8 +33,9 @@ const digest = (domain: string, value: unknown) =>
   computeCanonicalDomainSeparatedDigest(`happier.task.plan.${domain}.v1`, [JSON.stringify(value)]);
 const partId = (rootId: string, kind: string, position: number) => `plan-${computeCanonicalDomainSeparatedDigest(
   'happier.task.plan.part.v1', [rootId, kind, String(position)])}`;
-const signature = (kind: string, title: string, details?: string, howTested?: string) =>
-  digest('part-authorship', [kind, title, details ?? null, ...(howTested ? [howTested] : [])]);
+const signature = (kind: string, title: string, details?: string, howTested?: string, about?: TodoItemV1['about']) =>
+  digest('part-authorship', [kind, title, details ?? null, ...(howTested ? [howTested] : []),
+    ...(about === undefined ? [] : [[about.source.pluginId, about.source.localId, about.kindId, about.collisionScope, about.entryId]])]);
 const dependencySignature = (todo: Pick<TodoItemV1, 'blockedBy' | 'planWorker'>) =>
   digest('dependencies', [[...new Set((todo.blockedBy ?? []).map(ref => JSON.stringify(ref)))].sort(), todo.planWorker?.baseFromTaskId ?? null]);
 
@@ -59,6 +64,7 @@ function addressTodoPlan({ sessionId, source, tasks, milestones, copy, joins }: 
     task.baseFromTaskId === undefined ? null : positions.get(task.baseFromTaskId)!,
     ...(milestones?.length ? [task.milestoneId === undefined ? null : phasePositions.get(task.milestoneId)!] : []),
     ...(task.howTested ? [task.howTested] : []),
+    ...(task.about === undefined ? [] : [['about', task.about.source.pluginId, task.about.source.localId, task.about.kindId, task.about.collisionScope, task.about.entryId]]),
   ]);
   // Keep SAVE's digest for existing flat plans, including copies.
   const proposal = digest('authored', milestones?.length
@@ -76,7 +82,8 @@ function buildParts(plan: TodoPlan, rootId: string, grouped: boolean, owner: str
     ...phases.map(part => ({ kind: 'phase' as const, part })),
     ...plan.tasks.map(part => ({ kind: 'task' as const, part })),
   ].map(template => ({ ...template, signature: signature(template.kind, template.part.title, template.part.details,
-    template.kind === 'task' ? template.part.howTested : undefined) }));
+    template.kind === 'task' ? template.part.howTested : undefined,
+    template.kind === 'task' ? template.part.about : undefined) }));
   const counts = (parts: readonly { signature: string }[]) => {
     const counts = new Map<string, number>();
     for (const { signature } of parts) counts.set(signature, (counts.get(signature) ?? 0) + 1);
@@ -85,18 +92,21 @@ function buildParts(plan: TodoPlan, rootId: string, grouped: boolean, owner: str
   const draftCounts = counts(templates);
   const savedCounts = counts(saved?.parts ?? []);
   const bySignature = new Map(saved?.parts.map(part => [part.signature, part]));
+  const savedById = new Map(saved?.parts.map(part => [part.id, part]));
   let nextTask = saved?.nextTask ?? (plan.joins === undefined ? 0 : 1);
   let nextPhase = saved?.nextPhase ?? 0;
   const assigned = templates.map(template => {
-    const previous = draftCounts.get(template.signature) === 1 && savedCounts.get(template.signature) === 1
-      ? bySignature.get(template.signature) : undefined;
     const workId = template.kind === 'task' && template.part.id !== undefined ? workIds?.get(template.part.id) : undefined;
+    const match = workId === undefined ? undefined : savedById.get(workId);
+    const previous = workId !== undefined ? (match?.retained ? undefined : match)
+      : draftCounts.get(template.signature) === 1 && savedCounts.get(template.signature) === 1 ? bySignature.get(template.signature) : undefined;
     const id = previous?.id ?? workId ?? (template.kind === 'phase' ? partId(rootId, 'phase', nextPhase++)
       : grouped ? partId(rootId, 'task', nextTask++) : rootId);
     return { ...template, id, previous };
   });
   const phaseIds = new Map(phases.flatMap(({ id }, position) => id === undefined ? [] : [[id, assigned[position]!.id]]));
-  const taskIds = workIds ?? new Map(plan.tasks.map(({ id }, position) => [id, assigned[phases.length + position]!.id]));
+  const taskIds = new Map(workIds);
+  for (const [position, part] of assigned.slice(phases.length).entries()) taskIds.set(plan.tasks[position]!.id, part.id);
   const parts: DraftPart[] = assigned.map(({ id, kind, signature, previous }, position) => {
     const draft = kind === 'task' ? plan.tasks[position - phases.length]! : undefined;
     const { title, details } = assigned[position]!.part;
@@ -108,8 +118,8 @@ function buildParts(plan: TodoPlan, rootId: string, grouped: boolean, owner: str
       ...createTodoItemV1({ id, title, createdBy: owner,
         ...(parentId === undefined ? {} : { parentId }), ...(kind === 'phase' ? { group: true } : {}),
         ...(details === undefined ? {} : { notes: details }),
+        ...(draft?.about === undefined ? {} : { about: draft.about }),
         ...(draft?.howTested ? { howTested: draft.howTested } : {}),
-        ...(draft?.about ? { about: draft.about } : {}),
         ...(draft?.blockedBy === undefined ? {} : { blockedBy: draft.blockedBy.map(id => taskIds.get(id)!) }),
         ...(work?.state === 'returned' ? { state: 'ready_for_review' } : {}),
       }, now),
@@ -151,20 +161,36 @@ function openPlanKvRow(id: string, row: { value: unknown; version: number }): Pl
   return parsed.success && parsed.data.id === id ? { todo: parsed.data, storedTodo: row.value, version: row.version } : null;
 }
 
-function compareTodoPlan(plan: TodoPlan, rootId: string, owner: string, saved: SavedPlan, rows: Rows, now: number) {
-  const draft = buildParts(plan, rootId, true, owner, now, saved);
+function adoptPlanTask(current: TodoItemV1, proposed: TodoItemV1, now: number): TodoItemV1 {
+  return { ...current, parentId: proposed.parentId, updatedAt: now,
+    ...(proposed.blockedBy === undefined ? {} : { blockedBy: [...(current.blockedBy ?? []), ...proposed.blockedBy.filter(blocker => !current.blockedBy?.includes(blocker))] }),
+    // An Agent chosen on the Task before stays; the plan's own base replaces the former one.
+    ...(proposed.planWorker === undefined ? {} : { planWorker: { ...proposed.planWorker,
+      ...(current.planWorker?.agent === undefined ? {} : { agent: current.planWorker.agent }) } }),
+  };
+}
+
+function compareTodoPlan(plan: TodoPlan, draft: ReturnType<typeof buildParts>, saved: SavedPlan, rows: Rows, now: number) {
   const matched = new Set(draft.parts.map(part => part.id));
   const omitted = saved.parts.filter(part => !matched.has(part.id));
   const changed: TodoItemV1[] = [];
   const proposedConditions: TodoItemV1[] = [];
   const unchanged: string[] = [];
   const dependenciesChanged: string[] = [];
+  const detailsChanged: string[] = [];
   const moved: string[] = [];
   const authored = new Map<string, Pick<SavedPart, 'dependencies' | 'parentId'>>();
   for (const part of draft.parts) {
     const row = rows.get(part.id);
     if (!part.previous) {
-      changed.push(part.todo);
+      if (!row) changed.push(part.todo);
+      else {
+        const next = adoptPlanTask(row.todo, { ...part.todo, parentId: row.todo.parentId ?? part.todo.parentId }, now);
+        const changesBlockers = dependencySignature(next) !== dependencySignature(row.todo);
+        if (next.parentId !== row.todo.parentId) moved.push(part.id);
+        if (changesBlockers) dependenciesChanged.push(part.id);
+        if (next.parentId !== row.todo.parentId || changesBlockers) changed.push(next);
+      }
     } else if (row) {
       const current = row.todo;
       const desired = part.todo;
@@ -172,22 +198,28 @@ function compareTodoPlan(plan: TodoPlan, rootId: string, owner: string, saved: S
       const hasBegun = underWay(current);
       const ownsDependencies = !hasBegun && dependencySignature(current) === part.previous.dependencies;
       const ownsParent = current.parentId === part.previous.parentId;
-      const changeDependencies = ownsDependencies && dependencies !== part.previous.dependencies;
+      const changeDetails = !part.previous.retained && part.signature !== part.previous.signature;
+      const appendRetainedDependencies = part.previous.retained && dependencies !== part.previous.dependencies;
+      const revisedConditions = appendRetainedDependencies || (changeDetails && !ownsDependencies)
+        ? adoptPlanTask(current, desired, now) : desired;
+      const changeDependencies = (ownsDependencies || changeDetails || appendRetainedDependencies)
+        && dependencySignature(revisedConditions) !== dependencySignature(current);
       const changeParent = ownsParent && desired.parentId !== current.parentId;
       authored.set(part.id, {
-        dependencies: ownsDependencies ? dependencies : part.previous.dependencies,
+        dependencies: ownsDependencies || appendRetainedDependencies ? dependencies : part.previous.dependencies,
         parentId: ownsParent ? desired.parentId : part.previous.parentId,
       });
-      const baseFromTaskId = desired.planWorker?.baseFromTaskId;
+      const baseFromTaskId = revisedConditions.planWorker?.baseFromTaskId;
       const agent = current.planWorker?.agent;
       const planWorker = baseFromTaskId === undefined && agent === undefined ? undefined : {
         ...(baseFromTaskId === undefined ? {} : { baseFromTaskId }), ...(agent === undefined ? {} : { agent }),
       };
       const next = { ...current, updatedAt: now,
-        ...(changeDependencies ? { blockedBy: desired.blockedBy, planWorker } : {}),
+        ...(changeDependencies ? { blockedBy: revisedConditions.blockedBy, planWorker } : {}),
         ...(changeParent ? { parentId: desired.parentId } : {}),
+        ...(changeDetails ? { title: desired.title, notes: desired.notes, howTested: desired.howTested } : {}),
       };
-      if (changeDependencies || changeParent) changed.push(next);
+      if (changeDependencies || changeParent || changeDetails) changed.push(next);
       // Preserve underway work, but let the graph writer see newly proposed conditions before accepting the revision.
       if (hasBegun && desired.blockedBy?.length
         && dependencySignature({ blockedBy: desired.blockedBy, planWorker: current.planWorker }) !== part.previous.dependencies) {
@@ -195,7 +227,8 @@ function compareTodoPlan(plan: TodoPlan, rootId: string, owner: string, saved: S
       }
       if (changeDependencies) dependenciesChanged.push(part.id);
       if (changeParent) moved.push(part.id);
-      if (!changeDependencies && !changeParent && !hasBegun) unchanged.push(part.id);
+      if (changeDetails) detailsChanged.push(part.id);
+      if (!changeDependencies && !changeParent && !changeDetails && !hasBegun) unchanged.push(part.id);
     } else {
       authored.set(part.id, { dependencies: part.previous.dependencies, parentId: part.previous.parentId });
     }
@@ -221,9 +254,12 @@ function compareTodoPlan(plan: TodoPlan, rootId: string, owner: string, saved: S
   }
   const present = new Set(draft.parts.filter(part => !part.previous || rows.get(part.id)).map(part => part.id));
   const comparison = {
-    added: plan.tasks.flatMap(({ id }, position) => draft.parts[(plan.milestones?.length ?? 0) + position]!.previous ? [] : [id]),
+    added: plan.tasks.flatMap(({ id }, position) => {
+      const part = draft.parts[(plan.milestones?.length ?? 0) + position]!;
+      return !part.previous && !rows.has(part.id) ? [id] : [];
+    }),
     addedPhases: (plan.milestones ?? []).flatMap((_phase, position) => draft.parts[position]!.previous ? [] : [position]),
-    removable, unchanged, dependenciesChanged, moved,
+    removable, unchanged, dependenciesChanged, moved, ...(detailsChanged.length ? { detailsChanged } : {}),
     underWay: saved.parts.flatMap(({ id }) => {
       const row = rows.get(id);
       return row && underWay(row.todo) ? [id] : [];
@@ -237,9 +273,10 @@ function recordPart(part: Pick<DraftPart, 'id' | 'signature' | 'todo'>, version:
     ...(part.todo.parentId === undefined ? {} : { parentId: part.todo.parentId }) };
 }
 
-export async function executeTodoPlanSaveV1({ plan, lookUpOnly, scope, port, resources, requireCurrent, pressingPerson, validate, mutate }: Readonly<{
+export async function executeTodoPlanSaveV1({ plan, lookUpOnly, scope, port, resources, requireCurrent, pressingPerson, readOutsideCandidates, validate, mutate }: Readonly<{
   plan: TodoPlan; lookUpOnly: boolean; scope: InternalTaskScope; port: AccountJsonKvCollectionPort;
   pressingPerson?: string;
+  readOutsideCandidates: () => Promise<readonly (PlanRow & { ownerAccountId: string })[]>;
   resources: Pick<TaskResourceClientV1, 'list' | 'savePlanBatch'> | null; requireCurrent: () => void;
   validate: (rows: readonly TodoItemV1[], context?: { joined: TodoItemV1 } | { removed: ReadonlySet<string>; missing: readonly string[] }) =>
     Promise<{ reason: string } | ReferenceRefusal | undefined>;
@@ -292,33 +329,42 @@ export async function executeTodoPlanSaveV1({ plan, lookUpOnly, scope, port, res
   };
 
   type IndexRow = Awaited<ReturnType<AccountJsonKvCollectionPort['read']>>;
-  const saveInitial = async ({ draft, address, initial, indexRow, privatePlans, joined, existingJob }: {
+  const saveInitial = async ({ draft, address, initial, indexRow, privatePlans, joined, existingJob, adopted }: {
     draft: TodoPlan; address: ReturnType<typeof addressTodoPlan>; initial: ReturnType<typeof buildParts>; indexRow: IndexRow;
-    privatePlans?: Record<string, unknown>; joined?: PlanRow | null; existingJob?: PlanRow;
+    privatePlans?: Record<string, unknown>; joined?: PlanRow | null; existingJob?: PlanRow; adopted?: ReadonlyMap<string, PlanRow>;
   }) => {
     const { rootId, jobTaskId, proposal } = address;
     const initialIds = [...new Set([rootId, ...initial.parts.map(({ id }) => id)])];
     const index = indexRow.value === null ? { undoneOrder: [], completedOrder: [] } : TodoIndexV1StoredSchema.parse(indexRow.value);
-    const rows = initial.parts.map(part => part.todo);
+    const partsToSave = initial.parts.map(part => {
+      const previous = adopted?.get(part.id)?.todo;
+      if (!previous) return part;
+      return { ...part, todo: adoptPlanTask(previous, part.todo, now) };
+    });
+    const rows = partsToSave.map(part => part.todo);
     if (jobTaskId !== undefined) rows.unshift(existingJob?.todo ?? createTodoItemV1({ id: rootId, title: draft.title ?? draft.tasks[0]?.title
       ?? draft.milestones![0]!.title, group: true, createdBy: scope.accountId, owner: draft.owner ?? pressingPerson }, now));
     const root = rows[0]!;
-    const origin = (existingJob ?? joined)?.todo.planOrigin;
+    const origin = (existingJob ?? joined ?? (draft.joins === undefined ? undefined : adopted?.get(draft.joins)))?.todo.planOrigin;
     const source = origin?.source ?? draft.source;
     if (!existingJob) rows[0] = { ...root, title: draft.copy ? `${root.title} (2)` : root.title,
       planOrigin: { sessionId: origin?.sessionId ?? draft.sessionId,
         source: source.kind === 'session_work' ? { ...source, id: rootId } : source, digest: proposal } };
     const joinedPart = joined && { ...joined.todo, parentId: rootId };
-    const refusal = await validate(joinedPart ? [...rows, joinedPart] : rows, joined ? { joined: joined.todo } : undefined);
+    const refusal = await validate(joinedPart ? [...rows, joinedPart] : rows, adopted?.size
+      ? { removed: new Set(), missing: [] } : joined ? { joined: joined.todo } : undefined);
     if (refusal) return { refusal };
-    const writes: { todo: TodoItemV1; current?: PlanRow }[] = rows.map(todo => ({ todo, current: todo.id === rootId ? existingJob : undefined }));
-    let undoneOrder = [...index.undoneOrder, ...initialIds.filter(id => id !== existingJob?.todo.id)];
-    const parts = privatePlans === undefined ? [] : initial.parts.map(part => recordPart(part, 0));
+    const writes: { todo: TodoItemV1; current?: PlanRow }[] = rows.map(todo => ({ todo, current: todo.id === rootId ? existingJob : adopted?.get(todo.id) }));
+    let undoneOrder = [...index.undoneOrder, ...initialIds.filter(id => id !== existingJob?.todo.id && !index.undoneOrder.includes(id))];
+    const parts = privatePlans === undefined ? [] : initial.parts.map(part => {
+      const previous = adopted?.get(part.id);
+      return { ...recordPart(part, (previous?.version ?? -1) + 1), ...(previous ? { retained: true as const } : {}) };
+    });
     if (joined && joinedPart) {
       const id = joinedPart.id;
       writes.push({ todo: joinedPart, current: joined });
       undoneOrder = [...index.undoneOrder.filter(taskId => taskId !== id), rootId,
-        ...(joinedPart.done ? [] : [id]), ...initial.parts.map(part => part.id)];
+        ...(joinedPart.done ? [] : [id]), ...initial.parts.filter(part => !index.undoneOrder.includes(part.id)).map(part => part.id)];
       // This part came from the person, outside authored matching and removal.
       parts.push({ ...recordPart({ id, signature: signature('joined', id), todo: joinedPart }, joined.version + 1), retained: true });
     }
@@ -329,10 +375,10 @@ export async function executeTodoPlanSaveV1({ plan, lookUpOnly, scope, port, res
     const saved: SavedPlan = { digest: proposal, nextTask: initial.nextTask, nextPhase: initial.nextPhase, parts };
     const nextIndex = { version: indexRow.version, value: privatePlans === undefined || jobTaskId === undefined ? indexValue
       : { ...indexValue, savedPlans: { ...privatePlans, [rootId]: saved } } };
-    const existing = (existingJob ?? joined)?.opened;
+    const existing = [existingJob, joined, ...(adopted?.values() ?? [])].find(row => row?.opened?.dataKey)?.opened;
     let results: readonly { key: string }[];
     // Account storage can't seal a Task under the key it is shared with.
-    if (resources && existing?.dataKey) {
+    if (resources && existing) {
       try {
         ({ results } = await resources.savePlanBatch({
           root: existing, writes: writes.map(({ todo, current }) => ({ todo, current: current?.opened })), checks: [], removals: [], index: nextIndex,
@@ -348,7 +394,8 @@ export async function executeTodoPlanSaveV1({ plan, lookUpOnly, scope, port, res
       results = written.results;
     }
     const keys = new Set(results.map(({ key }) => key));
-    return { complete: [...writes.map(({ todo }) => taskKey(todo.id)), INDEX_KEY].every(key => keys.has(key)) };
+    return { complete: [...writes.map(({ todo }) => taskKey(todo.id)), INDEX_KEY].every(key => keys.has(key)),
+      todos: new Map(writes.map(({ todo }) => [todo.id, todo])) };
   };
 
   const workSource = plan.source.kind === 'session_work';
@@ -475,8 +522,60 @@ export async function executeTodoPlanSaveV1({ plan, lookUpOnly, scope, port, res
     return { indexRow, privatePlans, saved, rows, root: found.get(rootId), joined: joins === undefined ? undefined : rows.get(joins) };
   };
 
+  const matchOutsideParts = async (draft: ReturnType<typeof buildParts>, targetJobId?: string, joined?: PlanRow | null, saved?: SavedPlan) => {
+    const proposed = plan.tasks.filter((task, position) => task.about !== undefined && !draft.parts[phaseCount + position]?.previous);
+    const candidates = proposed.length === 0 ? [] : await readOutsideCandidates();
+    const loose = joined == null ? candidates : candidates.filter(row => row.todo.id !== joined.todo.id);
+    const looseIssues: NonNullable<TodoItemV1['about']>[] = [];
+    const adopted = new Map<string, PlanRow>();
+    const adoptedIds = new Map<string, string>();
+    const reserved = new Set(draft.parts.flatMap(part => part.previous ? [part.id] : []));
+    const savedPartsById = new Map(saved?.parts.map(part => [part.id, part]));
+    for (const task of proposed) {
+      const about = task.about!;
+      const inJob = targetJobId === undefined ? [] : findTodoJobIssueMatchesV1(candidates, scope.accountId, targetJobId, about);
+      if (!inJob) return { refusal: { status: 'refused' as const, reason: 'task_parent_unreadable' } };
+      const explicitlyJoined = joined && !reserved.has(joined.todo.id) && !joined.todo.done
+        && joined.todo.about && sameTriageEntryReference(joined.todo.about, about)
+        ? { ...joined, ownerAccountId: scope.accountId } : undefined;
+      const inJobAvailable = inJob.filter(row => {
+        if (reserved.has(row.todo.id)) return false;
+        const part = savedPartsById.get(row.todo.id);
+        return part === undefined || (!underWay(row.todo) && row.version === part.version);
+      });
+      const savedMatch = saved?.parts.find(part => !part.retained && inJobAvailable.some(row => row.todo.id === part.id));
+      const priorRow = savedMatch && inJobAvailable.find(row => row.todo.id === savedMatch.id);
+      const mayTakeLoose = !explicitlyJoined && inJob.length === 0
+        && !looseIssues.some(issue => sameTriageEntryReference(issue, about));
+      const selection = mayTakeLoose
+        ? selectTodoOutsideTakeV1(loose.filter(row => !reserved.has(row.todo.id)), scope.accountId, about, undefined, { looseOnly: true })
+        : undefined;
+      const matches = explicitlyJoined ? [explicitlyJoined] : priorRow ? [priorRow] : selection === undefined ? inJobAvailable
+        : selection.kind === 'choices' ? selection.candidates : selection.kind === 'selected' ? [selection.candidate] : [];
+      const useTask = Object.hasOwn(plan.useTasks ?? {}, task.id) ? plan.useTasks?.[task.id] : undefined;
+      if (selection?.kind === 'choices' && pressingPerson === undefined) {
+        looseIssues.push(about);
+        continue;
+      }
+      if (matches.length > 1 && useTask === undefined && pressingPerson !== undefined) return { refusal: {
+        status: 'task_choices' as const, planTaskId: task.id,
+        choices: matches.map(({ todo, ownerAccountId }) => ({ task: { ownerAccountId, taskId: todo.id }, title: todo.title })),
+      } };
+      const row = useTask === undefined ? matches[0] : matches.find(({ todo, ownerAccountId }) =>
+        useTask.taskId === todo.id && useTask.ownerAccountId === ownerAccountId);
+      if (useTask !== undefined && !row) return { refusal: { status: 'refused' as const, reason: 'task_conflict' } };
+      if (!row) continue;
+      if (explicitlyJoined || selection !== undefined) looseIssues.push(about);
+      reserved.add(row.todo.id);
+      adopted.set(row.todo.id, row);
+      adoptedIds.set(task.id, row.todo.id);
+    }
+    return { adopted, adoptedIds };
+  };
+
   const existing = async (state: Awaited<ReturnType<typeof inspect>>, canWrite: boolean): Promise<TodoPlanSaveOutput | null> => {
-    const { indexRow, privatePlans, saved, rows, root, joined } = state;
+    const { indexRow, privatePlans, saved, rows: savedRows, root, joined } = state;
+    const rows = new Map(savedRows);
     if (root === undefined || root === 'deleted') {
       if (root === 'deleted' || initialIds.some(id => rows.has(id)) || (saved && (!lookUpOnly || rows.size > 0))
         || joined?.todo.parentId === rootId) return refuse('task_plan_deleted');
@@ -500,7 +599,12 @@ export async function executeTodoPlanSaveV1({ plan, lookUpOnly, scope, port, res
     if (!saved || saved.digest !== root.todo.planOrigin?.digest) return refuse('task_plan_version_unavailable');
     if ([...rows.values()].some(row => !row)) return refuse('task_content_unavailable');
 
-    const compared = compareTodoPlan(plan, rootId, scope.accountId, saved, rows, Date.now());
+    let draft = buildParts(plan, rootId, true, scope.accountId, now, saved);
+    const match = await matchOutsideParts(draft, rootId, undefined, saved);
+    if (match.refusal) return match.refusal;
+    for (const [id, row] of match.adopted) rows.set(id, row);
+    if (match.adoptedIds.size) draft = buildParts(plan, rootId, true, scope.accountId, now, saved, match.adoptedIds);
+    const compared = compareTodoPlan(plan, draft, saved, rows, now);
     const review = digest('review', [proposal, indexRow.version, [...rows].map(([id, row]) => [id, row!.version] as const)
       .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)]);
     changed.comparison = { review, ...compared.comparison };
@@ -519,6 +623,7 @@ export async function executeTodoPlanSaveV1({ plan, lookUpOnly, scope, port, res
       const baseline = part.previous && version !== part.previous.version ? part.previous.version : version ?? -1;
       return replaceStoredObject(savedPart.shape, part.previous, {
         ...recordPart(part, baseline + (writtenIds.has(part.id) ? 1 : 0)), ...compared.authored.get(part.id),
+        ...(part.previous?.retained || (!part.previous && match.adopted.has(part.id)) ? { retained: true } : {}),
       });
     });
     const retained = compared.omitted.filter(part => !remove.has(part.id)).map(part => ({ ...part, retained: true as const }));
@@ -527,7 +632,8 @@ export async function executeTodoPlanSaveV1({ plan, lookUpOnly, scope, port, res
     });
     const index = TodoIndexV1StoredSchema.parse(indexRow.value);
     const indexValue = retainStoredFields(indexRow.value, index, {
-      undoneOrder: [...index.undoneOrder.filter(id => !remove.has(id)), ...compared.changed.filter(todo => !rows.has(todo.id)).map(todo => todo.id)],
+      undoneOrder: [...index.undoneOrder.filter(id => !remove.has(id)),
+        ...compared.changed.filter(todo => !index.undoneOrder.includes(todo.id) && (!rows.has(todo.id) || match.adopted.has(todo.id))).map(todo => todo.id)],
       completedOrder: index.completedOrder.filter(id => !remove.has(id)),
     });
     const versions = [...rows].map(([taskId, row]) => ({ taskId, expectedVersion: row!.version }));
@@ -559,12 +665,17 @@ export async function executeTodoPlanSaveV1({ plan, lookUpOnly, scope, port, res
     const state = await inspect();
     const before = await existing(state, !lookUpOnly);
     if (before) return before;
-    const { indexRow, privatePlans, joined } = state;
-    const written = await saveInitial({ draft: plan, address, initial, indexRow, privatePlans, joined });
+    const { indexRow, privatePlans } = state;
+    const match: Awaited<ReturnType<typeof matchOutsideParts>> = jobTaskId === undefined || workSource ? { adopted: new Map<string, PlanRow>(), adoptedIds: new Map<string, string>() }
+      : await matchOutsideParts(initial, undefined, state.joined);
+    if (match.refusal) return match.refusal;
+    const { adopted, adoptedIds } = match;
+    const joined = state.joined && !adopted.has(state.joined.todo.id) ? state.joined : undefined;
+    const parts = adopted.size === 0 ? initial : buildParts(plan, rootId, true, scope.accountId, now, undefined, adoptedIds);
+    const written = await saveInitial({ draft: plan, address, initial: parts, indexRow, privatePlans, joined, adopted });
     if (written.refusal) return { status: 'refused', ...written.refusal };
     if (!written.conflicts) {
-      const todos = new Map(initial.parts.map(({ id, todo }) => [id, todo]));
-      return written.complete ? applied(initial.parts.map(({ id }) => id), id => todos.get(id), jobTaskId)
+      return written.complete ? applied(parts.parts.map(({ id }) => id), id => written.todos.get(id), jobTaskId)
         : { status: 'uncertain', reason: 'task_receipt_incomplete' };
     }
     const conflictingTasks = written.conflicts.filter(key => key !== INDEX_KEY);
@@ -573,7 +684,8 @@ export async function executeTodoPlanSaveV1({ plan, lookUpOnly, scope, port, res
       if (latest) return latest;
       // A new key conflicted and now reads absent: Home has its tombstone.
       const editedOriginal = joins !== undefined && conflictingTasks.every(key => key === taskKey(joins));
-      return refuse(editedOriginal ? 'task_conflict' : 'task_plan_deleted');
+      return refuse(editedOriginal || conflictingTasks.some(key => [...adopted.keys()].some(id => taskKey(id) === key))
+        ? 'task_conflict' : 'task_plan_deleted');
     }
   }
   return refuse('task_conflict');

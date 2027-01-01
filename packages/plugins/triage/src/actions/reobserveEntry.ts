@@ -1,5 +1,5 @@
 import { indexTriageAdmittedSourcesV1, readAccountDataSourceRecordsV1, type AccountDataSourceReadOptionsV1 } from '../corpus/configuration/accountDataSources.js';
-import { admitSourceFacts } from '@happier-dev/triage-protocol/v1';
+import { admitSourceFacts, triageTaskStatusCategoryV1 } from '@happier-dev/triage-protocol/v1';
 import type { TriageDataActionContext } from './dataContext.js';
 import { PluginError, type PluginCancellationOptions, type JsonValue } from '@happier-dev/plugin-sdk';
 import { throwIfAborted } from '@happier-dev/plugin-sdk/async';
@@ -22,7 +22,7 @@ import {
   type CorpusQualificationRejectionV1,
 } from '../corpus/fold/qualify.js';
 import { bindCorpusCollections } from '../corpus/collections/bindCorpusCollections.js';
-import { admitConfiguredEntrySourceRow, readConfiguredEntrySourceRow } from '../corpus/configuration/readConfiguredSourceRows.js';
+import { admitConfiguredEntrySourceRow, readActiveConfiguredSourceRows, readConfiguredEntrySourceRow } from '../corpus/configuration/readConfiguredSourceRows.js';
 import { readExactConfiguredSourceInstanceRow } from '../corpus/configuration/administerConfiguredSourceInstance.js';
 import { sameConfiguredSourceAuthority } from '../corpus/configuration/configuredSourceAuthority.js';
 import { disconnectedSourceError, sourceResourceReadError, triageExactReadContentWithheldError } from '../sourceResourceFailure.js';
@@ -36,6 +36,8 @@ import {
   type TriageSourceSnapshotV1,
 } from './listEntries.js';
 import type {
+  TriageReobserveDispatchInputV1,
+  TriageReobserveDispatchResultV1,
   TriageReobserveEntryActionInputV1,
   TriageReobserveEntryActionResultV1,
 } from './reobserveEntryProtocol.js';
@@ -189,6 +191,27 @@ type TriageReobserveEntryContext = Pick<TriageDataActionContext, 'requestId' | '
   services: Pick<TriageDataActionContext['services'], 'actions' | 'storage' | 'targetedContributions'>;
 }>;
 
+function reobserveDeps(context: TriageReobserveEntryContext) {
+  return {
+    requestId: context.requestId,
+    readSourceSnapshot: async (options?: PluginCancellationOptions) => {
+      const observation = context.services.targetedContributions.observeForSelf(
+        TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1,
+        { onInvalidated: () => {} },
+      );
+      try {
+        return await observation.readCurrent(options);
+      } finally {
+        observation.dispose();
+      }
+    },
+    executeGet: (async (operation, getInput, options) => admitSourceFacts(await context.services.actions
+      .executeAdmittedTargetedOperation(operation, getInput, options ?? {}))) satisfies TriageAdmittedGetExecutorV1,
+    nowMs: () => Date.now(),
+    ...(context.signal ? { signal: context.signal } : {}),
+  };
+}
+
 export async function reobserveTriageEntryForAction(
   input: TriageReobserveEntryActionInputV1,
   context: TriageReobserveEntryContext,
@@ -202,7 +225,7 @@ export async function reobserveTriageEntryForAction(
   const { sourceInstances } = bindCorpusCollections(requireTriageAccountStorage(context));
   return await reobserveTriageEntry(input, {
     ...options,
-    requestId: context.requestId,
+    ...reobserveDeps(context),
     readConfiguredInstance: async (_sourceInstanceId, options) => {
       if (input.configuredSource !== undefined) {
         const configured = input.configuredSource;
@@ -213,29 +236,53 @@ export async function reobserveTriageEntryForAction(
       const row = await readConfiguredEntrySourceRow(sourceInstances, input, options);
       return admitConfiguredEntrySourceRow(row, input.entryRef.source, input.forSessionPullRequest)?.value.configured ?? null;
     },
-    readSourceSnapshot: async (options) => {
-      const observation = context.services.targetedContributions.observeForSelf(
-        TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1,
-        { onInvalidated: () => {} },
-      );
-      try {
-        return await observation.readCurrent(options);
-      } finally {
-        observation.dispose();
-      }
-    },
-    executeGet: async (operation, getInput, options) => admitSourceFacts(await context.services.actions
-      .executeAdmittedTargetedOperation(operation, getInput, options ?? {})),
-    nowMs: () => Date.now(),
-    ...(context.signal ? { signal: context.signal } : {}),
   });
 }
 
 export function createTriageReobserveEntryActionHandler(): (
-  input: TriageReobserveEntryActionInputV1,
+  input: TriageReobserveDispatchInputV1,
   context: TriageReobserveEntryContext,
-) => Promise<TriageReobserveEntryActionResultV1> {
+) => Promise<TriageReobserveDispatchResultV1> {
   return async (input, context) => {
+    if ('blockers' in input) {
+      const { sourceInstances } = bindCorpusCollections(requireTriageAccountStorage(context));
+      const deps = reobserveDeps(context);
+      const options = context.signal ? { signal: context.signal } : undefined;
+      const snapshot = await deps.readSourceSnapshot(options);
+      const sources = indexTriageAdmittedSourcesV1(snapshot.contributions);
+      const { rows } = await readActiveConfiguredSourceRows(sourceInstances, {
+        ...options, accountDataSources: readAccountDataSourceRecordsV1(sources),
+      });
+      const bySource = new Map<string, TriageConfiguredSourceInstanceV1[]>();
+      for (const { configured } of rows) {
+        const source = renderSourceQualifiedId(configured.instance.source);
+        const eligible = bySource.get(source);
+        if (eligible) eligible.push(configured);
+        else bySource.set(source, [configured]);
+      }
+      const states = await Promise.all(input.blockers.map(async entryRef => {
+        const configuredInstances = bySource.get(renderSourceQualifiedId(entryRef.source)) ?? [];
+        const observed = await Promise.all(configuredInstances.map(async configured => {
+          try {
+            const result = await reobserveTriageEntry({ entryRef, sourceInstanceId: configured.instance.sourceInstanceId, summaryOnly: true }, {
+              ...deps,
+              readSourceSnapshot: async () => snapshot,
+              readConfiguredInstance: async () => configured,
+            });
+            if (result.kind !== 'observed' || result.observation.outcome.kind !== 'present') return null;
+            const category = triageTaskStatusCategoryV1(result.observation.outcome.snapshot.state);
+            if (category === null) return null;
+            return category === 'completed' || category === 'canceled' ? 'closed' as const : 'open' as const;
+          } catch {
+            throwIfAborted(context.signal);
+            return null;
+          }
+        }));
+        const known = new Set(observed.filter(state => state !== null));
+        return known.size === 1 ? [...known][0]! : null;
+      }));
+      return { kind: 'blocker_states', states };
+    }
     const result = await reobserveTriageEntryForAction(input, context);
     if (result.kind === 'present_content_withheld') {
       if (input.forSessionPullRequest) throw triageExactReadContentWithheldError(result.reason);

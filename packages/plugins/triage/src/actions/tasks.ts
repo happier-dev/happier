@@ -17,6 +17,7 @@ import { renderSourceQualifiedId, sameTriageEntryReference, sameTriageSourceIden
 import { qualifySourceObservation } from '../corpus/fold/qualify.js';
 import { TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1 } from '../targetedContributions.js';
 import { requireTriageAccountStorage } from '../requiredAccountStorage.js';
+import { createInternalTask } from '../internalTasks/source.js';
 import { isTriageHostActionCaller } from './callerSource.js';
 import type {
     TriageCreateTaskActionInputV1,
@@ -143,11 +144,21 @@ async function writeTask(request: TaskWriteRequest, context: TriageDataActionCon
             if (request.input.initialStatusId !== undefined && kind.taskCapabilities?.initialStatuses === undefined) {
                 return { kind: 'refused', reason: 'unsupportedField' };
             }
-            return await invokeWrite(() => context.services.actions.executeAdmittedTargetedOperation(operation, {
-                v: 1, instance: configured, kindId: request.input.kindId, fields: request.input.fields,
+            const createInput = {
+                v: 1 as const, instance: configured, kindId: request.input.kindId, fields: request.input.fields,
                 ...(request.input.placeId === undefined ? {} : { placeId: request.input.placeId }),
                 ...(request.input.initialStatusId === undefined ? {} : { initialStatusId: request.input.initialStatusId }),
-            }, options));
+            };
+            const nativeJob = sameTriageSourceIdentity(address.source, INTERNAL_TASK_SOURCE_V1)
+                && createInput.fields.parent != null && isInternalTaskReferenceV1(createInput.fields.parent);
+            const about = request.input.about ?? (nativeJob ? request.input.originError?.entryRef : undefined);
+            if (about !== undefined) {
+                if (!nativeJob || isInternalTaskReferenceV1(about)) {
+                    return { kind: 'refused', reason: 'unsupportedField' };
+                }
+                return await invokeWrite(() => createInternalTask(createInput, context, about));
+            }
+            return await invokeWrite(() => context.services.actions.executeAdmittedTargetedOperation(operation, createInput, options));
         }
         const entry = request.input.entryRef;
         let lastKnownLocator = request.input.lastKnownLocator;

@@ -1,8 +1,10 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { PIECE_GROUP_ORDER, type PieceGroup } from '@happier-dev/plugin-ui/components';
-import { usePluginSurfaceVisible } from '@happier-dev/plugin-ui';
+import { usePluginHostApi, usePluginSurfaceVisible } from '@happier-dev/plugin-ui';
 import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
+import { internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1 } from '../../../internalTasks/identity.js';
 import { triageEntryRowKey } from '../../../projection/listWindow.js';
+import { internalTaskRef } from '../../../internalTasks/source.js';
 import type { TriageListSessionReads } from '../../list/useListSessionActivity.js';
 import { buildTriageJobContext, EMPTY_TRIAGE_JOB_CONTEXT, projectJobInventoryRemoval, type TriageJobContext, type TriageJobModel, type TriageJobTask } from './jobModel.js';
 import { useTriageJobActivity, type TriageJobPieceActivity } from './useTriageJobActivity.js';
@@ -39,15 +41,51 @@ export function useTriageJob(input: Readonly<{
   const visible = usePluginSurfaceVisible() && input.presented !== false;
   const entry = input.entryRef;
   const authority = input.inventory?.authority;
-  const inventory = input.inventory?.list;
+  const localInventory = input.inventory?.list;
+  const host = usePluginHostApi();
   const previous = useRef<{ authority: typeof authority; raw: TriageJobContext; context: TriageJobContext } | undefined>(undefined);
-  const raw = useMemo(() => {
-    if (entry === null || inventory === undefined) return EMPTY_TRIAGE_JOB_CONTEXT;
-    const prior = previous.current;
-    return buildTriageJobContext(inventory, entry, {
-      previous: prior !== undefined && prior.authority === authority ? prior.raw : undefined,
-    });
-  }, [authority, entry, inventory]);
+  const local = useMemo(() => entry === null || localInventory === undefined ? EMPTY_TRIAGE_JOB_CONTEXT
+    : buildTriageJobContext(localInventory, entry, { previous: previous.current?.authority === authority ? previous.current?.raw : undefined }),
+  [authority, entry, localInventory]);
+  const job = local.parent ?? local.model ?? local.job;
+  const hasOutsideWaits = job !== null && [job.root, ...job.pieces, ...job.phases.flatMap(phase => phase.task ? [phase.task] : [])]
+    .some(task => task.blockers.some(blocker => !isInternalTaskReferenceV1(blocker)));
+  const jobId = job?.root.ref.entryId;
+  const jobOwner = job && localInventory ? internalTaskOwnerAccountIdV1(job.root.ref, localInventory.scope.accountId) : null;
+  const [outside, setOutside] = useState<Readonly<{
+    authority: typeof authority;
+    local: NonNullable<typeof localInventory>;
+    jobId: string;
+    jobOwner: string;
+    todos: NonNullable<typeof localInventory>['todos'];
+  }>>();
+  useEffect(() => {
+    if (!visible || !hasOutsideWaits || !localInventory || jobId === undefined || jobOwner === null) return;
+    const controller = new AbortController();
+    void host.executeAction('tasks.internal.list', {
+      descendantsOf: { taskId: jobId, ownerAccountId: jobOwner }, includeAutomationReadiness: true,
+    }, { signal: controller.signal }).then(result => {
+      if (controller.signal.aborted || result.status !== 'ok' || result.scope.serverId !== localInventory.scope.serverId
+        || result.scope.accountId !== localInventory.scope.accountId) return;
+      setOutside({ authority, local: localInventory, jobId, jobOwner, todos: result.todos });
+    }, () => { /* Keep the local inventory available if the exact observation cannot finish. */ });
+    return () => controller.abort();
+  }, [authority, hasOutsideWaits, host, jobId, jobOwner, localInventory, visible]);
+
+  const inventory = useMemo(() => {
+    if (!localInventory || outside?.local !== localInventory || outside.authority !== authority
+      || outside.jobId !== jobId || outside.jobOwner !== jobOwner) return localInventory;
+    const key = (todo: NonNullable<typeof localInventory>['todos'][number]) =>
+      triageEntryRowKey(internalTaskRef(todo.id, todo.ownerAccountId ?? localInventory.scope.accountId, localInventory.scope.accountId));
+    const observed = new Map(outside.todos.map(todo => [key(todo), todo]));
+    return { ...localInventory, todos: localInventory.todos.map(todo => {
+      const fresh = observed.get(key(todo));
+      return fresh && fresh.version === todo.version ? { ...todo, readiness: fresh.readiness } : todo;
+    }) };
+  }, [authority, jobId, jobOwner, localInventory, outside]);
+  const raw = useMemo(() => entry === null || inventory === undefined || inventory === localInventory ? local
+    : buildTriageJobContext(inventory, entry, { previous: local }),
+  [entry, inventory, local, localInventory]);
   // The parent graph already contains the opened phase's pieces, so both views share one activity join.
   const activity = useTriageJobActivity(visible ? raw.parent ?? raw.model ?? raw.job : null, input.listSessionReads);
   const context = useMemo(() => {
@@ -82,5 +120,5 @@ export function useTriageJob(input: Readonly<{
   }, [activity, entry, refresh]);
   return { ...context, shown, setRemoved, refreshStartModel: removed.length === 0 ? undefined : refreshModel,
     activity, pending: input.inventory?.pending ?? false, failed: input.inventory?.failed ?? false,
-    retry: input.inventory?.retry, firstReadFailure: input.inventory?.firstReadFailure, lastRead: inventory };
+    retry: input.inventory?.retry, firstReadFailure: input.inventory?.firstReadFailure, lastRead: localInventory };
 }

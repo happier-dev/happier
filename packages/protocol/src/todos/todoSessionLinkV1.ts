@@ -52,7 +52,7 @@ export const TodoOutsideTakeSelectionV1ProtocolSchema = defineProtocolUnion([
     holder: TodoClaimAttemptBindingV1ProtocolSchema,
   }, { policy: 'closed' }),
   defineProtocolObject({
-    status: defineProtocolLiteral('task_choices'), choices: defineProtocolArray(outsideTaskChoice),
+    status: defineProtocolLiteral('task_choices'), planTaskId: taskIdentity.optional(), choices: defineProtocolArray(outsideTaskChoice),
   }, { policy: 'closed' }),
 ]);
 const outsideTakeRefusalFields = {
@@ -435,7 +435,8 @@ export function selectTodoOutsideTakeV1<T extends Readonly<{
   ownerAccountId: string;
   access?: TaskResourceV1['access'];
 }>>(inventory: readonly T[], requesterAccountId: string, about: TriageEntryRefV1,
-  readReadiness?: (candidate: T) => TodoReadinessV1 | undefined): Readonly<{ kind: 'choices'; candidates: readonly T[] }>
+  readReadiness?: (candidate: T) => TodoReadinessV1 | undefined,
+  placement?: Readonly<{ looseOnly: true }>): Readonly<{ kind: 'choices'; candidates: readonly T[] }>
   | Readonly<{ kind: 'selected'; candidate: T; loose: boolean }>
   | Readonly<{ kind: 'none' }> {
   const parents = new Set<string>();
@@ -443,8 +444,11 @@ export function selectTodoOutsideTakeV1<T extends Readonly<{
     if (todo.parentId !== undefined) parents.add(buildTaskAddressKeyV1({ ownerAccountId, taskId: todo.parentId }));
   }
   const isParent = ({ todo, ownerAccountId }: T) => parents.has(buildTaskAddressKeyV1({ ownerAccountId, taskId: todo.id }));
+  const isLoose = (row: T) => row.ownerAccountId === requesterAccountId && row.todo.parentId === undefined
+    && !isParent(row) && (readTodoResponsibleAccountIdV1(row.todo) ?? requesterAccountId) === requesterAccountId;
   const candidates = inventory.filter(row => {
     const { todo, access } = row;
+    if (placement?.looseOnly && !isLoose(row)) return false;
     if (todo.done || todo.about === undefined || !sameTriageEntryReference(todo.about, about)
       || todo.group || (!todo.attemptBinding && isParent(row))) return false;
     if (access !== 'view' || todo.attemptBinding || todo.hold || resolveTodoStateV1(todo) === 'ready_for_review') return true;
@@ -454,10 +458,7 @@ export function selectTodoOutsideTakeV1<T extends Readonly<{
   if (candidates.length > 1) return { kind: 'choices', candidates };
   const candidate = candidates[0];
   if (candidate === undefined) return { kind: 'none' };
-  const { todo, ownerAccountId } = candidate;
-  const loose = ownerAccountId === requesterAccountId && todo.parentId === undefined && !isParent(candidate)
-    && (readTodoResponsibleAccountIdV1(todo) ?? requesterAccountId) === requesterAccountId;
-  return { kind: 'selected', candidate, loose };
+  return { kind: 'selected', candidate, loose: isLoose(candidate) };
 }
 
 /** A different attempt needs an explicit replacement to take active or returned work. */

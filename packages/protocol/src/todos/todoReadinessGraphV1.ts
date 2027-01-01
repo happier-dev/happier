@@ -2,6 +2,16 @@ import { createTodoStateReaderV1, hasCompleteTodoMembershipV1, isTodoBlockerFini
 import { buildTaskAddressKeyV1, readTaskBlockerAddressV1, type TaskResourceAddressV1 } from './taskResourceV1.js';
 import type { InternalTaskStartBaseV1, InternalTaskStartChoiceV1 } from './todoStartV1.js';
 
+import { isInternalTaskReferenceV1, sameTriageEntryReference, type TriageEntryRefV1 } from '../tasks/entryRefV1.js';
+
+export type TodoOutsideBlockerReaderV1 = (
+  refs: readonly TriageEntryRefV1[],
+) => Promise<readonly ('open' | 'closed' | undefined)[]>;
+
+function outsideBlockerKey(ref: TriageEntryRefV1): string {
+  return JSON.stringify([ref.source.pluginId, ref.source.localId, ref.kindId, ref.collisionScope, ref.entryId]);
+}
+
 export type TaskGraphRow = Readonly<{ ownerAccountId: string; todo: TodoItemV1 }>;
 export type TaskGraphInventory = Readonly<{
   rows: readonly TaskGraphRow[];
@@ -49,6 +59,25 @@ export function readTodoDescendantIdsV1(id: string, children: ReadonlyMap<string
   }
   seen.delete(id);
   return seen;
+}
+
+/** Find active work for the issue anywhere in the destination job. */
+export function findTodoJobIssueMatchesV1<T extends TaskGraphRow>(inventory: readonly T[], ownerAccountId: string,
+  parentId: string, about: TriageEntryRefV1): readonly T[] | undefined {
+  const owned = inventory.filter(row => row.ownerAccountId === ownerAccountId);
+  const byId = new Map(owned.map(row => [row.todo.id, row.todo]));
+  let job = byId.get(parentId);
+  if (!job) return undefined;
+  const ancestors = new Set([job.id]);
+  while (job.parentId !== undefined) {
+    const ancestor = byId.get(job.parentId);
+    if (!ancestor || ancestors.has(ancestor.id)) return undefined;
+    ancestors.add(ancestor.id);
+    job = ancestor;
+  }
+  const descendants = readTodoDescendantIdsV1(job.id, indexTodoChildrenV1(owned));
+  return owned.filter(({ todo }) => descendants.has(todo.id) && !todo.done && !todo.group
+    && todo.about !== undefined && sameTriageEntryReference(todo.about, about));
 }
 
 /** Resolve admitted rows once, with one selection for each missing parent level. */
@@ -186,10 +215,37 @@ export async function readTodoReadinessGraphV1(
     return hold;
   };
 
+  const outsideStates = new Map<string, 'open' | 'closed' | undefined>();
+  const observeOutsideBlockers = async (rows: readonly TaskGraphRow[], read?: TodoOutsideBlockerReaderV1) => {
+    if (!read) return;
+    const refs = new Map<string, TriageEntryRefV1>();
+    for (const row of rows) {
+      if (row.todo.done || row.todo.group || readHold(row) !== undefined) continue;
+      const ancestors = readAncestors(row);
+      if (ancestors === null) continue;
+      for (const todo of [row.todo, ...ancestors]) {
+        for (const blocker of todo.blockedBy ?? []) {
+          if (typeof blocker === 'string' || isInternalTaskReferenceV1(blocker)) continue;
+          const key = outsideBlockerKey(blocker);
+          if (!outsideStates.has(key)) refs.set(key, blocker);
+        }
+      }
+    }
+    if (refs.size === 0) return;
+    const states = await read([...refs.values()]);
+    let position = 0;
+    for (const key of refs.keys()) outsideStates.set(key, states[position++]);
+  };
+
   const blockerState = (blocker: NonNullable<TodoItemV1['blockedBy']>[number], rowOwnerAccountId: string) => {
     const address = readTaskBlockerAddressV1(blocker, rowOwnerAccountId);
-    if (!address || (address.ownerAccountId === ownerAccountId && load && !membership
-      && groupKeys.has(buildTaskAddressKeyV1(address)))) return undefined;
+    if (!address) {
+      if (typeof blocker === 'string') return undefined;
+      const state = outsideStates.get(outsideBlockerKey(blocker));
+      return state === 'closed' ? 'completed' : state === 'open' ? 'unstarted' : undefined;
+    }
+    if (address.ownerAccountId === ownerAccountId && load && !membership
+      && groupKeys.has(buildTaskAddressKeyV1(address))) return undefined;
     return stateReader().blocker(address.ownerAccountId, address.taskId);
   };
 
@@ -249,6 +305,7 @@ export async function readTodoReadinessGraphV1(
     start,
     projectReadiness,
     ancestors: readAncestors,
+    observeOutsideBlockers,
     replace: (row: TaskGraphRow) => {
       add({ rows: [row], unavailable: [] });
       holds.clear();

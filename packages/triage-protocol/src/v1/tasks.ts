@@ -9,7 +9,7 @@ import {
     TriageSourceScopeUnitIdV1Schema,
 } from './identity.js';
 import { TriageConfiguredSourceInstanceV1Schema, TriageConfiguredSourceConnectedAccountInstanceV1Schema, TriageConfiguredSourceCredentialInstanceV1Schema } from './instances.js';
-import { TriageSourcePresentObservationV1Fields } from './observations.js';
+import { TriageSourcePresentObservationV1Fields, TriageTaskFieldV1Schema } from './observations.js';
 import { TriageSourceFailureV1Schema } from './diagnostics.js';
 import { TRIAGE_SINGLE_LINE_STRING_PATTERN_V1 } from './bounds.js';
 import { TriageTaskVersionV1Schema } from './listSourceSchemas.js';
@@ -123,7 +123,10 @@ export const TriageTaskWriteInvocationFailureV1Schema = defineProtocolUnion([tas
 export type TriageTaskWriteInvocationFailureV1 = ReturnType<typeof TriageTaskWriteInvocationFailureV1Schema.parse>;
 
 export const TriageTaskWriteResultV1Schema = defineProtocolUnion([
-    defineProtocolObject({ kind: defineProtocolLiteral('applied'), observation }, { policy: 'closed' }),
+    defineProtocolObject({
+        kind: defineProtocolLiteral('applied'), observation, unappliedNotes: defineProtocolString().optional(),
+        unappliedFields: defineProtocolArray(TriageTaskFieldV1Schema).optional(),
+    }, { policy: 'closed' }),
     taskWriteRefusedSchema,
     taskWriteUncertainSchema,
     defineProtocolObject({ kind: defineProtocolLiteral('failed'), failure: TriageSourceFailureV1Schema }, { policy: 'closed' }),

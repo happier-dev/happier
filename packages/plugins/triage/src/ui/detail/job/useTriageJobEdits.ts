@@ -1,4 +1,4 @@
-import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
+import { isPluginActionApprovalRequestCreated, type PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import { usePluginHostApi, useSurfaceContext } from '@happier-dev/plugin-ui';
 import { TriageTaskWriteResultV1Schema, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import { TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1 } from '../../../actions/tasksProtocol.js';
@@ -17,15 +17,18 @@ export function refreshTriageJobAfterWrite(host: Pick<PluginUiHostApi, 'diagnost
   });
 }
 
+export type TriageJobIssueTaskChoice = Extract<PluginActionResultById['tasks.internal.create'], { status: 'task_choices' }>['choices'][number]['task'];
+
 export function useTriageJobEdits(model: TriageJobModel | null, sourceInstanceId: string, onApplied: TriageDetailRefresh) {
   const host = usePluginHostApi();
   const { accountScope } = useSurfaceContext();
   const refresh = () => refreshTriageJobAfterWrite(host, onApplied);
-  async function create(parent: TriageJobTask, title: string, group: boolean, signal?: AbortSignal, after?: TriageJobTask) {
+  async function create(parent: TriageJobTask, title: string, group: boolean, signal?: AbortSignal, after?: TriageJobTask, about?: TriageEntryRefV1, useTask?: TriageJobIssueTaskChoice) {
     const result = await host.executeAction('tasks.internal.create', {
-      fields: { title, parentId: parent.ref, ...(group ? { group: true as const } : {}), ...(after === undefined ? {} : { blockedBy: [after.ref] }) },
+      fields: { title, parentId: parent.ref, ...(group ? { group: true as const } : {}), ...(after === undefined ? {} : { blockedBy: [after.ref] }), ...(about === undefined ? {} : { about }) },
+      ...(useTask === undefined ? {} : { useTask }),
     }, { signal });
-    if (result.status === 'applied') refresh();
+    if (!isPluginActionApprovalRequestCreated(result) && result.status === 'applied') refresh();
     return result;
   }
   async function edit(task: TriageJobTask, fields: { title: string } | { parent: TriageEntryRefV1 } | { blockedBy: readonly TriageEntryRefV1[] }, signal?: AbortSignal) {
@@ -67,7 +70,8 @@ export function useTriageJobEdits(model: TriageJobModel | null, sourceInstanceId
   return {
     placePhase,
     addPhase: model === null ? null : (title: string, signal?: AbortSignal) => create(model.root, title, true, signal),
-    addTask: (phase: TriageJobTask, title: string, signal?: AbortSignal) => create(phase, title, false, signal),
+    addTask: (phase: TriageJobTask, title: string, signal?: AbortSignal, about?: TriageEntryRefV1, useTask?: TriageJobIssueTaskChoice) =>
+      create(phase, title, false, signal, undefined, about, useTask),
     /** A new Task in `phase` that waits for `task`. */
     addAfter: (task: TriageJobTask, phase: TriageJobTask, title: string) => create(phase, title, false, undefined, task),
     /** A new Task in `phase` that `task` waits for. Pressed again after only the waiting failed, it isn't made twice. */

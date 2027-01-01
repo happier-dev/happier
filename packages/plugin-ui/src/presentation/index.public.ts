@@ -1558,6 +1558,7 @@ export {
   type PieceGroup,
   type PieceGroupInput,
 } from './work/pieces/pieceGroup.js';
+export { HappierTaskChoiceList, HappierTaskChoiceRow, type HappierTaskChoiceRowProps } from './work/pieces/TaskChoiceList.js';
 export {
   PieceMark,
   PiecePicture,

@@ -27,6 +27,8 @@ export type RelationListEntry = Readonly<{
   designation?: string;
   /** Its task status category, drawn as the shared status glyph. */
   status?: TaskStatusCategory;
+  /** Its own mark (where it lives), in place of the status glyph. */
+  mark?: ReactElement;
   /** One quiet trailing fact ("Ready to merge", "Codex"). */
   detail?: string;
   /** Who has it (a face or an Agent's mark), at the row's end under a chapter that names the relation. */
@@ -194,6 +196,7 @@ export function RelationList(props: RelationListProps): ReactElement {
             title={entry.title}
             {...(entry.designation === undefined ? {} : { designation: entry.designation })}
             {...(entry.unavailable === true ? { quiet: true, mark: <TaskStatusGlyph category="backlog" /> }
+              : entry.mark !== undefined ? { mark: entry.mark }
               : entry.status === undefined ? {} : { mark: <TaskStatusGlyph category={entry.status} /> })}
             {...(entry.who == null ? {} : { who: entry.who })}
             {...(entry.onOpen === undefined || entry.unavailable === true ? {} : { onOpen: entry.onOpen })}
@@ -245,7 +248,7 @@ export function RelationList(props: RelationListProps): ReactElement {
             ? {}
             : { subtitle: entry.designation })}
           {...(entry.detail === undefined ? {} : { detail: entry.detail })}
-          {...(entry.status === undefined
+          {...(entry.mark !== undefined ? { icon: entry.mark } : entry.status === undefined
             ? {}
             : { icon: <TaskStatusGlyph category={entry.status} /> })}
           {...(entry.onOpen === undefined ? {} : { onPress: entry.onOpen })}
@@ -308,7 +311,9 @@ function RelationRow(props: Readonly<{
       <View style={RELATION_ROW_TITLE_STYLE}>
         <Text variant="body" tone={props.quiet === true ? 'secondary' : 'neutral'} value={props.title} numberOfLines={1} />
       </View>
-      {props.designation === undefined ? null : <Text variant="meta" tone="secondary" value={props.designation} numberOfLines={1} />}
+      {props.designation === undefined ? null : (
+        <View style={RELATION_ROW_DESIGNATION_STYLE}><Text variant="meta" tone="secondary" value={props.designation} numberOfLines={1} /></View>
+      )}
       {props.who === undefined ? null : <View style={RELATION_ROW_WHO_STYLE}>{props.who}</View>}
     </>
   );
@@ -348,6 +353,8 @@ const RELATION_ROW_LINE_STYLE = Object.freeze({ flex: 1, minWidth: 0, flexDirect
 const RELATION_ROW_MARK_STYLE = Object.freeze({ width: HAPPIER_COLLECTION_LIST_METRICS.rowGlyphBox, alignItems: 'center' as const,
   justifyContent: 'center' as const });
 const RELATION_ROW_TITLE_STYLE = Object.freeze({ flexShrink: 1, minWidth: 0 });
+/** Short, and what tells two titles apart: a long title gives way to it. */
+const RELATION_ROW_DESIGNATION_STYLE = Object.freeze({ flexShrink: 0 });
 const RELATION_ROW_WHO_STYLE = Object.freeze({ flexShrink: 0, marginLeft: 'auto' as const });
 const RELATION_ROW_REMOVE_STYLE = Object.freeze({ flexShrink: 0 });
 const RELATION_ROW_REMOVE_HIDDEN_STYLE = Object.freeze({ flexShrink: 0, opacity: 0 });

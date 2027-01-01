@@ -17,6 +17,39 @@ import { registeredTriageActionHandler } from '../sessions/testkit/entrySessionT
 const fixture = createTriageSourceV1Fixture();
 
 describe('reobserveTriageEntry', () => {
+  it('uses the exact readable connection when a second connection is denied', async () => {
+    const { collections, control } = createTestkitCorpusCollections();
+    const entryRef = fixture.detailInput.observation.entryRef;
+    const source = entryRef.source;
+    const readable = fixture.configuredInstance.instance.sourceInstanceId;
+    for (const [position, sourceInstanceId] of [readable, '33333333-3333-4333-8333-333333333333'].entries()) {
+      control.sourceInstances.seed(toCorpusStoredValue({ instanceTag: `a${String(position).repeat(42)}`,
+        sourceQualifiedId: `${source.pluginId}/${source.localId}`, lifecycle: CORPUS_SOURCE_INSTANCE_LIFECYCLE.active,
+        configuredAtMs: 1, configured: { ...fixture.configuredInstance,
+          instance: { ...fixture.configuredInstance.instance, sourceInstanceId } },
+      }));
+    }
+    const executeGet = vi.fn(async (_operation: unknown, input: TriageGetInputV1) => {
+      if (input.instance.instance.sourceInstanceId !== readable) throw new Error('Request denied');
+      if (fixture.getResult.kind !== 'present') throw new Error('Missing fixture');
+      return { ...fixture.getResult, snapshot: { ...fixture.getResult.snapshot, state: { presentation: 'closed' as const } } };
+    });
+    const context = { surface: 'cli', services: {
+      storage: { account: { collection: () => collections.sourceInstances } },
+      targetedContributions: { observeForSelf: () => ({
+        readCurrent: async () => ({ contributions: [{
+          contributor: { pluginId: source.pluginId, contributionId: source.localId },
+          descriptor: fixture.descriptor, operations: { get: {} },
+        }] }),
+        dispose: () => {},
+      }) },
+      actions: { executeAdmittedTargetedOperation: executeGet },
+    } } as unknown as PluginInvocationContext;
+    await expect(createTriageReobserveEntryActionHandler()({ v: 1, blockers: [entryRef] }, context))
+      .resolves.toEqual({ kind: 'blocker_states', states: ['closed'] });
+    expect(executeGet).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps the source investigation default transient through an exact read', async () => {
     const result = await reobserveTriageEntry({
       entryRef: fixture.detailInput.observation.entryRef,

@@ -1292,6 +1292,40 @@ it('keeps message context and an optional Session link through create, and shows
   expect(saved).toHaveLength(1);
 });
 
+it.each([
+  { unapplied: { unappliedNotes: 'Details to keep from the draft' }, warning: 'The existing task kept its notes. The notes in this draft were not added.' },
+  { unapplied: { unappliedFields: ['dueDate', 'labelIds'] }, warning: 'The existing task kept these fields: Due date, Labels.' },
+])('keeps the draft in view when an existing Task keeps its values', async ({ unapplied, warning }) => {
+  const source = createTriageSourceV1Fixture();
+  const onCreated = vi.fn();
+  const notes = 'Details to keep from the draft';
+  const fixture = await createPluginUiTestkit({
+    identity: { instanceId: 'draft-issue-reuse', mountNonce: 'one' },
+    authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+    surface: defineUiSurface(() => <TriageCreateTaskFields sources={[{
+      configured: source.configuredInstance, sourceInstanceId: source.configuredInstance.instance.sourceInstanceId,
+      displayLabel: 'Engineering',
+    }]} sourcesLoaded sourcesUnavailableReason={null} draft={{ title: 'Follow up', body: notes }}
+      onApplied={async () => undefined} onClose={() => undefined} onCreated={onCreated} />),
+    surfaceContext: createSurfaceContextFixture({
+      targetedContributions: targetedTaskSource(source.configuredInstance.instance.source, 'issue', 'create', false, ['title', 'body']),
+    }),
+    adapter: controls => createPluginUiRnwSemanticSurfaceAdapter({ actionBindings: { commit: controls.commit },
+      overlays: true, ephemeralSharedScope: createTriageEphemeralSharedScopeFixture() }),
+    handlers: { executeAction: ({ action, input }) => {
+      expect(action).toBe('tasks/create-v1');
+      expect(TriageCreateTaskActionInputV1Schema.parse(input).fields.body).toBe(notes);
+      return { kind: 'applied', observation: source.getResult, ...unapplied };
+    } },
+  });
+  mounted.push(fixture);
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Issue' })); });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Create task' })); });
+  expect(onCreated).not.toHaveBeenCalled();
+  expect(document.body.textContent).toContain(warning);
+  expect((await fixture.getByRole('button', { name: 'Create task' })).state?.disabled).toBe(true);
+});
+
 it('lets a person leave out and put back Discussion quotes before saving them with their own notes', async () => {
   const source = createTriageSourceV1Fixture();
   const originDiscussion = { serverId: 'home-a', discussionId: 'discussion-a', title: 'Release checklist', quotes: [

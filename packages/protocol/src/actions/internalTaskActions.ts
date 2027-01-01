@@ -11,7 +11,7 @@ import type { PreNormalizedActionSpec } from './actionSpecs.js';
 import { ResourceAccessLevelV1Schema, ResourceCallerAccessV1Schema } from '../teams/resourceGrantAccessV1.js';
 import { PrincipalRefV1Schema } from '../teams/principal.js';
 import { TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1, TaskResourceUnavailableV1Schema, TaskResourceV1Schema, TaskAccessGrantRowV1Schema, TaskResourceAddressV1Schema, TaskResourceSelectionV1Schema } from '../todos/taskResourceV1.js';
-import { TaskLifecycleFactsV1Schema, TriageEntryRefV1Schema, type TriageEntryRefV1 } from '../tasks/entryRefV1.js';
+import { isInternalTaskReferenceV1, TaskLifecycleFactsV1Schema, TriageEntryRefV1Schema, type TriageEntryRefV1 } from '../tasks/entryRefV1.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { TodoLabelColorV1Schema, TodoLabelColorTokenV1Schema } from '../todos/todoLabelColoursV1.js';
 import { PlanOutputMilestonesV1Schema, PlanOutputTasksV1Schema, PlanStepAgentV1Schema, validPlanMilestoneReferences } from '../messages/structured/planOutputV1.js';
@@ -69,8 +69,10 @@ const singleTaskCreate = lazyZodSchema(() => z.strictObject({
   fields: z.extend(z.omit(TodoCreateInputV1Schema, { id: true }), { parentId: z.optional(taskParent) }),
   claim: z.optional(asProtocolZod(TodoOutsideTakeClaimV1ProtocolSchema)),
   sessionStep: z.optional(z.strictObject({ sessionId: asProtocolZod(SessionIdSchema) })),
-}).check(z.refine(input => (input.claim === undefined) === (input.fields.about === undefined)
-  && !(input.claim && input.sessionStep))));
+  useTask: z.optional(TaskResourceAddressV1Schema),
+}).check(z.refine(({ fields, claim, sessionStep, useTask }) => claim === undefined
+  ? fields.about === undefined ? useTask === undefined : sessionStep === undefined && fields.parentId !== undefined && fields.group !== true
+  : sessionStep === undefined && useTask === undefined && fields.about !== undefined && fields.parentId === undefined)));
 const planTaskWork = lazyZodSchema(() => z.discriminatedUnion('state', [
   z.strictObject({ state: z.literal('working'), attempt: asProtocolZod(TodoClaimAttemptBindingV1ProtocolSchema) }),
   z.strictObject({ state: z.literal('returned'), attempt: asProtocolZod(TodoClaimAttemptBindingV1ProtocolSchema),
@@ -90,6 +92,7 @@ export const InternalTaskPlanCreateInputSchema = lazyZodSchema(() => z.strictObj
   source: z.strictObject({ kind: z.enum(['plan_run', 'native_exit_plan', 'session_plan_offer', 'session_work']), id: z.string().check(z.minLength(1)) }),
   sessionId: z.string().check(z.minLength(1)),
   tasks: planTasksToSave,
+  useTasks: z.optional(z.record(taskAddress.taskId, TaskResourceAddressV1Schema)),
   milestones: z.optional(PlanOutputMilestonesV1Schema),
   compare: z.optional(z.literal(true)),
   revision: z.optional(z.strictObject({ review: z.string().check(z.minLength(1)), remove: z.array(taskAddress.taskId) })),
@@ -103,7 +106,8 @@ export const InternalTaskPlanCreateInputSchema = lazyZodSchema(() => z.strictObj
   copy: z.optional(z.literal(true)),
 }).check(z.refine(plan => validPlanMilestoneReferences(plan) && !(plan.copy && plan.revision)
   && plan.tasks.every(task => (task.endedAttempt === undefined || (plan.source.kind === 'session_work' && task.work === undefined))
-    && ((task.representedBy === undefined && task.about === undefined) || plan.source.kind === 'session_work')))) }));
+    && (plan.source.kind === 'session_work'
+      || (task.representedBy === undefined && (task.about === undefined || !isInternalTaskReferenceV1(task.about))))))) }));
 export const InternalTaskCreateInputSchema = lazyZodSchema(() => z.union([singleTaskCreate, InternalTaskPlanCreateInputSchema]));
 export const InternalTaskEditInputSchema = lazyZodSchema(() => z.union([z.strictObject({ scope: z.optional(InternalTaskScopeSchema), ...taskAddress,
   expectedVersion, ask: z.optional(TodoAskChangeV1Schema), fields: z.optional(z.extend(TodoItemPatchV1Schema, {
@@ -178,8 +182,12 @@ const takeReply = () => ({
   claimOwnedByCall: z.optional(z.literal(true)),
   beforeTake: z.optional(asProtocolZod(TodoBeforeTakeV1ProtocolSchema)),
 });
+export const INTERNAL_TASK_UNAPPLIED_FIELDS_V1 = ['howTested', 'owner', 'dueAt', 'labels'] as const;
 const internalTaskTakeMutationOutputSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
-  z.extend(taskMutationApplied, takeReply()), ...taskMutationFailures,
+  z.extend(taskMutationApplied, {
+    ...takeReply(), unappliedNotes: z.optional(z.string()),
+    unappliedFields: z.optional(z.array(z.enum(INTERNAL_TASK_UNAPPLIED_FIELDS_V1))),
+  }), ...taskMutationFailures,
 ]));
 // A failed proposal doesn't change or downgrade the Task write.
 export const InternalTaskTransitionOutputSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
@@ -205,6 +213,7 @@ export const InternalTaskPlanComparisonSchema = lazyZodSchema(() => z.strictObje
   removable: z.array(taskAddress.taskId),
   unchanged: z.array(taskAddress.taskId),
   dependenciesChanged: z.array(taskAddress.taskId),
+  detailsChanged: z.optional(z.array(taskAddress.taskId)),
   moved: z.array(taskAddress.taskId),
   underWay: z.array(taskAddress.taskId),
 }));
@@ -238,7 +247,7 @@ export const InternalTaskReadOutputSchema = lazyZodSchema(() => z.union([z.discr
   z.strictObject({ status: z.literal('present_content_withheld'), address: TaskResourceAddressV1Schema,
     reason: z.literal(TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1) }),
   unavailable, failed, startRefused,
-]), InternalTaskPlanCreateAppliedSchema, InternalTaskPlanChangedSchema]));
+]), InternalTaskPlanCreateAppliedSchema, InternalTaskPlanChangedSchema, asProtocolZod(TodoOutsideTakeSelectionV1ProtocolSchema)]));
 export const InternalTaskAccessOutputSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('access'), ownerAccountId: z.string(), taskId: z.string(), access: z.nullable(ResourceCallerAccessV1Schema),
     grants: z.array(TaskAccessGrantRowV1Schema), ownerDisplayName: TaskResourceV1Schema.shape.ownerDisplayName,

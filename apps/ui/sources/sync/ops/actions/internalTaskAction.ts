@@ -83,7 +83,7 @@ export async function readTaskSpendingSessionMembers(account: LazyActionAccountC
 
 export async function executeInternalTaskHostAction(args: Readonly<{
   actionId: InternalTaskActionId; input: unknown; shares?: ItemSharesV1; signal?: AbortSignal;
-}> & Pick<Parameters<typeof executeInternalTaskAction>[0], 'acceptanceAuthor' | 'readAcceptanceBasis' | 'spending' | 'admittedTaskStart'>, admittedAccount?: LazyActionAccountContext): Promise<InternalTaskActionOutput> {
+}> & Pick<Parameters<typeof executeInternalTaskAction>[0], 'acceptanceAuthor' | 'readAcceptanceBasis' | 'readOutsideBlockers' | 'spending' | 'admittedTaskStart'>, admittedAccount?: LazyActionAccountContext): Promise<InternalTaskActionOutput> {
   const account = admittedAccount ? {
     scope: admittedAccount.accountLifetime.scope, credentials: admittedAccount.credentials, request: admittedAccount.request,
     requireCurrent: () => { args.signal?.throwIfAborted(); admittedAccount.assertCurrent(); },

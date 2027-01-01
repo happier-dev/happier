@@ -523,7 +523,7 @@ import { isComputerVoiceShareActionId, isPluginDevLoopActionIdV1, isRuntimeActio
 import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowDefinitionGetResultV1Schema, type WorkflowRunGetResultV1 } from '../workflows/actionsV1.js';
 import { executeWorkflowExperimentV1, isWorkflowVisitorPhaseV1, WorkflowExperimentInputV1Schema } from '../workflows/workflowExperimentV1.js';
 import { executeWorkflowVisitorPhaseV1 } from '../workflows/workflowVisitorReleaseV1.js';
-import { WORKFLOW_EXPERIMENT_EVALUATE_ACTION_ID_V1 } from '../workflows/workflowEffectActionIdsV1.js';
+import { PULL_REQUEST_REVIEW_TRIAGE_ACTION_IDS, WORKFLOW_EXPERIMENT_EVALUATE_ACTION_ID_V1 } from '../workflows/workflowEffectActionIdsV1.js';
 import { readActionWorkflowInvocationContextV1 } from './executor/workflowSessionScope.js';
 import { readWorkflowInvocationMembersV1 } from '../workflows/workflowInvocationMembersV1.js';
 import { executeWorkflowDiscussionRoundProjectV1 } from './executor/workflowDiscussionRound.js';
@@ -10272,10 +10272,22 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           const acceptanceAuthor = readNonPersonAcceptanceActorV1(caller)
             ?? (requester === undefined ? undefined : { kind: 'person' as const, accountId: requester });
           const { internalTaskAction } = deps;
+          const reobserve = parseQualifiedPluginActionId(PULL_REQUEST_REVIEW_TRIAGE_ACTION_IDS.reobserve);
           const result = await executeItemShareActionV1({ actionId, input: admittedInput,
             openRecord: itemKind => openItemShareRecord(actionId, itemKind, ctx),
             callHome: shares => internalTaskAction({ actionId, input: admittedInput, context: ctx, acceptanceAuthor, ...(shares ? { shares } : {}),
               ...(sessionId ? { claimant: { sessionId, ...(runId === undefined ? {} : { runId }) } } : {}),
+              readOutsideBlockers: async blockers => {
+                if (!reobserve) return [];
+                const child = { action: reobserve, requiredReadOnly: true, input: { v: 1, blockers } };
+                const response = ctx.executeOrdinaryChildAction
+                  ? await ctx.executeOrdinaryChildAction(ACTION_INVOKE_ACTION_ID_V1, child)
+                  : await executeChild(ACTION_INVOKE_ACTION_ID_V1, child, ctx, false);
+                if (!response.ok) return [];
+                const result = readRecord(response.result);
+                if (result.kind !== 'blocker_states' || !Array.isArray(result.states) || result.states.length !== blockers.length) return [];
+                return result.states.map(state => state === 'open' || state === 'closed' ? state : undefined);
+              },
               linkedEvidence: createTodoLinkedEvidenceReaderV1((childId, childInput, sourceSessionId) => {
                 const childContext = ordinaryChildContext(ctx);
                 return executeHostChild(childId, childInput, sourceSessionId ? {

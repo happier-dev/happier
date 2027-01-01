@@ -16,6 +16,51 @@ import { TriageJobStory } from './useJobStory.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+it('shows the local job before an outside check and refreshes the wait on Recheck', async () => {
+  const scope = { serverId: 'home', accountId: 'owner' };
+  const entryRef = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('job') };
+  const root = { id: 'job', title: 'Job', state: 'unstarted', done: false, createdAt: 1, updatedAt: 1, version: 0 } as const;
+  const piece = { ...root, id: 'piece', parentId: 'job', blockedBy: [
+    { source: { pluginId: 'happier.github', localId: 'issues' }, kindId: 'issue', collisionScope: 'github.com/example/repo', entryId: '17' },
+  ], readiness: { ready: false, reason: 'blocker_unreadable' } } satisfies TaskList['todos'][number];
+  const list: TaskList = { status: 'ok', scope, undoneOrder: [], completedOrder: [], todos: [{ ...root, group: true }, piece] };
+  let current!: ReturnType<typeof useTriageJob>;
+  let resolveOutside!: (result: TaskList) => void;
+  const requests: unknown[] = [];
+  function Probe() {
+    current = useTriageJob({ entryRef, inventory: useTriageTaskInventory('job') });
+    return null;
+  }
+  let fixture!: PluginUiTestkit;
+  await act(async () => { fixture = await createPluginUiTestkit({
+    identity: { instanceId: 'job', mountNonce: 'late-outside-facts' },
+    authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+    surface: defineUiSurface(() => <Probe />),
+    surfaceContext: createSurfaceContextFixture(),
+    adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+    handlers: { executeAction: async ({ input }) => {
+      requests.push(input);
+      if (typeof input === 'object' && input !== null && 'includeAutomationReadiness' in input) {
+        return await new Promise<TaskList>(resolve => { resolveOutside = resolve; });
+      }
+      return { ...list };
+    } },
+  }); });
+  const explicit = { descendantsOf: { taskId: 'job', ownerAccountId: 'owner' }, includeAutomationReadiness: true };
+  try {
+    expect(requests).toEqual([{}, explicit]);
+    expect(current.model?.pieces[0]?.readiness).toEqual({ ready: false, reason: 'blocker_unreadable' });
+    await act(async () => resolveOutside({ ...list, todos: [{ ...piece, readiness: { ready: true } }] }));
+    expect(current.model?.pieces[0]?.readiness).toEqual({ ready: true });
+
+    await act(async () => current.retry?.());
+    expect(requests).toEqual([{}, explicit, {}, explicit]);
+    expect(current.model?.pieces[0]?.readiness).toEqual({ ready: false, reason: 'blocker_unreadable' });
+    await act(async () => resolveOutside({ ...list, todos: [{ ...piece, readiness: { ready: false, reason: 'blocker_not_terminal' } }] }));
+    expect(current.model?.pieces[0]?.readiness).toEqual({ ready: false, reason: 'blocker_not_terminal' });
+  } finally { await act(async () => { await fixture.dispose(); }); }
+});
+
 it('follows the new worker after handover and silences linked Sessions after the return', async () => {
   const scope = { serverId: 'home', accountId: 'owner' };
   const root = { id: 'job', title: 'Job', state: 'unstarted', done: false, createdAt: 1, updatedAt: 1, readiness: { ready: true } } as const;

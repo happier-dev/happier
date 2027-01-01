@@ -272,6 +272,18 @@ describe('registered internal Happier task source', () => {
     }, sortedList);
   });
 
+  it('names the draft fields a reused Task kept in the source write result', async () => {
+    await withSource(async kit => {
+      const result = await kit.invokeAction('internal/tasks/create-v1', { v: 1, instance, kindId: 'task', fields: { title: 'Follow up' } });
+      expect(TriageTaskWriteResultV1Schema.parse(result)).toMatchObject({
+        kind: 'applied', observation: { localRef }, unappliedFields: ['howTested', 'assigneeIds', 'dueDate', 'labelIds'],
+      });
+    }, undefined, () => ({
+      status: 'applied', scope, todo: { ...predecessor, state: 'unstarted' },
+      unappliedFields: ['howTested', 'owner', 'dueAt', 'labels'],
+    }));
+  });
+
   it.each(['notStarted', 'denied', 'cancelled', 'responseLost'] as const)('preserves the internal host write outcome for create, edit and transition: %s', async outcome => {
     await withSource(async (kit, calls) => {
       const code = outcome === 'denied' || outcome === 'cancelled' ? outcome : 'unavailable';

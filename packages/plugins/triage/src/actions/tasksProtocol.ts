@@ -78,6 +78,8 @@ export const TriageCreateTaskActionInputV1Schema = defineProtocolObject({
     sourceInstanceId: TriageSourceInstanceIdV1Schema,
     kindId: TriageListKindIdV1Schema,
     fields: TriageTaskCreateFieldsV1Schema,
+    /** Qualified issue for an internal Task with a job destination. */
+    about: TriageEntryRefV1Schema.optional(),
     /** Source-owned selection returned by listCreationPlaces. */
     placeId: TriageSourceScopeUnitIdV1Schema.optional(),
     /** An id from this place's taskCapabilities.initialStatuses; absent uses its default. */

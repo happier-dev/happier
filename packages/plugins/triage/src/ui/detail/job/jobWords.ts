@@ -144,6 +144,9 @@ export function useTriageJobWords(model: TriageJobModel): TriageJobWords {
     const pieceReason: TriageJobWords['pieceReason'] = piece => {
       if (piece.group === 'waiting') {
         const names = piece.after.flatMap(key => open.has(key) ? [titles.get(key) ?? ''] : []).filter(name => name !== '');
+        if (names.length === 0 && piece.readiness?.ready === false && piece.readiness.reason === 'blocker_unreadable' && piece.waitsFor.some(wait => wait.kind === 'outside')) {
+          return text('plugins.triage.tasks.job.waitsSourceCheck', 'Waiting for a source check');
+        }
         const readiness = piece.readiness ?? (piece.waitsFor.some(wait => wait.kind === 'unreadable')
           ? { ready: false, reason: 'blocker_unreadable' }
           : names.length === 0 ? undefined : { ready: false, reason: 'blocker_not_terminal' });

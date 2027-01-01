@@ -14,7 +14,7 @@ import {
 } from '@happier-dev/plugin-ui';
 import { describeTriageSourceFailureV1, type TriageTaskCreationPlaceV1, type TriageTaskFieldChoicesV1, TriageTaskFieldsV1Schema, TriageTaskTransitionFieldValuesV1Schema, triageTaskStatusCategoryV1,
   type TriageConfiguredSourceInstanceV1, type TriageEntryLocatorV1, type TriageEntryRefV1, type TriageEntryStateV1, type TriageSourceInstanceIdV1, type TriageTaskFieldV1,
-  type TriageTaskCapabilitiesV1, type TriageTaskFieldsV1 } from '@happier-dev/triage-protocol/v1';
+  type TriageTaskCapabilitiesV1, type TriageTaskFieldsV1, type TriageTaskWriteResultV1 } from '@happier-dev/triage-protocol/v1';
 import { TRIAGE_TASKS_CREATE_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1,
   TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1, type TriageEditTaskActionInputV1, type TriageTaskDraftV1 } from '../../actions/tasksProtocol.js';
 import { triageEntryRowKey, type TriageListRowV1 } from '../../projection/listWindow.js';
@@ -301,6 +301,10 @@ export function indexTriageTaskPlaceChoicesV1<
     groupRows.push(choice);
   }
   return { multiConnectionFamilies, choicesByGroup };
+}
+
+function hasUnappliedTaskDraft(result: TriageTaskWriteResultV1 | null | undefined): boolean {
+  return result?.kind === 'applied' && (result.unappliedNotes !== undefined || (result.unappliedFields?.length ?? 0) > 0);
 }
 
 export function TriageCreateTaskFields(props: Readonly<{
@@ -650,8 +654,9 @@ export function TriageCreateTaskFields(props: Readonly<{
   };
   const mark = (choice: PlaceChoice) =>
     <TriageSourceMark source={choice.source.configured.instance.source} />;
+  const unappliedFields = write.result?.kind === 'applied' ? write.result.unappliedFields : undefined;
   React.useEffect(() => {
-    if (chosen !== undefined && write.result?.kind === 'applied' && (props.draft?.originError === undefined || write.originErrorLink === 'linked')
+    if (chosen !== undefined && write.result?.kind === 'applied' && !hasUnappliedTaskDraft(write.result) && (props.draft?.originError === undefined || write.originErrorLink === 'linked')
       && (props.draft?.originReview === undefined || write.reviewLink === 'linked')
       && (props.draft?.originError !== undefined || props.draft?.originReview !== undefined)) props.onCreated?.({
       entryRef: { source: chosen.source.configured.instance.source, ...write.result.observation.localRef },
@@ -867,9 +872,9 @@ export function TriageCreateTaskFields(props: Readonly<{
     if (prepared !== null) submittedParticipant.current = participant?.kind === 'person' ? null : participant;
     return prepared;
   };
-  const finishCreatedPerson = async (assign: typeof write.assignCreatedTaskPerson) => {
+  const finishCreatedPerson = async (assign: typeof write.assignCreatedTaskPerson, result: TriageTaskWriteResultV1 | null | undefined) => {
     const saved = await assign();
-    if (saved !== undefined) props.onCreated?.(saved);
+    if (saved !== undefined && !hasUnappliedTaskDraft(result)) props.onCreated?.(saved);
   };
   const settleCreate: typeof write.settle = execution => {
     const result = write.settle(execution, personToAsk !== null);
@@ -877,11 +882,11 @@ export function TriageCreateTaskFields(props: Readonly<{
     submittedParticipant.current = null;
     if (result?.kind === 'applied' && personToAsk !== null) {
       void finishCreatedPerson(() => write.assignCreatedTaskPerson({ ...personToAsk,
-        sourceInstanceId: chosen.source.configured.instance.sourceInstanceId }));
+        sourceInstanceId: chosen.source.configured.instance.sourceInstanceId }), result);
       return result;
     }
     // A partial origin link stays here with its created identity; repair never resubmits Create.
-    if (result?.kind === 'applied' && props.draft?.originError === undefined && props.draft?.originReview === undefined) props.onCreated?.({
+    if (result?.kind === 'applied' && !hasUnappliedTaskDraft(result) && props.draft?.originError === undefined && props.draft?.originReview === undefined) props.onCreated?.({
       entryRef: { source: chosen.source.configured.instance.source, ...result.observation.localRef },
       sourceInstanceId: chosen.source.configured.instance.sourceInstanceId,
       ...(worker === null || (happier && result.observation.snapshot.version === undefined) ? {} : { start: {
@@ -1023,6 +1028,11 @@ export function TriageCreateTaskFields(props: Readonly<{
         {sessionTarget === undefined ? null : <Item title={text('plugins.triage.tasks.draft.linkSession', 'Link this Session')}
           accessory={<Toggle label={text('plugins.triage.tasks.draft.linkSession', 'Link this Session')} value={linkSession} onChange={value => form.update({ linkSession: value })}
             disabled={placeLocked} />} />}
+        {write.result?.kind === 'applied' && write.result.unappliedNotes !== undefined ? <Banner tone="warning"
+          title={text('plugins.triage.tasks.draft.notesNotSaved', 'The existing task kept its notes. The notes in this draft were not added.')} /> : null}
+        {unappliedFields?.length ? <Banner tone="warning"
+          title={text('plugins.triage.tasks.draft.fieldsNotSaved', 'The existing task kept these fields: {fields}.',
+            { fields: unappliedFields.map(field => triageTaskFieldTitleV1(text, field)).join(', ') })} /> : null}
         <TaskWriteNotice result={write.result} sessionLink={write.sessionLink} sessionLinkFailure={write.sessionLinkFailure}
           context={{ sourceName: chosen.family, operation: 'create' }}
           sourceUrl={write.result?.kind === 'uncertain' ? write.result.observation?.locator.webUrl : undefined} />
@@ -1030,7 +1040,7 @@ export function TriageCreateTaskFields(props: Readonly<{
           <TaskWriteFailureDetails result={write.createdTaskShareFailure} />
           <TaskWriteFailureDetails result={write.createdTaskPerson.failure} />
           <Button variant="secondary" size="small" title={text('plugins.triage.surface.bulk.retry', 'Try again')}
-            disabled={write.busy} onPress={() => { void finishCreatedPerson(write.assignCreatedTaskPerson); }} />
+            disabled={write.busy} onPress={() => { void finishCreatedPerson(write.assignCreatedTaskPerson, write.result); }} />
         </Stack>}
         {!unsupportedBody ? null : <TaskWriteNotice result={{ kind: 'refused', reason: 'unsupportedField' }} />}
       </Stack>

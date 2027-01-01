@@ -22,6 +22,7 @@ import {
   type TriageTaskCreateInputV1, type TriageTaskEditInputV1, type TriageTaskTransitionInputV1,
   type TriageTaskWriteResultV1, type TriageSourceLinkSessionInputV1, type TriageSourceLinkSessionResultV1,
   type TriageSourceReadSessionLinksInputV1, type TriageSourceReadSessionLinksResultV1, type TriageSourceSessionLinksSliceV1,
+  TRIAGE_TASK_STATE_WORDS_V1,
 } from '@happier-dev/triage-protocol/v1';
 
 import { INTERNAL_TASK_SOURCE_V1, INTERNAL_TASK_SOURCE_LABEL_V1, INTERNAL_TASK_OWNERSHIP_SCOPE_V1, internalTaskLocalRefV1, internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1, type TaskResourceAddressV1 } from './identity.js';
@@ -68,12 +69,12 @@ export const INTERNAL_TASKS_FOLDED_SUFFIX_REASON_V1 = 'internalTasksFoldedSuffix
 export const INTERNAL_TASK_EDIT_FIELDS_V1 = Object.freeze(['title', 'body', 'howTested', 'assigneeIds', 'labelIds', 'dueDate', 'parent', 'blockedBy', 'discussion'] as const);
 type InternalTaskStatePresentation = TriageEntryStateV1 & Readonly<{ nativeLabel: string }>;
 const TASK_STATE_PRESENTATION = {
-  backlog: { presentation: 'active', stage: 'backlog', nativeLabel: 'Backlog' },
-  unstarted: { presentation: 'active', stage: 'unstarted', nativeLabel: 'To do' },
-  started: { presentation: 'active', stage: 'started', nativeLabel: 'In progress' },
-  ready_for_review: { presentation: 'active', stage: 'started', nativeLabel: 'Ready for review' },
-  completed: { presentation: 'resolved', completionReason: 'completed', nativeLabel: 'Done' },
-  canceled: { presentation: 'closed', completionReason: 'canceled', nativeLabel: 'Canceled' },
+  backlog: { presentation: 'active', stage: 'backlog', nativeLabel: TRIAGE_TASK_STATE_WORDS_V1.backlog },
+  unstarted: { presentation: 'active', stage: 'unstarted', nativeLabel: TRIAGE_TASK_STATE_WORDS_V1.unstarted },
+  started: { presentation: 'active', stage: 'started', nativeLabel: TRIAGE_TASK_STATE_WORDS_V1.started },
+  ready_for_review: { presentation: 'active', stage: 'started', nativeLabel: TRIAGE_TASK_STATE_WORDS_V1.ready_for_review },
+  completed: { presentation: 'resolved', completionReason: 'completed', nativeLabel: TRIAGE_TASK_STATE_WORDS_V1.completed },
+  canceled: { presentation: 'closed', completionReason: 'canceled', nativeLabel: TRIAGE_TASK_STATE_WORDS_V1.canceled },
 } as const satisfies Record<Task['state'], InternalTaskStatePresentation>;
 export const INTERNAL_TASK_STATES_V1 = Object.keys(TASK_STATE_PRESENTATION) as (keyof typeof TASK_STATE_PRESENTATION)[];
 export function internalTaskStateV1(state: Task['state']): InternalTaskStatePresentation {
@@ -775,14 +776,22 @@ async function invokeWrite(operation: () => Promise<HostWriteResult | ActionAppr
   try { return projectInternalTaskWriteResultV1(await operation()); }
   catch (error) { if (context.signal.aborted) throw error; return triageTaskWriteInvocationFailureV1(error); }
 }
+const reusedTaskFieldNames = { howTested: 'howTested', owner: 'assigneeIds', dueAt: 'dueDate', labels: 'labelIds' } as const;
+
 export function projectInternalTaskWriteResultV1(result: HostWriteResult | ActionApprovalRequestCreatedResult): InternalTaskWriteResult {
   if (isPluginActionApprovalRequestCreated(result)) return { kind: 'refused', reason: 'approvalRequired' };
-  if (result.status === 'applied') return {
-    kind: 'applied', observation: observation(result.todo, result),
-    ...('claimOwnedByCall' in result && result.claimOwnedByCall === true
-      ? { claimOwnedByCall: true, ...readTriageBeforeTakeV1(result) } : {}),
-    ...('taskStartBase' in result && result.taskStartBase !== undefined ? { taskStartBase: InternalTaskStartBaseV1ProtocolSchema.parse(result.taskStartBase) } : {}),
-  };
+  if (result.status === 'applied') {
+    const retained = 'unappliedFields' in result && Array.isArray(result.unappliedFields) ? result.unappliedFields : [];
+    const unappliedFields = Object.entries(reusedTaskFieldNames).filter(([field]) => retained.includes(field)).map(([, field]) => field);
+    return {
+      kind: 'applied', observation: observation(result.todo, result),
+      ...('unappliedNotes' in result && typeof result.unappliedNotes === 'string' ? { unappliedNotes: result.unappliedNotes } : {}),
+      ...(unappliedFields.length === 0 ? {} : { unappliedFields }),
+      ...('claimOwnedByCall' in result && result.claimOwnedByCall === true
+        ? { claimOwnedByCall: true, ...readTriageBeforeTakeV1(result) } : {}),
+      ...('taskStartBase' in result && result.taskStartBase !== undefined ? { taskStartBase: InternalTaskStartBaseV1ProtocolSchema.parse(result.taskStartBase) } : {}),
+    };
+  }
   return { ...internalTaskWriteFailureV1(result),
     ...('baseUnavailable' in result && result.baseUnavailable !== undefined ? { baseUnavailable: InternalTaskBaseUnavailableV1ProtocolSchema.parse(result.baseUnavailable) } : {}) };
 
@@ -797,7 +806,8 @@ export function internalTaskWriteFailureV1(result: HostWriteFailure): Exclude<Tr
   return { kind: 'failed', failure: result.status === 'failed' || result.status === 'refused' ? { class: 'transient', code: result.reason } : UNAVAILABLE };
 }
 
-export async function createInternalTask(input: TriageTaskCreateInputV1, context: TriageDataActionContext): Promise<TriageTaskWriteResultV1> {
+export async function createInternalTask(input: TriageTaskCreateInputV1, context: TriageDataActionContext,
+  about?: TriageEntryRefV1): Promise<TriageTaskWriteResultV1> {
   if (!isInternalTaskConfiguredInstanceV1(input.instance) || input.kindId !== 'task') return { kind: 'refused', reason: 'unsupportedKind' };
   if (input.placeId !== undefined) return { kind: 'refused', reason: 'unsupportedField' };
   const state = INTERNAL_TASK_STATES_V1.find(candidate => candidate === input.initialStatusId);
@@ -805,7 +815,7 @@ export async function createInternalTask(input: TriageTaskCreateInputV1, context
   const fields = internalTaskEditFieldsV1(input.fields);
   if (!fields) return { kind: 'refused', reason: 'unsupportedField' };
   return invokeWrite(() => context.services.actions.execute('tasks.internal.create', { fields: {
-    title: input.fields.title, ...(fields.notes == null ? {} : { notes: fields.notes }),
+    title: input.fields.title, ...(about === undefined ? {} : { about }), ...(fields.notes == null ? {} : { notes: fields.notes }),
     ...(fields.howTested == null ? {} : { howTested: fields.howTested }),
     ...(fields.owner == null ? {} : { owner: fields.owner }), ...(fields.dueAt == null ? {} : { dueAt: fields.dueAt }),
     ...(fields.parentId == null ? {} : { parentId: fields.parentId }), ...(fields.blockedBy == null ? {} : { blockedBy: fields.blockedBy }),

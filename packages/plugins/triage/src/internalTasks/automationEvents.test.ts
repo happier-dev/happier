@@ -7,6 +7,7 @@ import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { InternalTaskActionIdSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { executeInternalTaskAction, type AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import { TaskResourceSelectionV1Schema, TaskResourceContentV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
+import { REVIEW_TRIAGE_SOURCE_V1, reviewTriageLocalRefV1, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import { PLUGIN_MANIFEST, TRIAGE_PLUGIN } from '../manifest.js';
 import { createTaskEventSourceAdapter } from './automationEvents.js';
 import { TASK_EVENT_CHECKPOINTS } from './eventCheckpoints.js';
@@ -34,8 +35,15 @@ async function fixture(eventId: string) {
   let nextTaskId = 'blocker';
   const reads: (string[] | null)[] = [];
   let observing = false;
+  const closed = new Set<string>();
+  const unavailable = new Set<string>();
+  const sourceReads: (readonly TriageEntryRefV1[])[] = [];
   const execute = (id: string, input: unknown, claimant?: { sessionId: string }) => executeInternalTaskAction({
     actionId: InternalTaskActionIdSchema.parse(id), input, scope, port, claimant, requireCurrent() {}, createId: () => nextTaskId,
+    readOutsideBlockers: async refs => {
+      sourceReads.push(refs);
+      return refs.map(ref => unavailable.has(ref.entryId) ? undefined : closed.has(ref.entryId) ? 'closed' : 'open');
+    },
     resources: {
       accountId: scope.accountId,
       requireCurrent() {},
@@ -91,7 +99,7 @@ async function fixture(eventId: string) {
   const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: TRIAGE_PLUGIN, services: { actions } });
   const setup = async () => PluginEventAutomationSetupResultV1Schema.parse(
     await kit.invokeAction(`${eventId}/setup`, { v: 1, serverId: scope.serverId }));
-  return { execute, reads, create, setup, rows, dispose: () => kit.dispose(), actions };
+  return { execute, reads, sourceReads, closed, unavailable, create, setup, rows, dispose: () => kit.dispose(), actions };
 }
 
 async function observeFixture(eventId: string, beforeSetup?: (f: Awaited<ReturnType<typeof fixture>>) => Promise<void>) {
@@ -141,6 +149,7 @@ async function observeFixture(eventId: string, beforeSetup?: (f: Awaited<ReturnT
         definition.sourceConfig = { ...setup.sourceConfig, includeExisting };
       },
       notify: (...keys: string[]) => changed?.({ payload: { entityIds: [], accountKvChanges: [{ keys }] } }),
+      reviewChanged: (...reviewIds: string[]) => changed?.({ payload: { entityIds: [], reviewIds } }),
       full: () => changed?.({ payload: { entityIds: [], accountKvChanges: [{ full: true }] } }),
       reconnect: () => reconnected?.({ payload: { reason: 'reconnect' } }),
       dispose: async () => { subscription.dispose(); await f.dispose(); },
@@ -401,6 +410,38 @@ describe('Task event source', () => {
       await f.notify('todo.job');
       expect(await f.observe()).toEqual([]);
       expect(f.reads.filter(selection => selection === null)).toHaveLength(1);
+    } finally { await f.dispose(); }
+  });
+
+  it('rechecks just the Tasks waiting on a changed source entry and reads it once', async () => {
+    const blocker = { source: REVIEW_TRIAGE_SOURCE_V1, ...reviewTriageLocalRefV1('outside') };
+    const f = await observeFixture('task-ready', async fixture => {
+      await fixture.create('first', { title: 'First', blockedBy: [blocker] });
+      await fixture.create('second', { title: 'Second', blockedBy: [blocker] });
+    });
+    try {
+      expect(await f.observe()).toEqual([]);
+      expect(f.sourceReads).toEqual([[blocker]]);
+      f.closed.add('outside');
+      await f.reviewChanged('unrelated');
+      expect(await f.observe()).toEqual([]);
+      await f.reviewChanged('outside');
+      expect((await f.observe()).map(event => event.payload.task.taskId)).toEqual(['first', 'second']);
+      expect(f.reads).toEqual([null, ['first', 'second']]);
+      expect(f.sourceReads).toEqual([[blocker], [blocker]]);
+      f.unavailable.add('outside');
+      await f.reviewChanged('outside');
+      expect(await f.observe()).toEqual([]);
+      f.unavailable.clear();
+      await f.reviewChanged('outside');
+      expect(await f.observe()).toEqual([]);
+      f.closed.clear();
+      await f.reviewChanged('outside');
+      expect(await f.observe()).toEqual([]);
+      f.closed.add('outside');
+      await f.reviewChanged('outside');
+      expect((await f.observe()).map(event => event.payload.task.taskId)).toEqual(['first', 'second']);
+
     } finally { await f.dispose(); }
   });
 

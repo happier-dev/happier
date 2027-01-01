@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { BrandMark, RelationList, Stack, Text, usePluginHostApi, useSurfaceContext, type TaskStatusCategory } from '@happier-dev/plugin-ui';
 import { renderTriageAssigneeFace, useTriageSelfAssigneeLabel } from '@happier-dev/triage-sources/ui';
-import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
+import { isInternalTaskReferenceV1, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import type { TriageTaskRelationInJobV1 } from '../taskFields.js';
 import type { TriageDetailRefresh } from '../useTriagePostMutationRow.js';
 import { useLinkedSessionOpen } from '../useLinkedSessionOpen.js';
@@ -44,7 +44,7 @@ export type TriageJobStoryParts = Readonly<{
 }>;
 
 /** What an opened Task's own menu offers because it stands in a job. */
-export type TriageJobMenuItem = Readonly<{ id: 'chat' | 'rename' | 'before' | 'move'; icon: 'chat' | 'edit' | 'back' | 'forward'; label: string; onPress: () => void }>;
+export type TriageJobMenuItem = Readonly<{ id: 'chat' | 'rename' | 'before' | 'move' | 'recheck'; icon: 'chat' | 'edit' | 'back' | 'forward' | 'refresh'; label: string; onPress: () => void }>;
 
 type StoryProps = Readonly<{
   entryRef: TriageEntryRefV1;
@@ -140,7 +140,7 @@ function JobStory(props: StoryProps & Readonly<{
   const cameBack = React.useMemo(() => model === null || around === null ? null : phaseCameBackModel(model, around), [around, model]);
   const edits = useTriageJobEdits(model, sourceInstanceId, props.onApplied);
   const editing = useTriageJobEditing(edits, words, around ?? shown, {
-    entryKey, lastRead, onApplied: props.onApplied, setRemoved, activity, ownYesJob: props.read.job, refreshOwnYes: props.refreshOwnYes,
+    entryKey, lastRead, onApplied: props.onApplied, onOpen: open, narrow, setRemoved, activity, ownYesJob: props.read.job, refreshOwnYes: props.refreshOwnYes,
   });
   useArrivedTaskDeletion(props.ownDelete, props.entryRef, props.read, props.canEdit ? editing.remove : undefined);
   const { settleDeletion, prepareOwnAccept } = props;
@@ -158,6 +158,11 @@ function JobStory(props: StoryProps & Readonly<{
   const neighbour = openedPhase === null ? null : phaseNeighbours(whole, entryKey).before?.task ?? null;
   const openedPiece = whole.pieces.find(candidate => candidate.key === entryKey);
   const move = openedPhase === null && openedPiece !== undefined ? editing.move(openedPiece, whole) : null;
+  const retry = props.read.retry;
+  const recheck = retry !== undefined && (
+    (openedPiece ?? model?.root)?.blockers.some(ref => !isInternalTaskReferenceV1(ref)) === true
+    || model?.pieces.some(piece => piece.waitsFor.some(wait => wait.kind === 'outside')) === true
+  );
   const { open: openSession } = useLinkedSessionOpen();
   const chat = useTriageJobStartLeads(model === null || around !== null ? null : { model, isPhase: false }) && lead?.readable === true;
   const menu = { chat, rename: openedPhase !== null, before: neighbour !== null && editing.place !== null ? neighbour.title : null,
@@ -165,15 +170,18 @@ function JobStory(props: StoryProps & Readonly<{
   const press = React.useRef<(id: TriageJobMenuItem['id']) => void>(() => {});
   React.useLayoutEffect(() => { press.current = id => {
     if (id === 'chat') { if (lead !== undefined) void openSession(lead.sessionId); }
+    else if (id === 'recheck') retry?.();
     else if (id === 'move') move?.();
     else if (openedPhase !== null && id === 'rename') editing.rename(openedPhase);
     else if (openedPhase !== null && neighbour !== null) editing.place?.(openedPhase, neighbour, 'before');
   }; });
   const { canEdit, onMenu } = props;
   React.useEffect(() => {
-    if (onMenu === undefined || (!canEdit && !menu.chat)) return;
+    if (onMenu === undefined || (!canEdit && !menu.chat && !recheck)) return;
     onMenu([
       ...(menu.chat ? [{ id: 'chat' as const, icon: 'chat' as const, label: text('plugins.triage.tasks.job.openChat', 'Open the chat'), onPress: () => press.current('chat') }] : []),
+      ...(recheck ? [{ id: 'recheck' as const, icon: 'refresh' as const,
+        label: text('plugins.triage.tasks.job.recheck', 'Recheck'), onPress: () => press.current('recheck') }] : []),
       ...(!canEdit ? [] : menu.rename ? [{ id: 'rename' as const, icon: 'edit' as const, label: text('plugins.triage.tasks.job.rename', 'Rename'), onPress: () => press.current('rename') }] : []),
       ...(!canEdit || menu.before === null ? [] : [{ id: 'before' as const, icon: 'back' as const,
         label: text('plugins.triage.tasks.job.moveBefore', 'Move before {name}', { name: menu.before }), onPress: () => press.current('before') }]),
@@ -181,7 +189,7 @@ function JobStory(props: StoryProps & Readonly<{
         label: `${text('plugins.triage.tasks.job.moveTitle', 'Move to another phase')}…`, onPress: () => press.current('move') }] : []),
     ]);
     return () => onMenu([]);
-  }, [canEdit, menu.before, menu.chat, menu.move, menu.rename, onMenu, text]);
+  }, [canEdit, menu.before, menu.chat, menu.move, menu.rename, onMenu, recheck, text]);
   const pieceByKey = React.useMemo(() => new Map(whole.pieces.map(candidate => [candidate.key, candidate])), [whole]);
   const whoHas = React.useCallback((key: string) => {
     const related = pieceByKey.get(key);

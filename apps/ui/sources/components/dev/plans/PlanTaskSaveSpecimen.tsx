@@ -5,6 +5,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { PlanCard } from '@/components/sessions/plans/PlanCard';
 import type { PlanCardStep } from '@/components/sessions/plans/planCardModel';
+import { PlanTaskChoices } from '@/components/sessions/plans/PlanTaskChoices';
 import { PlanTaskSave } from '@/components/sessions/plans/PlanTaskSave';
 import { canSavePlanTasks, planTasksHoldStart, type PlanTaskSaveState, type PlanVersionChange } from '@/components/sessions/plans/planTaskSaveState';
 
@@ -21,6 +22,7 @@ const CHANGE: PlanVersionChange = {
 const STATES: Readonly<Record<string, PlanTaskSaveState>> = {
     unsaved: { kind: 'unsaved' },
     saving: { kind: 'saving' },
+    choosing: { kind: 'choosing', title: 'Fix the total on the last page' },
     unsure: { kind: 'unsure' },
     checking: { kind: 'checking' },
     absent: { kind: 'absent' },
@@ -33,6 +35,11 @@ const STATES: Readonly<Record<string, PlanTaskSaveState>> = {
     changeAgain: { kind: 'changed', change: { ...CHANGE, added: CHANGE.added.slice(0, 1), addedPhases: ['Look back'], goesOn: [], rearranged: 0, readAgain: { began: [], goneBefore: CHANGE.gone.length }, keeps: names('keeps', ['Never take money twice']) } },
     deleted: { kind: 'deleted' },
 };
+const HOUR = 3_600_000;
+const CHOICES = [
+    { task: { ownerAccountId: 'me', taskId: 'total' }, title: 'Total on the last page', facts: { state: 'started' as const, updatedAt: Date.now() - 2 * HOUR, createdAt: Date.now() - 90 * HOUR } },
+    { task: { ownerAccountId: 'me', taskId: 'cents' }, title: 'Cents are missing in the total', facts: { state: 'unstarted' as const, updatedAt: Date.now() - 30 * HOUR, createdAt: Date.now() - 95 * HOUR } },
+];
 const STEPS: readonly PlanCardStep[] = [
     { id: 'offer', title: 'Write down the offer once', who: { kind: 'lead' } },
     { id: 'page', title: 'Update the sale page', detail: 'A draft with the twelve products', who: { kind: 'agent', name: 'Codex', mark: <AgentIcon agentId="codex" size={16} /> } },
@@ -64,7 +71,8 @@ export function PlanTaskSaveSpecimen(props: Readonly<{ scene: string | null }>) 
                                 onEdit: async () => true,
                                 onDecline: noop,
                             }}
-                            tasks={<PlanTaskSave state={state} count={3} titles={['Sale page', 'Email', 'Help article']} onCheck={noop} onOpen={noop} onSaveAsNew={noop} onCompare={noop} testID={`save-${scene}`} />}
+                            tasks={<PlanTaskSave state={state} count={3} titles={['Sale page', 'Email', 'Help article']} onCheck={noop} onOpen={noop} onSaveAsNew={noop} onCompare={noop}
+                                choices={<PlanTaskChoices choices={CHOICES} serverId={null} onChoose={noop} testID={`choice-${scene}`} />} onCancelChoice={noop} testID={`save-${scene}`} />}
                         />
                     </View>
                 );

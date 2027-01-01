@@ -20,6 +20,172 @@ describe('taking an outside issue', () => {
     input: { fields: { title: 'Fix the issue', about }, claim: { kind: 'take', attemptBinding: { sessionId }, takeKey } },
   });
 
+  it('rechecks a shared source blocker once and holds only future starts after it reopens', async () => {
+    const { port, rows, writes } = planGraphFixture();
+    for (const id of ['first', 'second']) {
+      rows.set(`todo.${id}`, { key: `todo.${id}`, version: 0,
+        value: { ...createTodoItemV1({ id, title: id }, 1), blockedBy: [about] } });
+    }
+    let status: 'open' | 'closed' | undefined;
+    const reads: (readonly (typeof about)[])[] = [];
+    const scope = { serverId: 'home', accountId: 'account' };
+    const storage = { scope, port, requireCurrent() {}, createId: () => 'unused',
+      readOutsideBlockers: async (refs: readonly (typeof about)[]) => {
+        reads.push(refs);
+        return refs.map(() => status);
+      } };
+    const recheck = () => executeInternalTaskAction({ ...storage, actionId: 'tasks.internal.list',
+      input: { includeAutomationReadiness: true } });
+    const take = (taskId: string) => executeInternalTaskAction({ ...storage, actionId: 'tasks.internal.transition',
+      input: { taskId, expectedVersion: 0, state: 'started',
+        claim: { kind: 'take', takeKey: taskId, attemptBinding: { sessionId: taskId } } } });
+
+    await expect(recheck()).resolves.toMatchObject({ status: 'ok', todos: [
+      { readiness: { ready: false, reason: 'blocker_unreadable' } },
+      { readiness: { ready: false, reason: 'blocker_unreadable' } },
+    ] });
+    status = 'closed';
+    await expect(recheck()).resolves.toMatchObject({ status: 'ok', todos: [
+      { readiness: { ready: true } }, { readiness: { ready: true } },
+    ] });
+    await expect(take('first')).resolves.toMatchObject({ status: 'applied', todo: { state: 'started' } });
+    status = 'open';
+    await expect(take('second')).resolves.toMatchObject({ status: 'refused', reason: 'task_not_ready' });
+    expect(rows.get('todo.first')?.value).toMatchObject({ state: 'started', attemptBinding: { sessionId: 'first' } });
+    expect(writes).toHaveLength(1);
+    expect(reads).toEqual([[about], [about], [about], [about]]);
+  });
+
+  it('writes blockers on reused Tasks and returns unapplied notes without overwriting', async () => {
+    const { port, rows, writes } = planGraphFixture();
+    const add = (id: string, fields: Record<string, unknown>) => executeInternalTaskAction({
+      actionId: 'tasks.internal.create', scope: { serverId: 'home', accountId: 'account' },
+      port, requireCurrent() {}, createId: () => id, input: { fields: { title: id, ...fields } },
+    });
+    await add('job', { group: true });
+    await add('gate', {});
+    await add('next', {});
+    rows.set('todo.loose', { key: 'todo.loose', version: 0,
+      value: createTodoItemV1({ id: 'loose', title: 'Loose', about, notes: 'Original notes', createdBy: 'account' }, 1) });
+    const typedNotes = 'Notes submitted at Add';
+    await expect(add('unused', { parentId: 'job', about, notes: typedNotes, blockedBy: ['gate'] }))
+      .resolves.toMatchObject({ status: 'applied', unappliedNotes: typedNotes, todo: { id: 'loose', parentId: 'job',
+        notes: 'Original notes', blockedBy: ['gate'] } });
+    const again = () => add('unused', { parentId: 'job', about, blockedBy: ['next'] });
+    await expect(again()).resolves.toMatchObject({ status: 'applied', todo: { id: 'loose', blockedBy: ['gate', 'next'] } });
+    const before = writes.length;
+    await expect(again()).resolves.toMatchObject({ status: 'applied' });
+    expect(writes).toHaveLength(before);
+    expect(rows.get('todo.loose')?.value).toMatchObject({ notes: 'Original notes' });
+  });
+
+  it('fills empty Add fields on loose work and names fields a same-job reuse kept', async () => {
+    const { port, rows, writes } = planGraphFixture();
+    const add = async (id: string, fields: Record<string, unknown>) => InternalTaskCreateOutputSchema.parse(await executeInternalTaskAction({
+      actionId: 'tasks.internal.create', scope: { serverId: 'home', accountId: 'account' },
+      port, requireCurrent() {}, createId: () => id, input: { fields: { title: id, ...fields } },
+    }));
+    await add('job', { group: true });
+    rows.set('todo.loose', { key: 'todo.loose', version: 0,
+      value: createTodoItemV1({ id: 'loose', title: 'Loose', about, labels: [], createdBy: 'account' }, 1) });
+    const fields = { howTested: 'Check the receipt', owner: 'account', dueAt: 100, labels: ['fix'] };
+    const input = { parentId: 'job', about };
+    expect(await add('unused', { ...input, ...fields })).toMatchObject({
+      status: 'applied', todo: { id: 'loose', ...fields },
+    });
+    const before = writes.length;
+    const reply = await add('unused', { ...input, howTested: 'Check the invoice', owner: 'other', dueAt: 200, labels: ['verify'] });
+    expect(reply).toMatchObject({ status: 'applied', todo: { id: 'loose', ...fields },
+      unappliedFields: ['howTested', 'owner', 'dueAt', 'labels'],
+    });
+    expect(writes).toHaveLength(before);
+    expect(await add('unused', { ...input, ...fields })).not.toHaveProperty('unappliedFields');
+    expect(writes).toHaveLength(before);
+  });
+
+  it('returns a 20-Task list while the outside tracker is pending, then refreshes once on request', async () => {
+    const { port, rows } = planGraphFixture();
+    for (let i = 0; i < 20; i++) {
+      const id = `task-${i}`;
+      const key = `todo.${id}`;
+      rows.set(key, { key, version: 0, value: { ...createTodoItemV1({ id, title: id }, i), blockedBy: [about] } });
+    }
+    const requests: (readonly (typeof about)[])[] = [];
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const list = (input: unknown) => executeInternalTaskAction({
+      actionId: 'tasks.internal.list', scope: { serverId: 'home', accountId: 'account' }, input,
+      port, requireCurrent() {}, createId: () => 'unused',
+      readOutsideBlockers: async refs => { requests.push(refs); await pending; return refs.map(() => 'closed'); },
+    });
+    const local = list({});
+    try {
+      // Let the Home's local promises finish while the provider remains held.
+      const first = await Promise.race([local, new Promise<null>(resolve => setImmediate(() => resolve(null)))]);
+      expect(first).toMatchObject({ status: 'ok', todos: expect.arrayContaining([expect.objectContaining({ id: 'task-19', readiness: { ready: false, reason: 'blocker_unreadable' } })]) });
+      if (first?.status !== 'ok') throw new Error('Expected the local inventory');
+      expect(first.todos).toHaveLength(20);
+      expect(requests).toEqual([]);
+    } finally { release(); }
+    const fresh = await list({ includeAutomationReadiness: true });
+    if (fresh.status !== 'ok') throw new Error('Expected refreshed inventory');
+    expect(fresh.todos.filter(todo => todo.readiness?.ready)).toHaveLength(20);
+    expect(requests).toEqual([[about]]);
+  });
+
+  it('moves loose issue work once, keeps separate jobs, and consults the target before loose work', async () => {
+    const { port, rows, writes } = planGraphFixture();
+    const create = (id: string, fields: Record<string, unknown>) => executeInternalTaskAction({
+      actionId: 'tasks.internal.create', scope: { serverId: 'home', accountId: 'account' },
+      port, requireCurrent() {}, createId: () => id, input: { fields: { title: id, ...fields } },
+    });
+    for (const id of ['first-job', 'second-job']) await create(id, { group: true });
+    await create('phase', { group: true, parentId: 'first-job' });
+    const seed = (id: string, fields: Partial<Parameters<typeof createTodoItemV1>[0]> = {}) => {
+      const key = `todo.${id}`;
+      rows.set(key, { key, version: 0, value: createTodoItemV1({ id, title: id, about, createdBy: 'account', ...fields }, 1) });
+    };
+    seed('loose', { notes: 'Keep my notes' });
+    seed('colleague', { owner: 'others' });
+    seed('finished', { state: 'completed' });
+
+    expect(await create('unused', { parentId: 'phase', about })).toMatchObject({
+      status: 'applied', todo: { id: 'loose', parentId: 'phase', about, notes: 'Keep my notes' },
+    });
+    expect(await create('independent', { parentId: 'second-job', about })).toMatchObject({
+      status: 'applied', todo: { id: 'independent', parentId: 'second-job', about },
+    });
+    seed('next-loose');
+    const before = new Map(rows);
+    const writesBefore = writes.length;
+    expect(await create('unused', { parentId: 'first-job', about })).toMatchObject({
+      status: 'applied', todo: { id: 'loose', parentId: 'phase', about },
+    });
+    expect(writes).toHaveLength(writesBefore);
+    expect(rows).toEqual(before);
+    for (const id of ['colleague', 'finished', 'next-loose']) expect(rows.get(`todo.${id}`)?.value).not.toHaveProperty('parentId');
+  });
+
+  it('honors an explicit Task choice only while it is a candidate for this Add', async () => {
+    const { port, rows, writes } = planGraphFixture();
+    const run = (input: unknown, id = 'job') => executeInternalTaskAction({ actionId: 'tasks.internal.create',
+      input, scope: { serverId: 'home', accountId: 'account' }, port, requireCurrent() {}, createId: () => id });
+    await run({ fields: { title: 'Release', group: true } });
+    for (const id of ['one', 'two']) {
+      const key = `todo.${id}`;
+      rows.set(key, { key, version: 0, value: createTodoItemV1({ id, title: id, about, createdBy: 'account' }, 1) });
+    }
+    const input = { fields: { title: 'Fix', about, parentId: 'job' } };
+    expect(await run(input)).toMatchObject({ status: 'task_choices' });
+    const useTask = { ownerAccountId: 'account', taskId: 'two' };
+    expect(await run({ ...input, useTask })).toMatchObject({ status: 'applied', todo: { id: 'two', parentId: 'job' } });
+    const before = writes.length;
+    expect(await run({ ...input, useTask: { ...useTask, taskId: 'one' } })).toMatchObject({ status: 'refused', reason: 'task_conflict' });
+    expect(await run({ ...input, useTask })).toMatchObject({ status: 'applied', todo: { id: 'two' } });
+    expect(writes).toHaveLength(before);
+    expect(rows.get('todo.one')?.value).not.toHaveProperty('parentId');
+  });
+
   it('refuses direct outside Take before reading the Task inventory', async () => {
     const { port, rows } = planGraphFixture();
     const scope = { serverId: 'home', accountId: 'account' };

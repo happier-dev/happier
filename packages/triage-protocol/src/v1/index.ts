@@ -110,7 +110,7 @@ export {
 } from './text.js';
 export type { TriageBoundedTextV1 } from './text.js';
 
-export { presentTriageStatusWordV1 } from './statusWords.js';
+export { presentTriageStatusWordV1, TRIAGE_TASK_STATE_WORDS_V1 } from './statusWords.js';
 export {
     describeTriageSourceFailureV1,
     TRIAGE_SOURCE_FAILURE_COPY_V1,

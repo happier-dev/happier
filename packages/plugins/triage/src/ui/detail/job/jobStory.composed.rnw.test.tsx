@@ -8,15 +8,25 @@ import { Button, defineUiSurface, RelationList, Text, usePluginTranslation } fro
 import type { TriageTaskRelationInJobV1 } from '../taskFields.js';
 import type { PluginUiDataClient } from '@happier-dev/plugin-ui/data';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
+import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
 import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
+import { TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1, TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1 } from '@happier-dev/triage-protocol/v1';
 import { TodoReorderInputV1Schema } from '@happier-dev/protocol/actions';
 import { InternalTaskEditInputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { createTodoStateReaderV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { listTriageEntries, type TriageAdmittedSourceV1 } from '../../../actions/listEntries.js';
+import { TRIAGE_LIST_ENTRIES_ACTION_LOCAL_ID_V1, TriageListEntriesInputV1Schema } from '../../../actions/listEntriesProtocol.js';
+import { CORPUS_SOURCE_INSTANCE_LIFECYCLE } from '../../../corpus/collections/ids.js';
+import { toCorpusStoredValue } from '../../../corpus/collections/rowCodec.js';
+import { createTestkitCorpusCollections } from '../../../corpus/testkit/corpusCollections.test-support.js';
+import { createTriageEphemeralSharedScopeFixture } from '../../window/ephemeralSharedScope.test-support.js';
+import { useTriageListWindow } from '../../window/useTriageListWindow.js';
 import type { TriageDataActionContext } from '../../../actions/dataContext.js';
 import { TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1, TriageEditTaskActionInputV1Schema, TriageTransitionTaskActionInputV1Schema } from '../../../actions/tasksProtocol.js';
 import { INTERNAL_TASK_SOURCE_V1 } from '../../../internalTasks/identity.js';
 import { editInternalTask, getInternalTask, INTERNAL_TASK_DRAFT_V1, internalTaskRef, transitionInternalTask, type TaskList } from '../../../internalTasks/source.js';
 import { TRIAGE_TASK_DETAIL_DESTINATION_V1 } from '../../../composer/openEntryDetails.js';
+import { parseTriageRouteSubPathV1 } from '../../navigation/location.js';
 import { TriageTaskStory, TriageTaskTopScope } from '../taskStory.js';
 import { TriageRowBylinePublication } from '../../list/rowBylinePublication.js';
 import { triageEntryRowKey } from '../../../projection/listWindow.js';
@@ -67,11 +77,38 @@ function TaskPageYes({ job, prepare, onApplied }: { job: TriageJobRead; prepare:
 
 const waitsForAnother: Task['readiness'] = { ready: false, reason: 'blocker_not_terminal' };
 
+/** The issue a connected source gives, as the entries list the message field's picker reads has it. */
+const outsideSource = createTriageSourceV1Fixture();
+const outsideIssue = { source: outsideSource.configuredInstance.instance.source, ...outsideSource.getResult.localRef };
+const outsideTitle = outsideSource.getResult.kind === 'present' ? outsideSource.getResult.snapshot.title : '';
+/** `loose` are the person's Tasks about it: the Home then asks which one moves. */
+type OutsideIssues = Readonly<{ loose: readonly Task[] }>;
+async function listOutsideIssues(input: unknown) {
+  const { collections, control } = createTestkitCorpusCollections();
+  const source = outsideIssue.source;
+  control.sourceInstances.seed(toCorpusStoredValue({ instanceTag: `a${'0'.repeat(42)}`, sourceQualifiedId: `${source.pluginId}/${source.localId}`,
+    lifecycle: CORPUS_SOURCE_INSTANCE_LIFECYCLE.active, configuredAtMs: 1, configured: outsideSource.configuredInstance }));
+  // The host admission snapshot is the system boundary; the list itself is real.
+  const admitted = [{ contributor: { pluginId: source.pluginId, contributionId: source.localId, immutableGenerationId: 'source-current' },
+    protocol: { id: TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1, version: TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1 }, descriptor: outsideSource.descriptor,
+    operations: { listInstances: {}, scan: {}, get: {} }, surfaces: {} }] as unknown as readonly TriageAdmittedSourceV1[];
+  return listTriageEntries(TriageListEntriesInputV1Schema.parse(input), { sourceInstances: collections.sourceInstances,
+    readSourceSnapshot: async () => ({ contributions: admitted }), executeScan: async () => outsideSource.scanResult, nowMs: () => Date.now() });
+}
+let refreshIssues: () => Promise<void> = async () => {};
+function OutsideIssuesRead(): null {
+  const { refresh } = useTriageListWindow();
+  React.useEffect(() => { refreshIssues = () => refresh('manual'); }, [refresh]);
+  return null;
+}
+
 async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner', address?: ReturnType<typeof internalTaskRef>, firstList?: 'fails' | 'never answers', narrow = false,
-  rows: React.ContextType<typeof TriageRowBylinePublication> = null) {
+  rows: React.ContextType<typeof TriageRowBylinePublication> = null, outside?: OutsideIssues) {
   const scope = { serverId: 'home', accountId: viewer };
   let todos = [...inventory];
-  let listener: Parameters<PluginUiDataClient['watchAccountData']>[1] | undefined;
+  // The job page and an open issue list each watch the Account: closing one leaves the other listening.
+  const listeners = new Set<Parameters<PluginUiDataClient['watchAccountData']>[1]>();
+  const listener: Parameters<PluginUiDataClient['watchAccountData']>[1] = (...change) => { for (const next of [...listeners]) next(...change); };
   let lists = 0;
   let jobMenu: Parameters<NonNullable<React.ComponentProps<typeof TriageTaskStory>['onJobMenu']>>[0] = [];
   const onJobMenu: NonNullable<React.ComponentProps<typeof TriageTaskStory>['onJobMenu']> = items => { jobMenu = items; };
@@ -79,6 +116,7 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
   let offline = false;
   let failingLater: Promise<void> | undefined;
   const opens: unknown[] = [];
+  const openedRefs: unknown[] = [];
   const edits: Writes = [];
   const accepts: Writes = [];
   const creates: Writes = [];
@@ -147,14 +185,14 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
   const { ref, source } = await observe(open);
   const relations = source.snapshot.relations;
   const onApplied = async () => {
-    listener?.({ kind: 'internalTasks' } as Parameters<NonNullable<typeof listener>>[0]);
+    listener({ kind: 'internalTasks' } as Parameters<typeof listener>[0]);
   };
   const surface = defineUiSurface(function Story() {
     const entryRef = address ?? ref;
     const inventory = useTriageTaskInventory(entryRef.entryId);
     const job = useTriageJob({ entryRef, inventory });
     const prepareOwnAccept: OwnAccept = React.useRef(undefined);
-    return <TriageRowBylinePublication.Provider value={rows}><TriageJobNoticeSeat foot={null}><TaskPageYes job={job} prepare={prepareOwnAccept} onApplied={onApplied} /><Text testID="job-path" value={job.path.map(({ title }) => title).join(' / ')} /><TaskStoryPage narrow={narrow} entryRef={entryRef} sourceInstanceId={sourceInstanceId} jobRead={job} onJobMenu={onJobMenu} settleJobDeletion={settleDeletion} prepareOwnAccept={prepareOwnAccept}
+    return <TriageRowBylinePublication.Provider value={rows}><TriageJobNoticeSeat foot={null}>{outside === undefined ? null : <OutsideIssuesRead />}<TaskPageYes job={job} prepare={prepareOwnAccept} onApplied={onApplied} /><Text testID="job-path" value={job.path.map(({ title }) => title).join(' / ')} /><TaskStoryPage narrow={narrow} entryRef={entryRef} sourceInstanceId={sourceInstanceId} jobRead={job} onJobMenu={onJobMenu} settleJobDeletion={settleDeletion} prepareOwnAccept={prepareOwnAccept}
       task={{ lead: null, controls: null, form: null,
         edit: open.access === 'view' ? null : { label: 'Edit notes', disabled: false, open() {} },
         relations: { blockedBy: { title: 'Blocked by', empty: (relations?.blockedBy ?? []).length === 0, list: (_placement: unknown, needs?: TriageTaskRelationInJobV1) => <><Text value="Task blockers" />{needs?.create === undefined ? null
@@ -164,8 +202,8 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
   });
   const dataClient = { async watchAccountData(selection, next) {
     expect(selection).toEqual({ kind: 'internalTasks' });
-    listener = next;
-    return { dispose() { listener = undefined; } };
+    listeners.add(next);
+    return { dispose() { listeners.delete(next); } };
   } } satisfies Pick<PluginUiDataClient, 'watchAccountData'>;
   let fixture!: PluginUiTestkit;
   await act(async () => { fixture = await createPluginUiTestkit({
@@ -192,8 +230,9 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
     } }) as React.ReactElement<{ dataClient?: PluginUiDataClient }>,
       { dataClient: dataClient as PluginUiDataClient }),
     surfaceContext: createSurfaceContextFixture({ accountScope: scope }),
-    adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
-    handlers: { presentActionFailure: ({ failure }) => presentActionFailure(failure), notify: async ({ message }) => { notifications.push(message); }, openSurface: ({ view }: { view: unknown }) => { opens.push(view); }, async executeAction({ action, input }) {
+    adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true, ephemeralSharedScope: createTriageEphemeralSharedScopeFixture() }),
+    handlers: { presentActionFailure: ({ failure }) => presentActionFailure(failure), notify: async ({ message }) => { notifications.push(message); }, openSurface: ({ view, subPath }: { view: unknown; subPath?: string }) => { opens.push(view); openedRefs.push(parseTriageRouteSubPathV1(subPath).selection); }, async executeAction({ action, input }) {
+      if (action === TRIAGE_LIST_ENTRIES_ACTION_LOCAL_ID_V1) return await listOutsideIssues(input);
       if (action === 'tasks.internal.list') {
         lists += 1;
         if (firstList === 'fails' && lists === 1) return { status: 'failed', reason: 'server_unreachable' };
@@ -262,6 +301,8 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
       if (action === 'tasks.internal.create') {
         const request = input as { fields: { title: string; parentId: { entryId: string } } };
         creates.push(request);
+        if (outside !== undefined && outside.loose.length > 1 && !('useTask' in request)) return { status: 'task_choices', scope,
+          choices: outside.loose.map(({ id, title }) => ({ task: { ownerAccountId: scope.accountId, taskId: id }, title })) };
         const todo = task('created', request.fields.title, { parentId: request.fields.parentId.entryId });
         todos = [...todos, todo];
         return { status: 'applied', scope, todo };
@@ -293,7 +334,7 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
       } as unknown as TriageDataActionContext);
     } },
   }); });
-  return { listReads: () => lists, opens, edits, accepts, creates, expected, notifications, reorders, sends, refuseDelete: (reason: NonNullable<typeof refuseDelete> = 'task_graph_changed', of?: string) => { refuseDelete = reason; refuseDeleteOf = of; },
+  return { listReads: () => lists, opens, openedRefs, edits, accepts, creates, expected, notifications, reorders, sends, refuseDelete: (reason: NonNullable<typeof refuseDelete> = 'task_graph_changed', of?: string) => { refuseDelete = reason; refuseDeleteOf = of; },
     holdTransition: () => {
       const answer = Promise.withResolvers<void>();
       answeringTransition = answer.promise;
@@ -302,8 +343,8 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
     holdAnswer: () => { let answer!: () => void; answering = new Promise<void>(resolve => { answer = resolve; }); return () => act(async () => { answer(); }); }, settleDeletion,
     leave: () => act(async () => { await fixture.dispose(); sendOnDeparture?.(); }), getMenu: () => jobMenu,
     // The connection is back: the watch reports it without naming a change.
-    reconnectHome: () => act(async () => { listener?.(); }),
-    recoverHome: () => act(async () => { listener?.({ kind: 'internalTasks' } as Parameters<NonNullable<typeof listener>>[0]); }), declineDelete: () => { cancelDelete = true; }, refuseEdits: (reason: NonNullable<typeof refuseEdit>) => { refuseEdit = reason; }, refuseAccept: (refuse: boolean) => { refuseAccept = refuse; }, goOffline: () => { offline = true; },
+    reconnectHome: () => act(async () => { listener(); }),
+    recoverHome: () => act(async () => { listener({ kind: 'internalTasks' } as Parameters<typeof listener>[0]); }), declineDelete: () => { cancelDelete = true; }, refuseEdits: (reason: NonNullable<typeof refuseEdit>) => { refuseEdit = reason; }, refuseAccept: (refuse: boolean) => { refuseAccept = refuse; }, goOffline: () => { offline = true; },
     failNextLater: () => { let fail!: () => void; failingLater = new Promise<void>(resolve => { fail = resolve; }); return () => act(async () => { fail(); }); }, comeBack: () => { offline = false; },
     dispose: () => act(async () => { await fixture.dispose(); }) };
 }
@@ -749,6 +790,82 @@ it('opens an empty phase and creates a Task within it', async () => {
     await pressLabel('Add');
     expect(ui.creates).toEqual([{ fields: { title: 'New Task', parentId: internalTaskRef(empty.id, 'owner', 'owner') } }]);
     expect(section('triage-job-sub-tasks').textContent).toContain('New Task');
+  } finally { await ui.dispose(); }
+});
+
+async function typeTask(words: string) {
+  const input = document.querySelector<HTMLInputElement>('input[placeholder="What has to be done?"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, words);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  return input;
+}
+const issueRow = () => [...document.querySelectorAll<HTMLElement>('[data-testid="triage-job-issues"] [role="link"], [data-testid="triage-job-issues"] [role="button"]')]
+  .find(node => node.textContent?.includes(outsideTitle));
+
+it('adds an issue from a connected source as a Task of the phase, by the entry list of the message field', async () => {
+  const ui = await openStory(empty, [job, build, review, empty], 'owner', undefined, undefined, false, null, { loose: [] });
+  try {
+    await act(async () => { await refreshIssues(); });
+    await pressLabel('Add a Task');
+    await typeTask(outsideTitle.slice(0, 8));
+    await act(async () => { issueRow()!.click(); });
+    expect(document.querySelector<HTMLInputElement>('input[placeholder="What has to be done?"]')!.value).toBe(outsideTitle);
+    expect(document.querySelector('[data-testid="triage-job-issues"]')).toBeNull();
+    await pressLabel('Add');
+    expect(ui.creates).toEqual([expect.objectContaining({ fields: expect.objectContaining({ title: outsideTitle, parentId: internalTaskRef(empty.id, 'owner', 'owner'), about: outsideIssue }) })]);
+  } finally { await ui.dispose(); }
+});
+
+it('writes an ordinary Task when the person goes on typing past the issues', async () => {
+  const ui = await openStory(empty, [job, build, review, empty], 'owner', undefined, undefined, false, null, { loose: [] });
+  try {
+    await act(async () => { await refreshIssues(); });
+    await pressLabel('Add a Task');
+    const words = outsideTitle.slice(0, 8).trim();
+    await typeTask(words);
+    expect(issueRow()).toBeDefined();
+    await pressLabel('Add');
+    expect(ui.creates).toEqual([{ fields: { title: words, parentId: internalTaskRef(empty.id, 'owner', 'owner') } }]);
+  } finally { await ui.dispose(); }
+});
+
+it('opens the Task an issue already has in this job', async () => {
+  const has = task('has', 'Look into it', { parentId: build.id, about: outsideIssue, readiness: { ready: true } });
+  const ui = await openStory(empty, [job, build, review, empty, has], 'owner', undefined, undefined, false, null, { loose: [] });
+  try {
+    await act(async () => { await refreshIssues(); });
+    await pressLabel('Add a Task');
+    await typeTask(outsideTitle.slice(0, 8));
+    expect(issueRow()!.textContent).toContain('Can start');
+    await act(async () => { issueRow()!.click(); });
+    expect(ui.openedRefs).toEqual([internalTaskRef(has.id, 'owner', 'owner')]);
+    expect(ui.creates).toEqual([]);
+  } finally { await ui.dispose(); }
+});
+
+it('asks which of several own Tasks about the issue moves here, and Cancel takes the question back first', async () => {
+  const loose = [task('first', 'First loose', { about: outsideIssue }), task('second', 'Second loose', { about: outsideIssue })];
+  const ui = await openStory(empty, [job, build, review, empty, ...loose], 'owner', undefined, undefined, false, null, { loose });
+  try {
+    await act(async () => { await refreshIssues(); });
+    await pressLabel('Add a Task');
+    await typeTask(outsideTitle.slice(0, 8));
+    await act(async () => { issueRow()!.click(); });
+    await pressLabel('Add');
+    const question = 'Several of your tasks are about this';
+    expect(document.body.textContent).toContain(question);
+    const add = () => document.querySelector<HTMLElement>('[aria-label="Add"]')!;
+    expect(add().getAttribute('aria-disabled')).toBe('true');
+    await pressLabel('Cancel');
+    expect(document.body.textContent).not.toContain(question);
+    expect(add().getAttribute('aria-disabled')).not.toBe('true');
+    expect(document.querySelector<HTMLInputElement>('input[placeholder="What has to be done?"]')!.value).toBe(outsideTitle);
+    await pressLabel('Add');
+    const row = [...document.querySelectorAll<HTMLElement>('[role="button"], [role="link"]')].find(node => node.textContent?.includes('Second loose'))!;
+    await act(async () => { row.click(); });
+    expect(ui.creates.at(-1)).toMatchObject({ fields: { about: outsideIssue }, useTask: { ownerAccountId: 'owner', taskId: 'second' } });
   } finally { await ui.dispose(); }
 });
 

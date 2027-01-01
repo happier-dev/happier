@@ -8,15 +8,15 @@ import { TodoReorderInputV1Schema, type ListReorderOutputV1 } from '../actions/l
 import { InternalTaskCreateInputSchema, InternalTaskEditInputSchema, InternalTaskTransitionInputSchema,
   InternalTaskDeleteInputSchema,
   InternalTaskReadActionInputSchema, InternalTaskListInputSchema, InternalTaskShareInputSchema, InternalTaskUnshareInputSchema, InternalTaskGrantsInputSchema, InternalTaskPrepareInputSchema,
-  InternalTaskLabelSetColorInputSchema, InternalTaskLabelClearColorInputSchema,
+  InternalTaskLabelSetColorInputSchema, InternalTaskLabelClearColorInputSchema, INTERNAL_TASK_UNAPPLIED_FIELDS_V1,
   internalTaskBaseUnavailableV1, type InternalTaskStartAdmissionV1,
   type InternalTaskActionId, type InternalTaskActionOutput, type InternalTaskReadOutput, type InternalTaskScope } from '../actions/internalTaskActions.js';
 import { createTaskResourceClientV1, projectTaskResourceAskEventV1, TaskResourceClientErrorV1, type TaskResourceClientOptionsV1, type OpenedTaskResourceV1, type TaskResourceClientV1 } from './taskResourceClientV1.js';
 import { internalTaskAddressFromRefV1, internalTaskLocalRefV1, internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1, sameTriageEntryReference, type TriageEntryRefV1 } from '../tasks/entryRefV1.js';
 import { TODO_LABEL_CATALOG_KEY_V1, TodoLabelCatalogV1StoredSchema, projectTodoLabelColorsV1 } from './todoLabelColoursV1.js';
 import { buildTaskAddressKeyV1, readTaskBlockerAddressV1, TaskResourceAddressV1Schema, type TaskResourceAddressV1 } from './taskResourceV1.js';
-import { indexTodoChildrenV1, readTodoDescendantIdsV1, readTodoParentVisibilityV1, readTodoReadinessGraphV1, type TaskGraphRow, type TaskGraphInventory } from './todoReadinessGraphV1.js';
-import { addsTodoGraphEdgesV1, validateTodoGraphV1 } from './todoGraphValidationV1.js';
+import { findTodoJobIssueMatchesV1, indexTodoChildrenV1, readTodoDescendantIdsV1, readTodoParentVisibilityV1, readTodoReadinessGraphV1, type TaskGraphRow, type TaskGraphInventory, type TodoOutsideBlockerReaderV1 } from './todoReadinessGraphV1.js';
+import { addsTodoGraphEdgesV1, blockerKey, validateTodoGraphV1 } from './todoGraphValidationV1.js';
 import { planTodoRemovalV1, previewTodoMoveV1, type VersionedTodoV1 } from './todoRemovalV1.js';
 import { sameStrictJsonValue } from '../json/sameStrictJsonValue.js';
 import type { PrincipalRefV1 } from '../teams/principal.js';
@@ -234,6 +234,7 @@ type InternalTaskActionArgs = Readonly<{
   claimant?: TodoClaimAttemptBindingV1; linkedEvidence?: TodoLinkedEvidenceReaderV1;
   acceptanceAuthor?: TodoAcceptanceActorV1;
   readAcceptanceBasis?: ReturnType<typeof createTaskAcceptanceSelectionV1>;
+  readOutsideBlockers?: TodoOutsideBlockerReaderV1;
   spending?: TodoWorkSpendingPortV1;
   admittedTaskStart?: InternalTaskStartAdmissionV1;
   /** Whom this person chose for their Tasks, as the press step hands it over. Without it a share delivers no key. */
@@ -447,6 +448,13 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
         if (descendantsOf && !descendants) return { status: 'unavailable' as const };
         const visibleRows = graphRows.filter(row => (!descendants || descendants.includes(row))
           && (parent === undefined || graph.canReadParent(row)));
+        if (reportAutomationReadiness || admitStarts !== undefined || includeStartAdmissions) {
+          await graph.observeOutsideBlockers(
+            state === undefined ? visibleRows : visibleRows.filter(row => state === (graph.state(row)?.state ?? row.todo.state)),
+            args.readOutsideBlockers,
+          );
+        }
+        args.requireCurrent();
         const unknownSpendingLimits: TaskResourceAddressV1[] = [];
         const changedJobs = new Map<string, VersionedTodoV1>();
         if (args.spending && (ready === true || admitStarts !== undefined || includeStartAdmissions)) {
@@ -570,8 +578,23 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
       ? args.acceptanceAuthor : undefined;
     const acceptedBy: TodoAcceptanceActorV1 = args.acceptanceAuthor ?? (args.claimant
       ? { kind: 'session', sessionId: args.claimant.sessionId } : { kind: 'person', accountId: args.scope.accountId });
+    const readOutsideCandidates = async (ownedOnly: boolean) => {
+      const opened = await resources?.list(ownedOnly ? { ownerAccountId: args.scope.accountId } : undefined).catch((error: unknown) => {
+        if (error instanceof TaskResourceClientErrorV1 && error.code === 'task_resource_unsupported') return undefined;
+        throw error;
+      });
+      const candidates: (TaskGraphRow & { storedTodo: unknown; version: number; access?: OpenedTaskResourceV1['resource']['access']; opened?: OpenedTaskResourceV1 })[] = opened?.tasks.map(task => ({
+        todo: task.todo, storedTodo: task.storedTodo, version: task.resource.version,
+        ownerAccountId: task.resource.ownerAccountId, access: task.resource.access, opened: task,
+      })) ?? (await args.port.list('todo.')).filter(row => row.key !== 'todo.index').map(row => ({
+        todo: parseTodo(row.key.slice(5), row.value), storedTodo: row.value, version: row.version, ownerAccountId: args.scope.accountId,
+      }));
+      args.requireCurrent();
+      return { candidates, unavailable: opened?.unavailableTasks ?? [] };
+    };
     const executePlan = (plan: Parameters<typeof executeTodoPlanSaveV1>[0]['plan'], lookUpOnly: boolean) => executeTodoPlanSaveV1({
       plan, lookUpOnly, scope: args.scope, port: args.port, resources, requireCurrent: args.requireCurrent,
+      readOutsideCandidates: async () => (await readOutsideCandidates(true)).candidates,
       pressingPerson: acceptedBy.kind === 'person' ? acceptedBy.accountId : undefined,
       validate: async (rows, context) => {
         const owned = (todo: TodoItemV1) => ({ ownerAccountId: args.scope.accountId, todo });
@@ -595,49 +618,110 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
     if (create && 'plan' in create) return await executePlan(create.plan, false);
     const readInput = args.actionId === 'tasks.internal.read' ? InternalTaskReadActionInputSchema.parse(args.input) : null;
     if (readInput && 'plan' in readInput) return await executePlan(readInput.plan, true);
-    const edit = args.actionId === 'tasks.internal.edit' ? InternalTaskEditInputSchema.parse(args.input) : null;
+    let edit = args.actionId === 'tasks.internal.edit' ? InternalTaskEditInputSchema.parse(args.input) : null;
     const handover = edit && 'expectedLeadSessionId' in edit ? edit : null;
     const outsideClaim = create?.claim;
+    let unappliedNotes: string | undefined;
+    const unappliedFields: (typeof INTERNAL_TASK_UNAPPLIED_FIELDS_V1)[number][] = [];
+    const reuseOutcome = () => ({
+      ...(unappliedNotes === undefined ? {} : { unappliedNotes }),
+      ...(unappliedFields.length === 0 ? {} : { unappliedFields }),
+    });
     let outsideIndex: Awaited<ReturnType<typeof args.port.read>> | undefined;
     let selected: { todo: TodoItemV1; version: number; ownerAccountId: string } | undefined;
-    if (outsideClaim) {
-      const about = create!.fields.about;
-      if (!about || isInternalTaskReferenceV1(about)) return { status: 'refused', reason: 'invalid_input' };
+    const outsideAbout = create?.fields.about;
+    if (create && outsideAbout !== undefined) {
+      const about = outsideAbout;
+      if (isInternalTaskReferenceV1(about)) return { status: 'refused', reason: 'invalid_input' };
+      const parent = create.fields.parentId;
+      const parentId = taskParentId(parent, args.scope.accountId, args.scope.accountId);
+      if (!outsideClaim && typeof parentId !== 'string') return { status: 'refused', reason: 'invalid_input' };
       // The absent match is valid for creation only under the revision that preceded the inventory.
       outsideIndex = await args.port.read('todo.index');
-      const opened = await resources?.list().catch((error: unknown) => {
-        if (error instanceof TaskResourceClientErrorV1 && error.code === 'task_resource_unsupported') return undefined;
-        throw error;
+      const { candidates, unavailable } = await readOutsideCandidates(!outsideClaim);
+      const useTask = create.useTask;
+      const matchesChoice = ({ todo, ownerAccountId }: TaskGraphRow) =>
+        useTask !== undefined && useTask.ownerAccountId === ownerAccountId && useTask.taskId === todo.id;
+      const taskChoices = (rows: readonly TaskGraphRow[]) => ({ status: 'task_choices' as const,
+        choices: rows.map(({ todo, ownerAccountId }) => ({ task: { ownerAccountId, taskId: todo.id }, title: todo.title })),
       });
-      const candidates: (TaskGraphRow & { version: number; access?: OpenedTaskResourceV1['resource']['access'] })[] =
-        opened?.tasks.map(({ todo, resource }) => ({
-          todo, version: resource.version, ownerAccountId: resource.ownerAccountId, access: resource.access,
-        })) ?? (await args.port.list('todo.')).filter(row => row.key !== 'todo.index').map(row => ({
-          todo: parseTodo(row.key.slice(5), row.value), version: row.version, ownerAccountId: args.scope.accountId,
-        }));
-      args.requireCurrent();
-      const replay = outsideClaim.replay;
-      if (replay) {
-        selected = candidates.find(({ todo, ownerAccountId }) => ownerAccountId === replay.ownerAccountId
-          && todo.id === replay.taskId && todo.about !== undefined && sameTriageEntryReference(todo.about, about));
-        if (!selected?.todo.attemptBinding) return { status: 'refused', reason: 'task_claim_lost' };
-      } else {
-        const { takeKey, attemptBinding } = outsideClaim;
-        if (takeKey !== undefined) {
-          selected = candidates.find(({ todo }) => todo.about !== undefined
-            && sameTriageEntryReference(todo.about, about)
-            && matchesTodoTakeIdentityV1({ todo, key: takeKey, requester: args.scope.accountId, attempt: attemptBinding }));
+      const reuse = (candidate: { todo: TodoItemV1; version: number }, parentId?: string) => {
+        const { todo } = candidate;
+        const submitted = {
+          notes: create.fields.notes, howTested: create.fields.howTested?.trim(),
+          owner: readTodoResponsibleAccountIdV1(create.fields), dueAt: create.fields.dueAt, labels: create.fields.labels,
+        };
+        const existing = {
+          notes: todo.notes, howTested: todo.howTested?.trim(),
+          owner: readTodoResponsibleAccountIdV1(todo), dueAt: todo.dueAt, labels: todo.labels,
+        };
+        const fields: Partial<typeof submitted> = {};
+        const fill = <Key extends keyof typeof submitted>(key: Key) => {
+          const value = submitted[key];
+          const current = existing[key];
+          if (value === undefined || sameStrictJsonValue(value, current)) return;
+          const empty = current === undefined || current === '' || (Array.isArray(current) && current.length === 0);
+          if (empty) {
+            if (key === 'notes' || (value !== '' && (!Array.isArray(value) || value.length > 0))) fields[key] = value;
+          } else if (key === 'notes') unappliedNotes = submitted.notes;
+          else unappliedFields.push(key);
+        };
+        fill('notes');
+        for (const field of INTERNAL_TASK_UNAPPLIED_FIELDS_V1) fill(field);
+        const blockers = [...(todo.blockedBy ?? [])];
+        const requested = taskBlockers(create.fields.blockedBy, args.scope.accountId, args.scope.accountId) ?? [];
+        for (const blocker of requested) {
+          const key = blockerKey(blocker, args.scope.accountId);
+          if (!blockers.some(current => blockerKey(current, args.scope.accountId) === key)) blockers.push(blocker);
         }
-        if (selected === undefined) {
-          const graph = candidates.some(({ todo, access }) => access === 'view' && todo.parentId !== undefined)
-            ? await readTodoReadinessGraphV1([], { rows: candidates, unavailable: opened?.unavailableTasks ?? [] }, args.scope.accountId)
-            : undefined;
-          const selection = selectTodoOutsideTakeV1(candidates, args.scope.accountId, about, row => graph?.readiness(row));
-          if (selection.kind === 'choices') return {
-            status: 'task_choices',
-            choices: selection.candidates.map(({ todo, ownerAccountId }) => ({ task: { ownerAccountId, taskId: todo.id }, title: todo.title })),
-          };
-          if (selection.kind === 'selected') selected = selection.candidate;
+        const blockedBy = blockers.length > (todo.blockedBy?.length ?? 0) ? blockers : undefined;
+        if (parentId === undefined && Object.keys(fields).length === 0 && blockedBy === undefined) return null;
+        return { taskId: todo.id, expectedVersion: candidate.version, fields: {
+          ...fields, ...(parentId === undefined ? {} : { parentId }),
+          ...(blockedBy === undefined ? {} : { blockedBy }),
+        } };
+      };
+      if (typeof parentId === 'string') {
+        const matches = findTodoJobIssueMatchesV1(candidates, args.scope.accountId, parentId, about);
+        if (!matches) return { status: 'refused', reason: 'task_parent_unreadable' };
+        if (matches.length > 0) {
+          if (useTask === undefined && matches.length > 1) return taskChoices(matches);
+          const match = useTask === undefined ? matches[0] : matches.find(matchesChoice);
+          if (!match) return { status: 'refused', reason: 'task_conflict' };
+          edit = reuse(match);
+          if (!edit) return { status: 'applied', scope: args.scope, todo: projectOwned(match.todo, match.version), ...reuseOutcome() };
+        }
+      }
+      if (!edit) {
+        const replay = outsideClaim?.replay;
+        if (replay) {
+          selected = candidates.find(({ todo, ownerAccountId }) => ownerAccountId === replay.ownerAccountId
+            && todo.id === replay.taskId && todo.about !== undefined && sameTriageEntryReference(todo.about, about));
+          if (!selected?.todo.attemptBinding) return { status: 'refused', reason: 'task_claim_lost' };
+        } else {
+          const takeKey = outsideClaim?.takeKey;
+          if (outsideClaim && takeKey !== undefined) {
+            selected = candidates.find(({ todo }) => todo.about !== undefined
+              && sameTriageEntryReference(todo.about, about)
+              && matchesTodoTakeIdentityV1({ todo, key: takeKey, requester: args.scope.accountId, attempt: outsideClaim.attemptBinding }));
+          }
+          if (selected === undefined) {
+            const graph = candidates.some(({ todo, access }) => access === 'view' && todo.parentId !== undefined)
+              ? await readTodoReadinessGraphV1([], { rows: candidates, unavailable }, args.scope.accountId)
+              : undefined;
+            const selection = selectTodoOutsideTakeV1(candidates, args.scope.accountId, about, row => graph?.readiness(row),
+              outsideClaim ? undefined : { looseOnly: true });
+            const eligible = selection.kind === 'choices' ? selection.candidates
+              : selection.kind === 'selected' ? [selection.candidate] : [];
+            if (useTask === undefined && eligible.length > 1) return taskChoices(eligible);
+            const candidate = useTask === undefined ? eligible[0] : eligible.find(matchesChoice);
+            if (useTask !== undefined && candidate === undefined) return { status: 'refused', reason: 'task_conflict' };
+            if (candidate && typeof parentId === 'string') {
+              edit = reuse(candidate, parentId);
+            } else {
+              selected = candidate;
+            }
+          }
         }
       }
     }
@@ -822,15 +906,21 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
       if (previewRequest.kind === 'delete') return (await planTodoRemovalV1(ownerAccountId, inventory, target, unavailable, other)).preview;
       return previewTodoMoveV1(ownerAccountId, inventory, target, previewRequest.parentId, unavailable, other, args.scope.accountId);
     };
-    const createFields = create && !selected ? { ...create.fields, createdBy: create.fields.createdBy ?? args.scope.accountId,
+    const createFields = create && !selected && !edit ? { ...create.fields, createdBy: create.fields.createdBy ?? args.scope.accountId,
       parentId: taskParentId(create.fields.parentId, args.scope.accountId, args.scope.accountId),
       blockedBy: taskBlockers(create.fields.blockedBy, args.scope.accountId, args.scope.accountId) } : null;
     const { hold: holdEdit, ...fields } = ordinaryEdit?.fields ?? {};
     const editFields = ordinaryEdit ? { ...fields, parentId: taskParentId(fields.parentId, ownerAccountId, args.scope.accountId),
       blockedBy: taskBlockers(fields.blockedBy, ownerAccountId, args.scope.accountId) } : null;
-    const graphFor = (todo: TodoItemV1, useResources: boolean, includeHold = true) => readTodoReadinessGraphV1(
-      [{ todo, ownerAccountId }], { rows: [], unavailable: [] }, args.scope.accountId, graphLoader(useResources), includeHold,
-    );
+    const graphFor = async (todo: TodoItemV1, useResources: boolean, includeHold = true) => {
+      const roots = [{ todo, ownerAccountId }];
+      const graph = await readTodoReadinessGraphV1(
+        roots, { rows: [], unavailable: [] }, args.scope.accountId, graphLoader(useResources), includeHold,
+      );
+      await graph.observeOutsideBlockers(roots, args.readOutsideBlockers);
+      args.requireCurrent();
+      return graph;
+    };
     const projectExactRead = async (todo: Extract<InternalTaskReadOutput, { status: 'applied' }>['todo'], useResources: boolean) => {
       const labelColors = projectTodoLabelColorsV1(todo.labels ?? [], (await readLabelCatalog()).value);
       if (read?.sharePreview) {
@@ -1100,7 +1190,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
           }
           writing = false;
           return { status: 'applied', scope: args.scope, todo: includeVisibleParent(projectResource(result), parentVisible),
-            ...claimOwnership(result.todo),
+            ...reuseOutcome(), ...claimOwnership(result.todo),
             ...('beforeTake' in next ? { beforeTake: next.beforeTake } : {}),
             ...('taskStartBase' in next && next.taskStartBase ? { taskStartBase: next.taskStartBase } : {}),
             ...('clearedHold' in next ? { clearedHold: next.clearedHold } : {}),
@@ -1243,7 +1333,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
     writing = false;
     if ('status' in result) return result;
     if (!result.success) {
-      if (canRescan && initialTake && result.errors.some(row => row.key === 'todo.index')) return executeTaskAction(args, false);
+      if (canRescan && outsideAbout !== undefined && created && result.errors.some(row => row.key === 'todo.index')) return executeTaskAction(args, false);
       const createdConflict = created && result.errors.find(row => row.key === key);
       if (createdConflict) {
         if (sessionStep) {
@@ -1264,7 +1354,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
       return committed ?? { status: 'uncertain', reason: 'task_receipt_incomplete' };
     }
     return { status: 'applied', scope: args.scope, todo: projectOwned(todo, written.version),
-      ...claimOwnership(todo),
+      ...reuseOutcome(), ...claimOwnership(todo),
       ...('beforeTake' in next ? { beforeTake: next.beforeTake } : {}),
       ...('taskStartBase' in next && next.taskStartBase ? { taskStartBase: next.taskStartBase } : {}),
       ...('clearedHold' in next ? { clearedHold: next.clearedHold } : {}),

@@ -24,7 +24,7 @@ export function createCliTasksActionDeps(
   }>,
 ): Pick<ActionExecutorDeps, 'internalTaskAction' | 'listReorder' | 'todoSessionLink'> {
   return {
-    internalTaskAction: async ({ actionId, input, context, claimant, acceptanceAuthor, linkedEvidence, shares, signal }) => {
+    internalTaskAction: async ({ actionId, input, context, claimant, acceptanceAuthor, linkedEvidence, readOutsideBlockers, shares, signal }) => {
       const authorization = context?.externalActionExecutionAuthorization;
       const tokenCreate = actionId === 'tasks.internal.create' && authorization && 'credentialId' in authorization.binding
         ? authorization : undefined;
@@ -60,6 +60,7 @@ export function createCliTasksActionDeps(
       const run = (readHistory?: ResourceDataKeyHistory) => executeInternalTaskAction({
         actionId, input, scope: { serverId: actionHomeId, accountId }, requireCurrent, createId: randomUUID,
         claimant, acceptanceAuthor, linkedEvidence, shares, admittedTaskStart: context?.admittedTaskStart,
+        ...(!tokenCreate && readOutsideBlockers ? { readOutsideBlockers } : {}),
         ...(context && isTodoWorkSpendingTakerV1(acceptanceAuthor) && !tokenCreate ? {
           spending: {
             check: async request => await readDeps().usageActions?.checkWorkSpendingLimitV1?.(request, context)

@@ -5,7 +5,7 @@ import { TaskPlanBatchRequestV1Schema, TaskResourceContentV1Schema } from './tas
 import { executeInternalTaskAction, type AccountJsonKvCollectionPort, type AccountJsonKvMutation } from './todoActionOperationsV1.js';
 import { planTodoRemovalV1 } from './todoRemovalV1.js';
 import { savedWorkRunNameV1 } from './todoPlanSaveV1.js';
-import { createTodoItemV1, hasTodoEarlierWorkV1, matchTodoFormerWorkerSessionsV1, type TodoItemV1 } from './todoSessionLinkV1.js';
+import { createTodoItemV1, hasTodoEarlierWorkV1, matchTodoFormerWorkerSessionsV1, updateTodoItemV1, type TodoItemV1 } from './todoSessionLinkV1.js';
 
 type PlanTask = { id: string; title: string; details?: string; howTested?: string; blockedBy?: string[]; baseFromTaskId?: string; work?: unknown; endedAttempt?: unknown; representedBy?: unknown };
 const workSource = { kind: 'session_work', id: 'oldest-part' };
@@ -93,6 +93,8 @@ function planHome(options: { ownKey?: Set<string>; rollbackConflict?: boolean } 
   const run = (actionId: Parameters<typeof executeInternalTaskAction>[0]['actionId'], input: unknown,
     claimant = { sessionId: 'worker' } as { sessionId: string; runId?: string }) => executeInternalTaskAction({
     actionId, input, scope, port, resources, requireCurrent() {}, createId: () => 'unused', claimant,
+    ...(actionId === 'tasks.internal.read' || actionId === 'tasks.internal.create'
+      ? { acceptanceAuthor: { kind: 'person' as const, accountId: scope.accountId } } : {}),
   });
   const input = (tasks: PlanTask[], fields: Record<string, unknown> = {}) => ({ plan: { source, sessionId: 'lead', tasks, ...fields } });
   const save = async (tasks: PlanTask[], fields?: Record<string, unknown>) =>
@@ -111,6 +113,216 @@ function planHome(options: { ownKey?: Set<string>; rollbackConflict?: boolean } 
   const todo = (id: string) => rows.get(`todo.${id}`)!.value as TodoItemV1;
   return Object.assign(home, { port, run, save, check, saved, remove, todo });
 }
+
+describe('Saving a plan about an outside issue', () => {
+  const about = { source: { pluginId: 'happier.linear', localId: 'issues' },
+    kindId: 'issue', collisionScope: 'workspace', entryId: 'issue-repair' };
+  const seed = (home: ReturnType<typeof planHome>, id: string) => {
+    const key = `todo.${id}`;
+    home.rows.set(key, { key, version: 3, value: createTodoItemV1({ id, title: id, about }, 0) });
+  };
+  const first = { id: 'fix', title: 'Fix', about };
+  const second = { id: 'verify', title: 'Verify', about };
+  const review = async (home: ReturnType<typeof planHome>, tasks: PlanTask[]) => {
+    const reply = await home.check(tasks, { compare: true });
+    if (reply.status !== 'refused' || reply.reason !== 'task_plan_changed' || !reply.comparison) throw new Error(JSON.stringify(reply));
+    return { review: reply.comparison.review, remove: [] };
+  };
+
+  it('uses one loose row once in plan order and adds another step about the same issue on revision', async () => {
+    const home = planHome({ ownKey: new Set() });
+    seed(home, 'loose');
+    const original = await home.saved([first, second]);
+    expect(original.tasks[0]?.taskId).toBe('loose');
+    expect(original.tasks[1]?.taskId).not.toBe('loose');
+    const revised = [first, second, { id: 'ship', title: 'Ship', about }];
+    const result = await home.saved(revised, { revision: await review(home, revised) });
+    expect(result.tasks.slice(0, 2)).toEqual(original.tasks);
+    expect(new Set(result.tasks.map(part => part.taskId)).size).toBe(3);
+  });
+
+  it('keeps the Agent a Task already has when a plan takes it in, and offers the plan\'s to the others', async () => {
+    const home = planHome({ ownKey: new Set() });
+    const own = { kind: 'backend', backendId: 'claude' } as const, offered = { kind: 'backend', backendId: 'codex' } as const;
+    seed(home, 'loose');
+    const row = home.rows.get('todo.loose')!;
+    home.rows.set('todo.loose', { ...row, value: { ...home.todo('loose'), planWorker: { agent: own } } });
+    const result = await home.saved([{ ...first, agent: offered }, { id: 'check', title: 'Check', agent: offered }]);
+    expect(result.tasks.map(({ agent }) => agent)).toEqual([own, offered]);
+    expect(home.todo('loose').planWorker).toEqual({ agent: own });
+  });
+
+  it('revises the authored fields and dependencies of an issue-matched Task in place', async () => {
+    const home = planHome({ ownKey: new Set() });
+    const check = { id: 'check', title: 'Check' };
+    const original = await home.saved([first, check]);
+    const revised = [{ ...first, title: 'Repair', details: 'New context', howTested: 'Run the suite', blockedBy: ['check'] }, check];
+    const result = await home.saved(revised, { revision: await review(home, revised) });
+    expect(result.tasks).toEqual(original.tasks);
+    expect(home.todo(result.tasks[0]!.taskId)).toMatchObject({ title: 'Repair', notes: 'New context',
+      howTested: 'Run the suite', blockedBy: [result.tasks[1]!.taskId] });
+  });
+
+  it.each(['edited by the person', 'under way'])('keeps an issue Task %s when a revision replaces its step', async condition => {
+    const home = planHome({ ownKey: new Set() });
+    const check = { id: 'check', title: 'Check' };
+    const fix = { ...first, title: 'Fix X', details: 'Fix notes', howTested: 'Fix test' };
+    const original = await home.saved([
+      condition === 'under way' ? { ...fix, work: { state: 'working', attempt: working } } : fix,
+      check,
+    ]);
+    const taskId = original.tasks[0]!.taskId;
+    if (condition === 'edited by the person') {
+      const row = home.rows.get(`todo.${taskId}`)!;
+      const edited = updateTodoItemV1(home.todo(taskId), { notes: 'My notes', howTested: 'My test' }, 100);
+      expect(await home.port.mutate([{ ...row, value: edited }])).toMatchObject({ success: true });
+    } else {
+      expect(home.todo(taskId)).toMatchObject({ state: 'started', attemptBinding: working });
+    }
+    const before = structuredClone(home.todo(taskId));
+    const revised = [{ ...second, title: 'Verify X' }, check];
+    const result = await home.saved(revised, { revision: await review(home, revised) });
+    const replacement = result.tasks[0]!.taskId;
+    expect(replacement).not.toBe(taskId);
+    expect(home.todo(replacement)).toMatchObject({ title: 'Verify X', about });
+    expect(home.todo(taskId)).toEqual(before);
+  });
+
+  it('keeps an issue Task under way across two revisions when a later step names its issue', async () => {
+    const home = planHome({ ownKey: new Set() });
+    const check = { id: 'check', title: 'Check' };
+    const fix = { ...first, details: 'Fix notes', howTested: 'Fix test', work: { state: 'working' as const, attempt: working } };
+    const original = await home.saved([fix, check]);
+    const taskId = original.tasks[0]!.taskId;
+    const before = structuredClone(home.todo(taskId));
+    expect(before).toMatchObject({ state: 'started', attemptBinding: working });
+
+    const kept = await home.saved([check], { revision: await review(home, [check]) });
+    expect(kept.tasks).toEqual(original.tasks.slice(1));
+    expect(home.todo(taskId)).toEqual(before);
+
+    const revised = [second, check];
+    expect(await home.check(revised, { compare: true })).toMatchObject({
+      status: 'refused', reason: 'task_plan_changed', comparison: { added: ['verify'] },
+    });
+    const result = await home.saved(revised, { revision: await review(home, revised) });
+    expect(result.tasks[0]!.taskId).not.toBe(taskId);
+    expect(result.tasks[1]).toEqual(original.tasks[1]);
+    expect(home.todo(result.tasks[0]!.taskId)).toMatchObject({ title: 'Verify', about });
+    expect(home.todo(taskId)).toEqual(before);
+  });
+
+  it('adds a new plan blocker to an unchanged adopted step with its own blockers', async () => {
+    const home = planHome({ ownKey: new Set() });
+    const check = { id: 'check', title: 'Check' };
+    home.rows.set('todo.personal-gate', { key: 'todo.personal-gate', version: 0,
+      value: createTodoItemV1({ id: 'personal-gate', title: 'Personal gate' }, 0) });
+    home.rows.set('todo.loose', { key: 'todo.loose', version: 0,
+      value: createTodoItemV1({ id: 'loose', title: 'My title', notes: 'My notes', about, blockedBy: ['personal-gate'] }, 0) });
+    const original = await home.saved([first, check]);
+    expect(original.tasks[0]?.taskId).toBe('loose');
+    const revised = [{ ...first, blockedBy: ['check'] }, check];
+    expect(await home.check(revised, { compare: true })).toMatchObject({
+      status: 'refused', reason: 'task_plan_changed', comparison: { dependenciesChanged: ['loose'] },
+    });
+    const result = await home.saved(revised, { revision: await review(home, revised) });
+    expect(result.tasks).toEqual(original.tasks);
+    expect(home.todo('loose')).toMatchObject({ title: 'My title', notes: 'My notes', blockedBy: ['personal-gate', original.tasks[1]!.taskId] });
+  });
+
+  it('returns a choice for the person, and an Agent saves without taking either loose row', async () => {
+    const home = planHome({ ownKey: new Set() });
+    seed(home, 'loose-one');
+    seed(home, 'loose-two');
+    const tasks = [first, { id: 'verify', title: 'Verify' }];
+    const task = { ownerAccountId: scope.accountId, taskId: 'loose-two' };
+    expect(await home.save(tasks)).toMatchObject({ status: 'task_choices', planTaskId: 'fix',
+      choices: expect.arrayContaining([{ task, title: 'loose-two' }]) });
+    expect(home.writes).toHaveLength(0);
+    const chosen = await home.saved(tasks, { useTasks: { fix: task } });
+    expect(chosen.tasks[0]?.taskId).toBe('loose-two');
+    expect(home.todo('loose-one').parentId).toBeUndefined();
+    const agent = planHome({ ownKey: new Set() });
+    seed(agent, 'loose-one');
+    seed(agent, 'loose-two');
+    const result = await executeInternalTaskAction({ actionId: 'tasks.internal.create',
+      input: { plan: { source, sessionId: 'lead', tasks } }, scope, port: agent.port,
+      requireCurrent() {}, createId: () => 'unused', acceptanceAuthor: { kind: 'session', sessionId: 'lead' } });
+    expect(result).toMatchObject({ status: 'plan_applied' });
+    expect(agent.todo('loose-one').parentId).toBeUndefined();
+    expect(agent.todo('loose-two').parentId).toBeUndefined();
+  });
+
+  it('moves loose work into the job and replays its saved identity without writing', async () => {
+    const home = planHome({ ownKey: new Set() });
+    const about = { source: { pluginId: 'happier.linear', localId: 'issues' },
+      kindId: 'issue', collisionScope: 'workspace', entryId: 'issue-1' };
+    const loose = createTodoItemV1({ id: 'existing', title: 'What I called it', notes: 'Keep my notes', about }, 0);
+    home.rows.set('todo.existing', { key: 'todo.existing', value: loose, version: 3 });
+    home.rows.set('todo.index', { key: 'todo.index', value: { undoneOrder: ['existing'], completedOrder: [] }, version: 0 });
+    const tasks = [{ id: 'issue', title: 'Investigate', about }, { id: 'verify', title: 'Verify', blockedBy: ['issue'] }];
+    const saved = await home.saved(tasks);
+    expect(saved.tasks[0]).toEqual({ planTaskId: 'issue', taskId: 'existing' });
+    expect(home.todo('existing')).toMatchObject({ title: loose.title, notes: loose.notes, about, parentId: saved.jobTaskId });
+    expect(home.todo(saved.tasks[1]!.taskId).blockedBy).toEqual(['existing']);
+    expect(home.writes).toHaveLength(1);
+    expect(await home.saved(tasks)).toEqual(saved);
+    expect(home.writes).toHaveLength(1);
+    expect(await home.check([{ id: 'verify', title: 'Verify' }], { compare: true })).toMatchObject({
+      status: 'refused', reason: 'task_plan_changed', comparison: { removable: [] },
+    });
+  });
+
+  it('uses the target job Part first and otherwise moves loose work when revising a plan', async () => {
+    const home = planHome({ ownKey: new Set() });
+    const tasks = [{ id: 'initial', title: 'Initial' }, { id: 'verify', title: 'Verify' }];
+    const first = await home.saved(tasks);
+    const issue = { source: { pluginId: 'happier.linear', localId: 'issues' },
+      kindId: 'issue', collisionScope: 'workspace', entryId: 'one' };
+    const other = { ...issue, entryId: 'two' };
+    const inJob = await home.run('tasks.internal.create', { fields: { title: 'Keep my title', about: issue, parentId: first.jobTaskId } });
+    if (inJob.status !== 'applied') throw new Error(JSON.stringify(inJob));
+    const { id } = inJob.todo;
+    const existing = home.rows.get(`todo.${id}`);
+    for (const [taskId, about] of [['still-loose', issue], ['move-me', other]] as const) {
+      const key = `todo.${taskId}`;
+      home.rows.set(key, { key, version: 3, value: createTodoItemV1({ id: taskId, title: taskId, about }, 0) });
+    }
+    const revised = [...tasks, { id: 'one', title: 'Proposed title', about: issue }, { id: 'two', title: 'Move it', about: other, blockedBy: ['one'] }];
+    const preview = await home.check(revised, { compare: true });
+    if (preview.status !== 'refused' || preview.reason !== 'task_plan_changed' || !preview.comparison) throw new Error(JSON.stringify(preview));
+    const result = await home.saved(revised, { revision: { review: preview.comparison.review, remove: [] } });
+    expect(result.tasks.slice(2)).toEqual([{ planTaskId: 'one', taskId: id }, { planTaskId: 'two', taskId: 'move-me' }]);
+    expect(home.rows.get(`todo.${id}`)).toEqual(existing);
+    expect(home.todo('still-loose').parentId).toBeUndefined();
+    expect(home.todo('move-me')).toMatchObject({ parentId: first.jobTaskId, blockedBy: [id] });
+    expect(await home.check(tasks, { compare: true })).toMatchObject({
+      status: 'refused', reason: 'task_plan_changed', comparison: { removable: [] },
+    });
+  });
+
+  it('uses the explicitly joined Task when the plan also names its issue', async () => {
+    const home = planHome({ ownKey: new Set() });
+    const about = { source: { pluginId: 'happier.linear', localId: 'issues' },
+      kindId: 'issue', collisionScope: 'workspace', entryId: 'issue-1' };
+    const loose = createTodoItemV1({ id: 'existing', title: 'What I called it', about }, 0);
+    home.rows.set('todo.existing', { key: 'todo.existing', value: loose, version: 3 });
+    const other = createTodoItemV1({ id: 'another-loose', title: 'Another loose Task', about }, 0);
+    home.rows.set('todo.another-loose', { key: 'todo.another-loose', value: other, version: 3 });
+    const tasks = [{ id: 'issue', title: 'Investigate', about }, { id: 'verify', title: 'Verify', about, blockedBy: ['issue'] }];
+    const options = { joins: loose.id };
+    const saved = await home.saved(tasks, options);
+    expect(saved.tasks[0]).toEqual({ planTaskId: 'issue', taskId: loose.id });
+    expect(home.todo(loose.id)).toMatchObject({ title: loose.title, about, parentId: saved.jobTaskId });
+    expect(home.todo(saved.tasks[1]!.taskId).blockedBy).toEqual([loose.id]);
+    expect(saved.tasks[1]!.taskId).not.toBe(other.id);
+    expect(home.todo(other.id)).toEqual(other);
+    expect(home.writes[0]?.map(({ key }) => key).sort())
+      .toEqual([saved.jobTaskId, loose.id, saved.tasks[1]!.taskId, 'index'].map(id => `todo.${id}`).sort());
+    expect(await home.saved(tasks, options)).toEqual(saved);
+    expect(home.writes).toHaveLength(1);
+  });
+});
 
 describe('Saving work underway', () => {
   it.each(['person', 'session', 'workflowRun', 'named'] as const)('sets the job Responsible from the save by %s', async who => {

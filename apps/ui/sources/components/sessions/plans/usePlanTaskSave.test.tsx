@@ -13,6 +13,7 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import type { KvItem } from '@/sync/api/account/apiKv';
 
 import { mountPlanSaveHome } from './planSaveHomeTestHelpers';
+import { planTasksHoldStart } from './planTaskSaveState';
 import { usePlanTaskSave } from './usePlanTaskSave';
 
 installDisconnectedServerSocketBoundary();
@@ -88,6 +89,39 @@ it('returns the committed job and Task ids to Start', async () => {
     expect(home.writes).toBe(1);
     expect(card.getCurrent().openHref).toContain(card.getCurrent().saved!.jobTaskId!);
     expect(home.chatLookups).toHaveLength(0);
+});
+
+it('lets the person cancel or choose an existing Task before saving the plan', async () => {
+    const home = await mountPlanSaveHome({ versioned: true });
+    const about = { source: { pluginId: 'happier.github', localId: 'issues' },
+        kindId: 'issue', collisionScope: 'github.com/example/repo', entryId: '17' };
+    const taskIds: string[] = [];
+    for (const [index, title] of ['First loose', 'Second loose'].entries()) {
+        const card = await home.mount({
+            ...home.offer, source: { kind: 'plan_run', id: `existing-${index}` },
+            tasks: [{ id: 'existing', title, about }], visible: false,
+        });
+        await act(async () => { taskIds.push((await card.getCurrent().save())!.tasks[0]!.taskId); });
+    }
+    const card = await home.mount({ ...home.offer, visible: false, tasks: [
+        { id: 'fix', title: 'Fix the issue', about }, { id: 'check', title: 'Check the fix' },
+    ] });
+    await act(async () => { await card.getCurrent().save(); });
+    expect(card.getCurrent().taskChoice).toMatchObject({ planTaskId: 'fix', title: 'Fix the issue' });
+    // Start waits for the answer, and each row tells what the others don't.
+    expect(card.getCurrent().state).toEqual({ kind: 'choosing', title: 'Fix the issue' });
+    expect(planTasksHoldStart(card.getCurrent().state)).toBe(true);
+    expect(card.getCurrent().taskChoice!.choices.map(({ facts }) => facts?.state)).toEqual(['unstarted', 'unstarted']);
+    expect(card.getCurrent().taskChoice?.choices.map(({ task }) => task.taskId).sort()).toEqual([...taskIds].sort());
+    await act(async () => { card.getCurrent().cancelTaskChoice(); });
+    expect(card.getCurrent().state.kind).toBe('unsaved');
+    expect(card.getCurrent().taskChoice).toBeUndefined();
+    expect(home.taskIds()).toEqual([...taskIds].sort());
+    await act(async () => { await card.getCurrent().save(); });
+    const choice = card.getCurrent().taskChoice!.choices.find(({ task }) => task.taskId === taskIds[1])!;
+    await act(async () => { await card.getCurrent().chooseTask(choice.task); });
+    expect(card.getCurrent().saved?.tasks[0]).toMatchObject({ planTaskId: 'fix', taskId: taskIds[1] });
+    expect(card.getCurrent().taskChoice).toBeUndefined();
 });
 
 it('stores the phase and piece ranks from Save as tasks', async () => {

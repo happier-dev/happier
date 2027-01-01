@@ -1,3 +1,5 @@
+import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
+import { isInternalTaskReferenceV1, TriageEntryRefV1Schema } from '../../tasks/entryRefV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { PersistedBackendTargetRefV2Schema } from '../../backends/targets/backendTargetRefV2.js';
@@ -48,6 +50,7 @@ export const PlanOutputTasksV1Schema = lazyZodSchema(() => z.array(z.strictObjec
   id: planTaskId(),
   title: z.string().check(z.minLength(1)),
   details: z.optional(z.string()),
+  about: z.optional(asProtocolZod(TriageEntryRefV1Schema).check(z.refine(ref => !isInternalTaskReferenceV1(ref)))),
   howTested: z.optional(z.string().check(z.trim())),
   agent: z.optional(PlanStepAgentV1Schema),
   blockedBy: z.optional(z.array(planTaskId())),

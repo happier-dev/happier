@@ -2054,5 +2054,6 @@ export {
   type PieceGroup,
   type PieceGroupInput,
 } from '../presentation/work/pieces/pieceGroup.js';
+export { HappierTaskChoiceList, HappierTaskChoiceRow, type HappierTaskChoiceRowProps } from '../presentation/work/pieces/TaskChoiceList.js';
 
 export { isFinishedTaskFlowState, projectTaskFlow, type TaskFlowNode } from '../presentation/work/projectTaskFlow.js';

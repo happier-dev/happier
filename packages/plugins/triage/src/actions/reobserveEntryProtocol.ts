@@ -1,6 +1,7 @@
 import type { JsonValue, PluginCancellationOptions } from '@happier-dev/plugin-sdk';
 import {
   defineProtocolLiteral,
+  defineProtocolArray,
   defineProtocolJsonValue,
   defineProtocolObject,
   defineProtocolUnion,
@@ -78,6 +79,23 @@ export const TriageReobserveEntryResultV1Schema = defineProtocolUnion([
 export type TriageReobserveEntryActionResultV1 = ReturnType<
   typeof TriageReobserveEntryResultV1Schema.parse
 >;
+
+export const TriageReobserveDispatchInputV1Schema = defineProtocolUnion([
+  TriageReobserveEntryInputV1Schema,
+  defineProtocolObject({ v: defineProtocolLiteral(1), blockers: defineProtocolArray(TriageEntryRefV1Schema) }, { policy: 'closed' }),
+]);
+export type TriageReobserveDispatchInputV1 = ReturnType<typeof TriageReobserveDispatchInputV1Schema.parse>;
+
+export const TriageReobserveDispatchResultV1Schema = defineProtocolUnion([
+  TriageReobserveEntryResultV1Schema,
+  defineProtocolObject({
+    kind: defineProtocolLiteral('blocker_states'),
+    states: defineProtocolArray(defineProtocolUnion([
+      defineProtocolLiteral('open'), defineProtocolLiteral('closed'), defineProtocolLiteral(null),
+    ])),
+  }, { policy: 'closed' }),
+]);
+export type TriageReobserveDispatchResultV1 = ReturnType<typeof TriageReobserveDispatchResultV1Schema.parse>;
 
 export const TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1 = 'entries/reobserve-v1';
 

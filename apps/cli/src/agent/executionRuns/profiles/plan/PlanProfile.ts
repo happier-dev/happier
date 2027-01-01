@@ -28,6 +28,7 @@ function buildPlanGuidanceBlock(): string {
     '',
     'JSON format. Tasks, checks, and recommendedBackendId are optional. Use checks for observable success criteria.',
     'For a Task, add howTested only where it helps: give one concrete action or observation that shows the Task works.',
+    'If a Task is about a specific outside issue and its qualified Triage reference is available, copy the exact source, kindId, collisionScope, and entryId into its optional about field.',
     '{',
     '  "summary": "string",',
     '  "sections": [{ "title": "string", "items": ["string", "..."] }],',

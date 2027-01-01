@@ -1,0 +1,38 @@
+import { StyleSheet } from 'react-native';
+import { afterEach, expect, it, vi } from 'vitest';
+import { pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
+import { PlanTaskChoices } from './PlanTaskChoices';
+
+(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+afterEach(async () => { await standardCleanup(); });
+
+const DAY = 86_400_000;
+const task = (taskId: string) => ({ ownerAccountId: 'me', taskId });
+
+// The job's own field asks the same question from the Triage plugin; both speak as the Task lists do.
+it('says where each Task stands in the words of the Task lists, and one press takes it', async () => {
+    const onChoose = vi.fn();
+    const now = Date.now();
+    const screen = await renderScreen(<PlanTaskChoices serverId={null} testID="choice" onChoose={onChoose} choices={[
+        { task: task('a'), title: 'Same title', facts: { state: 'started', updatedAt: now - 2 * 3_600_000, createdAt: now - 9 * DAY } },
+        { task: task('b'), title: 'Same title', facts: { state: 'unstarted', updatedAt: now - DAY, createdAt: now - 9 * DAY } },
+        { task: task('c'), title: 'Unread' },
+    ]} />);
+    const label = (id: string) => screen.findByTestId(`choice:${id}`)!.props.accessibilityLabel;
+    expect(label('a')).toBe('Same title, In progress · 2 hours ago');
+    expect(label('b')).toBe('Same title, To do · yesterday');
+    expect(label('c')).toBe('Unread');
+    // In the App's own font, also in a transcript that brings no presentation scope.
+    const title = screen.findByTestId('choice:a')!.findAll(node => (node.type as unknown) === 'Text' && node.props.children === 'Same title')[0]!;
+    expect(StyleSheet.flatten(title.props.style)).toMatchObject({ fontFamily: expect.stringMatching(/^Inter/) });
+    await pressTestInstanceAsync(screen.findByTestId('choice:b')!);
+    expect(onChoose).toHaveBeenCalledWith(task('b'));
+});
+
+it('shows when each was created where two would read the same', async () => {
+    const now = Date.now();
+    const screen = await renderScreen(<PlanTaskChoices serverId={null} testID="choice" onChoose={() => {}} choices={[3, 5].map(days => (
+        { task: task(String(days)), title: 'Same title', facts: { state: 'unstarted' as const, updatedAt: now - DAY, createdAt: now - days * DAY } }))} />);
+    const [first, second] = ['3', '5'].map(id => screen.findByTestId(`choice:${id}`)!.props.accessibilityLabel);
+    expect(first).not.toBe(second);
+});

@@ -25,7 +25,8 @@ import {
   defineProtocolString,
   defineProtocolUnion,
 } from '@happier-dev/plugin-sdk/protocol';
-import { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
+import { REVIEW_TRIAGE_SOURCE_V1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, isInternalTaskReferenceV1, reviewTriageLocalRefV1 } from '@happier-dev/triage-protocol/v1';
+import { triageEntryRowKey } from '../projection/listWindow.js';
 import { readOwnedTaskAutomationInventory, TASK_SUBJECT_KIND } from './automationSubject.js';
 import type { TaskList } from './source.js';
 import { readTriageEventCheckpointsV1, writeTriageEventCheckpointsV1 } from '@happier-dev/triage-sources/runtime';
@@ -166,7 +167,8 @@ function updateReadinessIndex(index: ReadinessIndex, taskId: string, item?: { ta
   const previous = index.tasks.get(taskId);
   const dependencies = new Set(item === undefined ? [] : (item.task.blockedBy ?? []).flatMap(blocker => {
     const address = readTaskBlockerAddressV1(blocker, item.ownerAccountId);
-    return address === null ? [] : [buildTaskResourceChangeEntityIdV1(address)];
+    if (address !== null) return [buildTaskResourceChangeEntityIdV1(address)];
+    return typeof blocker === 'string' || isInternalTaskReferenceV1(blocker) ? [] : [triageEntryRowKey(blocker)];
   }));
   const parent = item?.task.parentId === undefined ? undefined
     : buildTaskResourceChangeEntityIdV1({ ownerAccountId: item.ownerAccountId, taskId: item.task.parentId });
@@ -243,7 +245,9 @@ export function createTaskEventSourceAdapter(
         const address = readTaskResourceChangeEntityIdV1(id);
         return address === null ? [] : [address];
       });
-      if (!full && local.size === 0 && addressed.length === 0) return;
+      const outside = (event.payload.reviewIds ?? []).map(reviewId =>
+        triageEntryRowKey({ source: REVIEW_TRIAGE_SOURCE_V1, ...reviewTriageLocalRefV1(reviewId) }));
+      if (!full && local.size === 0 && addressed.length === 0 && outside.length === 0) return;
       const woken: Promise<void>[] = [];
       for (const state of active.values()) {
         const qualified = addressed.filter(task => state.accountId === undefined || task.ownerAccountId === state.accountId);
@@ -252,6 +256,7 @@ export function createTaskEventSourceAdapter(
         if (index && state.accountId !== undefined) {
           const ownerAccountId = state.accountId;
           const changed = new Set([
+            ...outside,
             ...addressed.map(buildTaskResourceChangeEntityIdV1),
             ...[...local].map(taskId => buildTaskResourceChangeEntityIdV1({ ownerAccountId, taskId })),
           ]);
@@ -334,9 +339,12 @@ export function createTaskEventSourceAdapter(
       for (const item of list.todos) {
         present.add(item.id);
         const ready = item.readiness === undefined ? undefined : item.readiness.ready && !manualOnly.has(item.id);
-        const oldParent = state.readiness?.tasks.get(item.id)?.parent;
+        const prior = state.readiness?.tasks.get(item.id);
+        const oldParent = prior?.parent;
+        const rememberedReady = item.readiness?.ready === false && item.readiness.reason === 'blocker_unreadable'
+          ? prior?.ready ?? ready : ready;
         const previous = state.readiness === undefined ? undefined
-          : updateReadinessIndex(state.readiness, item.id, { task: item, ownerAccountId, ready });
+          : updateReadinessIndex(state.readiness, item.id, { task: item, ownerAccountId, ready: rememberedReady });
         if (!full && state.readiness && item.parentId !== undefined) {
           const parent = buildTaskResourceChangeEntityIdV1({ ownerAccountId, taskId: item.parentId });
           if (parent !== oldParent) {

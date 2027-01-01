@@ -4,7 +4,7 @@ import { buildTaskAddressKeyV1, readTaskBlockerAddressV1 } from './taskResourceV
 type GraphTodo = Pick<TodoItemV1, 'id' | 'parentId' | 'blockedBy' | 'group' | 'attemptBinding' | 'done' | 'state'>;
 type TaskGraphRow = Readonly<{ ownerAccountId: string; todo: GraphTodo }>;
 
-function blockerKey(blocker: NonNullable<TodoItemV1['blockedBy']>[number], ownerAccountId: string): string {
+export function blockerKey(blocker: NonNullable<TodoItemV1['blockedBy']>[number], ownerAccountId: string): string {
   const address = readTaskBlockerAddressV1(blocker, ownerAccountId);
   return address ? buildTaskAddressKeyV1(address) : JSON.stringify(blocker);
 }
