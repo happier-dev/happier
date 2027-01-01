@@ -33,6 +33,7 @@ import { DEPLOYMENT_TARGET_REQUIRES_REPOSITORY_DEFINITION, type PublishTargetRec
 import { deploymentRevisionLabelV1 as deploymentRevisionLabel, readDeploymentServerJoinV1, type DeploymentServerJoinV1 } from '@happier-dev/deployments';
 import { deploymentReceiptTitleV1, deploymentSettledReceiptStateV1 as deploymentSettledReceiptState } from '@happier-dev/deployment-protocol/v1';
 export { deploymentRevisionLabel, deploymentSettledReceiptState };
+export { deploymentEnvironmentSubject } from './deploymentEnvironmentSubject';
 
 export function formatDeploymentBackupExcludedSchemas(schemas: DeploymentPostgresBackupScopeV1['excludedSchemas'] | undefined): string | undefined {
   if (!schemas?.length) return undefined;
@@ -416,21 +417,6 @@ export function deploymentRemovalSteps(
     return [{ id: `teardown.${member.machineId}.${step}`, state: proof.state,
       label: several ? [label, machineName(member.machineId)].join(' · ') : label }];
   }));
-}
-
-/**
- * An Environment by its Project and its own name ("Team Wiki Production"), so two Productions read apart. The
- * Environment alone when the Project is unknown or already says it; null until either name is known.
- */
-export function deploymentEnvironmentSubject(
-  projectName: string | null | undefined,
-  environmentName: string | null | undefined,
-): string | null {
-  const environment = environmentName?.trim() || null;
-  const project = projectName?.trim() || null;
-  if (!environment) return null;
-  if (!project || project.localeCompare(environment, undefined, { sensitivity: 'accent' }) === 0) return environment;
-  return t('projects.deployments.environmentInProject', { project, environment });
 }
 
 /**

@@ -24,7 +24,7 @@ import {
   describeDeploymentBackupConfigureDecision,
   describeDeploymentReviewDecision,
   readDeploymentReviewApproval,
-} from './DeploymentReviewApprovalFacts';
+} from './deploymentReviewApprovalDecision';
 
 export type ApprovalRequestTitleInput = Pick<ActionApprovalPresentationInput, 'execution' | 'executionOriginV1' | 'incomingDiscussionNames' | 'serverId' | 'settledReceiptV1'> & Readonly<{
     storedTitle: string | null | undefined;
