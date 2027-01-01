@@ -103,7 +103,7 @@ const outgoing: SocketRpcRequestPayload[] = [];
 // Native file APIs are an OS boundary, outside this HTTP/Action journey.
 vi.mock('expo-file-system', async () => (await import('@/dev/testkit/mocks/expoFileSystem')).createExpoFileSystemFileMock().module);
 let daemonAnswer: (request: SocketRpcRequestPayload) => unknown = () => { throw new Error('Unexpected daemon request'); };
-const answerFromDaemon = async (request: SocketRpcRequestPayload): Promise<unknown> => ({ ok: true, result: await daemonAnswer(request) });
+const answerFromDaemon = async (request: SocketRpcRequestPayload, _frame?: object): Promise<unknown> => ({ ok: true, result: await daemonAnswer(request) });
 let answerSocketRpc = answerFromDaemon;
 const configureSessionSocket: NonNullable<Parameters<typeof restoreServerAccountForTest>[0]['configureSocket']> = (socket) => {
   vi.mocked(socket.connect).mockImplementation(() => {
@@ -119,7 +119,7 @@ const configureSessionSocket: NonNullable<Parameters<typeof restoreServerAccount
     }
     const request: SocketRpcRequestPayload = { method: payload.method, params: payload.params };
     outgoing.push(request);
-    return await answerSocketRpc(request);
+    return await answerSocketRpc(request, payload);
   });
 };
 installDisconnectedServerSocketBoundary(configureSessionSocket);
@@ -4914,6 +4914,91 @@ describe('default Action executor mode and catalog contracts', () => {
     await kept?.checkAgain(1);
     expect(kept?.compare(1)?.status).toBe('waiting');
     expect(outgoing).toHaveLength(sentBefore);
+  });
+
+  it('reopens an investigation with kept, ready, and refused answers and sends only the ready one', async () => {
+    const { investigationPrompt } = await import('@/components/inbox/investigation/investigation');
+    const { openInvestigation, readInvestigationFirstUserMessage } = await import('@/components/inbox/investigation/investigationSession');
+    const { SessionMessagesPageV1Schema } = await import('@happier-dev/protocol/sessions/messages/sessionMessagesPageV1');
+    const { resolveServerCredentialAccountScope, captureServerCredentialAccountScopeLifetime } =
+      await import('@/sync/domains/scope/serverCredentialAccountScope');
+    const signedIn = await resolveServerCredentialAccountScope(serverId);
+    if (signedIn.kind !== 'bound') throw new Error('Expected the signed-in Home: ' + signedIn.kind);
+    const lifetime = captureServerCredentialAccountScopeLifetime(signedIn);
+    installActionSettings({});
+    const features = createRootLayoutFeaturesResponse();
+    features.capabilities.session.pendingInput = { protocolVersion: 6 };
+    homes.answer(serverId, '/v1/features', { body: features });
+    homes.answer(serverId, '/v1/features/authenticated', { body: features });
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+
+    const reviewSession = 'review-these-answers';
+    const askingSession = 'original-asker';
+    const ids = ['keep', 'ready', 'refuse'];
+    const request = { tool: 'AskUserQuestion', kind: 'user_action' as const, turnId: 'original-turn', createdAt: 123,
+      arguments: { questions: [{ id: 'color', question: 'Which color?', selection: 'single', required: true,
+        options: [{ id: 'teal', label: 'Teal' }, { id: 'red', label: 'Red' }] }] } };
+    const approval = { kind: 'permission' as const, tool: 'Bash', createdAt: 124, arguments: { command: 'pwd' } };
+    const agentState = { requests: { ...Object.fromEntries(ids.map(id => [id, request])), approval } };
+    const row = { ...installSession(askingSession, { machineId: 'machine-a', flavor: 'claude' })(),
+      agentState: JSON.stringify(agentState), pendingPermissionRequestCount: 1, pendingUserActionRequestCount: ids.length };
+    homes.answer(serverId, `/v2/sessions/${askingSession}`, { body: { session: row } });
+    homes.answer(serverId, `/v2/sessions/${askingSession}?accessProjectionVersion=1`, { body: { session: row } });
+    storage.setState({ sessions: { ...storage.getState().sessions, [askingSession]: createSessionFixture({
+      ...storage.getState().sessions[askingSession], agentState,
+    }) } });
+    answerQueue(askingSession);
+
+    installSession(reviewSession, { machineId: 'machine-a', flavor: 'claude' });
+    const text = investigationPrompt('What do these three have in common?', ids.map(id => ({
+      kind: 'question', id, name: id, evidence: 'Which color?', route: '/inbox',
+      sessionId: askingSession, requestId: id, facts: { turnId: request.turnId, requestCreatedAt: request.createdAt },
+    })));
+    homes.answer(serverId, `/v1/sessions/${reviewSession}/messages?scope=main&role=user&limit=1&afterSeq=0`, {
+      body: SessionMessagesPageV1Schema.parse({ hasMore: false, nextAfterSeq: null, messages: [{
+        id: 'opening', localId: 'opening', seq: 1, createdAt: 1, messageRole: 'user',
+        accountActor: { v: 1, accountId: lifetime.scope.accountId, profile: null },
+        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text } } },
+      }] }),
+    });
+    async function open() {
+      const firstUserMessage = await readInvestigationFirstUserMessage({ lifetime, sessionId: reviewSession });
+      if (!firstUserMessage) throw new Error('Expected the first committed message from Home');
+      const review = openInvestigation({ lifetime, sessionId: reviewSession, firstUserMessage, availability: 'unavailable' });
+      if (!review) throw new Error('Expected the investigation from the committed message');
+      review.updateTranscript([{ kind: 'agent-text', id: 'finding', localId: null, seq: 2, createdAt: 2,
+        text: ['investigation-finding', JSON.stringify({ cause: 'One color',
+          proposals: ids.map((_, index) => ({ position: index + 1, text: 'Teal' })) }), 'end-investigation-finding'].join('\n') }]);
+      return review;
+    }
+
+    answerSocketRpc = async ({ params }, frame) => {
+      const id = Reflect.get(params as object, 'id');
+      if (id === 'keep') {
+        const pendingAnswerLocalId = frame && Reflect.get(frame, 'pendingAnswerLocalId');
+        expect(pendingAnswerLocalId).toEqual(expect.any(String));
+        return { ok: true, result: { ok: true, pendingAnswerLocalId } };
+      }
+      return { ok: true, result: id === 'refuse' ? { ok: false, errorCode: 'permission_response_invalid' } : { ok: true } };
+    };
+    try {
+      const review = await open();
+      const close = review.subscribe(() => {});
+      try {
+        await vi.waitFor(() => expect(review.read().rows.map(entry => entry.status)).toEqual(['ready', 'ready', 'ready']));
+        await review.send([1, 3]);
+        expect(review.read().rows.map(entry => entry.status)).toEqual(['waiting', 'ready', 'refused']);
+      } finally { close(); }
+      const reopened = await open();
+      expect(reopened.read().rows.map(entry => entry.status)).toEqual(['waiting', 'ready', 'refused']);
+      outgoing.length = 0;
+      await reopened.send();
+      expect(outgoing).toEqual([{ method: `${askingSession}:${RPC_METHODS.SESSION_USER_ACTION_ANSWER}`,
+        params: expect.objectContaining({ id: 'ready', answers: { color: ['teal'] } }) }]);
+      expect(reopened.read().rows.map(entry => entry.status)).toEqual(['waiting', 'sent', 'refused']);
+      expect(storage.getState().sessions[askingSession]?.agentState?.requests?.approval).toEqual(approval);
+    } finally { answerSocketRpc = answerFromDaemon; }
   });
 
   it('observes only registered Inbox investigation Sessions and follows their finding', async () => {
