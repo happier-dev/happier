@@ -113,11 +113,10 @@ describe('DB contract worker databases', () => {
 describe('extended db docker plan', () => {
   it('carries source server preparation into global setup while preserving an explicit build request', () => {
     for (const skip of [undefined, '0', '1']) {
+      const env = skip === undefined ? {} : { HAPPIER_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD: skip };
       const plan = buildExtendedDbCommandPlan({ db: 'postgres', mode: 'e2e',
-        databaseUrl: 'postgresql://localhost/disposable', e2eFile: 'suites/core-e2e/teamSetup.B.slow.e2e.test.ts',
-        env: { HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
-          ...(skip === undefined ? {} : { HAPPIER_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD: skip }) } });
-      expect(plan[0]?.env.HAPPIER_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD).toBe(skip ?? '1');
+        databaseUrl: 'postgresql://localhost/disposable', e2eFile: 'suites/core-e2e/teamSetup.B.slow.e2e.test.ts', env });
+      expect({ ...env, ...plan[0]?.env }.HAPPIER_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD).toBe(skip ?? '1');
     }
   });
 
@@ -131,8 +130,7 @@ describe('extended db docker plan', () => {
       ...e2eFile.flatMap(file => ['--e2e-file', file])]);
     expect(parsed['e2e-file']).toEqual(e2eFile);
 
-    const plan = buildExtendedDbCommandPlan({ db: 'postgres', mode: 'e2e', databaseUrl, e2eFile,
-      env: { HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1' } });
+    const plan = buildExtendedDbCommandPlan({ db: 'postgres', mode: 'e2e', databaseUrl, e2eFile, env: {} });
     expect(plan.map(step => step.kind)).toEqual(['e2e', 'e2e']);
     expect(plan.map(step => step.args.slice(5))).toEqual([
       ['--config', 'vitest.core.fast.config.ts', voice, anotherFast],
@@ -230,13 +228,13 @@ describe('extended db docker plan', () => {
 
   it('plans the correct pnpm commands for e2e and db-contract modes', () => {
     const databaseUrl = buildDatabaseUrlForContainer({ db: 'postgres', host: '127.0.0.1', port: 5432 });
-    const e2e = buildExtendedDbCommandPlan({ db: 'postgres', mode: 'e2e', databaseUrl });
-    expect(e2e).toHaveLength(3);
-    expect(e2e[0].kind).toBe('prebuild-cli-shared');
-    expect(e2e[1].kind).toBe('prebuild-cli');
-    expect(e2e[2].kind).toBe('e2e');
-    expect(e2e[2].env.HAPPIER_E2E_DB_PROVIDER).toBe('postgres');
-    expect(e2e[2].env.DATABASE_URL).toBe(databaseUrl);
+    const e2e = buildExtendedDbCommandPlan({ db: 'postgres', mode: 'e2e', databaseUrl, env: {} });
+    expect(e2e.map(step => step.kind)).toEqual(['e2e']);
+    expect(e2e[0].env).toMatchObject({ HAPPIER_E2E_DB_PROVIDER: 'postgres', DATABASE_URL: databaseUrl,
+      HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1' });
+    const built = buildExtendedDbCommandPlan({ db: 'postgres', mode: 'e2e', databaseUrl,
+      env: { HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '0' } });
+    expect(built.map(step => step.kind)).toEqual(['prebuild-cli-shared', 'prebuild-cli', 'e2e']);
 
     const contract = buildExtendedDbCommandPlan({ db: 'mysql', mode: 'contract', databaseUrl: 'mysql://root:happier@127.0.0.1:3306/happier' });
     expect(contract).toHaveLength(3);
@@ -255,18 +253,9 @@ describe('extended db docker plan', () => {
 
   it('plans the correct pnpm commands for extended mode (all steps)', () => {
     const databaseUrl = buildDatabaseUrlForContainer({ db: 'postgres', host: '127.0.0.1', port: 5432 });
-    const extended = buildExtendedDbCommandPlan({ db: 'postgres', mode: 'extended', databaseUrl });
-    expect(extended).toHaveLength(5);
-    expect(extended[0].kind).toBe('prebuild-cli-shared');
-    expect(extended[1].kind).toBe('prebuild-cli');
-    expect(extended[2].kind).toBe('e2e');
-    expect(extended[2].env.HAPPIER_E2E_DB_PROVIDER).toBe('postgres');
-    expect(extended[2].env.DATABASE_URL).toBe(databaseUrl);
-    expect(extended[3].kind).toBe('migrate');
-    expect(extended[3].env.DATABASE_URL).toBe(databaseUrl);
-    expect(extended[4].kind).toBe('contract');
-    expect(extended[4].env.HAPPIER_DB_PROVIDER).toBe('postgres');
-    expect(extended[4].env.DATABASE_URL).toBe(databaseUrl);
+    const extended = buildExtendedDbCommandPlan({ db: 'postgres', mode: 'extended', databaseUrl, env: {} });
+    expect(extended.map(step => step.kind)).toEqual(['e2e', 'migrate', 'contract']);
+    for (const step of extended) expect(step.env).toMatchObject({ HAPPIER_DB_PROVIDER: 'postgres', DATABASE_URL: databaseUrl });
   });
 
   it('sanitizes docker env by dropping DOCKER_API_VERSION to allow negotiation', () => {

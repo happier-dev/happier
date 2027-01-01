@@ -4,7 +4,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { CORE_E2E_SLOW_TEST_SUFFIX } from '../../../scripts/testing/lib/testFileNames.mjs';
-import { shouldUseCliSourceEntrypoint } from '../src/testkit/process/providerSourcePreparation.mjs';
+import { resolveCoreSourceModeDefaults, shouldUseCliSourceEntrypoint } from '../src/testkit/process/providerSourcePreparation.mjs';
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(SCRIPT_DIR, '../../..');
@@ -161,19 +161,16 @@ export function buildExtendedDbCommandPlan({ db, mode, databaseUrl, contractFile
     env: { CI: '1' },
   };
 
-  const usesSourceEntrypoint = shouldUseCliSourceEntrypoint(env);
+  // The suites start from source unless a run asks for the build; without this, 142 packages were built first.
+  const sourceDefaults = resolveCoreSourceModeDefaults(env);
+  const usesSourceEntrypoint = shouldUseCliSourceEntrypoint({ ...env, ...sourceDefaults });
+  const prebuildSteps = usesSourceEntrypoint ? [] : [prebuildCliSharedStep, prebuildCliStep];
   const e2eStep = {
     kind: 'e2e',
     command: 'pnpm',
     args: ['run', 'test:e2e'],
     env: {
-      // Core fixtures launch the server with the workspace source loader too.
-      // Apply their skip before global setup, which runs before fixture creation.
-      ...(usesSourceEntrypoint ? {
-        HAPPIER_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD:
-          env.HAPPIER_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD
-          ?? env.HAPPY_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD ?? '1',
-      } : {}),
+      ...sourceDefaults,
       HAPPIER_E2E_DB_PROVIDER: db,
       HAPPIER_DB_PROVIDER: db,
       DATABASE_URL: String(databaseUrl),
@@ -301,13 +298,12 @@ export function buildExtendedDbCommandPlan({ db, mode, databaseUrl, contractFile
       ] }];
     });
     const selectedSteps = mode === 'ui' ? [uiStep] : selectedE2eSteps;
-    if ((mode === 'ui' || e2eFile !== undefined) && usesSourceEntrypoint) return selectedSteps;
-    return [prebuildCliSharedStep, prebuildCliStep, ...selectedSteps];
+    return [...prebuildSteps, ...selectedSteps];
   }
   if (mode === 'contract') {
     return db === 'mysql'
       ? [mysqlVoiceIdentityUpgradeContractStep, migrateStep, contractStep]
       : [migrateStep, contractStep];
   }
-  return [prebuildCliSharedStep, prebuildCliStep, e2eStep, migrateStep, contractStep];
+  return [...prebuildSteps, e2eStep, migrateStep, contractStep];
 }
