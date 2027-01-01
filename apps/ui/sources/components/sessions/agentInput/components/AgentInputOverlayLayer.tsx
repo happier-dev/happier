@@ -322,7 +322,7 @@ export const AgentInputOverlayLayer = React.memo(function AgentInputOverlayLayer
                     onSelect={props.onApprovalInvolvementSelect} styles={props.styles} beside={involvementBeside} /> : null}
             </View>,
             onRequestClose: props.onPermissionPopoverRequestClose,
-            // The keyboard goes into the lists; without this Tab would leave the chip and close them.
+            // The keyboard goes into the lists, as into the + menu; without this Tab would leave the chip and close them.
             autoFocusOnOpen: true,
             // Both lists are seen whole where the window has the room.
             maxHeightCap: props.approvalInvolvement ? 640 : 420,
@@ -348,6 +348,7 @@ export const AgentInputOverlayLayer = React.memo(function AgentInputOverlayLayer
                 </AgentInputActionMenuPopoverContent>;
             },
             onRequestClose: props.onActionMenuRequestClose,
+            autoFocusOnOpen: true,
             // No height cap and `shift`: the menu keeps its whole height (Customize composer… included). It opens on the
             // side of the + that holds it and, on Home where the composer sits mid-window and neither side does, slides
             // within the window over its trigger instead of hiding rows behind a scroll (PC-DESIGN-ACCEPT N1).

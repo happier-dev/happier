@@ -5,13 +5,15 @@ import { t } from '@/text';
 import type { SessionStartAccount } from './sessionStartAccount';
 import type { StartAsFact } from './startAsPickerTypes';
 
+/** A choice made for this start, not a default or a source with a name. */
+function isChosenForThisStart(source: SessionStartProvenanceV1['target'] | undefined): boolean {
+    return source === 'composer' || source === 'request' || source === 'explicit';
+}
+
 /** Where a start value comes from, in words. Null when nobody decided it or nothing recorded it. */
 function describeSessionStartSource(source: SessionStartProvenanceV1['target'] | undefined, presetName: string | null): string | null {
+    if (isChosenForThisStart(source)) return t('newSession.startAs.source.yours');
     switch (source) {
-        case 'composer':
-        case 'request':
-        case 'explicit':
-            return t('newSession.startAs.source.yours');
         case 'member':
             return t('newSession.startAs.source.yourUsual');
         case 'account':
@@ -68,7 +70,8 @@ export function buildSessionStartFacts(
     serverId?: string | null,
 ): StartAsFact[] {
     const fact = (id: string, label: string, value: string | null | undefined, source: SessionStartProvenanceV1['target'] | undefined): StartAsFact[] =>
-        value ? [{ id, label, value, source: describeSessionStartSource(source, presetName) ?? undefined }] : [];
+        value ? [{ id, label, value, source: describeSessionStartSource(source, presetName) ?? undefined,
+            ...(isChosenForThisStart(source) ? { chosenHere: true } : {}) }] : [];
     return [
         ...fact('agent', t('newSession.startAs.agent'), values.agent, provenance?.target),
         ...fact('model', t('newSession.startAs.model'), values.model, provenance?.model),

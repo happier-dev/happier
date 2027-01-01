@@ -20,6 +20,7 @@ type WorkSetting = Readonly<{
     title: TranslationKeyNoParams; description: TranslationKeyNoParams;
     /** How a sentence about a start begins ("If a helper goes quiet"); without it the title leads. */
     lead?: TranslationKeyNoParams;
+    mark?: IconName;
 }>;
 
 type WorkSettingChoices<Id extends LeveledSettingIdV1> = Readonly<{
@@ -85,11 +86,11 @@ export const OFFERED_LEVELED_SETTINGS: { readonly [Id in OfferedLeveledSettingId
     ...WORKFLOW_SETTINGS,
     automaticFixRounds: {
         title: 'leveledSettings.rounds.title', description: 'leveledSettings.rounds.description',
-        options: FIX_ROUNDS_OPTIONS, words: fixRoundsWords,
+        options: FIX_ROUNDS_OPTIONS, words: fixRoundsWords, mark: 'arrows-clockwise',
     },
     coordinationAutonomousCheckIn: {
         title: 'settingsCoordination.checkInTitle', description: 'settingsCoordination.checkInDescription',
-        options: AUTONOMOUS_CHECK_IN_OPTIONS, words: autonomousCheckInWords,
+        options: AUTONOMOUS_CHECK_IN_OPTIONS, words: autonomousCheckInWords, mark: 'chats-circle',
     },
 };
 /** Their order wherever they stand in one list. */
@@ -109,6 +110,10 @@ export type DeclaredSettingsOfOwner = Readonly<{ owner: LeveledSettingOwner; set
 
 const DESCRIPTORS: { readonly [Id in LeveledSettingIdV1]: LeveledSettingDescriptorV1<LeveledSettingValueV1<Id>> } = LEVELED_SETTINGS_V1;
 
+/** Its mark in a list of settings: the one a Workflow shows for it, else its own. */
+export const leveledSettingMark = (id: PresetLeveledSettingId): IconName | undefined =>
+    id in WORKFLOW_SETTINGS ? WORKFLOW_SETTINGS[id as WorkflowSettingId].work.mark : PRESET_LEVELED_SETTINGS[id].mark;
+
 export function offeredLeveledSetting<Id extends PresetLeveledSettingId>(id: Id): AuthoredLeveledSetting<LeveledSettingValueV1<Id>> {
     const { title, description, lead, options, words } = PRESET_LEVELED_SETTINGS[id];
     return { id, descriptor: DESCRIPTORS[id], title: t(title), description: t(description), ...(lead ? { lead: t(lead) } : {}), options, words };
@@ -125,7 +130,7 @@ export type PresetLeveledSettingId = 'approvalInvolvement' | OfferedLeveledSetti
 export const PRESET_LEVELED_SETTINGS: { readonly [Id in PresetLeveledSettingId]: OfferedLeveledSetting<Id> } = {
     approvalInvolvement: {
         title: 'leveledSettings.involvement.title', description: 'leveledSettings.involvement.description',
-        options: APPROVAL_INVOLVEMENT_OPTIONS, words: approvalInvolvementWords,
+        options: APPROVAL_INVOLVEMENT_OPTIONS, words: approvalInvolvementWords, mark: 'shield-check',
     },
     ...OFFERED_LEVELED_SETTINGS,
 };

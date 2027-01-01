@@ -161,7 +161,7 @@ function Sheet(props: Readonly<{
             </View>
             {sheet.value === null ? <View style={row ? null : styles.said}><Icon name="key" size={front ? 26 : 15} color={theme.colors.text.secondary} /></View>
                 : crowded && long ? null : (
-                    <Text emphasis="semiBold" numberOfLines={long && !row ? 2 : 1} disableUiFontScaling={front}
+                    <Text emphasis="semiBold" numberOfLines={!long || row ? 1 : front ? 2 : 3} disableUiFontScaling={front}
                         style={[styles.words, row ? null : styles.said, wordsStyle({ front, long, size, row }), crowded ? styles.wordsCrowded : null, { color }]}>
                         {words}
                         {sheet.figure && placement.crowded !== 'number' ? <Text emphasis="medium" disableUiFontScaling={front}

@@ -28,6 +28,7 @@ export function buildCoreAgentInputControlNodes(params: Readonly<{
     showPermissionChip: boolean;
     permissionChipAnchorRef: React.RefObject<View | null>;
     permissionChipLabel: string | null;
+    permissionChipChosen?: boolean;
     permissionChipAccessibilityLabel?: string | null;
     onPermissionPress: () => void;
     hasActionMenuPopoverSections: boolean;
@@ -96,6 +97,7 @@ export function buildCoreAgentInputControlNodes(params: Readonly<{
         tint: params.tint,
         showLabel: params.showChipLabels && !params.permissionIconOnly,
         label: params.permissionChipLabel,
+        chosen: params.permissionChipChosen,
         accessibilityLabel: params.permissionChipAccessibilityLabel,
         chipStyle: params.chipStyle,
         textStyle: params.textStyle,

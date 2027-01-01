@@ -73,7 +73,8 @@ export function useWebOpeningFocus(openingKey: string | true | null, options: Re
                 : [];
             const target = focusableCandidates.find((candidate) => (
                 candidate.getAttribute('aria-selected') === 'true'
-            )) ?? focusableCandidates[0] ?? null;
+            // A roving list offers one Tab stop, on its current choice; its other buttons match too.
+            )) ?? focusableCandidates.find((candidate) => candidate.tabIndex >= 0) ?? focusableCandidates[0] ?? null;
             if (target) {
                 focusWithoutScrolling(target);
                 stopPendingFocus();

@@ -29,6 +29,8 @@ export type StartAsFact = Readonly<{
     full?: string;
     /** Where the value comes from, in words; absent when nothing recorded it. */
     source?: string;
+    /** The person chose it for this start. */
+    chosenHere?: boolean;
     glyph?: React.ReactNode;
     /** The account this line names; what is left of its plan follows it while this launch has read that. */
     usageOf?: Readonly<{ account: NonNullable<SessionStartAccount['usageRef']>; serverId: string | null | undefined }>;

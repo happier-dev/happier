@@ -154,6 +154,22 @@ describe('StartAsPicker', () => {
     await other.unmount();
   });
 
+  it('says only the value of a hand choice under "From your composer", and keeps a source with a name', async () => {
+    const plain = { ...work, details: { sections: [] } };
+    const screen = await renderScreen(<StartAsPicker {...props({
+      presentation: 'sheet',
+      sections: [{ id: 'presets', title: 'Presets', source: { status: 'ready', rows: [plain] } }],
+      recent: [],
+      selected: { kind: 'preset', id: 'work' },
+      startFacts: buildSessionStartFacts({ agent: 'Codex', permission: 'Full access' }, { target: 'project', permission: 'composer' }, null),
+    })} />);
+    const facts = screen.getTextContent(screen.findByTestId('start-as-chosen.facts')!);
+    expect(screen.getTextContent()).toContain(t('newSession.startAs.fromComposer'));
+    expect(facts).toMatch(/Codex[\s\S]*From the project[\s\S]*Full access/);
+    expect(facts).not.toContain(t('newSession.startAs.source.yours'));
+    await screen.unmount();
+  });
+
   it('runs the personal-account recovery without replacing the selected Preset', async () => {
     const useOwnAccount = vi.fn();
     const p = props({ useOwnAccount });

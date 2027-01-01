@@ -73,6 +73,8 @@ export function AgentInputSelectionListPopover(props: AgentInputSelectionListPop
     return (
         <AgentInputSelectionPopover
             open={props.open}
+            // A list without a search takes the keyboard on its rows; left on the chip, Tab would close it unread.
+            autoFocusOnOpen
             anchorRef={props.anchorRef}
             boundaryRef={props.boundaryRef}
             onRequestClose={props.onRequestClose}

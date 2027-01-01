@@ -1396,13 +1396,13 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         flexDirection: 'row',
         alignItems: 'flex-start',
         paddingHorizontal: theme.space.s16,
-        paddingVertical: theme.space.s8,
+        paddingVertical: theme.space.s6,
     },
     overlayOptionRowPressed: {
         backgroundColor: theme.colors.surface.pressed,
     },
     overlayOptionLabel: {
-        ...Typography.variant('label', 'medium'),
+        ...Typography.variant('body', 'medium'),
         color: theme.colors.text.primary,
     },
     overlayOptionLabelSelected: {
@@ -1878,6 +1878,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const involvementLeads = approvalInvolvement !== undefined && (approvalInvolvement.value === 'ask' || approvalInvolvement.value === 'own');
     const permissionChipLabel = permissionModeMixed ? props.permissionModeUnselectedLabel!
         : involvementLeads ? involvementTitle : authoringPermissionChipLabel;
+    const permissionChipChosen = involvementLeads && !permissionModeMixed;
     // Both stand behind this one control, so both are heard.
     const permissionChipAccessibilityLabel = involvementTitle === null ? permissionFromNextMessageNote
         : [involvementTitle, permissionFromNextMessageNote ?? authoringPermissionChipLabel].filter(Boolean).join(', ');
@@ -4482,7 +4483,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         onToggleExtraChipCollapsedPopover: handleToggleExtraChipCollapsedPopover,
         themeTint: chipTint,
         showChipLabels: pageOwnedControls || readOnly || showChipLabels,
-        permissionIconOnly: pageOwnedControls,
+        // On a phone a changed level is told by the ink alone; its name is heard and stands in the menu.
+        permissionIconOnly: pageOwnedControls || (permissionChipChosen && isMobileLayoutWidth(screenWidth)),
         machineIconOnly: narrowPageOwnedControls && !pageHeadedControls,
         showAutoHideChipLabels: readOnly || showAutoHideChipLabels,
         chipStyle,
@@ -4494,6 +4496,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         showPermissionChip,
         permissionChipAnchorRef,
         permissionChipLabel,
+        permissionChipChosen,
         permissionChipAccessibilityLabel,
         onPermissionPress: handlePermissionPress,
         hasActionMenuPopoverSections,

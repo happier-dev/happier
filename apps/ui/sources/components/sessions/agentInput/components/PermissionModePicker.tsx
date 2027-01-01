@@ -8,6 +8,7 @@ import type { EffectivePermissionModeDescription } from '@/sync/domains/permissi
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
+import { useAgentInputChipPickerRovingFocus } from './useAgentInputChipPickerRovingFocus';
 
 
 export type PermissionModePickerOption<T extends string = PermissionMode> = Readonly<{
@@ -46,6 +47,11 @@ export function PermissionModePicker<T extends string = PermissionMode>(props: {
     const { theme } = useUnistyles();
     const presentationTheme = usePluginUiTheme(theme);
     const testIDPrefix = props.testIDPrefix ?? 'permission-mode-';
+    const { options, disabled } = props;
+    const roving = useAgentInputChipPickerRovingFocus({
+        options: React.useMemo(() => options.map(({ value }) => ({ id: value, disabled })), [disabled, options]),
+        currentOptionId: props.selected,
+    });
 
     return (
         <View style={props.styles.overlaySection}>
@@ -67,7 +73,7 @@ export function PermissionModePicker<T extends string = PermissionMode>(props: {
                     {props.notes.map((note) => <Text key={note} style={props.styles.overlayOptionDescription}>{note}</Text>)}
                 </View>
             ) : null}
-            <View accessibilityRole="radiogroup" accessibilityLabel={props.title}>{props.options.map((option) => {
+            <View accessibilityRole="radiogroup" accessibilityLabel={props.title}>{props.options.map((option, index) => {
                 const isSelected = props.selected === option.value;
                 return (
                     <HappierPressable
@@ -78,6 +84,9 @@ export function PermissionModePicker<T extends string = PermissionMode>(props: {
                         accessibilityLabel={option.description ? `${option.label}, ${option.description}` : option.label}
                         checked={isSelected}
                         disabled={props.disabled}
+                        tabIndex={roving.tabIndexFor(index)}
+                        controlRef={(target) => roving.registerTarget(index, target)}
+                        onKeyDown={(key) => roving.onKeyDown(index, key)}
                         onPress={() => props.onSelect(option.value)}
                         style={({ pressed }) => [props.styles.overlayOptionRow, pressed ? props.styles.overlayOptionRowPressed : null]}
                     >

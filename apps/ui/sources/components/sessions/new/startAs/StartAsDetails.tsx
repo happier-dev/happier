@@ -71,10 +71,12 @@ export function StartAsRowFacts(props: Readonly<{
     const facts = startFacts && row.kind === 'preset' ? startFacts
         : [...startsWith, ...(startFacts ?? props.composerFacts).filter((fact) => !sets.includes(fact.id))];
     if (facts.length === 0) return null;
+    // "From your composer" already says whose choice these are; only another source is named there.
+    const shown = own ? facts : facts.map((fact) => fact.chosenHere ? { ...fact, source: undefined } : fact);
     return (
         <View style={stylesheet.facts}>
             <Text style={stylesheet.sectionTitle}>{t(own ? 'newSession.startAs.startsWith' : 'newSession.startAs.fromComposer')}</Text>
-            <StartAsFacts facts={facts} testID={props.testID} />
+            <StartAsFacts facts={shown} testID={props.testID} />
         </View>
     );
 }

@@ -1,26 +1,17 @@
 import * as React from 'react';
 import type { View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
 
 import { Text } from '@/components/ui/text/Text';
 import { normalizeNodeForView } from '@/components/ui/rendering/normalizeNodeForView';
 import { t } from '@/text';
-import { Icon } from '@/components/ui/icons/Icon';
-import { AGENT_INPUT_CHIP_ICON_SIZE_PX, AGENT_INPUT_CHIP_ICON_STYLE } from './agentInputChipIconMetrics';
+import { AgentInputChipInkIcon, agentInputChipInkStyles } from './agentInputChipInk';
 import { AgentInputRailChip } from '@/components/sessions/agentInput/definitions/agentInputChipRowReach';
 
-const styles = StyleSheet.create((theme) => ({
+const styles = StyleSheet.create(() => ({
     chip: { maxWidth: '100%', flexShrink: 1 },
     label: { minWidth: 0, flexShrink: 1 },
-    /** Nothing starts without a Machine: the open choice stands in ink beside the settled, quieter ones. */
-    asks: { color: theme.colors.text.primary },
 }));
-
-function MachineChipIcon(props: Readonly<{ asks: boolean; tint: string }>) {
-    const { theme } = useUnistyles();
-    return <Icon name="desktop" size={AGENT_INPUT_CHIP_ICON_SIZE_PX} color={props.asks ? theme.colors.text.primary : props.tint}
-        style={AGENT_INPUT_CHIP_ICON_STYLE} />;
-}
 
 export function createMachineActionChip(params: Readonly<{
     anchorRef: React.RefObject<View | null>;
@@ -34,6 +25,7 @@ export function createMachineActionChip(params: Readonly<{
     disabled?: boolean;
 }>): React.ReactNode {
     // `null`: no machine yet, so the chip asks where to run (58d AF1); its picker offers creating or adding one.
+    // Nothing starts without one: the open choice stands in ink beside the settled, quieter ones.
     const asks = params.machineName === null;
     const label = asks
         ? t('agentInput.runOn')
@@ -52,11 +44,11 @@ export function createMachineActionChip(params: Readonly<{
             accessibilityState={{ disabled: params.disabled === true }}
             style={(pressed) => [params.chipStyle(pressed), styles.chip]}
         >
-            {normalizeNodeForView(<MachineChipIcon asks={asks} tint={params.tint} />)}
+            {normalizeNodeForView(<AgentInputChipInkIcon name="desktop" ink={asks} tint={params.tint} />)}
             {/* Optional origin/Home context precedes the exact Machine, so width pressure
                 removes that context before truncating the execution destination. */}
             {params.showLabel ? (
-                <Text numberOfLines={1} ellipsizeMode="head" style={[params.textStyle, styles.label, asks ? styles.asks : null]}>
+                <Text numberOfLines={1} ellipsizeMode="head" style={[params.textStyle, styles.label, asks ? agentInputChipInkStyles.label : null]}>
                     {label}
                 </Text>
             ) : null}
