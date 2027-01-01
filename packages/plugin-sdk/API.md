@@ -1017,6 +1017,7 @@
 | `./actions` | `databaseActionLocalIdV1` | value | any |
 | `./actions` | `databaseActionMetadata` | value | any |
 | `./actions` | `databaseActionOperationClass` | value | any |
+| `./actions` | `documentPreviewsOfficeActions` | value | any |
 | `./actions` | `formatQualifiedPluginActionId` | value | any |
 | `./actions` | `getActionSpec` | value | any |
 | `./actions` | `getPluginMachineExecutionRouting` | value | any |

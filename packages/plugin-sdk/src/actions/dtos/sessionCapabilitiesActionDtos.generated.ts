@@ -70,6 +70,17 @@ export type SessionCapabilitiesActionResultById = {
         ok: true;
         mcp: {
             items: ActionDtoShape_11361416bff96c06[];
+            notice?: undefined | {
+                v: 1;
+                items: {
+                    kind: 'git_identity' | 'mcp_server' | 'project_setup' | 'prompt_library' | 'skill';
+                    name: string;
+                    code: string;
+                    itemId?: string | undefined;
+                    detail?: string | undefined;
+                    requestId?: string | undefined;
+                }[];
+            };
         };
         skills: ActionDtoShape_dcac0caed92cfca3;
         pendingApply: {
@@ -79,6 +90,7 @@ export type SessionCapabilitiesActionResultById = {
             restartBy?: 'terminal' | 'user' | undefined;
         };
         applyTiming: ActionDtoShape_ff536eef8fded45c;
+        skillsUnavailable?: true | undefined;
     };
     readonly "session.capabilities.set": {
         kind: 'fanout';
