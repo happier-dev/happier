@@ -524,19 +524,27 @@ describe('exact Workflow recovery observation', () => {
       sessionId: 'c111111111111111111111111', localInputId: 'input-1' } },
       terminalParent: cancelled, cancellationRequested: cancelled })).toEqual({ kind: 'unresolved', code: 'session_not_found' });
   });
-  it.each(['local', 'remote', 'mapped', 'inactive', 'inactive-no-thread', 'inactive-no-resume', 'wrong-machine', 'missing-machine', 'missing-witness'] as const)
+  it.each(['local', 'remote', 'mapped', 'inactive', 'inactive-no-thread', 'inactive-no-resume', 'crashed', 'crashed-no-resume', 'restarted', 'stopped-no-resume', 'turn-failed', 'pending', 'wrong-machine', 'missing-machine', 'missing-witness'] as const)
   ('recovers Session continuation only from its retained Machine and selected Agent projection (%s)', async scenario => {
     const sessionId = 'c111111111111111111111111';
     const selectedMachineId = scenario === 'local' ? 'machine-1' : 'participant-machine';
     const inactive = scenario.startsWith('inactive');
-    const authorized = inactive || scenario === 'local' || scenario === 'remote' || scenario === 'mapped';
+    const crashed = scenario === 'crashed' || scenario === 'crashed-no-resume' || scenario === 'restarted';
+    const stopped = scenario === 'stopped-no-resume';
+    const liveSession = scenario === 'local' || scenario === 'remote' || scenario === 'mapped';
+    const finishedTurn = inactive || crashed || stopped || liveSession || scenario === 'turn-failed';
+    const supportsResume = scenario !== 'inactive-no-resume' && scenario !== 'crashed-no-resume'
+      && scenario !== 'turn-failed' && scenario !== 'restarted' && !stopped;
+    const authorized = finishedTurn || scenario === 'pending';
     const session = createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', active: !inactive,
       metadata: JSON.stringify({ ...(scenario === 'missing-machine' ? {} : {
         machineId: scenario === 'wrong-machine' ? 'machine-1' : selectedMachineId,
       }), path: scenario === 'mapped' ? 'stack-state/agent-qa-fin2/workspace' : '/repo',
         ...(scenario === 'mapped' ? { sessionWorkspaceLocationV1: { v: 1, machineId: selectedMachineId,
           agentPath: 'stack-state/agent-qa-fin2/workspace', machinePath: '/repo' } } : {}), flavor: 'codex',
-        ...(inactive && scenario !== 'inactive-no-thread' ? { codexSessionId: 'native-thread' } : {}),
+        ...(finishedTurn && scenario !== 'inactive-no-thread' ? { codexSessionId: 'native-thread' } : {}),
+        ...(stopped ? { lifecycleState: 'stopped', lifecycleStateSince: 12 } : {}),
+        ...(scenario === 'restarted' ? { lifecycleState: 'running', lifecycleStateSince: 13 } : {}),
       }) });
     vi.spyOn(axios, 'get').mockImplementation(async (url) => {
       const path = new URL(String(url)).pathname;
@@ -544,16 +552,21 @@ describe('exact Workflow recovery observation', () => {
         mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
       } };
       if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session } };
-      if (inactive && path.endsWith('/reply')) return { status: 200, data: { v: 1, status: 'none' } };
-      if (inactive && path.includes('/messages/by-local-id/')) return { status: 200, data: { message: {
+      if (finishedTurn && path.endsWith('/reply')) return { status: 200, data: { v: 1, status: 'none' } };
+      if (finishedTurn && path.includes('/messages/by-local-id/')) return { status: 200, data: { message: {
         id: 'input', localId: 'input-1', seq: 7, createdAt: 7, updatedAt: 7,
         content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Work' } } },
       } } };
-      if (inactive && path.endsWith('/turns')) return { status: 200, data: { v: 1, sessionId, updatedAt: 12, turns: [{
-        turnId: 'turn', status: 'cancelled', startedAt: 7, updatedAt: 12, terminalAt: 12,
+      if (finishedTurn && path.endsWith('/turns')) return { status: 200, data: { v: 1, sessionId, updatedAt: 12, turns: [{
+        turnId: 'turn', status: inactive || stopped || liveSession ? 'cancelled' : 'failed', startedAt: 7, updatedAt: 12, terminalAt: 12,
+        ...(inactive || stopped || liveSession ? {} : { lastRuntimeIssue: {
+          v: 1, scope: 'primary_session', status: 'failed', occurredAt: 12,
+          code: crashed ? 'acp_process_exited' : 'agent_session_error',
+          source: crashed ? 'agent_process_exit' : 'agent_session_error',
+        } }),
         transcriptAnchors: { startUserMessageSeq: 7, userMessageSeqs: [7], startSeqInclusive: 7, endSeqInclusive: 12, finalAssistantMessageSeq: null },
       }] } };
-      if (inactive && path.endsWith('/messages')) return { status: 200, data: { hasMore: false, messages: [] } };
+      if (finishedTurn && path.endsWith('/messages')) return { status: 200, data: { hasMore: false, messages: [] } };
       if (path.includes('/messages/by-local-id/')) throw Object.assign(new Error('Message not found'), {
         isAxiosError: true, response: { status: 404, data: { error: 'Message not found' } },
       });
@@ -565,7 +578,7 @@ describe('exact Workflow recovery observation', () => {
     })).toMatchObject({ directory: '/repo' });
     const roster = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1,
       projection: { v: 2, generation: 1, agentsById: { codex: { id: 'codex', capabilities: {
-        sessions: { open: scenario === 'inactive-no-resume' ? ['create'] : ['resume'], delivery: ['newTurn'], cancel: true },
+        sessions: { open: supportsResume ? ['resume'] : ['create'], delivery: ['newTurn'], cancel: true },
       } } } } });
     const replacementAware = vi.spyOn(machineRpc, 'callMachineRpc').mockRejectedValue(new Error('An accepted participant cannot follow a replacement'));
     const exact = vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(async (request) => {
@@ -587,12 +600,13 @@ describe('exact Workflow recovery observation', () => {
       inspectContinuation: async (targetMachineId, input) => {
         expect(targetMachineId).toBe(selectedMachineId);
         expect(input).toEqual({ sessionId, selection: { v: 1, agentId: 'codex' } });
-        return { status: 'answered', inspection: { type: 'available', protocolVersion: 1, sameSessionTransition: true } };
+        return { status: 'answered', inspection: { type: 'available', protocolVersion: 1, sameSessionTransition: false } };
       },
-    })).toEqual({ activity: inactive ? 'not_active' : 'unknown', canReattach: authorized,
-      canContinueConversation: authorized && (!inactive || scenario === 'inactive') });
+    })).toEqual({ activity: finishedTurn ? 'not_active' : 'unknown', canReattach: authorized,
+      canContinueConversation: authorized && (scenario === 'inactive' || scenario === 'crashed'
+        || !(inactive || stopped || scenario === 'crashed-no-resume' || scenario === 'pending')) });
     expect(replacementAware).not.toHaveBeenCalled();
-    if (!authorized) expect(exact).not.toHaveBeenCalled();
+    if (!authorized || scenario === 'pending') expect(exact).not.toHaveBeenCalled();
   });
   it.each([
     ['Session', 'usage_limit', false], ['Session', 'agent_session_error', true],

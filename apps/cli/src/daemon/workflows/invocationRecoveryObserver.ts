@@ -1,4 +1,5 @@
 import { exchangeAfterHomeReconnect, type HomeReadConnection } from '@/api/client/retryHomeOperation';
+import { readSessionAwarenessProcessTerminalStateV1 } from '@happier-dev/protocol/sessions/awareness/runtime';
 import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
@@ -532,8 +533,19 @@ export async function observeWorkflowInvocationRecoveryEvidence(params: Readonly
       const agentId = resolveAgentIdFromSessionMetadata(metadata);
       if (!agentId || !continuationAgentId) return evidence;
       const selection = { v: 1 as const, agentId: continuationAgentId };
+      const runtimeIssue = 'runtimeIssueV1' in result ? result.runtimeIssueV1 : undefined;
+      // The exact input can record an exit before the Home clears active. Its exit
+      // evidence applies until the Session metadata records a later process start.
+      const exited = runtimeIssue !== undefined && (runtimeIssue.source === 'agent_process_exit'
+        || runtimeIssue.source === 'agent_process_exit_after_switch' || runtimeIssue.code === SESSION_HOST_LOST_TURN_ISSUE_CODE);
+      const restarted = exited && metadata.lifecycleState === 'running'
+        && typeof metadata.lifecycleStateSince === 'number' && metadata.lifecycleStateSince > runtimeIssue.occurredAt;
+      const stopped = readSessionAwarenessProcessTerminalStateV1({
+        lifecycleStateReason: target.rawSession.lifecycleStateReason,
+        metadataLifecycleState: typeof metadata.lifecycleState === 'string' ? metadata.lifecycleState : undefined,
+      }) === 'stopped' || (exited && !restarted);
       const canContinue = (capabilities: { delivery: readonly string[]; open: readonly string[] } | null | undefined) =>
-        capabilities?.delivery.includes('newTurn') === true && (target.rawSession.active === true
+        capabilities?.delivery.includes('newTurn') === true && ((target.rawSession.active === true && !stopped)
           || (capabilities.open.includes('resume') && Boolean(buildInactiveSessionResumeSnapshot({
             sessionId: execution.sessionId, rawSession: target.rawSession, metadata,
           })?.snapshot.vendorResumeId)));
