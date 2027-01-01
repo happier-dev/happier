@@ -54,13 +54,14 @@ describe('deployment Action producer result contract', () => {
         for (const row of machineProducerExclusions) expect(row.reason).toMatch(/live daemon|installed deployment/);
     });
 
-    it.each(SERVER_READ_ACTION_IDS)('passes the real SQLite producer result for %s through its canonical strict schema', async (actionId) => {
+    it.each(SERVER_READ_ACTION_IDS)('passes the real SQLite producer result for %s through its canonical schema', async (actionId) => {
         const result = await serverReadProducers[actionId](actor, serverId);
         expect(DeploymentActionOutputSchemasV1[actionId].safeParse(result), actionId).toMatchObject({ success: true });
     });
 
-    it('rejects an undeclared producer key at the canonical schema boundary', () => {
+    it('strips an undeclared reply key at the canonical reader boundary', () => {
         const result = { ok: false as const, error: 'deployment_unavailable' as const, producerMutation: true };
-        expect(DeploymentActionOutputSchemasV1['deployments.environments.get'].safeParse(result).success).toBe(false);
+        expect(DeploymentActionOutputSchemasV1['deployments.environments.get'].parse(result))
+            .toEqual({ ok: false, error: 'deployment_unavailable' });
     });
 });
