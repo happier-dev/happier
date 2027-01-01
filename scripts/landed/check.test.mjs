@@ -1469,7 +1469,10 @@ test('runs changed Stack and repository Node tests in the ordinary batch and ret
 });
 
 test('runs core journeys with their own configuration and leaves the slow ones to GitHub', async t => {
-  const { write, commit, tests } = await repositoryWithTests(t);
+  const { repo, write, commit, tests } = await repositoryWithTests(t);
+  // Some of them start a container, and not every worker has Docker.
+  const launcher = readFileSync(join(repo, 'apps/stack/bin/hstack-exec'), 'utf8');
+  write('apps/stack/bin/hstack-exec', launcher.replace('#!/bin/sh\n', '#!/bin/sh\ncase "$*" in *tools=docker*) ;; *core.fast.config*) echo "spawn docker ENOENT"; exit 1 ;; esac\n'));
   write('packages/tests/package.json', JSON.stringify({ name: '@happier-dev/tests', scripts: {
     'test:core:fast': 'node scripts/run-vitest-with-heartbeat.mjs --config vitest.core.fast.config.ts',
   } }));
