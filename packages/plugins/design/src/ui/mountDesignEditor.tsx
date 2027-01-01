@@ -3867,8 +3867,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const recovering = Boolean(repo.failure);
     repo.refreshing = true;
     render();
+    let retry: SaveRetry | undefined;
     try {
-      const retry = (await pending)?.retry;
+      retry = (await pending)?.retry;
       if (!root || input.signal.aborted || (!recovering && repo.failure)) return;
       const current = await readRepoDesignEditor(input.executeAction, repo.ref, input.signal);
       if (!root || input.signal.aborted) return;
@@ -3894,7 +3895,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (!repo.failure && isPluginError(cause) && (cause.code === 'source_unavailable' || isDesignCheckoutOffline(cause))) {
         repo.failure = { cause, message };
       }
-      input.onStatus(message);
+      if (retry?.writes.length) showSaveRetry(retry, message);
+      else input.onStatus(message);
     } finally {
       repo.refreshing = false;
       if (root && !input.signal.aborted) render();
@@ -4358,12 +4360,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return true;
   }
 
-  function showSaveRetry(retry: SaveRetry) {
+  function showSaveRetry(retry: SaveRetry, failureMessage = retry.message) {
     if (stopped()) return;
     const waitingForEditAccess = !canEdit && retry.writes.some(({ write }) => !write.reopenSaved && write.waitingText);
     let message = waitingForEditAccess
       ? say('plugins.design.ui.youDoNotHaveEdit', 'You do not have edit access to this Design Work.')
-      : retry.message;
+      : failureMessage;
     if (retry.deviceSaved !== undefined) {
       const reason = message.trimEnd();
       const unspaced = /^(ja|zh)(-|$)/i.test(designLocale() ?? '');

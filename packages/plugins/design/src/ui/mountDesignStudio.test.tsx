@@ -1254,7 +1254,7 @@ it.each(['save the draft', 'save a draft under a new full lock', 'edit a sibling
   'reconnect to a confirmed edit', 'reconnect to an externally changed frame', 'a mounted agent edit after Refresh', 'a mounted agent edit observed before its receipt', 'a late agent receipt after another frame changes', 'the first read after a mounted agent edit fails', 'a pending frame edit in the agent context', 'parameter undo after Refresh', 'parameter undo after return', 'parameter redo after Refresh', 'an ordinary save and Refresh', 'conflicting layer order', 'refresh after replacing a photo', 'return after replacing a photo', 'a paragraph put in front of a hand-written one',
   'checkout reorders CSS', 'draft reorders CSS', 'refresh after replacing a photo beside a changed frame', 'two conflicts in a row', 'an edit beside a frame somebody else changed',
   'save text over a replaced photo', 'edit text over a replaced photo', 'save text over a photo replaced at the same path',
-  'edit text over a photo replaced at the same path', 'fill with a replacement photo', 'confirm only the reviewed checkout markup', 'type during Add viewport', 'type during Add Page', 'a peer binds an indexed photo before Add Page', 'the picture read fails after Add Page', 'type beside a changed frame during Add viewport', 'opens the exact manifest in Files and shows the acknowledged checkout revision'] as const)(
+  'edit text over a photo replaced at the same path', 'fill with a replacement photo', 'confirm only the reviewed checkout markup', 'type during Add viewport', 'type during Add Page', 'a peer binds an indexed photo before Add Page', 'the picture read fails after Add Page', 'Refresh fails while Add Page is waiting to reopen', 'type beside a changed frame during Add viewport', 'opens the exact manifest in Files and shows the acknowledged checkout revision'] as const)(
   'FC1 and FC2: edits a checkout Work opened from its exact manifest (%s)', async recovery => {
   const sharedParameter = recovery.startsWith('parameter ');
   const checkChrome = recovery === 'opens the exact manifest in Files and shows the acknowledged checkout revision';
@@ -1290,7 +1290,8 @@ it.each(['save the draft', 'save a draft under a new full lock', 'edit a sibling
   const photoRecovery = samePathPhotoRecovery || savePhotoDraft || recovery === 'edit text over a replaced photo';
   const originalPhoto = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC';
   const replacementPhoto = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC';
-  const pictureReadFails = recovery === 'the picture read fails after Add Page';
+  const refreshFails = recovery === 'Refresh fails while Add Page is waiting to reopen';
+  const pictureReadFails = refreshFails || recovery === 'the picture read fails after Add Page';
   const peerPhoto = pictureReadFails || recovery === 'a peer binds an indexed photo before Add Page';
   const originalAsset = createDesignPackageAssetV1('image/png', decodeBase64(originalPhoto));
   const peerAsset = createDesignPackageAssetV1('image/png', decodeBase64(replacementPhoto));
@@ -1674,13 +1675,24 @@ it.each(['save the draft', 'save a draft under a new full lock', 'edit a sibling
       const retry = () => studio.root.querySelector<HTMLButtonElement>('#retry')!;
       expect(retry().hidden).toBe(false);
       holdReceipt = false;
-      checkoutOffline = false;
       const writes = () => studio.executeAction.mock.calls.filter(([id]) =>
         id === DESIGN_ACTION_IDS.pages || id === DESIGN_ACTION_IDS.edit);
       const savedRoots = (await readCheckout()).work.roots;
       expect(savedRoots).toHaveLength(initialWork.roots.length + 1);
       await openMore(studio.root);
+      checkoutOffline = refreshFails;
       await act(async () => button(studio.root, 'Refresh checkout').click());
+      if (refreshFails) {
+        await vi.waitFor(() => expect(presentations.filter(result => !result.ok && result.errorCode === 'source_unavailable')).toHaveLength(2));
+        expect(retry().hidden, 'Refresh failure must leave the acknowledged save reopenable').toBe(false);
+        checkoutOffline = false;
+        await act(async () => retry().click());
+        await vi.waitFor(() => expect(picture()).toBe(`data:image/png;base64,${replacementPhoto}`));
+        expect((await readCheckout()).work.roots).toEqual(savedRoots);
+        expect(writes().map(([id]) => id)).toEqual([DESIGN_ACTION_IDS.pages]);
+        expect(retry().hidden).toBe(true);
+        return;
+      }
       await vi.waitFor(() => expect(picture()).toBe(`data:image/png;base64,${replacementPhoto}`));
       expect(writes().map(([id]) => id)).toEqual([DESIGN_ACTION_IDS.pages]);
 
