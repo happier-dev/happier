@@ -2923,6 +2923,8 @@ Placement binds nothing by path: on such a Machine the guest's Agent already
 runs as the owner's operating-system user. Other people's Sessions stay behind
 Home's Session proof, their terminals behind terminal custody, their Services
 behind Services requester custody, and their Projects in their own Account rows.
+Copy once of a guest's own Project also runs there. It writes only into a new
+folder directly under the owner's `~/src`; an existing folder is refused.
 Machine administration (host commands, installs, setup, desktop control) stays
 Manage at Home and at its own owners. Route-specific admission, approval and
 credential checks still apply.
