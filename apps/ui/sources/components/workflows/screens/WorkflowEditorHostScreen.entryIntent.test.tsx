@@ -1080,16 +1080,21 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
         await details.rerender({ open: false, id: discussionId });
         expect(details.getCurrent().rows).toEqual([]);
         await details.rerender({ open: true, id: discussionId });
-        const row = await waitForHomeGovernance(() => {
+        const saved = await waitForHomeGovernance(() => {
             const row = details.getCurrent().rows[0];
-            expect(row).toMatchObject({ definitionId: created.definitionId, toggle: { off: false, busy: false } });
-            return row;
+            expect(row).toMatchObject({ definitionId: created.definitionId });
+            return row!;
         });
+        const { useDiscussionSavedWorkflow } = await import('@/components/discussions/useDiscussionSavedWorkflows');
+        const method = await renderHook(() => useDiscussionSavedWorkflow(saved, lifetime, () => {}));
+        await act(async () => { publishHomeAccountChange(serverId, undefined, { changeKinds: ['automation'] }); });
+        await waitForHomeGovernance(() => expect(method.getCurrent()).toMatchObject({ toggle: { off: false, busy: false } }));
+        const row = method.getCurrent();
         if (!row?.unlink) throw new Error('missing_unlink');
         expect(row.href).toContain(created.definitionId);
         const toggle = async (off: boolean) => {
             const control = await waitForHomeGovernance(() => {
-                const current = details.getCurrent().rows[0]?.toggle;
+                const current = method.getCurrent().toggle;
                 expect(current).toMatchObject({ off, busy: false });
                 return current;
             });
@@ -1128,6 +1133,7 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
         expect(unlinked.definition).toEqual(linked.definition);
         await act(async () => { publishHomeAccountChange(serverId, undefined, { changeKinds: ['artifact'] }); });
         await waitForHomeGovernance(() => expect(details.getCurrent().rows).toEqual([]));
+        await method.unmount();
         await screen.update(<WorkflowEditorHostScreen source={{ kind: 'new' }} />);
         await screen.update(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: created.definitionId }} />);
         await act(async () => { screen.changeTextByTestId('workflow-editor-name', 'Reused exchange'); });
@@ -1142,7 +1148,7 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
 
     it('projects a saved Discussion Workflow through the requesting Account admission', async () => {
         const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
-        const { useDiscussionSavedWorkflows } = await import('@/components/discussions/useDiscussionSavedWorkflows');
+        const { useDiscussionSavedWorkflow, useDiscussionSavedWorkflows } = await import('@/components/discussions/useDiscussionSavedWorkflows');
         const discussionId = await answerCaptureDiscussion();
         const row = await createWorkflowDefinition({ definition: savedDefinition().definition, metadata: {
             title: 'Private pattern', captureProvenance: { discussion: { serverId, discussionId }, messages: [] },
@@ -1160,8 +1166,13 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
         home.artifacts(serverId).seedAccountGrant(row.definitionId, 'account-b', 'view');
         await act(async () => { details.getCurrent().retry(); });
         await waitForHomeGovernance(() => expect(details.getCurrent().rows).toMatchObject([
-            { definitionId: row.definitionId, unlink: null, toggle: null },
+            { definitionId: row.definitionId, title: 'Private pattern' },
         ]));
+        if (!accountLifetime) throw new Error('missing_account_scope');
+        const method = await renderHook(() => useDiscussionSavedWorkflow(details.getCurrent().rows[0]!, accountLifetime, () => {}));
+        await waitForHomeGovernance(() => expect(method.getCurrent()).toMatchObject({ unlink: null, toggle: null }));
+        await method.unmount();
+        await details.unmount();
     });
 
     it('shows a saved method in the Details of its Discussion and takes the link away from its menu', async () => {
@@ -1196,7 +1207,7 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
         expect((await getWorkflowDefinition({ definitionId: row.definitionId })).metadata?.title).toBe('Two opinions');
     });
 
-    it('says in Details how each linked method starts, and asks the Home no more for several than for one', async () => {
+    it('says in Details how each linked method starts, and reads only the linked ones', async () => {
         const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
         const { DiscussionWorkGroups } = await import('@/components/discussions/DiscussionWorkGroups');
         const { createWorkflowAutomationDetailFixture, createWorkflowAutomationHttpBoundary } =
@@ -1232,7 +1243,11 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
             const screen = await renderScreen(<DiscussionWorkGroups serverId={serverId} discussionId={id} accountLifetime={accountLifetime}
                 open work={work} messages={[]} resolveTaskSource={() => null} onOpenTaskSource={() => {}} onOpenMessage={() => {}} />);
             await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
-            return { screen, requests: home.requests.slice(before).map(({ method, path }) => `${method} ${path.split('?')[0]}`) };
+            const requests = home.requests.slice(before);
+            return { screen, requests: requests.map(({ method, path }) => `${method} ${path.split('?')[0]}`),
+                // The list of definitions brings one short summary of its own; these are the triggers themselves.
+                triggers: requests.filter(({ path }) => path.split('?')[0] === '/v3/automations/query').map(({ input }) => JSON.stringify(input))
+                    .filter(input => input.includes('"details":true')) };
         };
         const elsewhere = await save('Payroll check', 'somebody-elses-discussion');
         const none = await open(discussionId);
@@ -1266,7 +1281,153 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
         expect(text).toContain('workflows.triggers.summary.manual');
         expect(text).toMatch(/workflows\.triggers\.row\.heldByEndedAccessShort\s·\sworkflows\.triggers\.summary\.everyHours\(count=24\)/u);
         expect(text).not.toContain('Payroll check');
-        expect(several.requests.length).toBeLessThanOrEqual(one.requests.length);
+        const linked = [daily, manual, held].map(({ definitionId }) => definitionId);
+        // One method's triggers are asked for by its own address, never the Account's whole list.
+        expect(one.triggers).toEqual([expect.stringContaining(daily.definitionId)]);
+        expect(several.triggers.every(input => linked.some(id => input.includes(id)))).toBe(true);
+        expect(several.triggers).toHaveLength(linked.length);
+        await several.screen.unmount();
+
+        // Work that isn't linked here costs these Details nothing.
+        for (const n of [4, 5, 6]) schedule(n, (await save(`Unrelated ${n}`, 'somebody-elses-discussion')).definitionId);
+        await changed();
+        const again = await open(discussionId);
+        await waitForHomeGovernance(() => expect(again.screen.getTextContent()).toContain('workflows.triggers.row.heldByEndedAccessShort'));
+        expect(again.triggers.slice().sort()).toEqual(several.triggers.slice().sort());
+        expect(again.requests.length).toBeLessThanOrEqual(several.requests.length);
+        await again.screen.unmount();
+    });
+
+    it('says who runs and pays for a linked method, who sees its result and how it ended, and repairs only the part that failed', async () => {
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { DiscussionWorkGroups } = await import('@/components/discussions/DiscussionWorkGroups');
+        const { createWorkflowAutomationDetailFixture, createWorkflowAutomationHttpBoundary } =
+            await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
+        const { createWorkflowRunRecentSummaryFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+        const discussionId = await answerCaptureDiscussion();
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        if (!accountLifetime) throw new Error('missing_account_scope');
+        const definition = savedDefinition().definition;
+        const { definitionId } = await createWorkflowDefinition({ metadata: {
+            title: 'Daily summary', captureProvenance: { discussion: { serverId, discussionId }, messages: [] },
+        }, definition: { ...definition, defaults: { ...definition.defaults, connectedServices: null } } });
+        const automation = createWorkflowAutomationHttpBoundary();
+        let triggersDown = true;
+        for (const route of ['POST /v3/automations/query', 'GET /v3/automations']) home.answer(serverId, route, { select: async (_input, request) => {
+            if (triggersDown) return { status: 503, body: { error: 'unavailable' } };
+            const response = await automation.handle(new URL(request.url), request.init);
+            if (!response) throw new Error('unexpected_automation_request');
+            return { status: response.status, body: await response.json() };
+        } });
+        const row = createWorkflowAutomationDetailFixture({ id: '00000000-0000-4000-8000-000000000470', revision: 1,
+            triggerId: '00000000-0000-4000-8000-000000000471', workflowDefinitionId: definitionId });
+        const recipe = row.executionRecipe;
+        if (recipe?.v !== 2 || recipe.workflow.t !== 'plain') throw new Error('Expected the plain saved recipe');
+        automation.rows.set(row.id, { ...row, executionRecipe: { ...recipe, workflow: { t: 'plain', v: {
+            ...AutomationStoredWorkflowDefinitionV2Schema.parse(recipe.workflow.v), visibleTeamId: null,
+            workflowTarget: { workflowDefinitionId: definitionId, owner: { kind: 'account', accountId: 'account-a' } },
+        } } } });
+        let resultsDown = false;
+        home.answer(serverId, '/v3/automations/runs/workflow-storage', { select: () => {
+            if (resultsDown) return { status: 503, body: { error: 'unavailable' } };
+            const failed = createWorkflowRunRecentSummaryFixture({ runId: 'run-newest', state: 'failed' });
+            const good = createWorkflowRunRecentSummaryFixture({ runId: 'run-good', state: 'succeeded' });
+            return { body: { summaries: [{ sourceArtifactId: definitionId, recent: [failed, good], needsYouCount: 0, needsYouRunId: null,
+                lastRun: { ...failed, createdAt: '2026-09-08T10:00:00.000Z', startedAt: '2026-09-08T10:00:00.000Z', finishedAt: '2026-09-08T10:05:00.000Z' } }],
+                remainingSourceArtifactIds: [] } };
+        } });
+        const work = { tasks: [], status: 'ready', workflowRuns: [], managedRuns: { runs: [] } } as unknown as React.ComponentProps<typeof DiscussionWorkGroups>['work'];
+        const screen = await renderScreen(<DiscussionWorkGroups serverId={serverId} discussionId={discussionId} accountLifetime={accountLifetime}
+            open work={work} messages={[]} resolveTaskSource={() => null} onOpenTaskSource={() => {}} onOpenMessage={() => {}} />);
+        const id = `discussion-details-method-${definitionId}`;
+        // The trigger read failed: that part says so, the method and its last result stay.
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`${id}-triggers-unavailable`)).not.toBeNull());
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`${id}-last-run`)).not.toBeNull());
+        expect(screen.getTextContent()).toContain('Daily summary');
+        expect(screen.getTextContent()).not.toContain('repeatResult.onlyYou');
+        triggersDown = false;
+        const gets = home.requestsFor('/v3/automations/runs/workflow-storage').length;
+        await screen.pressByTestIdAsync(`${id}-triggers-unavailable-action`);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('repeatResult.onlyYou'));
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`${id}-triggers-unavailable`)).toBeNull());
+        expect(screen.getTextContent()).toContain('workflows.triggers.summary.everyHours(count=24)');
+        expect(home.requestsFor('/v3/automations/runs/workflow-storage')).toHaveLength(gets);
+        const text = screen.getTextContent();
+        expect(text).toContain('repeatResult.worksOn(computer=tester');
+        expect(text).toContain('session.collaboration.discussion.controls.startOwnSignIn(agent=Claude');
+        expect(text).toMatch(/workflows\.page\.sections\.lastRun\s·\sworkflows\.runState\.failed/u);
+        await screen.pressByTestIdAsync(`${id}-last-run`);
+        expect(JSON.stringify(pushSpy().mock.lastCall)).toContain('run-newest');
+        // The newest one failed, so the last good result has its own way in.
+        await screen.pressByTestIdAsync(`${id}-last-good`);
+        expect(JSON.stringify(pushSpy().mock.lastCall)).toContain('run-good');
+        // Now the results can't be read: the method, its trigger facts and what it last did stay.
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        resultsDown = true;
+        await act(async () => { publishHomeAccountChange(serverId, undefined, { changeKinds: ['artifact', 'automation'] }); });
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`${id}-runs-unavailable`)).not.toBeNull());
+        expect(screen.getTextContent()).toContain('repeatResult.onlyYou');
+        expect(screen.findByTestId(`${id}-last-run`)).not.toBeNull();
+        resultsDown = false;
+        await screen.pressByTestIdAsync(`${id}-runs-unavailable-action`);
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`${id}-runs-unavailable`)).toBeNull());
+        await screen.unmount();
+    });
+
+    it('shows who leads linked work, how far a Run is and the question this person can answer, and keeps them beside a failed read', async () => {
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { DiscussionWorkGroups } = await import('@/components/discussions/DiscussionWorkGroups');
+        const { createWorkflowRunSummaryFixture, createWorkflowInvocationIndexFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+        const { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } = await import('@happier-dev/protocol/tasks/entryRefV1');
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        if (!accountLifetime) throw new Error('missing_account_scope');
+        const ask = (id: string, prompt: string, accountId: string) => createSessionFixture({ id, serverId, active: true, thinking: false,
+            metadata: { path: '/repo', host: 'box', flavor: 'claude', summary: { text: `Work of ${id}`, updatedAt: 1 } },
+            agentState: { controlledByUser: false, completedRequests: {}, requests: { [`ask-${id}`]: {
+                tool: 'AskUserQuestion', kind: 'user_action', createdAt: 1, turnId: 'turn-1',
+                currentHandler: { kind: 'person', accountId },
+                arguments: { questions: [{ question: prompt, header: 'Pick', multiSelect: false, options: [
+                    { label: 'Ship it', description: 'Customers get it today' }, { label: 'Wait', description: 'It goes out on Monday' }] }] },
+            } } } as never });
+        await act(async () => { storage.getState().applySessions([ask('mine', 'Ship today?', 'account-a'), ask('theirs', 'Which logo?', 'account-b')]); });
+        const task = (id: string, sessionId: string | null, responsibleAccountId: string | undefined) => ({
+            entry: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(id) }, title: `Task ${id}`, state: 'started', mine: true, createdAt: 1, fromMessages: 0,
+            responsibleAccountId, resultKept: false, statusSessionAddress: null,
+            sessions: sessionId ? [{ address: { serverId, sessionId }, title: sessionId, runId: null }] : [] });
+        const wait = (runId: string, title: string) => ({ index: createWorkflowInvocationIndexFixture({ id: `wait-${runId}`, runId, lifecycle: 'waiting_for_approval' }),
+            progress: { blockKind: 'wait', invocationPath: { blockId: 'ship', scope: [] }, input: { document: { text: title, references: [], attachments: [] }, input: [] } } });
+        const running = createWorkflowRunSummaryFixture({ id: 'run-mine', ownerAccountId: 'account-a', origin: { kind: 'direct' } as never,
+            stepProgress: { completed: 2, total: 5 } });
+        const foreign = createWorkflowRunSummaryFixture({ id: 'run-theirs', ownerAccountId: 'account-b', origin: { kind: 'direct' } as never });
+        const retryRuns = vi.fn();
+        const work = { tasks: [task('one', 'mine', undefined), task('two', 'theirs', 'account-b')], status: 'unavailable', workflowRuns: [running, foreign],
+            managedRuns: { phase: 'loaded', refreshFailed: true, retry: retryRuns, runs: [running, foreign], metadataByRunId: {},
+                callerAccessByRunId: { 'run-theirs': { canEdit: false } },
+                activeWaits: [wait('run-mine', 'Approve the release'), wait('run-theirs', 'Their own approval')] },
+        } as unknown as React.ComponentProps<typeof DiscussionWorkGroups>['work'];
+        const screen = await renderScreen(<DiscussionWorkGroups serverId={serverId} discussionId="talk" accountLifetime={accountLifetime}
+            open work={work} messages={[]} resolveTaskSource={() => null} onOpenTaskSource={() => {}} onOpenMessage={() => {}}
+            resolveAccountLabel={id => id === 'account-b' ? 'Nora' : 'You'} personFace={id => <>{`face:${id}`}</>} />);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Ship today?'));
+        const text = screen.getTextContent();
+        // What each answer leads to stands with it; the question held by the other person is not offered here.
+        expect(text).toContain('Customers get it today');
+        expect(text).not.toContain('Which logo?');
+        await screen.pressByTestIdAsync('discussion-details-question-ask-mine.open');
+        expect(JSON.stringify(pushSpy().mock.lastCall)).toContain('mine');
+        const two = `discussion-details-task-${internalTaskLocalRefV1('two').entryId}`;
+        expect(screen.findByTestId(two)?.props.accessibilityLabel).toContain('Nora');
+        expect(text).toContain('face:account-b');
+        expect(text).toContain('workflows.list.stepsProgress');
+        expect(text).toContain('Approve the release');
+        expect(text).not.toContain('Their own approval');
+        // Both lists failed to refresh: what was read stays, each says which it is and asks its own owner again.
+        expect(text).toContain('session.collaboration.discussion.work.tasksUnavailable');
+        expect(screen.findByTestId('discussion-details-tasks-unavailable')?.props.onPress).toBeTypeOf('function');
+        await screen.pressByTestIdAsync('discussion-details-runs-unavailable');
+        expect(retryRuns).toHaveBeenCalledTimes(1);
+        expect(screen.findByTestId('discussion-details-run-run-mine')).not.toBeNull();
+        await screen.unmount();
     });
 
     it('opens and unlinks the Discussion Workflow through sealed Artifact metadata', async () => {
@@ -1274,7 +1435,7 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
         const { addSealingAccountHomeForTests } = await import('@/dev/testkit/harness/accountResourceRecipient');
         const { encodeBase64 } = await import('@/encryption/base64');
         const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
-        const { useDiscussionSavedWorkflows } = await import('@/components/discussions/useDiscussionSavedWorkflows');
+        const { useDiscussionSavedWorkflow, useDiscussionSavedWorkflows } = await import('@/components/discussions/useDiscussionSavedWorkflows');
         const accountId = 'account-a';
         const fixture = await addSealingAccountHomeForTests(home, { name: 'Encrypted capture',
             serverUrl: 'https://encrypted-capture.test', serverIdentityId: 'srv_12345678901234567890123456789012',
@@ -1293,14 +1454,14 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
         const before = home.artifacts(serverId).read(definitionId);
         expect(before?.dataEncryptionKey).toBeTruthy();
         const details = await renderHook(() => useDiscussionSavedWorkflows({ discussion, accountLifetime, open: true }));
-        const unlink = await waitForHomeGovernance(() => {
-            const row = details.getCurrent().rows[0];
-            expect(row).toMatchObject({ definitionId, title: 'Sealed pattern' });
-            expect(row?.unlink).toBeTypeOf('function');
-            return row!.unlink!;
-        });
+        await waitForHomeGovernance(() => expect(details.getCurrent().rows).toMatchObject([{ definitionId, title: 'Sealed pattern' }]));
+        const saved = details.getCurrent().rows[0]!;
+        const method = await renderHook(() => useDiscussionSavedWorkflow(saved, accountLifetime, () => {}));
+        const { unlink } = method.getCurrent();
+        if (!unlink) throw new Error('missing_unlink');
         const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
         await act(async () => { await unlink(); });
+        await method.unmount();
         await act(async () => { publishHomeAccountChange(serverId, undefined, { changeKinds: ['artifact'] }); });
         await waitForHomeGovernance(() => expect(details.getCurrent().rows).toEqual([]));
         const after = home.artifacts(serverId).read(definitionId);

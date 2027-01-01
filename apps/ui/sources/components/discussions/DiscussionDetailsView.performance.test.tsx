@@ -5113,6 +5113,9 @@ it.each(['empty', 'returned Tasks'] as const)('shows only populated work groups 
                 content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'I can ask the haulier.' }] } } },
         );
     }
+    homes.answer(serverId, 'POST /v3/automations/runs/workflow-storage', { body: await createWorkflowRunListStorageFixture({
+        definition: createWorkflowDefinitionFixture(), runs: [],
+    }) });
     homes.answer(serverId, 'GET /v1/tasks', { body: TaskResourcesListResponseV1Schema.parse({ tasks: populated ? [{
         taskId: 'receipt', ownerAccountId: 'alice', access: 'owner', encryptionMode: 'plain', encryptedDataKey: null, version: 1,
         content: { t: 'plain', v: { id: 'receipt', title: taskResultTitle, done: true, createdAt: 1, updatedAt: 2 } },

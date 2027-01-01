@@ -3,7 +3,7 @@ import { matchesOwnApprovalRequestArtifactIdV1 } from '@happier-dev/protocol/app
 import type { DiscussionAddressV1 } from '@happier-dev/protocol/discussions';
 import { isDiscussionPostActionIdV1 } from '@happier-dev/protocol/discussions/actionIds';
 import { deriveDiscussionTaskReturnLocalIdV1 } from '@happier-dev/protocol/discussions/content';
-import { hasTodoEarlierWorkV1, readTodoClaimedSessionIdV1, selectTodoStatusSessionsV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { hasTodoEarlierWorkV1, readTodoClaimedSessionIdV1, readTodoResponsibleAccountIdV1, selectTodoStatusSessionsV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
@@ -29,6 +29,8 @@ type LinkedTask = Readonly<{
     title: string;
     state: Task['state'];
     mine: boolean;
+    /** The person who has it, where no agent does. */
+    responsibleAccountId: string | undefined;
     createdAt: number;
     /** How many messages its notes quote. */
     fromMessages: number;
@@ -84,6 +86,7 @@ function projectLinkedTasks(inventory: AccountTaskInventory, discussionId: strin
                     ownerAccountId: owner, taskId: task.id, expectedVersion: returned.version - 1,
                 }),
             } : null,
+            responsibleAccountId: readTodoResponsibleAccountIdV1(task) ?? undefined,
             createdAt: task.createdAt,
             fromMessages: countQuotedMessages(task.notes),
             sessionIds,

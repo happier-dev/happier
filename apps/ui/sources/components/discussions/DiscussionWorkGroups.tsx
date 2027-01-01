@@ -4,11 +4,13 @@ import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussion
 import { readDiscussionReturnedTask, readDiscussionReturnedTaskWords } from '@happier-dev/protocol/discussions/content';
 import type { TriageEntryRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { buildTriageEntryRouteSegmentV1 } from '@happier-dev/triage-protocol/v1';
-import { resolvePieceGroup } from '@happier-dev/plugin-ui/presentation';
+import { joinHappierFacts, resolvePieceGroup, WorkflowWaitSummary } from '@happier-dev/plugin-ui/presentation';
 import { firstMarkdownProse } from '@happier-dev/protocol/messages/markdownPlainText';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
+import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
+import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { SurfaceCard } from '@/components/ui/cards/SurfaceCard';
 import { Text } from '@/components/ui/text/Text';
@@ -17,22 +19,20 @@ import { Item } from '@/components/ui/lists/Item';
 import { useSurfaceStateSize } from '@/components/ui/surfaces/surfaceStateSize';
 import { Typography } from '@/constants/Typography';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import type { ItemAction } from '@/components/ui/lists/itemActions';
-import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import { useClaimedTaskGroups } from '@/components/work/status/useClaimedTaskGroups';
 import { describePieceGroup } from '@/components/work/status/workStatusBuckets';
-import { describeWorkflowRunState } from '@/components/workflows/presentation/workflowLifecyclePresentation';
+import { projectWorkflowWaitsByRun } from '@/components/workflows/presentation/projectWorkflowWaitsByRun';
 import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from '@/components/workflows/presentation/workflowRunDisplayName';
-import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
-import { readNextScheduledRunRefreshAtMs } from '@/components/workflows/triggers/formatTriggerSummary';
-import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
-import { Modal } from '@/modal';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
+import { retryAccountTaskInventory } from '@/sync/ops/actions/accountTaskInventory';
+import { createWorkflowInvocationRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { t } from '@/text';
 import { useDiscussionSessionAgentIdProjection } from './discussionSessionLabel';
 import { ParticipantAgentMark } from './DiscussionParticipantsPopover';
+import { DiscussionLinkedQuestions } from './DiscussionLinkedQuestion';
+import { DiscussionSavedMethodRow } from './DiscussionSavedMethodRow';
 import { splitTaskResultLead } from './DiscussionTaskResult';
+import { describeDiscussionWorkflowRun } from './DiscussionWorkflowRunRow';
 import { useDiscussionSavedWorkflows } from './useDiscussionSavedWorkflows';
 import type { useDiscussionWork } from './useDiscussionWork';
 import type { DiscussionTaskSource } from './useDiscussionTaskSources';
@@ -51,6 +51,11 @@ export const DiscussionWorkGroups = React.memo(function DiscussionWorkGroups(pro
     resolveTaskSource: (entry: TriageEntryRefV1) => DiscussionTaskSource | null;
     onOpenTaskSource: (entry: TriageEntryRefV1) => void;
     onOpenMessage: (messageId: string) => void;
+    /** The face of a person of this Discussion, where a person and not an agent has the work. */
+    personFace?: (accountId: string) => React.ReactNode;
+    resolveAccountLabel?: (accountId: string) => string | null;
+    /** The replies each Run published here. */
+    publishedByRun?: ReadonlyMap<string, readonly string[]>;
 }>) {
     const { work, serverId, discussionId } = props;
     const { theme } = useUnistyles();
@@ -72,6 +77,17 @@ export const DiscussionWorkGroups = React.memo(function DiscussionWorkGroups(pro
     const claims = React.useMemo(() => work.tasks.flatMap(task => task.state === 'started' && task.claimedSessionId
         ? [{ id: buildTriageEntryRouteSegmentV1(task.entry), sessionId: task.claimedSessionId }] : []), [work.tasks]);
     const taskGroups = useClaimedTaskGroups(serverId, claims);
+    // Only a Session that waits for the person is opened for its question, once, under the first Task it works on.
+    const taskSessions = React.useMemo(() => {
+        const seen = new Set<string>();
+        return work.tasks.map(task => task.sessions.flatMap(({ address }) => seen.has(address.sessionId) ? [] : (seen.add(address.sessionId), [address])));
+    }, [work.tasks]);
+    const asking = useClaimedTaskGroups(serverId, React.useMemo(() => taskSessions.flat().map(({ sessionId }) => ({ id: sessionId, sessionId })), [taskSessions]));
+    const viewerId = props.accountLifetime.scope.accountId;
+    const { managedRuns } = work;
+    const waitTheme = usePluginUiTheme(theme);
+    const waitsByRun = React.useMemo(() => projectWorkflowWaitsByRun(managedRuns.activeWaits), [managedRuns.activeWaits]);
+    const runsFailed = managedRuns.phase === 'failed' || managedRuns.refreshFailed === true;
     const methods = useDiscussionSavedWorkflows({
         discussion: React.useMemo(() => ({ serverId, discussionId }), [serverId, discussionId]),
         accountLifetime: props.accountLifetime, open: props.open,
@@ -86,58 +102,50 @@ export const DiscussionWorkGroups = React.memo(function DiscussionWorkGroups(pro
                 <Text variant="meta" numberOfLines={1} style={styles.quiet}>{result.task}</Text>
             </SurfaceCard>)}</View>
         </ItemGroup> : null}
-        {linked > 0 || work.status === 'unavailable' || methodsFailed ? <ItemGroup titleRole="label" titleStyle={titleStyle} title={t('session.collaboration.discussion.work.linked')}>
+        {linked > 0 || work.status === 'unavailable' || methodsFailed || runsFailed ? <ItemGroup titleRole="label" titleStyle={titleStyle} title={t('session.collaboration.discussion.work.linked')}>
             {work.tasks.map((task, index) => {
                 const canOpen = Boolean(props.resolveTaskSource(task.entry)?.href);
                 const group = taskGroups.get(buildTriageEntryRouteSegmentV1(task.entry)) ?? resolvePieceGroup(task);
                 const agentId = agentOf(index);
                 const returned = results.some(result => result.entryId === task.entry.entryId);
+                const personId = agentId ? undefined : task.responsibleAccountId;
+                const leader = agentId ? resolveAgentCatalogTitle(agentId) : personId ? props.resolveAccountLabel?.(personId) : null;
+                const subtitle = returned ? t('session.collaboration.discussion.work.resultThere') : group === null ? undefined : describePieceGroup(group);
+                const questions = taskSessions[index]!.filter(({ sessionId }) => asking.get(sessionId) === 'needs_you');
                 return <Item key={task.entry.entryId} testID={`discussion-details-task-${task.entry.entryId}`} title={task.title} titleLines={2}
-                    subtitle={returned ? t('session.collaboration.discussion.work.resultThere') : group === null ? undefined : describePieceGroup(group)}
+                    subtitle={subtitle} accessibilityLabel={[task.title, subtitle, leader].filter(Boolean).join(', ')}
                     icon={returned ? <Icon name="check-circle" color={theme.colors.state.success.foreground} /> : mark('check-square')}
-                    rightElement={agentId ? <ParticipantAgentMark agentId={agentId} machineId={null} serverId={serverId} size={ICON_SIZE.sm} /> : undefined}
+                    rightElement={agentId ? <ParticipantAgentMark agentId={agentId} machineId={null} serverId={serverId} size={ICON_SIZE.sm} />
+                        : personId ? props.personFace?.(personId) : undefined}
+                    {...(questions.length > 0 ? { bottomElement: questions.map(address => <DiscussionLinkedQuestions key={address.sessionId}
+                        address={address} accountId={viewerId} namesSession={questions.length > 1} />), bottomElementInset: 'text' as const, bottomElementOutsidePressable: true } : {})}
                     onPress={canOpen ? () => props.onOpenTaskSource(task.entry) : undefined} showChevron={false} />;
             })}
-            {methods.rows.map(method => <SavedMethodRow key={method.definitionId} method={method} icon={mark('tree-structure')}
-                onOpen={() => router.push(method.href as Href)} />)}
-            {work.workflowRuns.map(run => <Item key={run.id} testID={`discussion-details-run-${run.id}`}
-                title={formatWorkflowRunDisplayName(resolveWorkflowRunDisplayName(work.managedRuns.metadataByRunId?.[run.id]))} titleLines={2}
-                subtitle={describeWorkflowRunState(run).label} icon={mark('tree-structure')}
-                onPress={() => router.push(createWorkflowRunRoute(run.id, serverId) as Href)} />)}
+            {methods.rows.map(method => <DiscussionSavedMethodRow key={method.definitionId} saved={method} icon={mark('tree-structure')}
+                accountLifetime={props.accountLifetime} retryListing={methods.retry} />)}
+            {work.workflowRuns.map(run => {
+                const title = formatWorkflowRunDisplayName(resolveWorkflowRunDisplayName(managedRuns.metadataByRunId?.[run.id]));
+                const subtitle = joinHappierFacts(...describeDiscussionWorkflowRun(run, props.publishedByRun?.get(run.id)?.length ?? 0).details);
+                // A Run's question is this person's only where they may act on the Run.
+                const waits = managedRuns.callerAccessByRunId?.[run.id]?.canEdit ?? run.ownerAccountId === viewerId ? waitsByRun.get(run.id) ?? [] : [];
+                return <Item key={run.id} testID={`discussion-details-run-${run.id}`} title={title} titleLines={2}
+                    subtitle={subtitle} icon={mark('tree-structure')}
+                    accessibilityLabel={[title, subtitle, props.resolveAccountLabel?.(run.ownerAccountId)].filter(Boolean).join(', ')}
+                    rightElement={props.personFace?.(run.ownerAccountId)}
+                    {...(waits.length > 0 ? { bottomElement: waits.map(wait => <WorkflowWaitSummary key={wait.invocationId} wait={wait} theme={waitTheme}
+                        actionLabel={t('workflows.run.review')} onOpen={() => router.push(createWorkflowInvocationRoute(run.id, wait.invocationId, serverId) as Href)} />),
+                        bottomElementInset: 'text' as const, bottomElementOutsidePressable: true } : {})}
+                    onPress={() => router.push(createWorkflowRunRoute(run.id, serverId) as Href)} showChevron={false} />;
+            })}
             {work.status === 'unavailable' ? <Item testID="discussion-details-tasks-unavailable" title={t('session.collaboration.discussion.work.tasksUnavailable')}
-                mode="info" showChevron={false} /> : null}
+                subtitle={t('workflows.retry')} onPress={() => { void retryAccountTaskInventory(props.accountLifetime); }} showChevron={false} /> : null}
+            {runsFailed ? <Item testID="discussion-details-runs-unavailable" title={t('workflows.destination.history.loadFailedTitle')}
+                subtitle={t('workflows.retry')} onPress={managedRuns.retry} showChevron={false} /> : null}
             {methodsFailed ? <Item testID="discussion-details-methods-unavailable" title={methods.failure?.title ?? t('workflows.loadFailedTitle')}
                 subtitle={t('workflows.retry')} onPress={methods.retry} showChevron={false} /> : null}
         </ItemGroup> : null}
     </>;
 });
-
-/** A method saved from this Discussion. Its ⋯ is the one of the Workflows list: turn it off or on, and take the link away. */
-function SavedMethodRow({ method, icon, onOpen }: Readonly<{
-    method: ReturnType<typeof useDiscussionSavedWorkflows>['rows'][number];
-    icon: React.ReactElement;
-    onOpen: () => void;
-}>) {
-    const { toggle, unlink, title, nextRunAt } = method;
-    const readNextRefresh = React.useCallback((nowMs: number) => readNextScheduledRunRefreshAtMs(nextRunAt, nowMs), [nextRunAt]);
-    const nowMs = useSessionListRuntimeDeadlineNowMs(readNextRefresh, nextRunAt !== null);
-    const [unlinking, setUnlinking] = React.useState(false);
-    const actions: ItemAction[] = [
-        ...(toggle ? [{ id: 'toggle', title: t(toggle.labelKey), icon: toggle.off ? 'play' as const : 'pause' as const,
-            disabled: toggle.busy, onPress: () => { void toggle.run(); } }] : []),
-        ...(unlink ? [{ id: 'unlink', title: t('workflows.triggers.row.unlink'), icon: 'link-break' as const, disabled: unlinking, onPress: () => {
-            setUnlinking(true);
-            void unlink().catch(error => { void Modal.alert(t('common.error'), formatWorkflowProblemMessage(error)); })
-                .finally(() => setUnlinking(false));
-        } }] : []),
-    ];
-    return <Item testID={`discussion-details-method-${method.definitionId}`} title={title} titleLines={2}
-        subtitle={method.describe(nowMs)} subtitleLines={2} icon={icon}
-        onPress={onOpen} showChevron={false}
-        {...(actions.length > 0 ? { rightElementOutsidePressable: true, rightElement: <ItemRowActions title={title} actions={actions} overflowOnly
-            overflowTriggerTestID={`discussion-details-method-menu-${method.definitionId}`}
-            overflowTriggerAccessibilityLabel={t('workflows.destination.rowMenu.accessibility')} /> } : {})} />;
-}
 
 const styles = StyleSheet.create((theme) => ({
     results: { gap: theme.space.s8, paddingHorizontal: theme.space.s16 },

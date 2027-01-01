@@ -1327,6 +1327,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             participantAccounts.get(participant.accountId), props.scope);
         return <Avatar id={avatar.id} imageUrl={avatar.imageUrl ?? null} size={size} />;
     }, [isSessionVisible, participantAccounts, props.scope, roster?.participants, rosterPresentations]);
+    const personFace = React.useCallback((accountId: string) => recipientIcon({ kind: 'account', accountId }), [recipientIcon]);
     // In To a person's face is an identity mark, larger than a row's glyph; the row resizes a bare mark, not a wrapped one.
     const recipientRowIcon = React.useCallback((participant: DiscussionDraftRecipientV2) => participant.kind === 'account'
         ? <View>{recipientIcon(participant, MENU_ROW_METRICS.identityMarkPx)}</View> : recipientIcon(participant), [recipientIcon]);
@@ -2150,13 +2151,15 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             discussionDetails: storageSource ? <DiscussionDetailsPanel actions={lifecycleActions} storage={storageSource} defaultResponder={responderSetting}
                 work={<DiscussionWorkGroups serverId={props.scope.serverId} discussionId={storageSource.discussionId} accountLifetime={props.accountLifetime}
                     open={props.detailsPresented} work={work} messages={messages} resolveTaskSource={taskSources.resolve}
-                    onOpenTaskSource={openTaskSource} onOpenMessage={openQuotedMessage} />} /> : null,
+                    onOpenTaskSource={openTaskSource} onOpenMessage={openQuotedMessage} personFace={personFace} resolveAccountLabel={resolveAccountLabel}
+                    publishedByRun={publishedByRun} />} /> : null,
         } : railHosted ? draftSidebarPanels : null
     ), [
         canManageParticipants, closeSurface, discussionId, discussionTitle, draftSidebarPanels, hasDiscussion, shareRef,
         internalComposer, leaveDiscussion, lifecycleActions, inviteManagement, participantProfiles.accounts,
         presentAccountIds, props.accountLifetime, props.detailsPresented, props.scope, props.target.address.serverId, railHosted,
         refreshRoster, resolveAccountLabel, roster, storageSource, messages, openQuotedMessage, openTaskSource, taskSources.resolve, work,
+        personFace, publishedByRun,
     ]);
     usePublishDiscussionRightSidebarPanels(rightSidebarPanels);
     const eligibleMessageIds = React.useMemo(

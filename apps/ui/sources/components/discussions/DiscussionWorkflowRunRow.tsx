@@ -53,23 +53,27 @@ type DiscussionWorkflowRunProps = Readonly<{
   onSaveAsPattern: (messageIds: readonly string[]) => void;
 }>;
 
+/** How a Run of this Discussion stands: its state, then its answers once it ended, or how far it is. */
+export function describeDiscussionWorkflowRun(run: WorkflowRunSummaryV1, answerCount: number, cancelRequested?: boolean) {
+  const lifecycle = describeWorkflowRunState(run, { cancelRequested });
+  const progress = describeWorkflowRunProgress(run.stepProgress);
+  return {
+    lifecycle,
+    // The lifecycle word already says "Needs you" while the Run waits on the person.
+    details: [lifecycle.label, ...(isTerminalWorkflowRunState(run.state)
+      ? answerCount > 0 ? [t('workflows.start.answerCount', { count: answerCount })] : []
+      : progress ? [progress] : [])],
+  };
+}
+
 /** What the Run is and how it stands, as the header line reads it: the name, its state, then its answers or progress. */
 function useRunLine(props: Pick<DiscussionWorkflowRunProps, 'run' | 'metadata' | 'publishedMessageIds'> & Readonly<{ cancelRequested?: boolean }>) {
   const { run, metadata } = props;
   const answerCount = props.publishedMessageIds.length;
-  return React.useMemo(() => {
-    const lifecycle = describeWorkflowRunState(run, { cancelRequested: props.cancelRequested });
-    const progress = describeWorkflowRunProgress(run.stepProgress);
-    const finished = isTerminalWorkflowRunState(run.state);
-    return {
-      verb: formatWorkflowRunDisplayName(resolveWorkflowRunDisplayName(metadata)),
-      lifecycle,
-      // The lifecycle word already says "Needs you" while the Run waits on the person.
-      details: [lifecycle.label, ...(finished
-        ? answerCount > 0 ? [t('workflows.start.answerCount', { count: answerCount })] : []
-        : progress ? [progress] : [])],
-    };
-  }, [answerCount, metadata, props.cancelRequested, run]);
+  return React.useMemo(() => ({
+    verb: formatWorkflowRunDisplayName(resolveWorkflowRunDisplayName(metadata)),
+    ...describeDiscussionWorkflowRun(run, answerCount, props.cancelRequested),
+  }), [answerCount, metadata, props.cancelRequested, run]);
 }
 
 /**
