@@ -9,6 +9,7 @@ import { activateSessionsRoleForMachineClient } from '../../../../../apps/cli/sr
 import { readOrCreateInstallationIdentity } from '../../../../../apps/cli/src/daemon/identity/store';
 import { osStore } from '../../../../../apps/cli/src/testkit/machines/nativeSoftwareInstall';
 import { ConnectedServiceRuntimeRegistry } from '../../../../../apps/cli/src/daemon/connectedServices/runtimeRegistry/registry';
+import { reloadConfiguration } from '../../../../../apps/cli/src/configuration';
 import { writeStoredCredentialsForServerId } from '../../../../../apps/cli/src/persistence';
 import { fetchServerFeaturesSnapshot } from '../../../../../apps/cli/src/features/serverFeaturesClient';
 import { resolveAuthenticatedExactHomeConnectionDescriptorObservation } from '../../../../../apps/cli/src/auth/terminalAuthEnrollmentClient';
@@ -57,6 +58,8 @@ export async function connectOutputReceiver(input: Readonly<{
           if (observation.kind !== 'available') throw new Error('Actual Home connection descriptor unavailable');
           await adoptServerProfileHomeConnectionDescriptor({ descriptor: observation.descriptor,
             expectedProfileId: input.serverId, createIfMissing: true, observation: 'exact', use: true });
+          // A computer's background service starts with its Home already saved.
+          reloadConfiguration();
         },
         startup: { managedProviderOperationAuthority: createLocalManagedOutputCredentialAuthority(),
           resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: input.home.homeId,

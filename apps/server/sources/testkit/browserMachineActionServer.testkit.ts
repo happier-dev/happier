@@ -1,5 +1,7 @@
 import { installationXWingPublicKeyFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import Fastify from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { Server } from 'socket.io';
@@ -22,6 +24,7 @@ import { registerPairingAuthRoutes } from '@/app/api/routes/auth/registerPairing
 import { registerAuthPingRoute } from '@/app/api/routes/auth/registerAuthPingRoute';
 import { changesRoutes } from '@/app/api/routes/changes/changesRoutes';
 import { registerPluginAvailabilityRoutes } from '@/app/plugins/availability/routes';
+import { registerPrivateLabelRecipientCensusRoute } from '@/app/api/routes/account/registerPrivateLabelRecipientCensusRoute';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { featuresRoutes } from '@/app/api/routes/features/featuresRoutes';
@@ -46,10 +49,16 @@ export async function startBrowserMachineActionServer(input: Readonly<{
     happyHomeDir: string; publicEndpoint?: string;
 }>) {
     const installationMlDsa65PublicKey = deriveMachineInstallationMlDsa65PublicKey(decodeBase64(input.installation.privateKey, 'base64url'));
+    // The public Home offers its own CLI for new computers; nothing in these journeys installs it.
+    const guestCliArchive = join(input.happyHomeDir, 'guest-cli-stand-in.tar.gz');
+    if (input.publicEndpoint) await writeFile(guestCliArchive, '');
     const harness = await createLightSqliteHarness({ tempDirPrefix: 'browser-machine-action-', initAuth: true,
         initEncrypt: true, env: { AUTH_REQUIRED_LOGIN_PROVIDERS: '', AUTH_LOGIN_ELIGIBILITY_CACHE_TTL_MS: '0',
             HAPPIER_SERVER_IDENTITY_ID: `srv_${randomUUID().replaceAll('-', '')}`,
             ...(input.publicEndpoint ? { HAPPIER_CANONICAL_SERVER_URL: input.publicEndpoint, HAPPIER_PUBLIC_SERVER_URL: input.publicEndpoint,
+                HAPPIER_DEV_GUEST_CLI_EXPORT: '1', HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_METADATA: JSON.stringify({
+                    archives: [{ target: { os: 'linux', arch: 'x64' },
+                        sha256: createHash('sha256').update('').digest('hex'), archivePath: guestCliArchive }] }),
                 HAPPIER_FEATURE_AUTH_PAIRING__DESKTOP_QR_MOBILE_SCAN_ENABLED: 'true' } : {}),
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: 'true' } });
     const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
@@ -62,7 +71,7 @@ export async function startBrowserMachineActionServer(input: Readonly<{
         registerAccountEncryptionRoutes(app); registerAccountProfileRoute(app); registerAccountSettingsRoutes(app);
         registerPairingAuthRoutes(app); registerAuthPingRoute(app);
         changesRoutes(app); registerPluginAvailabilityRoutes(app);
-        machinesRoutes(app); artifactsRoutes(app);
+        registerPrivateLabelRecipientCensusRoute(app); machinesRoutes(app); artifactsRoutes(app);
         featuresRoutes(app, { homeConnectionDescriptorContinuityStore: createHomeConnectionDescriptorContinuityStoreForServer(process.env) });
         startSocket(app);
         // Use startSocket's production dispatcher and its real forwardRpcCall.
@@ -85,7 +94,7 @@ export async function startBrowserMachineActionServer(input: Readonly<{
             principal: { kind: 'account', accountId: member.id }, level: 'view' }));
         if (grant.kind !== 'saved') throw new Error('Browser Machine member grant unavailable');
         const browserToken = (accountId: string) => auth.createToken(accountId,
-            undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+            undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
         const ownerToken = await browserToken(owner.id);
         const installedToken = await createMachineTerminalTokenForTests({ accountId: owner.id, machineId: input.machineId });
         const memberToken = await browserToken(member.id);

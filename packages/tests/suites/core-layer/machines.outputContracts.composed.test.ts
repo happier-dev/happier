@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createSetupOutputFixture, setupOutputCases, type SetupOutputFixture } from '../../src/testkit/machines/setupOutputFixture';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -20,6 +21,7 @@ import { createInventoryOutputFixture, inventoryOutputCases, type InventoryOutpu
 import { createServiceOutputFixture, serviceOutputCases, type ServiceOutputFixture } from '../../src/testkit/machines/serviceOutputFixture';
 import { withConfiguredDaemonTestHome } from '../../../../apps/cli/src/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { readOrCreateInstallationIdentity } from '../../../../apps/cli/src/daemon/identity/store';
+import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
 import { readInstallationXWingPublicKey } from '../../../../apps/cli/src/daemon/identity/readInstallationXWingPublicKey';
 
 const specifications = listActionSpecs().filter(spec => spec.id.startsWith('machines.'));
@@ -83,18 +85,15 @@ const ensurePool = async () => {
   const response = await fetch(`${home.baseUrl}/v1/machines/pools/get`, { method: 'POST',
     headers: { Authorization: `Bearer ${home.ownerToken}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ poolId }) });
-  if (response.status === 404) await post('/v1/machines/pools/create', poolDefinition);
+  if (response.status === 404) await post('/v1/machines/pools/create', { ...poolDefinition,
+    name: { content: { t: 'plain', v: poolDefinition.name }, recipients: [] } });
   else if (!response.ok) throw new Error(`Fixture pool lookup failed with HTTP ${response.status}`);
 };
 const presetId = 'output-contract-preset';
-const presetDefinition = () => ({ id: presetId, homeId: home.homeId, name: 'Output contract preset',
-  owner: { kind: 'account', accountId: home.ownerAccountId }, setup: { scripts: [] } });
-const ensurePreset = async () => {
-  const value = await post('/v1/machines/presets/get', { homeId: home.homeId, id: presetId });
-  if (value && typeof value === 'object' && 'kind' in value && value.kind === 'refused') {
-    await post('/v1/machines/presets/create', presetDefinition());
-  }
-};
+const presetContent = (name: string) => ({ t: 'plain', v: { v: 1, name, setup: { scripts: [] } } });
+const presetDefinition = () => ({ id: presetId, homeId: home.homeId,
+  owner: { kind: 'account', accountId: home.ownerAccountId }, contentEncryptionMode: 'plain',
+  content: presetContent('Output contract preset'), recipients: [] });
 async function presetRevision(): Promise<number> {
   const value = await post('/v1/machines/presets/get', { homeId: home.homeId, id: presetId });
   if (value && typeof value === 'object' && 'preset' in value && value.preset && typeof value.preset === 'object'
@@ -111,11 +110,12 @@ const cases = new Map<ActionId, ProducerCase>([
   // its real DB lookup, rather than a generic pre-dispatch refusal.
   ['machines.presets.get', { input: () => ({ homeId: home.homeId, id: 'absent-preset' }) }],
   ['machines.presets.create', { input: presetDefinition }],
-  ['machines.presets.update', { prepare: ensurePreset, input: async () => ({ homeId: home.homeId, id: presetId,
-    expectedRevision: await presetRevision(), patch: { name: 'Updated output contract preset' } }) }],
-  ['machines.presets.archive', { prepare: ensurePreset, input: async () => ({ homeId: home.homeId, id: presetId,
+  // The cases run in the Actions' own order, so these continue with the created preset.
+  ['machines.presets.update', { input: async () => ({ homeId: home.homeId, id: presetId,
+    expectedRevision: await presetRevision(), patch: { content: presetContent('Updated output contract preset') } }) }],
+  ['machines.presets.archive', { input: async () => ({ homeId: home.homeId, id: presetId,
     expectedRevision: await presetRevision() }) }],
-  ['machines.presets.restore', { prepare: ensurePreset, input: async () => ({ homeId: home.homeId, id: presetId,
+  ['machines.presets.restore', { input: async () => ({ homeId: home.homeId, id: presetId,
     expectedRevision: await presetRevision() }) }],
   ['machines.access.grants.list', { input: accountTarget }],
   ['machines.presence.read', { input: accountTarget }],
@@ -227,6 +227,8 @@ describe('Machines real producer output contracts', () => {
           try {
           directory = homeDir;
           installation = await readOrCreateInstallationIdentity();
+          // The key storage fixture finds a computer's keys by its name.
+          installationKeyPairFixture(Buffer.from(installation.privateKey, 'base64url').subarray(0, 32));
       // The package-owned integration loader retains each app's source aliases.
       const server = await import(serverTestkitPath) as Readonly<{
         startBrowserMachineActionServer(input: Readonly<{ machineId: string;
@@ -278,7 +280,9 @@ describe('Machines real producer output contracts', () => {
         reconnection: false, auth: { token: home.ownerToken, ...buildAccountStoredContentCompatibilitySocketAuthV1(
           CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) } });
       await new Promise<void>((resolve, reject) => { browser!.once('connect', resolve); browser!.once('connect_error', reject); browser!.connect(); });
-      inventory = await createInventoryOutputFixture({ machine: receiver.machine, directory,
+      // The Home's public address leads nowhere here; its plugins are read at the local one.
+      const { machine } = receiver;
+      inventory = await runWithServerHttpBaseUrl(home.baseUrl, () => createInventoryOutputFixture({ machine, directory,
         target: { serverId: home.homeId, machineId, installationId: installation.installationId, custodianAccountId: home.ownerAccountId },
         transport: (method, input) => callSocketRpc({ socket: browser!, target: { kind: 'machine', id: machineId }, method,
           params: input, content: { mode: 'plain' }, timeoutMs: 10_000 }),
@@ -287,7 +291,7 @@ describe('Machines real producer output contracts', () => {
             signal, headers: { Authorization: `Bearer ${home.ownerToken}` } });
           if (!response.ok) throw new Error(`Actual Machine access read failed: HTTP ${response.status}`);
           return response.json();
-        } });
+        } }));
       const managedHome = await createManagedHomeOutputFixture({ ...home, machineId, installationId: installation.installationId });
       try {
         for (const spec of specifications.filter(spec => managedHomeOutputCases.has(spec.id))) {
