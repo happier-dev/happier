@@ -1304,6 +1304,7 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
         const { createWorkflowAutomationDetailFixture, createWorkflowAutomationHttpBoundary } =
             await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
         const { createWorkflowRunRecentSummaryFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+        const { WORKFLOW_RUN_STRIP_LENGTH } = await import('@/components/workflows/library/workflowRunStrip');
         const discussionId = await answerCaptureDiscussion();
         const accountLifetime = captureActiveServerAccountScopeLifetime();
         if (!accountLifetime) throw new Error('missing_account_scope');
@@ -1331,8 +1332,9 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
         home.answer(serverId, '/v3/automations/runs/workflow-storage', { select: () => {
             if (resultsDown) return { status: 503, body: { error: 'unavailable' } };
             const failed = createWorkflowRunRecentSummaryFixture({ runId: 'run-newest', state: 'failed' });
-            const good = createWorkflowRunRecentSummaryFixture({ runId: 'run-good', state: 'succeeded' });
-            return { body: { summaries: [{ sourceArtifactId: definitionId, recent: [failed, good], needsYouCount: 0, needsYouRunId: null,
+            const recent = Array.from({ length: WORKFLOW_RUN_STRIP_LENGTH }, (_, index) => index === 0 ? failed
+                : createWorkflowRunRecentSummaryFixture({ runId: `run-failed-${index}`, state: 'failed' }));
+            return { body: { summaries: [{ sourceArtifactId: definitionId, recent, lastSuccessfulRunId: 'run-good', needsYouCount: 0, needsYouRunId: null,
                 lastRun: { ...failed, createdAt: '2026-09-08T10:00:00.000Z', startedAt: '2026-09-08T10:00:00.000Z', finishedAt: '2026-09-08T10:05:00.000Z' } }],
                 remainingSourceArtifactIds: [] } };
         } });
@@ -1346,12 +1348,12 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
         expect(screen.getTextContent()).toContain('Daily summary');
         expect(screen.getTextContent()).not.toContain('repeatResult.onlyYou');
         triggersDown = false;
-        const gets = home.requestsFor('/v3/automations/runs/workflow-storage').length;
+        expect(home.requestsFor('/v3/automations/runs/workflow-storage')).toHaveLength(2);
         await screen.pressByTestIdAsync(`${id}-triggers-unavailable-action`);
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('repeatResult.onlyYou'));
         await waitForHomeGovernance(() => expect(screen.findByTestId(`${id}-triggers-unavailable`)).toBeNull());
         expect(screen.getTextContent()).toContain('workflows.triggers.summary.everyHours(count=24)');
-        expect(home.requestsFor('/v3/automations/runs/workflow-storage')).toHaveLength(gets);
+        expect(home.requestsFor('/v3/automations/runs/workflow-storage')).toHaveLength(2);
         const text = screen.getTextContent();
         expect(text).toContain('repeatResult.worksOn(computer=tester');
         expect(text).toContain('session.collaboration.discussion.controls.startOwnSignIn(agent=Claude');

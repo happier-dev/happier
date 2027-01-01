@@ -143,6 +143,7 @@ import type { WorkflowRunRecipientCensusResponseV1 } from '@happier-dev/protocol
 import type { WorkflowDiscussionRoundProgressV1 } from '@happier-dev/protocol/workflows';
 import type { DiscussionRoundOutcomeV1 } from '@happier-dev/protocol/discussions/models';
 import { initializeDiscussionRoundOutcomeInTx, updateDiscussionRoundOutcomeInTx } from '@/app/discussions/roundOutcome';
+import { resolveDiscussionContextInTx } from '@/app/discussions/access';
 
 type WorkflowRunState = WorkflowRunSummaryV1["state"];
 type WorkflowCustodyState = "pending" | "settled";
@@ -2713,6 +2714,11 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
     const wanted = params.limit ?? (params.runIds ? params.runIds.length : WORKFLOW_PAGE_DATABASE_BATCH_ROWS);
     const page = await captureReadSnapshot({
         capture: async tx => {
+            if (params.includeActiveWaits && params.originDiscussionId !== undefined) {
+                if (!params.authentication || !await resolveDiscussionContextInTx(tx, {
+                    discussionId: params.originDiscussionId, accountId, authentication: params.authentication,
+                })) throw new WorkflowRunServiceError("run_not_found");
+            }
             if (params.workSessionId !== undefined) {
                 if (!params.authentication) throw new WorkflowRunServiceError("run_access_denied");
                 const session = await assertSessionCapabilityInTx({ tx, accountId, sessionId: params.workSessionId,
@@ -3091,6 +3097,7 @@ type SourceSummaryRow = {
     attentionRequired: bigint | number; failureUnseen: bigint | number; invocationAttentionRequired: bigint | number;
     createdAt: Date | bigint | number; startedAt: Date | bigint | number | null; finishedAt: Date | bigint | number | null;
     ordinal: bigint | number; startedOrdinal: bigint | number; needsYouCount: bigint | number; needsYouRunId: string;
+    lastSuccessfulRunId: string | null;
 };
 type TriggerableStatusRow = {
     selectionId: string; runId: string; state: WorkflowRunState; workflowCustodyState: WorkflowCustodyState;
@@ -3151,7 +3158,8 @@ async function querySourceSummaryRowsInTx(tx: Tx, params: Readonly<{
                 r.${id("startedAt")} AS ${id("startedAt")}, r.${id("finishedAt")} AS ${id("finishedAt")},
                 r.${id("workflowCustodyState")} AS ${id("workflowCustodyState")},
                 CASE WHEN ${failureUnseen} THEN 1 ELSE 0 END AS ${id("failureUnseen")},
-                CASE WHEN ${invocationAttention} THEN 1 ELSE 0 END AS ${id("invocationAttentionRequired")}
+                CASE WHEN ${invocationAttention} THEN 1 ELSE 0 END AS ${id("invocationAttentionRequired")},
+                CASE WHEN r.${id("state")} = 'succeeded' THEN r.${id("id")} END AS ${id("successfulRunId")}
             FROM ${id("AutomationRun")} r
             WHERE ${params.visibility} AND ${sourceFilter}
                 AND r.${id("workflowCustodyState")} IS NOT NULL
@@ -3164,7 +3172,11 @@ async function querySourceSummaryRowsInTx(tx: Tx, params: Readonly<{
                 ROW_NUMBER() OVER (PARTITION BY ${id("sourceArtifactId")} ORDER BY ${id("createdAt")} DESC, ${id("runId")} DESC) AS ordinal,
                 ROW_NUMBER() OVER (PARTITION BY ${id("sourceArtifactId")} ORDER BY CASE WHEN ${id("startedAt")} IS NULL THEN 1 ELSE 0 END, ${id("startedAt")} DESC, ${id("runId")} DESC) AS ${id("startedOrdinal")},
                 SUM(${id("invocationAttentionRequired")}) OVER (PARTITION BY ${id("sourceArtifactId")}) AS ${id("needsYouCount")},
-                FIRST_VALUE(${id("runId")}) OVER (PARTITION BY ${id("sourceArtifactId")} ORDER BY ${id("invocationAttentionRequired")} DESC, ${id("createdAt")} DESC, ${id("runId")} DESC) AS ${id("needsYouRunId")}
+                FIRST_VALUE(${id("runId")}) OVER (PARTITION BY ${id("sourceArtifactId")} ORDER BY ${id("invocationAttentionRequired")} DESC, ${id("createdAt")} DESC, ${id("runId")} DESC) AS ${id("needsYouRunId")},
+                FIRST_VALUE(${id("successfulRunId")}) OVER (
+                    PARTITION BY ${id("sourceArtifactId")}
+                    ORDER BY CASE WHEN ${id("successfulRunId")} IS NULL THEN 1 ELSE 0 END, ${id("createdAt")} DESC, ${id("runId")} DESC
+                ) AS ${id("lastSuccessfulRunId")}
             FROM scored
         ) SELECT * FROM ranked WHERE ordinal <= ${params.recent}
             OR (${id("startedOrdinal")} = 1 AND ${id("startedAt")} IS NOT NULL)
@@ -3194,6 +3206,7 @@ function buildSourceSummarizer(rows: readonly SourceSummaryRow[], recentLimit: n
                 createdAt: timestamp(lastStarted.createdAt), startedAt: timestamp(lastStarted.startedAt),
                 finishedAt: lastStarted.finishedAt === null ? null : timestamp(lastStarted.finishedAt) } : null,
             recent: recent.filter(row => Number(row.ordinal) <= recentLimit).map(projectRecent),
+            ...(first?.lastSuccessfulRunId == null ? {} : { lastSuccessfulRunId: first.lastSuccessfulRunId }),
             needsYouCount, needsYouRunId: needsYouCount > 0 && first ? first.needsYouRunId : null,
         };
     };

@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
-import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
-import { createWorkflowDefinitionFixture, createWorkflowRunSummaryFixture, createWorkflowRunListStorageFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { createWorkflowDefinitionFixture, createWorkflowRunSummaryFixture, createWorkflowRunListStorageFixture, createWorkflowInvocationIndexFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { WorkflowRunListRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -263,6 +263,39 @@ describe('workflow Run list Action client through the Account storage transport'
         await listWorkflowRuns({ filter: buildWorkflowRunListFilter('destination:session-one') });
         expect(requests()).toEqual([{ automationId: 'habit' }, { targetSessionId: 'session-one',
             states: ['queued', 'claimed', 'running', 'pause_requested', 'paused', 'interrupted'] }]);
+    });
+
+    it('reads the pending Review with its Discussion Run on the first page', async () => {
+        const discussionId = 'discussion-1';
+        const page = await runPage();
+        const index = createWorkflowInvocationIndexFixture({ runId: run.id, lifecycle: 'waiting_for_review' });
+        const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+            mode: 'plain',
+            binding: {
+                v: 1, purpose: 'invocation_progress', accountId, runId: run.id,
+                recordId: index.id, sequence: index.sequence, parentRecordId: index.parentRecordId,
+                memberOrdinal: index.memberOrdinal, attempt: index.attempt,
+            },
+            progress: {
+                kind: 'happier.workflow-progress.v1',
+                logicalInvocationRecordId: index.id,
+                invocationPath: { blockId: 'wait', scope: [] },
+                blockKind: 'wait',
+                attempt: index.attempt,
+            },
+        }));
+        home.answer(serverId, route, { select: input => {
+            if (!input || typeof input !== 'object' || !('request' in input)) throw new Error('Expected a Run list request');
+            const request = WorkflowRunListRequestV1Schema.parse(input.request);
+            return { body: request.originDiscussionId === discussionId && request.includeActiveWaits
+                ? { ...page, invocationProgressByRunId: { [run.id]: [{ index, contentEnvelope }] } }
+                : page };
+        } });
+
+        const result = await listWorkflowRuns({ filter: buildWorkflowRunListFilter(`discussion-origin:${discussionId}`) });
+        expect(result.runs.map(row => row.id)).toEqual([run.id]);
+        expect(result.activeWaits?.map(row => row.index.id)).toEqual([index.id]);
+        expect(requests()).toEqual([{ originDiscussionId: discussionId, includeActiveWaits: true }]);
     });
 
     it('reads a requested page and preserves the producer continuation', async () => {

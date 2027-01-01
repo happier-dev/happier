@@ -13626,7 +13626,10 @@ Last-run order is `startedAt DESC, id DESC`, independent of outcome: a Run that
 never started cannot advance it. Recent history and Needs-you facts still
 include unstarted Runs. For a saved Workflow, `needsYouCount` counts Runs with
 invocations that need an answer, and `needsYouRunId` points to the newest such
-Run by creation time. Each recent or last-started Run carries its own
+Run by creation time. `lastSuccessfulRunId` identifies the
+newest caller-visible successful Run by creation time and id across that
+source's history, even outside the recent strip. Home omits the field when the
+viewer has no visible success. Each recent or last-started Run carries its own
 `failureUnseen` fact. The definition API's `lastRunAt` consumes this same
 summary. Admission and settlement do not write a separate Automation timestamp.
 Inline sources and different Automations sharing a

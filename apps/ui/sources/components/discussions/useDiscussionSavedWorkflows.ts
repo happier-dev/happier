@@ -100,7 +100,7 @@ export function useDiscussionSavedWorkflow({ definitionId, definition }: Discuss
     const results = useWorkflowLibrarySummaries([definitionId], { accountLifetime });
     const summary = results.summaries?.get(definitionId);
     const lastRun = summary?.lastRun ?? null;
-    const lastGood = summary?.recent.find(run => run.state === 'succeeded');
+    const lastSuccessfulRunId = summary?.lastSuccessfulRunId ?? null;
 
     // Where it works is its trigger's choice; a method nothing starts gets its computer when a person starts it.
     const set = own.find(candidate => candidate.enabled) ?? own[0];
@@ -154,7 +154,7 @@ export function useDiscussionSavedWorkflow({ definitionId, definition }: Discuss
         facts: joinHappierFacts(place.machineName ? t('repeatResult.worksOn', { computer: place.machineName }) : null, ...payers, audience),
         lastRun,
         /** Only where the last one isn't it. */
-        lastGoodRunId: lastGood && lastGood.runId !== lastRun?.runId ? lastGood.runId : null,
+        lastGoodRunId: lastSuccessfulRunId === lastRun?.runId ? null : lastSuccessfulRunId,
         failures: [
             // The list's own line about what starts it can fail apart from the triggers themselves.
             ...(triggers.status === 'failed' || definition.triggerSummaryErrorCode !== undefined ? [{ part: 'triggers', reason: t('workflows.triggers.section.loadFailed'),

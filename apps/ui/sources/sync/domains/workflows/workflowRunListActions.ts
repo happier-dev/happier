@@ -383,7 +383,7 @@ export function buildWorkflowRunListFilter(id: WorkflowRunListFilterId): Workflo
     if (id.startsWith('subject:')) return {
         subject: WorkflowRunListRequestV1Schema.shape.subject.parse(JSON.parse(id.slice('subject:'.length))), includeActiveWaits: true,
     };
-    if (id.startsWith('discussion-origin:')) return { originDiscussionId: id.slice('discussion-origin:'.length) };
+    if (id.startsWith('discussion-origin:')) return { originDiscussionId: id.slice('discussion-origin:'.length), includeActiveWaits: true };
     if (id.startsWith('session-origin:')) return { originSessionId: id.slice('session-origin:'.length), includeActiveWaits: true };
     if (id.startsWith('session-work:')) return { workSessionId: id.slice('session-work:'.length), includeActiveWaits: true };
     if (id.startsWith('session-destination:')) return { targetSessionId: id.slice('session-destination:'.length) };

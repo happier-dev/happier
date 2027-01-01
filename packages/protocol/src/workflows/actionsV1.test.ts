@@ -595,6 +595,13 @@ describe('workflow Action contracts', () => {
     }).success).toBe(false);
   });
 
+  it('reads active Workflow waits for an exact Discussion', () => {
+    const selection = { originDiscussionId: 'discussion-1', includeActiveWaits: true };
+    expect(WorkflowRunListRequestV1Schema.safeParse({ includeActiveWaits: true }).success).toBe(false);
+    expect(WorkflowRunListRequestV1Schema.safeParse({ ...selection, projection: 'membership' }).success).toBe(false);
+    expect(WorkflowRunListRequestV1Schema.parse(selection)).toEqual(selection);
+  });
+
   it('round-trips lifecycle and attention filters with decimal BigInt counters', () => {
     expect(WorkflowRunListRequestV1Schema.parse({ attention: 'required' }).attention).toBe('required');
     expect(WorkflowRunListRequestV1Schema.safeParse({ attention: 'suggested' }).success).toBe(false);

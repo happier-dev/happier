@@ -614,6 +614,8 @@ a filesystem effect by itself.
 Development saved-workflow Run summaries use only the frozen public source id,
 owner, timestamps, Run/custody states and indexed invocation lifecycle facts.
 They neither open accepted definitions nor decrypt private progress/results.
+The last successful Run id comes from the same authorized source history as
+the recent strip and carries only the id.
 The source id is attribution, not an access grant. Unfiltered Run lists remain
 caller-owned; source-filtered history and summaries also include Runs whose
 frozen Team has a live source-Artifact Team grant and whose caller is an effective

@@ -467,7 +467,7 @@ const WorkflowRunListSelectionV1Schema = lazyZodSchema(() => z.strictObject({
   originSessionId: zMini.optional(preservedBoundedNfcString(191, 'Session ids')),
   /** Select the Runs that currently report to this Session. */
   workSessionId: zMini.optional(preservedBoundedNfcString(191, 'Session ids')),
-  /** Include opened waits on an exact Session or Triage subject page. */
+  /** Include opened waits on an exact Discussion, Session, or Triage subject page. */
   includeActiveWaits: z.optional(z.literal(true)),
   /** Open settled authored human reviews on this private page. */
   includeAnsweredReviews: z.optional(z.literal(true)),
@@ -505,8 +505,8 @@ function checkWorkflowRunListSelectionV1(
   if (value.workSessionId !== undefined && value.originSessionId !== undefined) {
     context.addIssue({ code: 'custom', path: ['workSessionId'], message: 'Work Session and origin Session are mutually exclusive' });
   }
-  if (value.includeActiveWaits && !value.originSessionId && !value.workSessionId && !value.subject) {
-    context.addIssue({ code: 'custom', path: ['includeActiveWaits'], message: 'Active waits require an exact Session or Triage subject' });
+  if (value.includeActiveWaits && !value.originDiscussionId && !value.originSessionId && !value.workSessionId && !value.subject) {
+    context.addIssue({ code: 'custom', path: ['includeActiveWaits'], message: 'Active waits require an exact Discussion, Session, or Triage subject' });
   }
   if (value.includeAnsweredReviews && (value.includeActiveWaits || value.invocationProvenance || value.subject)) {
     context.addIssue({ code: 'custom', path: ['includeAnsweredReviews'], message: 'Answered reviews require their own private selection' });
@@ -819,6 +819,7 @@ const sourceSummariesResultShape = () => ({
     sourceArtifactId: WorkflowDefinitionIdV1Schema,
     lastRun: z.nullable((<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(WorkflowRunRecentSummaryV1Schema, { createdAt: z.string().check(z.iso.datetime()), startedAt: z.string().check(z.iso.datetime()), finishedAt: z.nullable(z.string().check(z.iso.datetime())) }))),
     recent: z.array(WorkflowRunRecentSummaryV1Schema),
+    lastSuccessfulRunId: z.optional(WorkflowRunIdV1Schema),
     needsYouCount: z.number().check(z.int(), z.nonnegative(), z.int()),
     needsYouRunId: zMini.nullable(WorkflowRunIdV1Schema),
   })),

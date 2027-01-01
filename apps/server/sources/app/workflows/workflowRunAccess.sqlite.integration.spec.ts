@@ -45,7 +45,7 @@ import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "v
 import * as privacyKit from "privacy-kit";
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, sealEncryptedDataKeyEnvelopeV1, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol";
 import tweetnacl from "tweetnacl";
-import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, serializeWorkflowStoredContentEnvelopeV1, type WorkflowDefinitionV1 } from "@happier-dev/protocol/workflows";
+import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowFinalResultStoredEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, serializeWorkflowStoredContentEnvelopeV1, type WorkflowDefinitionV1 } from "@happier-dev/protocol/workflows";
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { encodeAutomationRunCause } from '@/app/automations/automationRunCauseCodec';
@@ -82,7 +82,7 @@ import { createWorkflowAccountRunActionOwner } from '@happier-dev/protocol/actio
 import type { ForwardWorkflowRunRevision } from '@/app/api/socket/workflowRunRevisionDispatcher';
 import { sealWorkflowRunRevisionStoredEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { workflowRunRevisionRecordIdV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
-import { WorkflowRunListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowRunListResultV1Schema, WorkflowRunSourceSummariesResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { projectTriageEntryAutomationSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import type { CreatePluginInstallationPublisherHeader } from '../../../../cli/src/plugins/installations/publisherProof';
@@ -1048,6 +1048,82 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         });
     });
 
+    it('lists Discussion waits through the real route with Run read and Review permissions', async () => {
+        const { owner, viewer, team, runId } = await fixture();
+        const privateRun = await fixture(false, undefined, 'account', owner.id);
+        const outside = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: outside.id, role: 'member' } });
+
+        const content = { v: 1 as const, parts: [{ t: 'text' as const, text: 'Which result should we use?' }] };
+        const created = await createDiscussion({ actorAccountId: owner.id,
+            authentication: createPresentUserSessionAccessAuthentication(),
+            request: buildDiscussionMutationRequestBodyV1({ kind: 'create', creationLocalId: crypto.randomUUID(),
+                titleContent: { t: 'plain', v: { v: 1, title: 'Review the results' } },
+                firstMessage: { localId: crypto.randomUUID(), content: { t: 'plain', v: content }, authoredContent: content,
+                    mentionedAccountIds: [] } }) });
+        if (!created.ok) throw new Error(created.error);
+        const discussionId = created.value.discussion.id;
+        await db.discussionGrant.create({ data: { principalKind: 'account', discussionId, accountId: viewer.id,
+            accessLevel: 'view', createdByAccountId: owner.id } });
+
+        async function parkWait(id: string) {
+            await db.automationRun.update({ where: { id }, data: { originDiscussionId: discussionId, state: 'running' } });
+            const invocationId = crypto.randomUUID();
+            const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+                mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId: owner.id, runId: id,
+                    recordId: invocationId, sequence: '1', parentRecordId: null, memberOrdinal: '0', attempt: '0' },
+                progress: { kind: 'happier.workflow-progress.v1', blockKind: 'wait', attempt: '0',
+                    invocationPath: { blockId: 'answer', scope: [] }, logicalInvocationRecordId: invocationId },
+            }));
+            await db.workflowRunInvocation.create({ data: { id: invocationId, runId: id, sequence: 1n, memberOrdinal: 0n,
+                lifecycle: 'waiting_for_review', contentEnvelope } });
+            return { index: { id: invocationId, runId: id, lifecycle: 'waiting_for_review' }, contentEnvelope };
+        }
+        const sharedWait = await parkWait(runId);
+        const privateWait = await parkWait(privateRun.runId);
+
+        await withAuthenticatedTestApp(app => registerWorkflowRunStorageRoutes(app), async app => {
+            const post = (accountId: string, payload: Record<string, unknown>) => app.inject({ method: 'POST',
+                url: WORKFLOW_RUN_STORAGE_HTTP_PATH, headers: { 'x-test-user-id': accountId }, payload });
+            const list = (accountId: string) => post(accountId, { operation: 'list', pageByteLimit: 64_000,
+                request: { originDiscussionId: discussionId, includeActiveWaits: true } });
+            const get = (accountId: string) => post(accountId, { operation: 'invocations.get', runId, invocationId: sharedWait.index.id });
+            for (const [account, access] of [[owner, 'owner'], [viewer, 'view'], [outside, 'view']] as const) {
+                const exact = await get(account.id);
+                expect(exact.statusCode, exact.body).toBe(200);
+                expect(exact.json()).toMatchObject({ invocation: sharedWait, keyCensus: { access } });
+            }
+
+            let waitReads = 0;
+            const stop = observeSqliteRequests({ before: query => {
+                const args = query.args as { where?: { OR?: readonly { lifecycle?: string }[] } };
+                if (query.model === 'WorkflowRunInvocation' && query.action === 'findMany'
+                    && args.where?.OR?.some(branch => branch.lifecycle === 'waiting_for_review')) waitReads++;
+            } });
+            const owned = await list(owner.id).finally(stop);
+            expect(owned.statusCode, owned.body).toBe(200);
+            expect(owned.json()).toMatchObject({ keyCensusByRunId: { [runId]: { access: 'owner' } },
+                invocationProgressByRunId: { [runId]: [sharedWait], [privateRun.runId]: [privateWait] } });
+            expect(waitReads).toBe(1);
+
+            const readOnly = await list(viewer.id);
+            expect(readOnly.statusCode, readOnly.body).toBe(200);
+            expect(readOnly.json()).toMatchObject({ runs: [{ id: runId }], keyCensusByRunId: { [runId]: { access: 'view' } },
+                invocationProgressByRunId: { [runId]: [sharedWait] } });
+            expect(Object.keys(readOnly.json().invocationProgressByRunId)).toEqual([runId]);
+            const deniedAnswer = await post(viewer.id, { operation: 'invocations.complete_review', mode: 'use_result',
+                runId, invocationId: sharedWait.index.id, invocationAttempt: '0', expectedContentRevision: '0',
+                accountCurrentness: { mode: 'plain', version: viewer.seq, contentKeyFingerprint: null },
+                contentEnvelope: sharedWait.contentEnvelope });
+            expect(deniedAnswer.statusCode, deniedAnswer.body).toBe(403);
+            expect(deniedAnswer.json()).toEqual({ error: 'run_access_denied' });
+
+            const outsideDiscussion = await list(outside.id);
+            expect(outsideDiscussion.statusCode, outsideDiscussion.body).toBe(404);
+            expect(outsideDiscussion.json()).toEqual({ error: 'run_not_found' });
+        });
+    });
+
     it('admits a Workflow Discussion destination only at its committed frontier with current grants, keys and Session disclosure', async () => {
         const f = await fixture();
         await db.automationRun.delete({ where: { id: f.runId } });
@@ -2005,6 +2081,54 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         for (const filter of [{}, { sourceArtifactId: f.artifact.id }, { runIds: [f.runId] }]) {
             expect((await listWorkflowRuns({ accountId: f.viewer.id, ...filter, pageByteLimit: 1_000_000 })).runs).toEqual([]);
         }
+    });
+
+    it("summarizes the last visible successful Run beyond the recent failures", async () => {
+        const f = await fixture();
+        const startedAt = new Date("2026-10-23T10:00:00.000Z");
+        const resultEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowFinalResultStoredEnvelopeV1({
+            mode: "plain",
+            binding: { v: 1, purpose: "final_result", accountId: f.owner.id, runId: f.runId },
+            finalResult: {
+                kind: "happier.workflow-final-result.v1",
+                result: { kind: "text", value: "Completed result" },
+                producerInvocation: { recordId: "workflow-final-producer" },
+            },
+        }));
+        await db.automationRun.update({ where: { id: f.runId }, data: {
+            visibleTeamId: null, state: "succeeded", workflowCustodyState: "settled",
+            createdAt: startedAt, startedAt, finishedAt: startedAt, resultEnvelope,
+        } });
+        const recent = 8;
+        const failures = Array.from({ length: recent }, (_, index) => {
+            const at = new Date(startedAt.getTime() + (index + 1) * 1000);
+            return { id: crypto.randomUUID(), accountId: f.owner.id, linkedAccountId: f.owner.id,
+                sourceArtifactId: f.artifact.id, visibleTeamId: f.team.id, causeKind: null, originKind: "direct" as const,
+                state: "failed" as const, workflowCustodyState: "settled" as const, workflowAcceptedSnapshotEnvelope: f.acceptedEnvelope,
+                scheduledAt: at, dueAt: at, createdAt: at, startedAt: at, finishedAt: at };
+        });
+        await db.automationRun.createMany({ data: failures });
+
+        await withAuthenticatedTestApp(app => registerWorkflowRunStorageRoutes(app), async app => {
+            const read = async (accountId: string) => {
+                const response = await app.inject({ method: "POST", url: WORKFLOW_RUN_STORAGE_HTTP_PATH,
+                    headers: { "x-test-user-id": accountId },
+                    payload: { operation: "summaries", request: { sourceArtifactIds: [f.artifact.id], recent }, pageByteLimit: 64_000 } });
+                expect(response.statusCode, response.body).toBe(200);
+                const page = WorkflowRunSourceSummariesResultV1Schema.parse(response.json());
+                expect(page.remainingSourceArtifactIds).toEqual([]);
+                const [summary] = page.summaries;
+                expect(summary?.lastRun).toMatchObject({ runId: failures.at(-1)?.id, state: "failed" });
+                expect(summary?.recent.map(run => run.runId)).toEqual(failures.map(run => run.id).reverse());
+                return summary;
+            };
+            const owner = await read(f.owner.id);
+            const viewer = await read(f.viewer.id);
+            await expect(getWorkflowRun({ accountId: f.owner.id, runId: f.runId })).resolves.toMatchObject({ resultEnvelope });
+            await expect(getWorkflowRun({ accountId: f.viewer.id, runId: f.runId })).rejects.toMatchObject({ code: "run_not_found" });
+            expect(owner).toMatchObject({ lastSuccessfulRunId: f.runId });
+            expect(viewer).not.toHaveProperty("lastSuccessfulRunId");
+        });
     });
 
     it("selects several saved sources in one authorized Workflow Run storage request", async () => {
