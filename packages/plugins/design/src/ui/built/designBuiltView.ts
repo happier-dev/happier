@@ -97,6 +97,8 @@ export type DesignBuiltOpened = Readonly<{
 export type DesignBuiltControls = Readonly<{
     /** Newest first, without the deleted ones. */
     versions: readonly DesignBuiltVersion[];
+    /** Fills in attribution when somebody opens the version list. */
+    onListOpen?: () => Promise<void>;
     /** The highest number ever given, so a link to a deleted one says so. */
     lastNumber: number;
     /** Follows the built versions; a new one or an answer calls back. */

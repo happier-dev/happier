@@ -377,6 +377,24 @@ it('closes the list of versions on a phone at a press beside it, and opens the o
     expect(page.container.querySelector('section')?.getAttribute('aria-label')).toBe('Built 2');
 });
 
+it.each(['studio', 'touch'] as const)('fills names into the open Built list in %s without replacing rows', async chrome => {
+    const onListOpen = vi.fn(async () => {});
+    const newest = version(3);
+    const { by, ...older } = version(2);
+    const page = await open({ versions: [newest, older], onListOpen }, { initialBuilt: 3, ...(chrome === 'touch' ? { chrome } : {}) });
+    expect(onListOpen).not.toHaveBeenCalled();
+    await page.press('Built 3');
+    expect(onListOpen).toHaveBeenCalledOnce();
+    const rows = () => [...document.querySelectorAll('.dce-builtlist button')];
+    const [first, second] = rows();
+    expect(second?.textContent).not.toContain('Claude');
+    await page.render({ ...page.controls, versions: [newest, { ...older, by }] }, chrome);
+    expect(rows()[0]).toBe(first);
+    expect(rows()[1]).toBe(second);
+    expect(second?.textContent).toContain('Claude');
+    expect(onListOpen).toHaveBeenCalledOnce();
+});
+
 it('says what an older version had, since when it is right, and offers no answers there', async () => {
     const page = await open({ open: async () => ({ pairs, observations: [{ ...price, rightSince: 3 }, { ...price, id: 'two', state: 'repairing' }] }), onRepair: async () => {}, onFine: async () => {} }, { initialBuilt: 2 });
     expect(page.text()).toContain('Two things were different');

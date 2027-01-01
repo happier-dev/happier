@@ -46,6 +46,7 @@ type SwitchProps = Readonly<{
     /** On a phone the list is a sheet, which the bar's menu button opens too. */
     listOpen: boolean;
     onListOpen: (open: boolean) => void;
+    onMenuOpen?: () => void;
 }>;
 
 /** Design · Built 3: what was drawn and what was made of it, one press apart, with every built version under it. */
@@ -61,7 +62,7 @@ export function DesignBuiltSwitch(props: SwitchProps) {
     const closeSheet = () => { props.onListOpen(false); trigger.current?.focus({ preventScroll: true }); };
     const list = (close: () => void) => <div className="dce-builtlist">
         {versions.map((version) => (
-            <button key={version.number} type="button" role={touch ? undefined : 'menuitemradio'} className="dce-mi2"
+            <button key={version.number} type="button" role={touch ? undefined : 'menuitemradio'} className="dce-mi2 dce-builtversion"
                 {...(touch ? { 'aria-pressed': version.number === name } : { 'aria-checked': version.number === name })}
                 onClick={() => { close(); props.onNumber(version.number); }}>
                 <span className="dce-mit"><b>{designBuiltName(version.number)}</b>
@@ -87,7 +88,7 @@ export function DesignBuiltSwitch(props: SwitchProps) {
         ))}
         {!on || !versions.length ? <button type="button" className={on ? 'on' : ''} aria-pressed={on} onClick={() => props.onSurface('built')}>{label}</button>
             : touch ? <button ref={trigger} type="button" className="on" aria-pressed aria-haspopup="dialog" aria-expanded={props.listOpen} onClick={() => props.onListOpen(true)}>{label}<DesignIcon name="chevD" size={12} /></button>
-                : <DesignMenu label={title} triggerLabel={label} triggerClassName="on" menuClassName="dce-builtmenu" trigger={<>{label}<DesignIcon name="chevD" size={12} /></>}>{list}</DesignMenu>}
+                : <DesignMenu label={title} triggerLabel={label} triggerClassName="on" menuClassName="dce-builtmenu" onOpen={props.onMenuOpen} trigger={<>{label}<DesignIcon name="chevD" size={12} /></>}>{list}</DesignMenu>}
         {/* The bar's capsule would cut the sheet off. */}
         {props.listOpen && root.current ? createPortal(<>
             <div className="dce-builtshut" aria-hidden="true" onClick={closeSheet} />

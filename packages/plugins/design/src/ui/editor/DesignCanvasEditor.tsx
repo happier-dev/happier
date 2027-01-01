@@ -696,6 +696,10 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const [chosenBuilt, setChosenBuilt] = useState<{ number: number; viewId?: string }>();
   const [deletingBuilt, setDeletingBuilt] = useState(false);
   const [builtList, setBuiltList] = useState(false);
+  const showBuiltList = (open: boolean) => {
+    setBuiltList(open);
+    if (open) void built?.onListOpen?.();
+  };
   const filling = fillable && surface === 'fill';
   const builtOpen = built !== undefined && surface === 'built';
   const openBuilt = chosenBuilt?.number ?? props.initialBuilt ?? built?.versions[0]?.number;
@@ -738,7 +742,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     setSurface(next);
   };
   const surfaceSwitch = built ? <DesignBuiltSwitch surface={surface} surfaces={fillable ? SURFACES : SURFACES.slice(1)} onSurface={id => pickSurface(id as typeof surface)}
-    versions={built.versions} number={openBuilt} onNumber={showBuilt} touch={chrome === 'touch'} listOpen={builtList} onListOpen={setBuiltList}
+    versions={built.versions} number={openBuilt} onNumber={showBuilt} touch={chrome === 'touch'} listOpen={builtList} onListOpen={showBuiltList} onMenuOpen={built.onListOpen}
     {...(saveBuiltPicture && canAddPictureFromList ? { onAddPicture: (file: File) => {
       void saveBuiltPicture(file, addsToOpenBuilt ? builtPictureTarget : undefined)
         .catch(async error => props.onEditError?.(await designBuildPictureFailureText(error)));
@@ -2158,7 +2162,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       <>
         <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_COLLABORATION_CSS + DESIGN_BUILT_CSS} />
         <DesignTouchTopBar title={props.title} center={surfaceSwitch} onBack={props.onBack} backLabel={props.backLabel}
-          {...(built!.versions.length || built!.onAddPicture ? { onMore: () => setBuiltList(true), moreLabel: say('plugins.design.built.whatWasBuilt', 'What was built') } : { onShare: shareNow && (() => shareNow()) })}
+          {...(built!.versions.length || built!.onAddPicture ? { onMore: () => showBuiltList(true), moreLabel: say('plugins.design.built.whatWasBuilt', 'What was built') } : { onShare: shareNow && (() => shareNow()) })}
           {...(buildAgain ? { primary: { icon: 'implement' as const, label: say('plugins.design.built.buildAgain', 'Build again'), onPress: buildAgain } } : {})} />
         {props.notice}
         {builtPage}

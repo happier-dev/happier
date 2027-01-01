@@ -80,7 +80,7 @@ export type DesignBuiltRequest = WithoutDesign<SavedDesignBuildRequest>;
 
 /** The saved builds of one Design, as its Actions give them. */
 export type DesignBuiltActions = Readonly<{
-    list(signal: AbortSignal): Promise<z.infer<typeof ListedSchema>['builds']>;
+    list(signal: AbortSignal, options?: { includeAuthors: true }): Promise<z.infer<typeof ListedSchema>['builds']>;
     read(number: number, signal: AbortSignal): Promise<SavedDesignBuild>;
     picture(number: number, viewId: string, kind: 'reference' | 'built', signal: AbortSignal, reference?: DesignBuiltPictureReference): Promise<Readonly<{ data: string; mime: string }>>;
     delete?(number: number): Promise<void>;
@@ -115,7 +115,7 @@ export function designBuiltActions(execute: Execute, ref: CanvasNodeRefV1['ref']
         try { await answer(); } catch (error) { if (!isConflict(error)) throw error; await answer(); }
     };
     return {
-        list: async (signal) => ListedSchema.parse(await (may.readList
+        list: async (signal, options) => ListedSchema.parse(await (may.readList && !options?.includeAuthors
             ? may.readList(signal)
             : execute(DESIGN_ACTION_IDS.builtList, { designArtifactRef }, { signal }))).builds,
         read: async (number, signal) => {
@@ -229,6 +229,7 @@ export function createDesignBuiltSource(input: SourceInput): DesignBuiltSource {
     const { actions, signal } = input;
     let controls: DesignBuiltControls | undefined;
     const known = new Map<number, Pick<DesignBuiltVersion, 'designVersion' | 'added'> & Readonly<{ author: Author }>>();
+    let authorLookup: Promise<void> | undefined;
     let highest = 0;
     let requested = input.initialNumber;
     /** The Sessions that built, read once somebody looks at what was built. */
@@ -345,6 +346,24 @@ export function createDesignBuiltSource(input: SourceInput): DesignBuiltSource {
         await actions.delete!(number);
         publish(controls?.versions.filter((version) => version.number !== number) ?? []);
     });
+    const rememberAuthors = (listed: Awaited<ReturnType<DesignBuiltActions['list']>>) => {
+        for (const { number, author, pictureBy } of listed) {
+            if (author) known.set(number, { ...known.get(number), author, ...(pictureBy ? { added: true } : {}) });
+        }
+    };
+    const onListOpen = async () => {
+        if (signal.aborted || !controls?.versions.some(({ number }) => !known.has(number))) return;
+        authorLookup ??= actions.list(signal, { includeAuthors: true }).then(listed => {
+            if (signal.aborted || !controls) return;
+            rememberAuthors(listed);
+            publish(controls.versions);
+            for (const { number } of controls.versions) {
+                const sessionId = known.get(number)?.author.sessionId;
+                if (sessionId !== undefined) void follow(sessionId);
+            }
+        }, () => {}).finally(() => { authorLookup = undefined; });
+        await authorLookup;
+    };
     function publish(versions: readonly DesignBuiltVersion[]) {
         const newest = latest?.number === versions[0]?.number ? latest?.build : undefined;
         highest = Math.max(highest, ...versions.map(({ number }) => number));
@@ -365,7 +384,7 @@ export function createDesignBuiltSource(input: SourceInput): DesignBuiltSource {
                 const { author, ...said } = known.get(version.number) ?? {};
                 return { ...version, ...said, ...(author ? savedBy(author) : {}) };
             }), lastNumber: highest,
-            open, picture, ...(onDelete ? { onDelete } : {}), ...(onFine ? { onFine } : {}), ...(onClearComment ? { onClearComment } : {}),
+            open, picture, onListOpen, ...(onDelete ? { onDelete } : {}), ...(onFine ? { onFine } : {}), ...(onClearComment ? { onClearComment } : {}),
             ...(onRepair ? { onRepair } : {}), ...(onChangeDesign ? { onChangeDesign } : {}), ...(onTryAgain ? { onTryAgain } : {}),
             ...(prepareSay ? { prepareSay, audiences: [...(actions.ask ? ['agent' as const] : []), ...(actions.prepareComment ? ['design' as const] : [])] } : {}),
             ...(asked ? { working: {
@@ -409,7 +428,7 @@ export function createDesignBuiltSource(input: SourceInput): DesignBuiltSource {
                 }
             }
             builders = listed.flatMap(({ author }) => author?.sessionId ?? []);
-            for (const { number, author, pictureBy } of listed) if (author) known.set(number, { ...known.get(number), author, ...(pictureBy ? { added: true } : {}) });
+            rememberAuthors(listed);
             if (asking && listed[0] && listed[0].number !== controls?.versions[0]?.number) asking = undefined;
             const firstRead = !controls;
             publish(listed.map(({ number, createdAt, bytes }) => ({ number, createdAt, bytes })));

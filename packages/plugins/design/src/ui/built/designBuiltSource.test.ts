@@ -45,6 +45,59 @@ it('reads a build when it is opened, a picture when it is shown, and forgets a d
     expect(source.controls()).toMatchObject({ versions: [{ number: 1 }], lastNumber: 3 });
 });
 
+it('names unopened versions on demand without replacing or reordering the light list', async () => {
+    const claude = { kind: 'agent', accountId: 'me', sessionId: 'claude' } as const;
+    const gemini = { kind: 'agent', accountId: 'me', sessionId: 'gemini' } as const;
+    const row = (number: number) => ({ number, createdAt: number, bytes: 42 });
+    let summaries = [row(2), row(1)];
+    const attributed = [{ ...row(1), author: claude }, { ...row(2), author: gemini }];
+    const readList = vi.fn(async () => ({ builds: summaries }));
+    const execute = vi.fn(async (): Promise<unknown> => ({ builds: attributed }));
+    const actions = {
+        ...designBuiltActions(execute, { serverId: 'home', artifactId: 'design' }, { mayDelete: false, mayAnswer: false, readList }),
+        read: vi.fn(async () => ({ ...saved, author: gemini })),
+    };
+    const stop = new AbortController();
+    const onChange = vi.fn();
+    const source = createDesignBuiltSource({
+        actions, work: () => work, accountId: 'me', signal: stop.signal, onChange,
+        session: { read: async id => ({ agent: id === 'claude' ? 'Claude' : 'Gemini', working: false }), watch() {} },
+    });
+    const versions = () => source.controls()!.versions;
+    const openList = () => source.controls()!.onListOpen?.();
+    await source.refresh();
+    await source.controls()!.open(2, stop.signal);
+    await vi.waitFor(() => expect(versions()).toEqual([{ ...row(2), designVersion: 4, by: { name: 'Gemini' } }, row(1)]));
+    expect(execute).not.toHaveBeenCalled();
+
+    const openedTwice = [openList(), openList()];
+    await Promise.all(openedTwice);
+    await vi.waitFor(() => expect(versions()).toEqual([
+        { ...row(2), designVersion: 4, by: { name: 'Gemini' } }, { ...row(1), by: { name: 'Claude' } },
+    ]));
+    expect(execute).toHaveBeenCalledExactlyOnceWith('built/list',
+        { designArtifactRef: { kind: 'artifact', serverId: 'home', artifactId: 'design' } }, { signal: stop.signal });
+    expect(actions.read).toHaveBeenCalledExactlyOnceWith(2, stop.signal);
+    await openList();
+    expect(execute).toHaveBeenCalledOnce();
+
+    summaries = [row(3), ...summaries];
+    await source.refresh();
+    expect(execute).toHaveBeenCalledOnce();
+    const before = versions();
+    onChange.mockClear();
+    execute.mockRejectedValueOnce(new Error('unavailable'));
+    await openList();
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(versions()).toBe(before);
+    expect(onChange).not.toHaveBeenCalled();
+
+    execute.mockResolvedValueOnce({ builds: [{ ...row(3), author: saved.author, pictureBy: 'person' }, ...attributed] });
+    await openList();
+    expect(versions()).toEqual([{ ...row(3), added: true, by: { name: '', you: true } }, ...before.slice(1)]);
+    expect(execute).toHaveBeenCalledTimes(3);
+});
+
 it('shows what was answered, asks again when it looks different, and keeps marks with their picture', async () => {
     const threads: DesignBuiltThread[] = [
         { id: 'seen', number: 3, viewId: 'a', side: 'built', strokes: [[{ x: .2, y: .4 }, { x: .5, y: .3 }]], text: 'Wider', mine: true, cleared: false },

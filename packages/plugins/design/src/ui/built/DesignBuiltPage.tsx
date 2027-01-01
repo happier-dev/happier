@@ -583,6 +583,7 @@ export const DESIGN_BUILT_CSS = `
 .dce-builtlist .dce-mi2{height:auto;min-height:44px;padding:7px 9px;align-items:center;white-space:normal;justify-content:flex-start;color:var(--dce-text);background:none;box-shadow:none;flex:none}
 .dce-builtlist .dce-mi2:hover{background:var(--dce-row-sel)}
 .dce-builtlist .dce-mit{flex:1}
+.dce-builtlist .dce-builtversion .dce-mit span{contain:inline-size;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .dce-builtlist .dce-mit b{font-size:var(--dce-body-size);line-height:var(--dce-body-line);font-weight:var(--dce-semi)}
 .dce-builtlist .dce-mit span{font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text2);font-weight:var(--dce-regular)}
 .dce-builtlist .danger .dce-mit b{color:inherit}
