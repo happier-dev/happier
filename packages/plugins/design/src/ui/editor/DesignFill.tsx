@@ -5,6 +5,7 @@
  */
 import {
   useDeferredValue,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -847,22 +848,23 @@ function useBulk(work: DesignWorkV1, media: DesignParameterMedia | undefined, dr
     return true;
   };
   const edit = (index: number, column: string, value: DesignParameterValue) => {
-    if (!bulk || draft.getSnapshot().creating) return;
-    const previous = bulk.editedRecords.get(index) ?? bulk.baseRecords[index];
+    const current = draft.getSnapshot();
+    if (!bulk || current.bulk?.source !== bulk.source || current.creating) return;
+    const previous = current.bulk.editedRecords.get(index) ?? current.bulk.baseRecords[index];
     if (!previous || previous[column] === value ||
         (typeof value === 'string' && bulkCellText(previous[column]) === value)) return;
     const nextRecord: DesignBulkRecord = { ...previous, [column]: value };
-    const nextEditedRecords = new Map(bulk.editedRecords);
+    const nextEditedRecords = new Map(current.bulk.editedRecords);
     nextEditedRecords.set(index, nextRecord);
     editedRecordsRef.current.records = nextEditedRecords;
-    const row = designBulkRow(nextRecord, bulk.mapping, work);
+    const row = designBulkRow(nextRecord, current.bulk.mapping, work);
     const applied = applyRow(work, media, row, frameIds);
     const nextEditedEntries = new Map(activeOverrides?.editedEntries);
     nextEditedEntries.set(index, { row, applied });
     const nextFailedByIndex = new Map(failedByIndex);
     if (applied.ok) nextFailedByIndex.delete(index);
     else nextFailedByIndex.set(index, applied);
-    draft.editBulkRows({ ...bulk, editedRecords: nextEditedRecords });
+    draft.editBulkRows({ ...current.bulk, editedRecords: nextEditedRecords });
     setOverrides({
       base: baseComputed,
       editedEntries: nextEditedEntries,
@@ -1296,6 +1298,7 @@ function BulkTable(props: BulkPictureControls & {
     index: number;
     column: string;
     draft: string;
+    source: BulkState['source'];
   } | null>(null);
   const byKey = new Map(
     props.parameters.map((parameter) => [parameter.key, parameter]),
@@ -1309,15 +1312,21 @@ function BulkTable(props: BulkPictureControls & {
   const template = {
     gridTemplateColumns: `34px repeat(${columns.length + (props.outcomes ? 1 : 0)}, minmax(0, 1fr))`,
   };
-  // Enter and the blur that follows it are one commit: the ref is cleared by whichever arrives first.
+  // Blur and Enter share the same edit handoff as removal of the wide table.
   const open = useRef(editing);
-  open.current = editing;
-  const commit = () => {
+  const latest = useRef(props);
+  latest.current = props;
+  const handOffEdit = () => {
     const current = open.current;
-    if (!current) return;
     open.current = null;
+    if (current && current.source === latest.current.bulk.source) {
+      latest.current.onEdit(current.index, current.column, current.draft);
+    }
+  };
+  useLayoutEffect(() => handOffEdit, []);
+  const commit = () => {
+    handOffEdit();
     setEditing(null);
-    props.onEdit(current.index, current.column, current.draft);
   };
   const end = Math.min(props.length, range.start + range.count);
   const visibleRows: ReactNode[] = [];
@@ -1362,7 +1371,9 @@ function BulkTable(props: BulkPictureControls & {
                   autoFocus
                   onChange={(event) => {
                     props.onCellChange();
-                    setEditing({ ...editing, draft: event.currentTarget.value });
+                    const next = { ...editing, draft: event.currentTarget.value };
+                    open.current = next;
+                    setEditing(next);
                   }}
                   onBlur={commit}
                   onKeyDown={(event) => {
@@ -1384,9 +1395,11 @@ function BulkTable(props: BulkPictureControls & {
                 disabled={props.creating || props.outcomes?.[index] !== undefined}
                 className={`dcf-cellv${missing ? ' miss' : ''}`}
                 aria-label={name}
-                onClick={() =>
-                  setEditing({ index, column, draft: text })
-                }
+                onClick={() => {
+                  const next = { index, column, draft: text, source: props.bulk.source };
+                  open.current = next;
+                  setEditing(next);
+                }}
               >
                 {parameter.kind === 'color' && text ? (
                   <i className="sw" style={{ background: text }} />

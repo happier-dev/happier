@@ -4911,6 +4911,40 @@ it('creates slides beside a linked repository design and reopens both', async ()
   expect(await playNext(source.root)).toBe('checkout');
 });
 
+it.each(['resize', 'Escape', 'Enter', 'blur'] as const)('submits the bulk cell after %s through the checkout Action', async finish => {
+  const fixture = await mountCheckoutFill();
+  const studio = await fixture.mount();
+  await prepareRepoBulk(studio.root, false, 'Hero · Desktop');
+  const cell = 'Row 1 headline';
+  await act(async () => button(studio.root, cell).click());
+  const editor = studio.root.querySelector<HTMLInputElement>('input[aria-label="Row 1 headline"]')!;
+  expect(editor.ownerDocument.activeElement).toBe(editor);
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(editor, 'Typed by hand');
+    editor.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  if (finish !== 'blur' && finish !== 'resize') {
+    await act(async () => editor.dispatchEvent(new KeyboardEvent('keydown', { key: finish, bubbles: true })));
+  }
+  if (finish === 'Enter' || finish === 'blur') await act(async () => editor.blur());
+
+  for (const width of [390, 1440]) {
+    await act(async () => { window.innerWidth = width; window.dispatchEvent(new Event('resize')); });
+    expect(Boolean(studio.root.querySelector('.dce-touch'))).toBe(width === 390);
+  }
+  await act(async () => button(studio.root, 'Create 2 slides').click());
+  await act(async () => vi.waitFor(() => expect(studio.replacePageLocation).toHaveBeenCalledWith(
+    expect.stringContaining('repo-work/ws/desktop/.happier/designs/'), expect.anything(),
+  )));
+  const folders = (await readdir(join(fixture.directory, '.happier/designs'))).filter(folder => folder !== 'pricing');
+  expect(folders).toHaveLength(1);
+  const { work } = await fixture.open(`.happier/designs/${folders[0]}/work.json`);
+  const headlines = Object.values(work.frames).flatMap(frame =>
+    Object.values(frame.layerTree.nodes).flatMap(node => node.kind === 'text' ? [node.text] : []));
+  expect(headlines).toContain(finish === 'Escape' ? 'First offer' : 'Typed by hand');
+  expect(headlines).toContain('Second offer');
+});
+
 it('fills one repository design and undoes the saved frame edits', async () => {
   const fixture = await mountCheckoutFill();
   const before = await fixture.open();
