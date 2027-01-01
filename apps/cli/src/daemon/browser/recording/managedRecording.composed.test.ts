@@ -1,5 +1,5 @@
-import { EventEmitter } from 'node:events';
-import { execFile } from 'node:child_process';
+import { EventEmitter, once } from 'node:events';
+import { execFile, spawn } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -28,7 +28,7 @@ import { createBrowserAutomationDaemonService } from '../automation/service';
 import { createBrowserCdpScreencastProducer } from '../capture/cdpScreencast';
 import type { BrowserSidecarCdpEventSubscriber } from '../sidecar/controlAdapter';
 import { createBrowserRecordingCdpScreencastTransport } from './adapters/cdpScreencastTransport';
-import { createFfmpegBrowserRecordingStreamFrameEncoderFactory } from '../../recording/ffmpegStreamEncoder';
+import { createFfmpegBrowserRecordingStreamFrameEncoderFactory, type BrowserRecordingFfmpegSpawn } from '../../recording/ffmpegStreamEncoder';
 import { createBrowserRecordingDaemonRuntime } from './runtime';
 import { resolveBrowserRecordingStartContext } from './startContext';
 import { resolveFfmpegStaticBinaryPath } from '../../runtime/ffmpegStatic';
@@ -60,7 +60,7 @@ afterEach(() => { vi.restoreAllMocks(); });
 // Only process creation and the CDP/network transports are replaced. The real Writable
 // applies backpressure; the real recording owners persist and read the resulting file.
 async function setup(options: { startupFrame?: boolean; missingEncoder?: boolean; encoderFails?: boolean; encoderAbrupt?: boolean;
-    encoderAvailable?: () => boolean; realEncoder?: boolean; capableEncoder?: string; encodedBytes?: number;
+    encoderAvailable?: () => boolean; realEncoder?: boolean; spawnRealEncoder?: BrowserRecordingFfmpegSpawn; capableEncoder?: string; encodedBytes?: number;
     nativeViewCapture?: boolean; automationChapters?: boolean; avccCapture?: boolean; beforeCaptureStop?: () => Promise<void>; beforeCommitAttachment?: () => Promise<void> } = {}) {
     const directory = await mkdtemp(join(tmpdir(), 'happier-managed-recording-'));
     const binary = options.realEncoder || options.missingEncoder ? null
@@ -152,7 +152,7 @@ async function setup(options: { startupFrame?: boolean; missingEncoder?: boolean
             captureCommand: async () => ({ ok: false as const, reasonCode: 'captureUnsupported' }),
         } } : {}),
         streamFrameEncoderFactory: createFfmpegBrowserRecordingStreamFrameEncoderFactory({ workingDirectory: directory,
-            ...(options.realEncoder ? {} : {
+            ...(options.realEncoder ? { spawnFfmpeg: options.spawnRealEncoder } : {
             resolveFfmpegBinaryPath: async () => options.encoderAvailable?.() === false ? null : binary,
             spawnFfmpeg: (_binary: string, args: readonly string[]) => {
                 const child = new EventEmitter();
@@ -790,6 +790,88 @@ describe('managed recording Action → private daemon IPC → capture → Sessio
             expect(stopped.durationMs).toBe(2_057);
             expect(Math.abs(containerMs - stopped.durationMs)).toBeLessThanOrEqual(1_000 / 12);
         } finally { await runtime.dispose(); }
+    });
+
+    it('preserves the stored film and its final paint when Stop finds the FFmpeg reader stalled', async () => {
+        const binary = await resolveFfmpegStaticBinaryPath();
+        if (!binary) throw new Error('A usable packaged ffmpeg is required for the container timing contract.');
+        const pictures = await Promise.all(['red', 'green', 'blue'].map(async color => {
+            const { stdout } = await runFfmpeg(binary, ['-v', 'error', '-f', 'lavfi', '-i', `color=c=${color}:s=16x16`,
+                '-frames:v', '1', '-f', 'image2pipe', '-vcodec', 'mjpeg', 'pipe:1'], { encoding: 'buffer' });
+            return stdout;
+        }));
+
+        async function record(binary: string, stalled: boolean) {
+            const resumeReader = createDeferred<void>();
+            const sourceStopping = createDeferred<void>();
+            let holdReader = false;
+            let input!: Writable;
+            const runtime = await setup({
+                realEncoder: true,
+                beforeCaptureStop: async () => { sourceStopping.resolve(); },
+                spawnRealEncoder: (executable, args, options) => {
+                    const child = spawn(executable, args, options);
+                    const sink = child.stdin;
+                    if (!sink) throw new Error('Expected an FFmpeg input pipe.');
+                    // Keep the first repeated picture in flight until the test releases the reader.
+                    input = new Writable({
+                        highWaterMark: 1,
+                        write(chunk, _encoding, callback) {
+                            if (holdReader) void resumeReader.promise.then(() => sink.write(chunk, callback));
+                            else sink.write(chunk, callback);
+                        },
+                        final(callback) { sink.end(callback); },
+                    });
+                    sink.on('error', error => input.destroy(error));
+                    return Object.assign(child, { stdin: input });
+                },
+            });
+            try {
+                const recordingId = await startRecording(runtime);
+                runtime.frame(pictures[0]);
+                await once(input, 'drain');
+                holdReader = stalled;
+                runtime.setNow(11_000);
+                runtime.frame(pictures[1]);
+                if (!stalled) await once(input, 'drain');
+                runtime.setNow(11_100);
+                runtime.frame(pictures[2]);
+                runtime.setNow(12_000);
+                const stopping = runtime.execute('browser.recording.stop', { recordingId, navigationGenerationEnd: 0 });
+                await sourceStopping.promise;
+                await new Promise<void>(resolve => setImmediate(resolve));
+                const queuedBytes = input.writableLength;
+                if (stalled) expect(input.writableNeedDrain).toBe(true);
+                holdReader = false;
+                resumeReader.resolve();
+                const stopped = recordingResult(await stopping);
+                expect(stopped.durationMs).toBe(11_000);
+                expect(stopped.frameCount).toBe(3);
+                const path = join(runtime.directory, 'stalled-recording.mp4');
+                await writeFile(path, await runtime.readAttachedMedia(stopped.mediaRef.mediaId));
+                const { stdout, stderr } = await runFfmpeg(binary, ['-hide_banner', '-i', path,
+                    '-vf', 'scale=1:1,format=rgb24,showinfo', '-fps_mode', 'passthrough',
+                    '-f', 'rawvideo', 'pipe:1'], { encoding: 'buffer' });
+                const log = stderr.toString();
+                const timestamps = [...log.matchAll(/pts_time:\s*([\d.]+)/gu)].map(match => Number(match[1]));
+                const rgb = Array.from({ length: stdout.length / 3 }, (_, slot) => {
+                    const [r, g, b] = stdout.subarray(slot * 3, slot * 3 + 3);
+                    return r! > g! && r! > b! ? 'red' : g! > b! ? 'green' : 'blue';
+                });
+                const changes = rgb.flatMap((color, slot) => rgb[slot - 1] === color ? [] : [[color, timestamps[slot]]]);
+                return { queuedBytes, film: { duration: /Duration: ([\d:.]+)/u.exec(log)?.[1], frames: rgb.length, changes, final: rgb.at(-1) } };
+            } finally {
+                resumeReader.resolve();
+                await runtime.dispose();
+            }
+        }
+
+        const unstalled = await record(binary, false);
+        const stalled = await record(binary, true);
+        console.info('FFmpeg input and decoded film', JSON.stringify({ unstalled, stalled }));
+        expect(unstalled.film).toEqual({ duration: '00:00:11.00', frames: 132, changes: [['red', 0], ['green', 10], ['blue', 10.0833]], final: 'blue' });
+        expect(stalled.film).toEqual(unstalled.film);
+        expect(stalled.queuedBytes).toBe(pictures[0]!.length);
     });
 
     it('names the missing encoder before capture and observes repair on the next admitted Start', async () => {

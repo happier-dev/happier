@@ -174,6 +174,8 @@ type FfmpegEncoderState = {
   discarded: boolean;
 };
 
+type RecordingPicture = { index: number; payload: Buffer };
+
 class FfmpegBrowserRecordingStreamFrameEncoder implements BrowserRecordingStreamFrameEncoder {
   private readonly state: FfmpegEncoderState = {
     failure: null,
@@ -184,8 +186,8 @@ class FfmpegBrowserRecordingStreamFrameEncoder implements BrowserRecordingStream
   private childPhase: 'running' | 'stopping' | 'closed' = 'running';
   private discardPromise: Promise<void> | null = null;
   private writtenFrames = 0;
-  private lastFrame: Buffer | null = null;
-  private readonly waitingFrames: { index: number; payload: Buffer }[] = [];
+  private lastFrame: RecordingPicture | null = null;
+  private readonly waitingFrames: (RecordingPicture & { followsAdjacentCapture: boolean })[] = [];
   readonly ready: Promise<void>;
   private readonly outcome: EncoderProcessOutcome;
   private readonly avccInput: ReturnType<typeof createAvccFfmpegInput> | undefined;
@@ -232,6 +234,17 @@ class FfmpegBrowserRecordingStreamFrameEncoder implements BrowserRecordingStream
     });
     child.once('error', error => { this.fail(error); this.stopChild(); });
     child.stdin.on('error', error => { this.fail(error); this.stopChild(); });
+    if (!this.avccInput) {
+      child.stdin.on('drain', () => {
+        if (this.state.finished || this.childPhase !== 'running') return;
+        try {
+          this.flushWaitingFrames();
+        } catch (error) {
+          this.fail(error);
+          this.stopChild();
+        }
+      });
+    }
   }
 
   appendFrame(input: Parameters<BrowserRecordingStreamFrameEncoder['appendFrame']>[0]): false | void {
@@ -249,19 +262,27 @@ class FfmpegBrowserRecordingStreamFrameEncoder implements BrowserRecordingStream
       if (this.avccInput) return this.avccInput.appendFrame(input);
       // JPEG has no timestamps. Sample its fixed-rate slots on the capture clock,
       // keeping the last picture across gaps. A page sends nothing more once it stands still,
-      // and the encoder can need seconds for the slots of a pause. Every picture that stood
-      // still waits for its slots; only one that moved on in the next slot is replaced.
+      // and the encoder can need seconds for the slots of a pause. Keep the latest paint
+      // in a slot and preserve the start of each still stretch when coalescing motion.
       this.flushWaitingFrames();
       const index = Math.max(0, Math.floor((input.timestampMs - this.startedAtMs) * this.fps / 1_000));
+      const picture = { index, payload: input.payload };
       if (index < this.writtenFrames) {
         // This slot already has an earlier picture. The next slots hold the newer one.
-        this.lastFrame = input.payload;
+        this.lastFrame = picture;
         return false;
       }
       const newest = this.waitingFrames.at(-1);
-      const replaces = newest !== undefined && index <= newest.index + 1;
+      const previous = newest ?? this.lastFrame;
+      // Keep capture adjacency when coalescing removes earlier pictures from the queue.
+      const followsAdjacentCapture = previous !== null && index <= previous.index + 1;
+      const sameSlot = newest !== undefined && index === newest.index;
+      const replaces = sameSlot || (followsAdjacentCapture && newest?.followsAdjacentCapture === true);
       if (replaces) this.waitingFrames.pop();
-      this.waitingFrames.push({ index, payload: input.payload });
+      this.waitingFrames.push({
+        ...picture,
+        followsAdjacentCapture: sameSlot ? newest.followsAdjacentCapture : followsAdjacentCapture,
+      });
       this.flushWaitingFrames();
       if (replaces) return false;
     } catch (error) {
@@ -299,7 +320,7 @@ class FfmpegBrowserRecordingStreamFrameEncoder implements BrowserRecordingStream
         this.flushWaitingFrames();
         if (!this.waitingFrames.length && this.writtenFrames < targetFrames) {
           if (!this.lastFrame) throw createGenericFailure();
-          if (!this.child.stdin.writableNeedDrain) this.writeFrame(this.lastFrame);
+          if (!this.child.stdin.writableNeedDrain) this.writeFrame(this.lastFrame.payload);
         }
       }
       this.child.stdin.end();
@@ -370,12 +391,15 @@ class FfmpegBrowserRecordingStreamFrameEncoder implements BrowserRecordingStream
 
   private flushWaitingFrames(): void {
     while (!this.child.stdin.writableNeedDrain) {
-      const frame = this.waitingFrames.shift();
+      const frame = this.waitingFrames[0];
       if (!frame) return;
-      // The slots of a pause all refer to the one held picture, so they cost no memory.
-      while (this.lastFrame && this.writtenFrames < frame.index) this.writeFrame(this.lastFrame);
-      while (this.writtenFrames <= frame.index) this.writeFrame(frame.payload);
-      this.lastFrame = frame.payload;
+      if (this.writtenFrames < frame.index) {
+        this.writeFrame(this.lastFrame?.payload ?? frame.payload);
+        continue;
+      }
+      this.waitingFrames.shift();
+      if (this.writtenFrames === frame.index) this.writeFrame(frame.payload);
+      this.lastFrame = frame;
     }
   }
 

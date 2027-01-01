@@ -78,6 +78,53 @@ describe('recording encoder output ownership', () => {
     }
   });
 
+  it('checks pressure between AVCC packets in the same frame and resumes on a keyframe', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-encoder-avcc-drain-'));
+    const packets: Buffer[] = [];
+    let releaseFirstWrite: (() => void) | undefined;
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new Writable({
+        highWaterMark: 1,
+        write(chunk, _encoding, callback) {
+          packets.push(chunk);
+          if (packets.length === 1) releaseFirstWrite = callback;
+          else callback();
+        },
+        final(callback) { callback(); queueMicrotask(() => child.emit('close', 0, null)); },
+      }),
+      kill: () => true,
+    });
+    try {
+      const factory = createFfmpegBrowserRecordingStreamFrameEncoderFactory({
+        workingDirectory: directory, resolveFfmpegBinaryPath: async () => createProbeFixture(directory),
+        spawnFfmpeg: (_binary, args) => {
+          writeFileSync(args.at(-1)!, 'encoded recording');
+          queueMicrotask(() => child.emit('spawn'));
+          return child;
+        },
+      });
+      const encoder = await factory({ recording, codecId: 'h264.avcc' });
+      const keyframe = Buffer.from([0, 0, 0, 2, avccTags.description, 0x01, 0, 0, 0, 2, avccTags.keyframe, 0x65]);
+      const delta = Buffer.from([0, 0, 0, 2, avccTags.delta, 0x41]);
+      encoder.appendFrame({ sequence: 1, timestampMs: 1_000, payloadKind: 'image_keyframe',
+        payload: Buffer.concat([keyframe, delta, delta]) });
+      expect(child.stdin.writableLength).toBe(packets[0]?.length);
+      const drained = once(child.stdin, 'drain');
+      releaseFirstWrite!();
+      await drained;
+      expect(encoder.appendFrame({ sequence: 2, timestampMs: 1_100, payloadKind: 'image_delta', payload: delta })).toBe(false);
+      encoder.appendFrame({ sequence: 3, timestampMs: 1_200, payloadKind: 'image_keyframe', payload: keyframe });
+      const artifact = await encoder.finish({ recording, frameCount: 2, durationMs: 250 });
+      expect(artifact.playbackClock).toEqual({ originMs: 1_000, lastOffsetMs: 200 });
+      expect(packets).toHaveLength(2);
+      await artifact.cleanup?.();
+    } finally {
+      child.stdin.destroy();
+      child.emit('close', 0, null);
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it('refuses an executable that disappeared before recording admission', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-missing-encoder-'));
     try {
@@ -88,7 +135,7 @@ describe('recording encoder output ownership', () => {
     }
   });
 
-  it.each(['drained', 'closed'] as const)('settles a backpressured stop when the pipe is %s', async outcome => {
+  it.each(['drained', 'closed', 'cancelled'] as const)('settles a backpressured stop when the pipe is %s', async outcome => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-encoder-drain-'));
     let releaseWrite: (() => void) | undefined;
     let outputPath = '';
@@ -101,7 +148,7 @@ describe('recording encoder output ownership', () => {
         },
         final(callback) { callback(); queueMicrotask(() => child.emit('close', 0, null)); },
       }),
-      kill: () => true,
+      kill: () => { queueMicrotask(() => child.emit('close', null, 'SIGKILL')); return true; },
     });
     try {
       const factory = createFfmpegBrowserRecordingStreamFrameEncoderFactory({
@@ -123,6 +170,10 @@ describe('recording encoder output ownership', () => {
         expect(artifact.source.kind).toBe('local-file');
         await expect(readFile(outputPath, 'utf8')).resolves.toBe('encoded recording');
         await artifact.cleanup?.();
+      } else if (outcome === 'cancelled') {
+        const failed = expect(result).rejects.toMatchObject({ failureCause: { nativeErrorCode: 'signal_sigkill' } });
+        await encoder.discard({ recording, reason: 'user_canceled' });
+        await failed;
       } else {
         child.emit('close', 0, null);
         await expect(result).rejects.toMatchObject({ failureCause: { errorClass: 'Error', nativeErrorCode: 'exit_0' } });
@@ -243,12 +294,19 @@ describe('recording encoder output ownership', () => {
   });
 
   it.each([
-    { title: 'the pipe is backpressured', blocked: true, at: [1_000, 1_090, 1_210],
+    { title: 'the pipe is backpressured', blocked: true, at: [0, 90, 210],
       expected: ['All invoices', 'All invoices', 'Saved filter: paid', 'Saved filter: paid'] },
-    { title: 'its slot already holds an earlier paint', blocked: false, at: [1_000, 1_110, 1_130],
+    { title: 'its slot already holds an earlier paint', blocked: false, at: [0, 110, 130],
       expected: ['All invoices', 'Paid selected', 'Saved filter: paid', 'Saved filter: paid'] },
-  ])('holds the last paint of a page that stands still when $title', async ({ blocked, at, expected }) => {
+    { title: 'two paints share the last slot after a pause while the pipe is stalled', blocked: true,
+      at: [0, 10_000, 10_040], durationMs: 10_060,
+      expected: [...Array(120).fill('All invoices'), 'Saved filter: paid'] },
+    { title: 'two paints share a slot after a pause and the next slot has a new paint', blocked: true,
+      at: [0, 10_000, 10_040, 10_090], durationMs: 10_120,
+      expected: [...Array(120).fill('All invoices'), 'Saved filter: paid', 'Open results'] },
+  ])('holds the last paint of a page that stands still when $title', async ({ blocked, at, durationMs = 310, expected }) => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-encoder-last-paint-'));
+    const capture = { ...recording, startedAtMs: 0 };
     const pictures: string[] = [];
     let releaseFirstWrite: (() => void) | undefined;
     const child = Object.assign(new EventEmitter(), {
@@ -272,12 +330,13 @@ describe('recording encoder output ownership', () => {
           return child;
         },
       });
-      const encoder = await factory({ recording });
+      const encoder = await factory({ recording: capture });
       let frameCount = 0;
-      for (const [sequence, picture] of ['All invoices', 'Paid selected', 'Saved filter: paid'].entries()) {
-        if (encoder.appendFrame({ sequence, timestampMs: at[sequence]!, payloadKind: 'image_keyframe', payload: Buffer.from(picture) }) !== false) frameCount += 1;
+      const paints = ['All invoices', 'Paid selected', 'Saved filter: paid', 'Open results'];
+      for (const [sequence, timestampMs] of at.entries()) {
+        if (encoder.appendFrame({ sequence, timestampMs, payloadKind: 'image_keyframe', payload: Buffer.from(paints[sequence]!) }) !== false) frameCount += 1;
       }
-      const result = encoder.finish({ recording, frameCount, durationMs: 310 });
+      const result = encoder.finish({ recording: capture, frameCount, durationMs });
       releaseFirstWrite?.();
       await (await result).cleanup?.();
       expect(pictures).toEqual(expected);
@@ -331,6 +390,72 @@ describe('recording encoder output ownership', () => {
       await rm(directory, { recursive: true, force: true });
     }
   });
+
+  it.each([
+    { title: 'after the first paint', firstAt: 1_000, lastAt: 11_000, firstSlots: 120, durationMs: 10_083 },
+    { title: 'before the first paint', firstAt: 11_000, lastAt: 11_090, firstSlots: 121, durationMs: 10_166 },
+    { title: 'followed by continuous motion', firstAt: 1_000, lastAt: 11_000, firstSlots: 120, durationMs: 20_083, motionPaints: 120 },
+  ])('bounds queued pictures during a ten-second pause $title',
+    async ({ firstAt, lastAt, firstSlots, durationMs, motionPaints = 0 }) => {
+      const directory = await mkdtemp(join(tmpdir(), 'happier-encoder-pause-pressure-'));
+      const pictures: number[] = [];
+      let releaseWrite: (() => void) | undefined;
+      const child = Object.assign(new EventEmitter(), {
+        stdin: new Writable({
+          highWaterMark: 16_384,
+          write(chunk, _encoding, callback) {
+            pictures.push(chunk[0]);
+            if (pictures.length === 2) releaseWrite = callback;
+            else callback();
+          },
+          final(callback) { callback(); queueMicrotask(() => child.emit('close', 0, null)); },
+        }),
+        kill: () => { queueMicrotask(() => child.emit('close', null, 'SIGKILL')); return true; },
+      });
+      try {
+        const factory = createFfmpegBrowserRecordingStreamFrameEncoderFactory({
+          workingDirectory: directory, resolveFfmpegBinaryPath: async () => createProbeFixture(directory),
+          spawnFfmpeg: (_binary, args) => {
+            writeFileSync(args.at(-1)!, 'encoded recording');
+            queueMicrotask(() => child.emit('spawn'));
+            return child;
+          },
+        });
+        const encoder = await factory({ recording });
+        const first = Buffer.alloc(64 * 1024, 1);
+        const last = Buffer.alloc(64 * 1024, 2);
+        encoder.appendFrame({ sequence: 1, timestampMs: firstAt, payloadKind: 'image_keyframe', payload: first });
+        if (firstAt === recording.startedAtMs && child.stdin.writableNeedDrain) await once(child.stdin, 'drain');
+        encoder.appendFrame({ sequence: 2, timestampMs: lastAt, payloadKind: 'image_keyframe', payload: last });
+        for (let slot = 1; slot <= motionPaints; slot += 1) {
+          encoder.appendFrame({
+            sequence: 2 + slot,
+            timestampMs: lastAt + Math.ceil(slot * 1_000 / recording.fps),
+            payloadKind: 'image_keyframe',
+            payload: Buffer.alloc(first.byteLength, 2 + slot),
+          });
+        }
+        const queuedBytes = child.stdin.writableLength;
+        releaseWrite!();
+        await new Promise<void>(resolve => setImmediate(resolve));
+        const lastPictureBeforeStop = pictures.at(-1);
+        const artifact = await encoder.finish({ recording, frameCount: 2 + motionPaints, durationMs });
+        await artifact.cleanup?.();
+        const distinctPictures = [...new Set(pictures)];
+        const finalPicture = 2 + motionPaints;
+        console.info('Capture pause pipe bytes', {
+          queuedBytes, highWaterMark: child.stdin.writableHighWaterMark, distinctPictures: distinctPictures.length,
+        });
+        expect(queuedBytes).toBeLessThan(child.stdin.writableHighWaterMark + first.byteLength);
+        expect(distinctPictures).toEqual(motionPaints > 0 ? [1, 2, finalPicture] : [1, 2]);
+        expect(pictures).toEqual([...Array(firstSlots).fill(1), ...Array(motionPaints).fill(2), finalPicture]);
+        expect(lastPictureBeforeStop).toBe(finalPicture);
+      } finally {
+        child.stdin.destroy();
+        child.emit('close', 0, null);
+        await rm(directory, { recursive: true, force: true });
+      }
+    });
 
   it('waits for close after a spawn error before rejecting admission and deleting partial output', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-encoder-spawn-retirement-'));
