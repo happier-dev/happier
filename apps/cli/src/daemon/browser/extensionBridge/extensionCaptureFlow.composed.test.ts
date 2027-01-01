@@ -313,8 +313,8 @@ it('waits for a Send tab result before allowing another capture', async () => {
     kind: 'popup_capture', mode: 'tab', destination: 'side_chat', newSideChat: true,
   });
   expect(capture.disabled).toBe(true);
-  pending[0]!({ ok: false, error: 'Could not deliver to this Session.' });
-  await vi.waitFor(() => expect(document.getElementById('feedbackText')?.textContent).toBe('Could not deliver to this Session.'));
+  pending[0]!({ ok: false, error: 'Attachment limit reached (64). Remove one first.' });
+  await vi.waitFor(() => expect(document.getElementById('feedbackText')?.textContent).toBe('Attachment limit reached (64). Remove one first.'));
   capture.click();
   expect(submit).toHaveBeenCalledTimes(2);
   pending[1]!({ ok: true });
@@ -565,6 +565,10 @@ describe('toolbar element capture handoff', () => {
     ].map(dom => ({ injection: 'normal', browser: 'chromium', ack: { ok: true }, dom })),
     { injection: 'normal', browser: 'firefox', ack: { ok: true }, activation: 'Space' },
     { injection: 'normal', ack: { ok: false, errorCode: 'capture_target_unavailable', error: 'Choose a running Session.' } },
+    { injection: 'normal', ack: {
+      ok: false, errorCode: 'composer_attachment_limit', error: 'Attachment limit reached (64). Remove one first.',
+      details: { status: 'limitExceeded', limit: 'composerAttachments', maximum: 64, actual: 65 },
+    } },
     { injection: 'missing', ack: { ok: false, errorCode: 'capture_page_unavailable', error: 'Happier cannot capture this page.' } },
     { injection: 'rejected', ack: { ok: false, errorCode: 'capture_page_unavailable', error: 'Happier cannot capture this page.' } },
   ])('closes before picking and presents the actual outcome: $injection / $browser / $ack.ok / $dom / $activation', async ({ ack, injection, browser, dom, repeat, activation }) => {

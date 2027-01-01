@@ -403,6 +403,7 @@ export async function connectNativeMessagingHostToDaemon(input: Readonly<{
                 : !accepted
                   ? { error: capture ? 'Capture target is unavailable.' : 'Happier cannot receive this tab.' }
                   : {}),
+              ...(!accepted && capture && responseBody?.details ? { details: responseBody.details } : {}),
             });
           }
         },

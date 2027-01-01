@@ -532,6 +532,46 @@ describe('Session draft append through the real Action executor', () => {
         expect(homes.requestsFor('/v2/sessions/lead').filter(request => request.input != null).length).toBe(0);
     });
 
+    it('returns the composer attachment limit and accepts a retry after removal', async () => {
+        const scope = { serverId, accountId: 'alice' };
+        const ref = { kind: 'session' as const, sessionId: 'lead' };
+        writeExistingSessionDraft({ scope, sessionId: ref.sessionId, patch: { text: 'Existing draft' } });
+        const browserContext = {
+            contexts: [{ v: 1, kind: 'browserPageReference', contextId: 'page', sourceViewId: 'capture',
+                sourceAdapterKind: 'userBrowserExtension', fidelity: 'injectedPage', redactionLevel: 'metadataOnly',
+                lifecycleState: 'available', capturedAtMs: 1, navigationGeneration: 0,
+                title: 'Captured page', url: 'https://example.test/a' }],
+            attachments: [{ v: 1, attachmentId: 'attachment', contextId: 'page', sourceViewId: 'capture',
+                capturedNavigationGeneration: 0, currentNavigationGeneration: 0, state: 'available',
+                requiresReconfirmBeforeSend: false }],
+        };
+        const executeCaptureAction = createUiClientActionReverseHandler({ serverId, accountId: 'alice', isCurrent: () => true });
+        const context = { surface: 'ui', authority: 'account_automation' } as const;
+        const rpcContext = { signal: new AbortController().signal };
+        const { buildBrowserCaptureComposerAttachment } = await import('@happier-dev/protocol/browser/context/composerAttachment');
+        const { MAX_COMPOSER_ATTACHMENT_INSTANCES_V1: maximum } = await import('@happier-dev/protocol/runtime/input/composerAttachmentV1');
+        const { createExistingSessionComposerDocumentOwner } = await import('@/components/sessions/composer/existingSessionComposerDocumentOwner');
+        const owner = createExistingSessionComposerDocumentOwner({ scope, ref });
+        const attachments = Array.from({ length: maximum - 1 }, (_, index) =>
+            buildBrowserCaptureComposerAttachment(browserContext, 'capture-' + index, 'Browser'));
+        owner.replaceDocument({ ...owner.read().document, composerAttachments: attachments });
+        const append = () => executeCaptureAction(
+            { v: 1, actionId, input: { sessionId: ref.sessionId, browserContext }, context }, rpcContext);
+        await expect(append()).resolves.toMatchObject({ execution: { ok: true, result: { status: 'appended' } } });
+        const fullDraft = owner.read().document;
+        const fullAttachments = fullDraft.composerAttachments ?? [];
+        expect(fullAttachments).toHaveLength(maximum);
+        const { execution } = await append();
+        expect(execution).toMatchObject({
+            ok: false, errorCode: 'composer_attachment_limit',
+            details: { status: 'limitExceeded', limit: 'composerAttachments', maximum, actual: maximum + 1 },
+        });
+        expect(owner.read().document).toEqual(fullDraft);
+        owner.replaceDocument({ ...fullDraft, composerAttachments: fullAttachments.slice(1) });
+        await expect(append()).resolves.toMatchObject({ execution: { ok: true, result: { status: 'appended' } } });
+        expect(owner.read().document.composerAttachments).toHaveLength(maximum);
+    });
+
     it.each(['existing Session', 'fresh Side Chat'] as const)('attaches a Browser capture to the exact %s draft and sends it as structured context', async (destination) => {
         const scope = { serverId, accountId: 'alice' };
         const ref = { kind: 'session' as const, sessionId: 'lead' };

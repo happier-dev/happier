@@ -33,6 +33,7 @@ import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/doma
 import type { SessionComposerDocumentBinding } from '@/components/sessions/composer/existingSessionComposerDocumentOwner';
 import { randomUUID } from '@/platform/randomUUID';
 import { t } from '@/text';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { isSideChatActionId } from '@happier-dev/protocol/actions/sideChatActionIds';
 import type { UiActionExecutorContext } from './defaultActionExecutor';
 import { invokeSideChatAction } from '@/components/sessions/sideChat/sideChatActionOwner';
@@ -61,6 +62,24 @@ function appendActionInputToSessionDraft(
         items: [{ kind: 'text', text: input.text }], sessionBinding, discussionSource: input.discussionSource });
 }
 
+function projectSessionDraftAppendResult(
+    appended: Awaited<ReturnType<typeof appendActionInputToSessionDraft>> | undefined | null,
+    sessionId: string, createdAtMs: number,
+) {
+    if (appended?.status === 'applied') return { status: 'appended' as const, sessionId, createdAtMs };
+    if (appended?.status === 'limitExceeded') {
+        return {
+            ok: false as const,
+            errorCode: 'composer_attachment_limit',
+            error: t('plugins.triage.picker.refusal.attachmentLimit')
+                .replace('{maximum}', formatWithCachedNumberFormatter(appended.maximum)),
+            details: appended,
+            effectAttempted: false,
+        };
+    }
+    return { status: 'unavailable' as const };
+}
+
 export async function appendToActiveSessionDraft(
     input: SessionDraftAppendActionInput,
     lifetime: ServerAccountScopeLifetime, createdAtMs: number, signal?: AbortSignal, assertCurrent?: () => void,
@@ -71,7 +90,7 @@ export async function appendToActiveSessionDraft(
     if (assertCurrent) assertCurrent();
     else if (!lifetime.isCurrent()) return { status: 'unavailable' as const };
     const appended = await appendActionInputToSessionDraft(input, lifetime.scope);
-    return appended.status === 'applied' ? { status: 'appended' as const, sessionId, createdAtMs } : { status: 'unavailable' as const };
+    return projectSessionDraftAppendResult(appended, sessionId, createdAtMs);
 }
 
 /** Thin projection of the incumbent bulk-acknowledgement and draft-repository owners. */
@@ -116,9 +135,7 @@ export function createAppShellAction(accountContext?: LazyActionAccountContext):
                             return await appendActionInputToSessionDraft(parsed, binding.scope, binding);
                         },
                     });
-                    return appended?.status === 'applied'
-                        ? { status: 'appended', sessionId, createdAtMs }
-                        : { status: 'unavailable' };
+                    return projectSessionDraftAppendResult(appended, sessionId, createdAtMs);
                 }
                 return await appendToActiveSessionDraft(parsed,
                     account.accountOnlyLifetime, createdAtMs, context.signal, account.assertAccountCurrent);

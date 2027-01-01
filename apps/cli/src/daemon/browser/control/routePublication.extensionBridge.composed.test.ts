@@ -750,6 +750,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
     const stagedMessages: Array<Record<string, unknown>> = [];
     const appendedDrafts: Array<{ sessionId: string }> = [];
     const handedOffTabs: unknown[] = [];
+    let draftLimit: { status: 'limitExceeded'; limit: string; maximum: number; actual: number } | undefined;
     const fakeMachineClient = {
       hasConnectedClientRpcHandler: () => true,
       callConnectedClientRpc: async (method: string, params: unknown) => {
@@ -757,7 +758,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
         if (method === BROWSER_CAPTURE_TARGET_CLIENT_RPC_METHOD) {
           return {
             ok: true as const,
-            result: BrowserCaptureTargetResultV1Schema.parse({ v: 1, sessionId: null }),
+            result: BrowserCaptureTargetResultV1Schema.parse({ v: 1, sessionId: draftLimit ? 'sess-diag-1' : null }),
             answeringClientId: 'native-host-home-app',
           };
         }
@@ -767,6 +768,13 @@ describe('daemon live extension bridge wiring (composed)', () => {
         }
         if (req.actionId === 'session.draft.append') {
           const input = req.input as { sessionId: string };
+          if (draftLimit) return {
+            ok: true as const,
+            result: { v: 1, execution: {
+              ok: false, errorCode: 'composer_attachment_limit',
+              error: 'Attachment limit reached (64). Remove one first.', details: draftLimit, effectAttempted: false,
+            } },
+          };
           appendedDrafts.push(input);
           return {
             ok: true as const,
@@ -1056,6 +1064,20 @@ describe('daemon live extension bridge wiring (composed)', () => {
         },
       });
       expect(appendedDrafts[0]).not.toHaveProperty('text');
+
+      draftLimit = { status: 'limitExceeded', limit: 'composerAttachments', maximum: 64, actual: 65 };
+      for (const sessionId of ['sess-diag-1', undefined]) {
+        const requestId = sessionId ? 'capture-full-named-draft' : 'capture-full-active-draft';
+        const refused = await submitCapture(requestId, {
+          kind: 'capture_submit', mode: 'tab', destination: 'active_session', ...(sessionId ? { sessionId } : {}),
+          url: 'https://app.example.com/review', payload: { kind: 'tab', textExcerpt: 'Review' },
+        });
+        expect(refused).toEqual({
+          kind: 'capture_ack', requestId, ok: false, errorCode: 'composer_attachment_limit',
+          error: 'Attachment limit reached (64). Remove one first.', details: draftLimit,
+        });
+      }
+      draftLimit = undefined;
 
       // Capture without an explicit sessionId MUST NOT fall back blindly to the first bound Browser Session.
       const missingSession = await submitCapture('capture-without-session', {

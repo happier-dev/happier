@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ComposerTransactionResultV1Schema, type ComposerTransactionResultV1 } from '@happier-dev/protocol/plugins/ui/composer';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { BrowserBridgeTabGroupSummaryV1Schema, type BrowserBridgeTabGroupSummaryV1, type BrowserBridgeTabReferenceV1 } from '@happier-dev/protocol/actions/browserBridgeActions';
 
@@ -43,7 +44,10 @@ export type ExtensionBridgeErrorCode =
 
 export type ExtensionBridgeCaptureDeliveryResult =
   | Readonly<{ captured: true }>
-  | Readonly<{ captured: false } & Pick<ActionExecuteFailure, 'errorCode' | 'error'>>;
+  | Readonly<{
+    captured: false;
+    details?: Extract<ComposerTransactionResultV1, { status: 'limitExceeded' }>;
+  } & Pick<ActionExecuteFailure, 'errorCode' | 'error'>>;
 
 type ExtensionBridgeCaptureListener = (capture: ExtensionBridgeCapturePayload) => Promise<ActionExecuteFailure | void> | ActionExecuteFailure | void;
 
@@ -383,7 +387,13 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
     try {
       const outcomes = await Promise.all(listeners.map((listener) => listener(capture)));
       const refusal = outcomes.find((outcome) => outcome);
-      if (refusal) return { captured: false, errorCode: refusal.errorCode, error: refusal.error };
+      if (refusal) {
+        const details = ComposerTransactionResultV1Schema.safeParse(refusal.details);
+        return {
+          captured: false, errorCode: refusal.errorCode, error: refusal.error,
+          ...(details.success && details.data.status === 'limitExceeded' ? { details: details.data } : {}),
+        };
+      }
       return { captured: true };
     } catch (error) {
       const errorCode: ExtensionBridgeErrorCode =
@@ -933,12 +943,7 @@ export function registerExtensionBridgeControlRoutes(
         if (delivery.captured) {
           return reply.code(200).send({ ok: true, captured: true });
         }
-        return reply.code(200).send({
-          ok: false,
-          captured: false,
-          errorCode: delivery.errorCode,
-          error: delivery.error,
-        });
+        return reply.code(200).send({ ok: false, ...delivery });
       }
       if (isRecord(request.body) && request.body.kind === 'tab_handoff') {
         const outcome = await options.bridge.handleTabHandoff(request.body);

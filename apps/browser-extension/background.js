@@ -1178,6 +1178,7 @@ export function createExtensionController(chromeApi) {
                 ok: false,
                 errorCode: typeof message.errorCode === 'string' ? message.errorCode : 'capture_target_unavailable',
                 error: typeof message.error === 'string' ? message.error : 'Capture target is unavailable.',
+                ...(message.kind === 'capture_ack' && message.details ? { details: message.details } : {}),
               },
         );
       }
