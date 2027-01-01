@@ -175,6 +175,7 @@ export const RetainedExecutionRunRecordSchema = z.strictObject({
   guestWorkKey: z.optional(z.string().check(z.base64())),
   state: RetainedRunStateSchema,
   resultRecipientSessionId: z.optional(z.string().check(z.minLength(1))),
+  resultReturnedAt: z.optional(z.number().check(z.int(), z.nonnegative())),
   /** Stable identity for redelivery if recovery is interrupted after the loss commit. */
   terminalEventId: z.optional(z.string().check(z.minLength(1))),
 });

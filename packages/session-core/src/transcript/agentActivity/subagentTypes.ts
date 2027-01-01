@@ -9,6 +9,7 @@ export type SessionSubagentRunRef = Readonly<{
     runId: string;
     resultRecipientSessionId?: string;
     resultOutstanding?: boolean;
+    resultReturnedAt?: number;
     resultHostMachineId?: string;
     /** Parsed at the canonical transcript boundary; display provenance only, never authority. */
     launchOrigin?: ExecutionRunLaunchOrigin | null;

@@ -10,6 +10,7 @@ import { execFile as execFileCallback } from 'node:child_process';
 import { isDeepStrictEqual, promisify } from 'node:util';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:http';
 import { EventEmitter } from 'node:events';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -21641,6 +21642,8 @@ describe('runHostSessionRuntime', () => {
         expect(workerEvents.map(event => event.localId).sort()).toEqual(pending.map(item => item.localId).sort());
         // Native transport submission alone cannot retire a completion.
         expect(await registry.readPendingExecutionRunWorkerUpdates()).toHaveLength(runIds.length);
+        for (const runId of runIds) expect(await registry.readRetainedExecutionRunRecord(runId)).not.toHaveProperty('resultReturnedAt');
+        const beforeAcceptance = Date.now();
         await provider.observeTerminalLifecycle({ agentId: 'claude', type: 'prompt_submitted',
           turnId: null, promptText: written().at(-1), observedAtMs: Date.now(),
           source: 'hook' });
@@ -21664,6 +21667,21 @@ describe('runHostSessionRuntime', () => {
         const restarted = new ExecutionRunHostBridge({ parentProvider: 'acme.parent', cwd: directory,
           happyHomeDir: directory, sendAcp: async () => undefined });
         expect(await restarted.prepareWorkerUpdates(harness.session.sessionId, { signal })).toEqual([]);
+        // Read custody in a new process with the same home.
+        const { stdout } = await promisify(execFileCallback)(process.execPath, [
+          '--conditions=happier-source',
+          '--import', fileURLToPath(new URL('../../../../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url)),
+          '--input-type=module', '-e', `
+            const { readRetainedExecutionRunRecord } = await import('./src/daemon/executionRunRegistry.ts');
+            const records = await Promise.all(process.argv.slice(1).map(readRetainedExecutionRunRecord));
+            process.stdout.write(JSON.stringify(records.map(record => record?.resultReturnedAt)));
+          `, ...runIds,
+        ], { cwd: fileURLToPath(new URL('../../../../../', import.meta.url)), encoding: 'utf8' });
+        const returnedTimes: number[] = JSON.parse(stdout);
+        for (const returnedAt of returnedTimes) {
+          expect(returnedAt).toBeGreaterThanOrEqual(beforeAcceptance);
+          expect(returnedAt).toBeLessThanOrEqual(Date.now());
+        }
       } finally {
         finished = true;
         controller.abort();

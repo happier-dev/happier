@@ -4668,7 +4668,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       }));
       const admissionResult = result.admissionResult;
       if (admissionResult?.status === 'accepted' || admissionResult?.status === 'alreadyAccepted') {
-        this.projectWorkerUpdate(input).acknowledgeAccepted();
+        this.projectWorkerUpdate(input, true).acknowledgeAccepted();
         await this.workerUpdateAcknowledgements;
       } else if (admissionResult?.status === 'rejected' || admissionResult?.status === 'outcomeUnknown') {
         warnUnavailable(admissionResult.code);
@@ -4999,7 +4999,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     return undefined;
   }
 
-  private projectWorkerUpdate(input: RetainedExecutionRunWorkerUpdate): Extract<HostContextOnlySourceInput, { kind: 'worker_update' }> {
+  private projectWorkerUpdate(input: RetainedExecutionRunWorkerUpdate, returnedToSession = false):
+    Extract<HostContextOnlySourceInput, { kind: 'worker_update' }> {
     const requestLocalId = input.update.meantFor ? undefined
       : readRetainedExecutionRunStarter(this.runs.get(input.update.workerId))?.requestLocalId;
     return {
@@ -5012,7 +5013,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       acknowledgeAccepted: () => {
         this.workerUpdateAcknowledgements = this.workerUpdateAcknowledgements.then(async () => {
           if (this.workerUpdates.get(input.localId) !== input) return;
-          if (await acknowledgeExecutionRunWorkerUpdate(input)) this.forgetWorkerUpdate(input.localId);
+          if (await acknowledgeExecutionRunWorkerUpdate(input, returnedToSession)) this.forgetWorkerUpdate(input.localId);
         }).catch((error: unknown) => {
           logger.warn('[EXECUTION RUN] Failed to acknowledge parent worker update', {
             runId: input.update.workerId, error: error instanceof Error ? error.message : String(error),
@@ -5033,7 +5034,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       this.takenWorkerUpdateWakes.delete(pending.localId);
       return null;
     }
-    return this.projectWorkerUpdate(pending);
+    return this.projectWorkerUpdate(pending, true);
   }
 
   async prepareWorkerUpdates(sessionId: string, input: Readonly<{ signal: AbortSignal }>): Promise<readonly PreparedWorkerContextItem[]> {
@@ -5042,7 +5043,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const prepared: PreparedWorkerContextItem[] = [];
     for (const pending of this.workerUpdates.values()) {
       if (pending.sessionId !== sessionId || pending.parentRunId || await readExecutionRunWorkerUpdateSuccessor(pending)) continue;
-      const source = this.projectWorkerUpdate(pending);
+      const source = this.projectWorkerUpdate(pending, true);
       prepared.push({ localId: pending.localId, update: pending.update,
         ...(pending.finishedAtMs === undefined ? {} : { finishedAtMs: pending.finishedAtMs }),
         recheckAdmission: source.recheckAdmission, acknowledgeAccepted: source.acknowledgeAccepted });

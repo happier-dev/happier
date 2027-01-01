@@ -224,6 +224,7 @@ export type WorkItem = Readonly<{
     timelineStartedAtMs?: number | null;
     /** Absent before an observed end. Null means the end has no known time. */
     timelineEndedAtMs?: number | null;
+    timelineReturn?: Readonly<{ atMs: number; recipientKey: string }>;
     /** Session reporting edge before archived intermediates are elided for display. */
     managerSessionId?: string;
     /** An independent folder member can act only on its own Session. */
@@ -408,7 +409,7 @@ export type WorkProjectionInput = Readonly<{
     agentEntries: readonly AgentActivityEntry[];
     handedOverTranscriptRunIds?: ReadonlySet<string>;
     readExecutionRunResult?: (entryId: string) => Pick<ExecutionRunPublicState,
-        'resultRecipientSessionId' | 'resultOutstanding' | 'resultHostMachineId'> | undefined;
+        'resultRecipientSessionId' | 'resultOutstanding' | 'resultReturnedAt' | 'resultHostMachineId'> | undefined;
     runMachines?: ReadonlyMap<string, Pick<MachinePresenceSummary, 'name' | 'reachability'>>;
     readExecutionRunFailure?: (entryId: string) => ExecutionRunError | undefined;
     readAgentTakesMessages?: (entryId: string) => boolean | undefined;
@@ -791,6 +792,9 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
                 resultHandover: { recipientSessionId: result.resultRecipientSessionId,
                     reachable: machine?.reachability === 'reachable', machineName: machine?.name },
             } : {}),
+            ...(result?.resultReturnedAt !== undefined && result.resultRecipientSessionId ? {
+                timelineReturn: { atMs: result.resultReturnedAt, recipientKey: readWorkSessionKey(result.resultRecipientSessionId) },
+            } : {}),
             kind: entry.kind === 'execution_run' ? 'background_run' : 'agent',
             title: entry.title,
             ...(entry.title === t('runPage.untitledRun') ? { unnamed: true } : {}),
@@ -952,6 +956,7 @@ function retainWorkItems(next: readonly WorkItem[], previous: readonly WorkItem[
             && shallow(item.folderSession, old.folderSession)
             && item.timelineStarterKey === old.timelineStarterKey
             && item.timelineStartedAtMs === old.timelineStartedAtMs && item.timelineEndedAtMs === old.timelineEndedAtMs
+            && shallow(item.timelineReturn, old.timelineReturn)
             && (item.atMs ?? null) === (old.atMs ?? null)
             && item.personExplicitStopAtMs === old.personExplicitStopAtMs
             && item.outcomeAtMs === old.outcomeAtMs && item.settled === old.settled

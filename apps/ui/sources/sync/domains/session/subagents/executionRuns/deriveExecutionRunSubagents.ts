@@ -20,7 +20,7 @@ import {
 /** What the Run list says about one Run. The live fields are required; the rest only a full list answer carries. */
 type ListedExecutionRun = SessionSubagentActiveExecutionRunState
     & Partial<Pick<ExecutionRunPublicState, 'launchOrigin' | 'display' | 'backendTarget' | 'startedAtMs' | 'finishedAtMs' | 'sidechainId' | 'inputTurns' | 'error'
-        | 'resultRecipientSessionId' | 'resultOutstanding' | 'resultHostMachineId'>>;
+        | 'resultRecipientSessionId' | 'resultOutstanding' | 'resultReturnedAt' | 'resultHostMachineId'>>;
 
 /** A Run whose calls are not in the loaded transcript is described by the list that names it. */
 function readListedExecutionRunState(run: ListedExecutionRun): TranscriptExecutionRunState {
@@ -146,6 +146,7 @@ export function deriveExecutionRunSubagents(params: Readonly<{
                 ...(listedRun?.resultRecipientSessionId ? {
                     resultRecipientSessionId: listedRun.resultRecipientSessionId,
                     resultOutstanding: listedRun.resultOutstanding,
+                    resultReturnedAt: listedRun.resultReturnedAt,
                     resultHostMachineId: listedRun.resultHostMachineId,
                 } : {}),
                 ...(transcriptState?.launchOrigin ? { launchOrigin: transcriptState.launchOrigin } : {}),

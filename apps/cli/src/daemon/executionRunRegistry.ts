@@ -593,12 +593,15 @@ async function writeRetainedExecutionRunRecord(record: RetainedExecutionRunRecor
   else if (attentionChanged || visibleStateChanged) notifyRetainedExecutionRunFollowChanged(record, attentionChanged);
 }
 
-async function acknowledgeRetainedRunTerminal(input: RetainedExecutionRunWorkerUpdate): Promise<void> {
+async function acknowledgeRetainedRunTerminal(input: RetainedExecutionRunWorkerUpdate, returnedToSession: boolean): Promise<void> {
   const record = await readRetainedExecutionRunRecord(input.update.workerId);
   if (!record) return;
   if (record.terminalEventId && input.localId === deriveExecutionRunWorkerUpdateLocalId(record.terminalEventId)) {
     const { terminalEventId: _accepted, ...accepted } = record;
-    await writeRetainedExecutionRunRecord(accepted);
+    await writeRetainedExecutionRunRecord({
+      ...accepted,
+      ...(returnedToSession && input.update.ownerState === 'succeeded' ? { resultReturnedAt: Date.now() } : {}),
+    });
   }
 }
 
@@ -614,6 +617,7 @@ export function projectRetainedExecutionRunResult(
   return {
     resultRecipientSessionId: record.resultRecipientSessionId ?? sessionId,
     resultOutstanding: record.state.status === 'running' || Boolean(record.terminalEventId),
+    ...(record.resultReturnedAt !== undefined ? { resultReturnedAt: record.resultReturnedAt } : {}),
   };
 }
 
@@ -722,6 +726,8 @@ async function writeRetainedExecutionRunCheckpoint(state: ExecutionRunState, own
       ...(ownerProcessStartTimeMs !== undefined ? { ownerProcessStartTimeMs } : {}),
       ...(current?.startedSessions ? { startedSessions: current.startedSessions } : {}),
       ...(current?.resultRecipientSessionId ? { resultRecipientSessionId: current.resultRecipientSessionId } : {}),
+      ...(current?.resultReturnedAt !== undefined && state.terminalOccurrenceId === current.state.terminalOccurrenceId
+        ? { resultReturnedAt: current.resultReturnedAt } : {}),
       state: projectRetainedExecutionRunState({
         ...state, ownedVendorSessionId: state.ownedVendorSessionId ?? current?.state.ownedVendorSessionId,
         nativeRuntimeActivity: ownerPid !== null && state.status === 'running' ? state.nativeRuntimeActivity : undefined,
@@ -1339,7 +1345,7 @@ export async function isExecutionRunResultWaitingForSession(sessionId: string): 
 }
 
 /** Provider-acceptance ACK removes only the exact terminal observation it accepted. */
-export async function acknowledgeExecutionRunWorkerUpdate(input: RetainedExecutionRunWorkerUpdate): Promise<boolean> {
+export async function acknowledgeExecutionRunWorkerUpdate(input: RetainedExecutionRunWorkerUpdate, returnedToSession = false): Promise<boolean> {
   if (input.update.workerKind !== 'execution_run') return false;
   return serializeRetainedStateWrite(input.update.workerId, async () => {
     const path = retainedExecutionRunWorkerUpdatePath(input.update.workerId, input.localId);
@@ -1351,7 +1357,7 @@ export async function acknowledgeExecutionRunWorkerUpdate(input: RetainedExecuti
       if (!parsed.success || parsed.data.update.workerKind !== 'execution_run'
         || parsed.data.update.workerId !== input.update.workerId
         || parsed.data.localId !== input.localId || parsed.data.sessionId !== input.sessionId) return false;
-      await acknowledgeRetainedRunTerminal(input);
+      await acknowledgeRetainedRunTerminal(parsed.data, returnedToSession);
       await removeProtectedLocalStateFile(path);
       notifyExecutionRunLiveWorkChanged();
       return true;

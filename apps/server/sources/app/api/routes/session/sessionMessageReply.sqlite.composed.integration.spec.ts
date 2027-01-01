@@ -388,10 +388,11 @@ describe('original Session input reply custody', () => {
             const input = { signal: new AbortController().signal };
             if (nested) expect(await choose(reopened, successor.session.id)).toMatchObject({ ok: true });
             const { listExecutionRuns } = await import('../../../../../../cli/src/session/services/executionRuns');
-            const work = await listExecutionRuns({
+            const readRuns = () => listExecutionRuns({
                 token, sessionId: origin.session.id, requesterAccountId: account.id, request: {}, skipLiveRpc: true,
                 ...(encryptionMode === 'e2ee' ? { mode: 'e2ee' as const, ctx: origin.ctx } : { mode: 'plain' as const, ctx: null }),
             });
+            const work = await readRuns();
             expect(work).toMatchObject({ ok: true, data: { runs: expect.arrayContaining([
                 expect.objectContaining({ runId: run.runId, resultRecipientSessionId: successor.session.id, resultOutstanding: true }),
             ]) } });
@@ -437,6 +438,11 @@ describe('original Session input reply custody', () => {
             const pendingFromOrigin = async () => (await readPendingExecutionRunWorkerUpdates()).filter(item => item.sessionId === origin.session.id);
             expect(await pendingFromOrigin()).toHaveLength(1);
             expect(online).toBe(false);
+            const pending = await readRuns();
+            expect(pending).toMatchObject({ ok: true, data: { runs: expect.arrayContaining([
+                expect.objectContaining({ runId: run.runId, resultOutstanding: true }),
+            ]) } });
+            expect(pending.ok && pending.data.runs.find(item => item.runId === run.runId)).not.toHaveProperty('resultReturnedAt');
 
             expect(await remoteAdmit(request)).toMatchObject({ status: 'rejected', code: 'session_input_unauthorized' });
             const { requestEqualityEvidenceV1: _e2eeEvidence, ...withoutEvidence } = request;
@@ -516,6 +522,13 @@ describe('original Session input reply custody', () => {
                     message: { text: personMessage, returnedAnswerContext: [{ text: expect.stringContaining(answer) }] },
                 });
             }
+            if (scenario === 'source stopped') {
+                const { readSessionWorkTimeline } = await import('./readSessionWorkTimeline');
+                const timeline = await readSessionWorkTimeline({
+                    accountId: account.id, authentication, leadId: successor.session.id, limit: 50,
+                });
+                expect(timeline).toMatchObject({ status: 200, body: { exchanges: [], personInputs: [] } });
+            }
             online = true;
             if (sharedRunner || scopedRunner) {
                 const { startedWorkReturn: _handover, ...ordinaryInput } = request;
@@ -532,6 +545,13 @@ describe('original Session input reply custody', () => {
             expect(await reopened.prepareWorkerUpdates(origin.session.id, input)).toEqual([]);
             expect(observed.map(item => item.result.status)).toEqual(['accepted', 'alreadyAccepted']);
             expect(await pendingFromOrigin()).toEqual([]);
+            const accepted = await readRuns();
+            expect(accepted).toMatchObject({ ok: true, data: { runs: expect.arrayContaining([
+                expect.objectContaining({ runId: run.runId, resultRecipientSessionId: successor.session.id,
+                    resultOutstanding: false, resultReturnedAt: expect.any(Number) }),
+            ]) } });
+            expect(await reopened.prepareWorkerUpdates(origin.session.id, input)).toEqual([]);
+            expect(await readRuns()).toEqual(accepted);
             expect(await choose(reopened, rejectedRecipient, successor.session.id)).toMatchObject({ ok: false, errorCode: 'ineligible_state' });
         });
     }, 120_000);

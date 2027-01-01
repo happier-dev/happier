@@ -20,9 +20,9 @@ function toBranch(item: WorkItem): HappierWorkTimelineBranch {
         agentId: item.kind === 'background_run' ? item.agentId : null,
         starterKey: item.timelineStarterKey ?? null,
         startedAtMs: item.timelineStartedAtMs ?? null,
-        end: item.timelineEndedAtMs === undefined
-            ? { kind: 'ongoing' }
-            : { kind: 'ended', atMs: item.timelineEndedAtMs },
+        end: item.timelineReturn ? { kind: 'returned', ...item.timelineReturn }
+            : item.timelineEndedAtMs === undefined ? { kind: 'ongoing' }
+                : { kind: 'ended', atMs: item.timelineEndedAtMs },
     };
 }
 

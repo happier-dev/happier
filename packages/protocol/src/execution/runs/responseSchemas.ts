@@ -400,6 +400,7 @@ export const ExecutionRunPublicStateSchema: z.ZodMiniObject<{
     runId: z.ZodMiniString<string>;
     resultRecipientSessionId: z.ZodMiniOptional<z.ZodMiniString<string>>;
     resultOutstanding: z.ZodMiniOptional<z.ZodMiniBoolean<boolean>>;
+    resultReturnedAt: z.ZodMiniOptional<z.ZodMiniNumber<number>>;
     resultHostMachineId: z.ZodMiniOptional<z.ZodMiniString<string>>;
     originWorkflowRunId: z.ZodMiniOptional<z.ZodMiniString<string>>;
     workflowOwnsRunFailure: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
@@ -449,6 +450,7 @@ export const ExecutionRunPublicStateSchema: z.ZodMiniObject<{
   /** Owner-only result delivery on Run reads. */
   resultRecipientSessionId: z.optional(z.string().check(z.minLength(1))),
   resultOutstanding: z.optional(z.boolean()),
+  resultReturnedAt: z.optional(z.number().check(z.int(), z.nonnegative())),
   resultHostMachineId: z.optional(z.string().check(z.minLength(1))),
   /** Retained host launch provenance, never authored execution input. */
   originWorkflowRunId: z.optional(z.string().check(z.minLength(1))),
@@ -522,6 +524,7 @@ export const ExecutionRunSessionUpdateStateSchema = lazyZodSchema(() => z.looseO
   ...ExecutionRunPublicStateSchema.shape,
   resultRecipientSessionId: z.optional(z.pipe(z.unknown(), z.transform((): undefined => undefined))),
   resultOutstanding: z.optional(z.pipe(z.unknown(), z.transform((): undefined => undefined))),
+  resultReturnedAt: z.optional(z.pipe(z.unknown(), z.transform((): undefined => undefined))),
   resultHostMachineId: z.optional(z.pipe(z.unknown(), z.transform((): undefined => undefined))),
   workspace: z.optional(z.pipe(z.unknown(), z.transform((): undefined => undefined))),
   attention: z.optional(ExecutionRunAttentionWitnessSchema),

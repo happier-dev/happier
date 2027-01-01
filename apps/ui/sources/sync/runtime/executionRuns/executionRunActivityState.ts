@@ -5,11 +5,12 @@ import type { ExecutionRunActivityNotification } from './executionRunActivityBus
 export function keepKnownRunDetails(next: ExecutionRunPublicState, known: ExecutionRunPublicState | undefined): ExecutionRunPublicState {
     const display = next.display ? undefined : known?.display;
     const workspace = next.workspace ? undefined : known?.workspace;
-    const sameRunningRun = known?.status === 'running' && next.status === 'running' && next.runId === known.runId
-        && next.callId === known.callId && next.startedAtMs === known.startedAtMs;
-    const result = sameRunningRun && known.resultRecipientSessionId ? {
+    const sameRun = known && next.runId === known.runId && next.callId === known.callId && next.startedAtMs === known.startedAtMs;
+    const result = sameRun && known.resultRecipientSessionId && next.status === known.status
+        && (next.status === 'running' || (known.resultReturnedAt !== undefined && next.finishedAtMs === known.finishedAtMs)) ? {
         resultRecipientSessionId: known.resultRecipientSessionId,
         resultOutstanding: known.resultOutstanding,
+        resultReturnedAt: known.resultReturnedAt,
         resultHostMachineId: known.resultHostMachineId,
     } : undefined;
     return display || workspace || result
