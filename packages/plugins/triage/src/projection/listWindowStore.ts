@@ -40,7 +40,7 @@ import {
 } from './listWindow.js';
 import { retainTriageObservation, retainTriageProjectionArray, retainTriageProjectionValue } from './listWindowReconciliation.js';
 import { projectTriageEntrySearchText } from './entrySearch.js';
-import { isTriageSourceSortFallbackV1, REVIEW_TRIAGE_SOURCE_V1 } from '@happier-dev/triage-protocol/v1';
+import { INTERNAL_TASK_SOURCE_INSTANCE_ID_V1, isTriageSourceSortFallbackV1, REVIEW_TRIAGE_SOURCE_V1 } from '@happier-dev/triage-protocol/v1';
 import { INTERNAL_TASK_SOURCE_V1 } from '../internalTasks/identity.js';
 import type { InternalTaskListProjection } from '../internalTasks/listProjection.js';
 
@@ -670,6 +670,14 @@ function openListWindowScope(
         const availableSourceCount = acquisitionSources().filter((summary) => summary.available).length;
         return continuations.size > 0
             || availableSourceCount > windowsRequested * MAX_TRIAGE_LIST_WINDOW_ROWS_V1;
+    }
+
+    function taskSearchFrontier(): LaneContinuation | undefined {
+        if (lens.tasks === undefined || !lens.query.trim() || appending || appendFailed || pagingResetPending) return undefined;
+        const taskLane = lanes.get(INTERNAL_TASK_SOURCE_INSTANCE_ID_V1);
+        return taskLane?.lane.health.kind === 'partial' && taskLane.error === null
+            ? continuations.get(INTERNAL_TASK_SOURCE_INSTANCE_ID_V1)
+            : undefined;
     }
 
     /**
@@ -1509,13 +1517,25 @@ function openListWindowScope(
 
     async function runCycle(): Promise<void> {
         if (!isCurrent()) return;
+        // Search uses the same mounted pages as Load more. Its text never
+        // travels with a read and changing it does not restart this walk.
+        const taskSearchPage = pendingSourceRefresh === undefined && !deferredMachineRecoveryPending
+            ? taskSearchFrontier() : undefined;
+        if (taskSearchPage !== undefined) {
+            windowsRequested += 1;
+            appending = true;
+        }
         let cycleWasAppend = appending && !pagingResetPending;
         activeCycleIsAppend = cycleWasAppend;
         activeCycleReplacesGeneration = generationReplacementPending && !cycleWasAppend;
         activeCycleAggregateFailed = false;
         activeCycleOmittedConfiguredScope = false;
         const trigger = pendingTrigger;
-        const sourceRefresh = pendingSourceRefresh;
+        // Keep the normal roster walk for a sorted merge or an unvisited
+        // roster slice. Otherwise only the built-in Tasks source needs a read.
+        const searchOnly = taskSearchPage !== undefined && lens.sort === undefined
+            && acquisitionSources().filter(summary => summary.available).length <= (windowsRequested - 1) * MAX_TRIAGE_LIST_WINDOW_ROWS_V1;
+        const sourceRefresh = searchOnly ? new Set([INTERNAL_TASK_SOURCE_INSTANCE_ID_V1]) : pendingSourceRefresh;
         pendingSourceRefresh = undefined;
         const isDeferredMachineRecovery = deferredMachineRecoveryPending
             && !pagingResetPending && sourceRefresh === undefined && !cycleWasAppend;
@@ -1702,6 +1722,10 @@ function openListWindowScope(
         pending = 'idle';
         rebuild();
         publish();
+        const nextSearchPage = taskSearchFrontier();
+        if (nextSearchPage !== undefined && !pluginJsonValuesEqual(taskSearchPage, nextSearchPage)) {
+            scheduler.trigger();
+        }
     }
 
     const scheduler = createCoalescedScheduler({
@@ -1900,6 +1924,7 @@ function openListWindowScope(
             // Text, facets, order and Smart policy project retained pages without
             // replacing their provider walk or its continuation.
             const acquisitionChanged = !sameAcquisitionLens(lens, next, configuredSources);
+            const startsSearch = !lens.query.trim() && Boolean(next.query.trim());
             lens = next;
             if (acquisitionChanged) {
                 coordinator.cancel(runPass);
@@ -1916,7 +1941,8 @@ function openListWindowScope(
             // A cold consumer binds its lens before any named page demand.
             // A failed initial demand still needs the reader's replacement;
             // only a never-demanded cold window stays passive.
-            if (acquisitionChanged && (window !== null || pending !== 'idle' || error !== null)) {
+            if ((acquisitionChanged && (window !== null || pending !== 'idle' || error !== null))
+                || (startsSearch && pending === 'idle' && taskSearchFrontier() !== undefined)) {
                 scheduler.trigger();
             }
         },

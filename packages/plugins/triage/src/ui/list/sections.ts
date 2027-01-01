@@ -20,7 +20,7 @@ import {
 } from '../marks/pinnedRows.js';
 import type { TriageEntryDisplayTextV1 } from '../window/entryDisplay.js';
 import { readTriageSelectedObservationV1 } from '../window/selectedObservation.js';
-import { describeTriageStoppedTask, readTriageEntryAgentStatusV1, readTriageJobAgentStatusV1, type TriageAgentStateV1, type TriageAgentStatusV1 } from '../detail/agentState.js';
+import { describeTriageStoppedTask, readTriageEntryAgentStatusV1, readTriageJobAgentStatusV1, readRestingTriageTaskAgentStatusV1, type TriageAgentStateV1, type TriageAgentStatusV1 } from '../detail/agentState.js';
 import { INTERNAL_TASK_OWNERSHIP_SCOPE_V1, INTERNAL_TASK_SOURCE_V1, isInternalTaskReferenceV1 } from '../../internalTasks/identity.js';
 import { internalTaskStateV1 } from '../../internalTasks/source.js';
 import { indexTriagePersonalTaskOrderV1, type InternalTaskListProjection } from '../../internalTasks/listProjection.js';
@@ -315,8 +315,6 @@ export function planTriageListItemsV1(input: Readonly<{
     }
     return job !== null && included(job.entryRef, job) && (matchesLens?.(job) ?? true);
   };
-  const agentOf = (key: string) => (input.tasks?.jobTasksOf?.(key) === undefined
-    ? readTriageEntryAgentStatusV1 : readTriageJobAgentStatusV1)(agentStatesOf(key));
   const statusGroupOf = (row: TriageListRowV1, key: string): Exclude<TriageListGroupIdV1, 'pinned'> => (input.tasks !== undefined
     ? (row.content === null ? null : triageTaskStatusCategoryV1(row.content.outcome.snapshot.state)) ?? 'everythingElse'
     : readTriageListGroupV1({
@@ -324,32 +322,32 @@ export function planTriageListItemsV1(input: Readonly<{
       workflowSubject: input.workflowSubjectOf(row.entryRef),
       agentActive: agentStatesOf(key).some((state) => state.workStatus.bucket === 'working'),
     }));
-  const projectTaskRow = (row: TriageListDisplayRowV1, projected: TriageListRowV1 | null, settled: TriageListRowV1 | null,
-    agent: TriageAgentStatusV1 | null) => {
+  const projectTaskRow = (row: TriageListDisplayRowV1, projected: TriageListRowV1 | null, settled: TriageListRowV1 | null) => {
+    const jobTasks = input.tasks?.jobTasksOf?.(row.key);
+    const sessionAgent = (jobTasks === undefined ? readTriageEntryAgentStatusV1 : readTriageJobAgentStatusV1)(agentStatesOf(row.key));
     const internal = isInternalTaskReferenceV1(row.entryRef);
-    if (input.tasks === undefined && !internal) return { row };
+    if (input.tasks === undefined && !internal) return { row, agent: sessionAgent };
     const facts = readTaskFacts(projected, input.tasks?.capabilitiesOf?.(row.entryRef));
     const settledState = settled?.content?.outcome.snapshot.state;
     const read = facts === null || projected === settled || settledState === undefined ? facts
       : Object.freeze({ ...facts, settledCategory: triageTaskStatusCategoryV1(settledState) });
-    const jobTasks = input.tasks?.jobTasksOf?.(row.key);
     const task = read === null || jobTasks === undefined ? read
       : Object.freeze({ ...read, relations: { ...read.relations, children: { total: jobTasks.total,
         ...(jobTasks.completed === undefined ? {} : { completed: jobTasks.completed, complete: true as const }) } },
         ...(jobTasks.completed === undefined ? {} : { jobProgress: { completed: jobTasks.completed, total: jobTasks.total } }) });
-    if (!internal || task === null) return { row, task };
-    if (jobTasks === undefined) {
-      if (input.tasks?.isGroupTask?.(row.key) === true
-        || task.statusLabel !== internalTaskStateV1('started').nativeLabel) return { row, task };
-    } else {
-      if (task.category === 'completed' || task.category === 'canceled'
-        || task.statusLabel === internalTaskStateV1('ready_for_review').nativeLabel) return { row, task };
-      // The job still speaks first for anyone at work or asking the reader.
-      if (agent !== null && agent.kind !== 'ready' && agent.kind !== 'archived') return { row, task };
-    }
-    const worker = input.readStoppedTaskWorker?.(row.key, task.readiness);
-    return { row, task: worker === undefined ? task
-      : Object.freeze({ ...task, stoppedWord: describeTriageStoppedTask(worker.workerStopWord, input.display?.text) }) };
+    if (task === null || task.category === 'completed') return { row, task, agent: sessionAgent };
+    const returnedOrCanceled = task.category === 'canceled' || task.statusLabel === internalTaskStateV1('ready_for_review').nativeLabel;
+    const restingAgent = returnedOrCanceled ? null : readRestingTriageTaskAgentStatusV1(sessionAgent);
+    const useWorkerStop = internal && (jobTasks === undefined
+      ? input.tasks?.isGroupTask?.(row.key) !== true && task.statusLabel === internalTaskStateV1('started').nativeLabel
+      : !returnedOrCanceled
+        // The job still speaks first for anyone at work or asking the reader.
+        && (sessionAgent === null || sessionAgent.kind === 'ready' || sessionAgent.kind === 'archived'));
+    const worker = useWorkerStop ? input.readStoppedTaskWorker?.(row.key, task.readiness) : undefined;
+    const stopped = worker !== undefined || restingAgent !== null;
+    return { row, agent: restingAgent ?? sessionAgent, task: stopped
+      ? Object.freeze({ ...task, stoppedWord: describeTriageStoppedTask(worker?.workerStopWord, input.display?.text) })
+      : task };
   };
   const items: TriageListItemV1[] = input.pins.filter((pin) => {
     const key = triageEntryRowKey(pin.entryRef);
@@ -360,8 +358,7 @@ export function planTriageListItemsV1(input: Readonly<{
     const projected = projectedByKey.get(triageEntryRowKey(pin.entryRef)) ?? null;
     const displayed = projected === null ? null : input.projectDisplayedRow?.(projected) ?? projected;
     const row = projectTriagePinnedRow(pin, displayed, input.display);
-    const agent = agentOf(row.key);
-    const shown = projectTaskRow(row, displayed, projected, agent);
+    const shown = projectTaskRow(row, displayed, projected);
     return Object.freeze({
       key: row.key,
       ...shown,
@@ -370,7 +367,6 @@ export function planTriageListItemsV1(input: Readonly<{
       statusGroup: projected === null ? 'everythingElse' : statusGroupOf(projected, row.key),
       summary: projected?.content?.outcome.snapshot.summary ?? null,
       signal: readSignal(projected, input.locale ?? 'en', input.display?.text),
-      agent,
       locator: projected === null ? null : readTriageSelectedObservationV1(projected)?.observation.locator ?? null,
     });
   });
@@ -383,8 +379,7 @@ export function planTriageListItemsV1(input: Readonly<{
     if (row.pinned || input.removedKeys?.includes(row.key)) continue;
     const inListedJob = standsInListedJob(row.key, windowRow);
     if (inListedJob && outsideWorkOf?.(row.key)?.about === undefined) continue;
-    const agent = agentOf(row.key);
-    const shown = projectTaskRow(row, displayed, windowRow, agent);
+    const shown = projectTaskRow(row, displayed, windowRow);
     const statusGroup = statusGroupOf(windowRow, row.key);
     (inListedJob ? workInListedJobs : items).push(Object.freeze({
       key: row.key,
@@ -393,7 +388,6 @@ export function planTriageListItemsV1(input: Readonly<{
       statusGroup,
       summary: windowRow.content?.outcome.snapshot.summary ?? null,
       signal: readSignal(windowRow, input.locale ?? 'en', input.display?.text),
-      agent,
       locator: readTriageSelectedObservationV1(windowRow)?.observation.locator ?? null,
     }));
   }

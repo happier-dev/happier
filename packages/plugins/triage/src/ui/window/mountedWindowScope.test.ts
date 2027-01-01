@@ -732,6 +732,42 @@ async function openTaskWindow(records: readonly ReturnType<typeof createTodoItem
   return { scope, host, lease, tasks, reads, home, row, push };
 }
 
+it('finds a job part past the loaded Tasks page without a new read for each search edit', async () => {
+  const partCount = MAX_TRIAGE_LIST_WINDOW_ROWS_V1 * 2;
+  const records = [
+    inheritedTask('job', { group: true, createdBy: inheritedTaskScope.accountId }),
+    ...Array.from({ length: partCount }, (_, index) => inheritedTask(`part-${index}`, { parentId: 'job' })),
+    inheritedTask('card-payments', { parentId: 'job', title: 'Card payments reconciliation' }),
+  ];
+  const { scope, host, lease, tasks, reads, row } = await openTaskWindow(records);
+  const lens = { ...TRIAGE_LIST_DEFAULT_LENS_V1, tasks: { completedSinceMs: 0 } };
+  const search = (query: string) => setTriageListWindowLens({ ...lens, query }, host, scope);
+  const snapshot = () => readTriageListWindowSnapshot(host, scope);
+  try {
+    await refreshTriageListWindow('view', host, scope);
+    expect(snapshot().window?.lanes[0]?.health).toMatchObject({ kind: 'partial', reason: 'internalTasksFoldedSuffix' });
+    expect(row('card-payments')).toBeUndefined();
+    expect(reads).toEqual(['whole']);
+
+    search('card');
+    search('card pay');
+    await vi.waitFor(() => {
+      expect(row('card-payments')?.content?.outcome.snapshot).toMatchObject({
+        title: 'Card payments reconciliation', relations: { parent: { entryId: 'job' } },
+      });
+      expect(snapshot().window?.coverage).toBe('complete');
+    });
+    expect(reads).toEqual(['whole', 'whole', 'whole']);
+
+    search('no such part');
+    expect(snapshot().window?.rows).toEqual([]);
+    expect(snapshot().loadMore?.kind).toBe('exhausted');
+    search('reconciliation');
+    expect(row('card-payments')).toBeDefined();
+    expect(reads).toEqual(['whole', 'whole', 'whole']);
+  } finally { lease.release(); await tasks.kit.dispose(); }
+});
+
 it('keeps a listed Task as it was read when the read after a push fails, and takes the next answer', async () => {
   const { scope, host, lease, tasks, reads, home, row, push } = await openTaskWindow([inheritedTask('jam')]);
   const outcome = () => row('jam')?.observations[0]?.outcome;

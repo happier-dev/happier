@@ -302,6 +302,32 @@ describe('the PRs & Issues grouping axis', () => {
       expect(shown?.task?.jobProgress).toEqual({ completed: 12, total: 140 });
       expect(shown?.agent).toMatchObject({ label: 'Asks you', tone: 'attention', agents: [{ displayName: 'Codex' }, { displayName: 'Claude' }] });
     });
+    it('shows stopped work for an unaccepted job or Task whose linked worker is resting', () => {
+      const idle = { lifecycle: 'active', operational: 'ready',
+        workStatus: { state: 'ready', bucket: 'idle', tone: 'neutral' } } as const;
+      const [jobRow, taskRow] = planTriageListItemsV1({
+        rows: [job, piece], pins: [], workflowSubjectOf: () => null,
+        agentStatesOf: () => [idle],
+        tasks: { audience: 'agents', isTask: () => true, hasSessions: () => true,
+          jobTasksOf: key => key === triageEntryRowKey(job.entryRef) ? { total: 6, completed: 0 } : undefined },
+      });
+      expect(jobRow?.task).toMatchObject({ jobProgress: { total: 6, completed: 0 }, stoppedWord: 'Stopped' });
+      expect(taskRow?.task?.stoppedWord).toBe('Stopped');
+      expect([jobRow?.agent, taskRow?.agent]).toEqual([
+        expect.objectContaining({ kind: 'stopped', label: 'Stopped', live: false }),
+        expect.objectContaining({ kind: 'stopped', label: 'Stopped', live: false }),
+      ]);
+    });
+    it.each(['ready_for_review', 'canceled'] as const)('keeps its own word on a %s Task whose worker is resting', state => {
+      const [shown] = planTriageListItemsV1({
+        rows: [row('settled', { kindId: 'task', state: internalTaskStateV1(state) })], pins: [], workflowSubjectOf: () => null,
+        agentStatesOf: () => [{ lifecycle: 'active', operational: 'ready',
+          workStatus: { state: 'ready', bucket: 'idle', tone: 'neutral' } }],
+        tasks: { audience: 'agents', isTask: () => true, hasSessions: () => true },
+      });
+      expect(shown?.task?.stoppedWord).toBeUndefined();
+      expect(shown?.agent?.kind).toBe('ready');
+    });
     it('keeps a Task whose job the reader does not see, and one that a search finds', () => {
       expect(ids(plan('', null))).toEqual(['piece']);
       expect(ids(plan('piece'))).toContain('piece');

@@ -9203,15 +9203,19 @@ it('treats a five-job page with only folded pieces left as complete', async () =
     } finally { await graph.kit.dispose(); }
 });
 
-it('keeps Load more with search and loads a matching folded piece', async () => {
+it('finds a matching folded piece from the initial search', async () => {
     const graph = await graphFixture();
     try {
         seedTaskJobs(graph, 5, 33);
         const page = await openGraphPage(graph, 'job-1', { hostedDetail: true, taskInventory: true, query: 'Piece 2.19' });
         await measureFillRegion(1440);
-        const more = await page.findByRole('button', { name: 'Load more' });
-        await act(async () => { await page.press(more); });
         await vi.waitFor(() => expect(document.body.textContent).toContain('Piece 2.19'));
+        await vi.waitFor(() => {
+            const snapshot = readTriageListWindowSnapshot(page.context.hostApi, currentHarness!.ephemeralSharedScope);
+            expect(snapshot.window?.coverage).toBe('complete');
+        });
+        expect(document.body.textContent).not.toContain('Happier tasks may have more');
+        await expect(page.queryByRole('button', { name: 'Load more' })).resolves.toBeUndefined();
     } finally { await graph.kit.dispose(); }
 });
 

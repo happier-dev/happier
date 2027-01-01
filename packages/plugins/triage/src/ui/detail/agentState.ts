@@ -69,6 +69,13 @@ function status(id: TriageAgentStatusKindV1, state: TriageAgentStateV1): TriageA
   };
 }
 
+/** A resting Session can finish its turn while the Task still needs to be accepted. */
+export function readRestingTriageTaskAgentStatusV1(agent: TriageAgentStatusV1 | null): TriageAgentStatusV1 | null {
+  return agent?.kind === 'ready'
+    ? { ...agent, kind: 'stopped', labelKey: STOPPED_LABEL_KEY, label: COPY.stopped }
+    : null;
+}
+
 /** Where a linked Session works, as a reader names it: its worktree, else its project. */
 export function readTriageSessionWhereV1(state: SessionStateV1 | null): string | undefined {
   return state?.workspace?.worktreeName ?? state?.workspace?.projectName;
