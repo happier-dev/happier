@@ -1675,6 +1675,7 @@ export function DesignFill(props: {
       viewportId: bulkFormat.viewport.id,
       ...(perRow ? { output: 'per-row' } : {}),
     };
+    draft.cancelBulkFileRead();
     draft.set({ creating: true });
     void controls.onCreate(request).then(settled => {
       if (!settled || draft.getSnapshot().bulk?.source !== inputRows.source) return;
@@ -1690,6 +1691,7 @@ export function DesignFill(props: {
   };
   const retryBulk = () => {
     if (!batch) return;
+    draft.cancelBulkFileRead();
     draft.set({ creating: true });
     const rows = [...batch.request.rows];
     for (const index of retryRows) {

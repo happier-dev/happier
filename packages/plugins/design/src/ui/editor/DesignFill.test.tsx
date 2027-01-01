@@ -842,7 +842,9 @@ describe('Design Fill', () => {
       'headline\nSaved\nRefused\n""\nUnconfirmed');
     await kit.press('Use rows');
     await kit.press('One design per row');
+    const replacement = await chooseBulkFile(kit, 'replacement.csv');
     await kit.press('Create 3 designs');
+    await act(async () => replacement.resolve('headline\nReplacement'));
 
     expect(saved).toEqual(['Saved', 'Unconfirmed']);
     expect(kit.host.textContent).toContain('1 design created');
