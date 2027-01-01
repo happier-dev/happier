@@ -1762,7 +1762,7 @@ type SessionTeamCredentialResourceValidationResult =
         entitlement: Extract<TeamCredentialEntitlementDecision, { ok: true }>;
         source: Extract<TeamCredentialResourceSourceResolution, { status: "current" }>;
         /** The resource's own current source binding, parsed once here so no caller reparses it. */
-        sourceBinding: TeamCredentialSourceBindingV1;
+        sourceBinding: Exclude<TeamCredentialSourceBindingV1, { kind: 'saved_secret' }>;
         custodianAccountId: string;
         brokerPlacementFingerprint: string | null;
         /** Admitted resource row facts read in this transaction so callers avoid a duplicate lookup. */
@@ -1987,6 +1987,7 @@ async function validateLoadedSessionTeamCredentialResourceInTx(
     }
     const parsedSourceBinding = readTeamCredentialSourceBinding(resource.sourceBindingJson);
     if (!parsedSourceBinding.success) return { ok: false, reason: "resource_corrupt" };
+    if (parsedSourceBinding.data.kind === 'saved_secret') return { ok: false, reason: 'access_removed' };
     const source = preloaded?.source ?? await resolveTeamCredentialResourceSourceInTx(tx, {
         custodianAccountId: resource.custodianAccountId,
         source: parsedSourceBinding.data,

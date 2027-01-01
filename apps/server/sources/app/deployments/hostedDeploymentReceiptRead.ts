@@ -9,11 +9,12 @@ import { DeploymentTargetRoleResultV1Schema } from '@happier-dev/protocol/plugin
 import { readAdmittedHostedDeploymentCredentialInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { runHostedDeploymentLifecycle } from '@/app/workers/hostedDeploymentTargetRead';
 import { inTx, type Tx } from '@/storage/inTx';
-import { canAdmitHostedDeployment, deploymentFailure, type DeploymentAuthentication } from './deploymentAdmission';
+import { canAdmitHostedDeployment, canAdmitHostedTeamDeployment, canDeployDeploymentEnvironment, deploymentFailure, type DeploymentAuthentication } from './deploymentAdmission';
 import { deploymentWriteIsolationLevel, loadDeploymentEnvironmentInTx } from './deploymentEnvironmentService';
 import { readHostedDeploymentReceipt, readHostedDeploymentRoleTargetInTx, readHostedProviderDeploymentId } from './deploymentHostedOperation';
 import { settleRecoveredHostedObservationInTx } from './deploymentService';
 import { observePrivateDeploymentJob } from './hostedDeploymentOperationContract';
+import { isTeamHostedDeploymentEnvironmentInTx } from './deploymentStoredContent';
 import { readDeploymentCredentialCustody } from './privateBroker/submitPrivateBrokerOperation';
 
 /** Admit a read of the exact accepted deployment using the current matching Link credential. */
@@ -24,7 +25,20 @@ async function admitHostedDeploymentReceiptReadInTx(tx: Tx, accountId: string, a
     const { serverId, environmentId, deploymentId } = input;
     const loaded = await loadDeploymentEnvironmentInTx(tx, accountId, serverId, environmentId, authentication);
     if (!loaded.ok) return loaded;
-    if (!canAdmitHostedDeployment(loaded.admission.owner, accountId, authentication)) return deploymentFailure('deployment_access_denied');
+    const { owner } = loaded.admission;
+    if (owner.kind === 'team') {
+        if (readDeploymentCredentialCustody() !== 'home'
+            || !canAdmitHostedTeamDeployment(authentication)
+            || !canDeployDeploymentEnvironment(loaded.admission, loaded.row)
+            || !await isTeamHostedDeploymentEnvironmentInTx(tx, owner, loaded.row)) {
+            return deploymentFailure('deployment_access_denied');
+        }
+    } else if (!canAdmitHostedDeployment(owner, accountId, authentication)) {
+        return deploymentFailure('deployment_access_denied');
+    }
+    const account = await tx.account.findUnique({ where: { id: accountId }, select: { encryptionMode: true } });
+    const isPlainAccount = account?.encryptionMode === 'plain';
+    if (role === 'logs.build' && !isPlainAccount) return deploymentFailure('unsupported_action');
     const row = await tx.deployment.findFirst({ where: { id: deploymentId, environmentId },
         select: { id: true, environmentId: true, revision: true, actionOperationId: true, state: true,
             targetLinkId: true, acceptedHostedOperation: true } });
@@ -35,11 +49,8 @@ async function admitHostedDeploymentReceiptReadInTx(tx: Tx, accountId: string, a
         return deploymentFailure('unsupported_action');
     }
     if (role === 'observe' && (row.state !== 'outcome_unknown' || !receipt.outcome)) return deploymentFailure('unsupported_action');
-    if (!receipt.brokerJob && !receipt.brokerPush) {
-        const account = await tx.account.findUnique({ where: { id: accountId }, select: { encryptionMode: true } });
-        if (account?.encryptionMode !== 'plain') return deploymentFailure('unsupported_action');
-    }
-    const selected = await readHostedDeploymentRoleTargetInTx(tx, accountId, loaded, row.targetLinkId, role);
+    if (!receipt.brokerJob && !receipt.brokerPush && !isPlainAccount) return deploymentFailure('unsupported_action');
+    const selected = await readHostedDeploymentRoleTargetInTx(tx, accountId, loaded, row.targetLinkId, role, authentication);
     if (!selected.ok) return selected;
     const { target, claim } = selected.target;
     const original = receipt.operation.operands;

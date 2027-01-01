@@ -80,7 +80,7 @@ function projectEntitledQuotaResource<T extends Readonly<{ quotaVisible: boolean
     }
     if (!resource.quotaVisible) return { ok: false, reasonCode: 'quota_hidden' } as const;
     const source = readTeamCredentialSourceBinding(resource.sourceBindingJson);
-    if (!source.success || source.data.kind === 'provider_connection') {
+    if (!source.success || source.data.kind === 'provider_connection' || source.data.kind === 'saved_secret') {
         return { ok: false, reasonCode: 'quota_unavailable' } as const;
     }
     return { ok: true, resource, source: source.data } as const;

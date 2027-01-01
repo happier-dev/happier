@@ -315,7 +315,7 @@ export function createTeamCredentialBrokerSourceOwner(input: Readonly<{
     },
     async selectSourceMember({ source: rawSource, application, pickPoolAccount, signal }) {
       const source = TeamCredentialSourceBindingV1Schema.safeParse(rawSource);
-      if (!source.success || signal.aborted) return null;
+      if (!source.success || source.data.kind === 'saved_secret' || signal.aborted) return null;
       const member = source.data.kind === 'provider_connection'
         ? providerConnectionBrokerSourceMember(source.data)
         : await input.selectConnectedServicesSourceMember({
@@ -351,6 +351,7 @@ export function createTeamCredentialBrokerSourceOwner(input: Readonly<{
       );
       if (
         !source.success
+        || source.data.kind === 'saved_secret'
         || !validOperation(rawInput.operation)
         || rawInput.resourceId.trim().length === 0
         || !Number.isSafeInteger(rawInput.resourceRevision)

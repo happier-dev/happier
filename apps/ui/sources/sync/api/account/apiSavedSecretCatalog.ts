@@ -4,6 +4,9 @@ import {
     type SavedSecretCatalogEntryV1,
 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { createSavedSecretComputerV1, maySendSavedSecretToComputerV1, type SavedSecretComputerV1 } from '@happier-dev/protocol/account/settings/savedSecretComputerV1';
+import { homeDomainActionTransportV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
+import { TeamCredentialResourcePageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import type * as z from 'zod/mini';
 import { TEAM_MEMBERS_LIST_HTTP_PATH_V1, TeamMembersPageV1Schema } from '@happier-dev/protocol/teams/membership';
 import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1, type SavedSecretOperationAdmissionFailureReasonV1, type SharedSavedSecretReferenceSelectionV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { buildSavedSecretResourceMaterialReadPartsV1, SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1,
@@ -126,7 +129,32 @@ export async function readSavedSecretCatalogLabelsInContext(
 }
 
 /** One saved secret the Home may use for a consented purpose, pinned to the revision that consent was read at. */
-export type HostedWorkerSecretChoice = Readonly<{ resourceId: string; revision: number; name: string }>;
+export type HostedWorkerSecretChoice = Readonly<{ resourceId: string; revision: number; name: string;
+    /** The Team's own share of this exact key, when the person let that Team use it. */
+    teamCredentialResourceId?: string }>;
+
+/** The person's own saved keys one Team may already use through the private service, by key and revision. */
+async function readSavedSecretTeamShares(context: Pick<LazyActionAccountContext, 'serverId' | 'accountId' | 'request' | 'assertCurrent'>,
+    teamId: string, signal?: AbortSignal) {
+    const route = homeDomainActionTransportV1('teams.credentials.list');
+    const shares: Readonly<{ id: string; resourceId: string; resourceRevision: number }>[] = [];
+    let cursor: string | null = null;
+    do {
+        const page: Awaited<ReturnType<typeof requestHomeDomain<z.output<typeof TeamCredentialResourcePageV1Schema>>>> = await requestHomeDomain({
+            scope: { serverId: context.serverId, accountId: context.accountId }, path: route.path, effect: 'read', method: 'POST',
+            input: { scope: 'custodian', projection: 'broker-permissions', ...(cursor ? { cursor } : {}) },
+            schema: TeamCredentialResourcePageV1Schema, signal, requestAuthority: context,
+        });
+        if (!page.ok) return page;
+        for (const { id, teamId: sharedWith, source } of page.value.brokerPermissionSources ?? []) {
+            if (sharedWith === teamId && source.kind === 'saved_secret') {
+                shares.push({ id, resourceId: source.resourceId, resourceRevision: source.resourceRevision });
+            }
+        }
+        cursor = page.value.nextCursor;
+    } while (cursor !== null);
+    return { ok: true as const, shares };
+}
 
 /**
  * The person's own saved secrets consented for one hosted worker purpose. Broker-hosted choices use the
@@ -136,6 +164,7 @@ export async function readHostedWorkerSecretChoices(
     scope: ServerAccountScope,
     consent: HostedWorkerSecretConsentV1,
     signal?: AbortSignal,
+    teamId?: string,
 ): Promise<Readonly<{ ok: true; choices: readonly HostedWorkerSecretChoice[] }> | Readonly<{ ok: false; failure: HomeDomainFailure }>> {
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const context = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
@@ -148,11 +177,17 @@ export async function readHostedWorkerSecretChoices(
         }
         const read = await readSavedSecretCatalogLabelsInContext(context, signal, { includeHostedWorkerConsents });
         if (!read.ok) return read;
+        // Only the private service deploys with a key for somebody who doesn't hold it.
+        const shared = teamId && includeHostedWorkerConsents === 'broker' ? await readSavedSecretTeamShares(context, teamId, signal) : null;
+        if (shared && !shared.ok) return shared;
         return { ok: true, choices: read.resources.flatMap(entry => {
             if (entry.relationship !== 'owner' || entry.materialStatus !== 'ready' || entry.revision === null || entry.name === null
                 || !entry.hostedWorkerConsents?.some(granted => granted.service === consent.service && granted.purpose === consent.purpose)) return [];
             const ref = parseSavedSecretRefV1(entry.ref);
-            return ref.kind === 'shared_resource' ? [{ resourceId: ref.resourceId, revision: entry.revision, name: entry.name }] : [];
+            if (ref.kind !== 'shared_resource') return [];
+            const share = shared?.shares.find(item => item.resourceId === ref.resourceId && item.resourceRevision === entry.revision);
+            return [{ resourceId: ref.resourceId, revision: entry.revision, name: entry.name,
+                ...(share ? { teamCredentialResourceId: share.id } : {}) }];
         }) };
     } finally {
         context.dispose();

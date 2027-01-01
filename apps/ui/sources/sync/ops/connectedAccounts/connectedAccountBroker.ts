@@ -15,6 +15,7 @@ import { ConnectedServiceApiError } from '@/sync/api/account/connectedServiceApi
 import { isHappierCloudHomeOrigin } from '@happier-dev/cli-common/happierCloud';
 import {
     BrokerPersonPermissionBatchResultV1Schema, BrokerPermissionKeyChangeDetailsV1Schema, computeBrokerPermissionDigestV1,
+    createBrokerPermissionSigningInputV1,
     HOME_BROKER_PERMISSIONS_PATH_V1, type BrokerPermissionRefV1,
 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import {
@@ -29,6 +30,12 @@ import {
 } from '@happier-dev/protocol/teams/credentials/shareRecordV1';
 import type { TeamCredentialSourceBindingV1 } from '@happier-dev/protocol/teams/credentials/sourceBindingV1';
 import { TEAM_CREDENTIAL_BROKER_SHARE_VALUE_ACTION_ID_V1 } from '@happier-dev/protocol/teams/credentials/actionIdsV1';
+import type { DeploymentHostedEffectActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import type { DeploymentHostedCredentialPinV1 } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
+import { projectPrivateLabelForRecipientV1 } from '@happier-dev/protocol/crypto/privateLabelSchemaV1';
+import { createPrivateLabelClientForActionAccountContext } from '@/sync/ops/privateLabels/privateLabelClient';
+import { teamCredentialDisplayNameBinding } from '@/sync/ops/teams/teamCredentialLabels';
+import { readOwnedDeploymentSavedSecretBrokerShare } from '@/sync/ops/settings/deploymentSavedSecretBroker';
 import { openTeamCredentialShareRecord } from '@/sync/ops/teams/teamCredentialShareRecord';
 import { TeamCredentialResourceErrorV1Schema, TeamCredentialResourcePageV1Schema } from '@happier-dev/protocol/teams';
 import { prepareInstalledBrokerPersonPermissions, prepareInstalledBrokerPersonPress, prepareInstalledSealedResultBrokerPress } from '@/sync/ops/actions/actionBrokerSchedulePermission';
@@ -40,7 +47,7 @@ import { createActionExecuteFailureError, parseActionExecuteFailure, type Action
 import {
     BrokerEntryReplacementDetailsV1Schema, BrokerEntrySuccessV1Schema, BrokerJobSuccessV1Schema, BrokerWithdrawalReplacementDetailsV1Schema,
     HOME_BROKER_ENTRIES_PATH_V1, HOME_BROKER_JOBS_PATH_V1, HOME_BROKER_WITHDRAW_ENTRY_PATH_V1,
-    type BrokerConnectedAccountCredentialV1, type SignedBrokerWithdrawalV1,
+    verifyBrokerOwnerSignatureV1, type BrokerConnectedAccountCredentialV1, type SignedBrokerWithdrawalV1,
 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { QualifiedConnectedAccountCredentialSecretUnavailableError } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import type { QualifiedConnectedAccountCredentialSnapshotV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
@@ -339,7 +346,7 @@ export function createBoundUiConnectedAccountBroker(bound: Extract<ReturnType<ty
             return answer;
         });
     type Share = Readonly<{
-        source: Extract<TeamCredentialSourceBindingV1, { kind: 'connected_account' }>;
+        source: Extract<TeamCredentialSourceBindingV1, { kind: 'connected_account' | 'saved_secret' }>;
         teamId: string;
         resourceId: string;
         shareAgainForAccountId?: string;
@@ -462,13 +469,25 @@ export function createBoundUiConnectedAccountBroker(bound: Extract<ReturnType<ty
         const waiting = new Set(chosen.filter(accountId => accountId !== account.accountId));
         const path = teamCredentialDirectMaterialPathV1(input);
         let matchedExplicitRecipient = false;
-        let signing: Promise<{ signer: Awaited<ReturnType<typeof authority>>; selected: BrokerConnectedAccountCredentialV1 }> | undefined;
+        const source = input.source;
+        let signing: Promise<Awaited<ReturnType<typeof prepareSigning>>> | undefined;
         const prepareSigning = async () => {
-            const row = credential ?? await persistence.readCredential(input.source.target.account);
+            if (source.kind === 'saved_secret') {
+                const saved = await readOwnedDeploymentSavedSecretBrokerShare(account, source, signal);
+                if (!saved || saved.entry.entryDigest !== pageSourceVersion) return connectedAccountBrokerFailure('source_replaced_or_missing');
+                const name = await createPrivateLabelClientForActionAccountContext(account).seal({
+                    owner: { kind: 'team', teamId: input.teamId },
+                    binding: teamCredentialDisplayNameBinding(input.resourceId),
+                    value: saved.name, ...(signal ? { signal } : {}),
+                });
+                if (!name) return connectedAccountBrokerFailure('encryption_unavailable');
+                return { signer: await authority(), selected: saved.entry, name };
+            }
+            const row = credential ?? await persistence.readCredential(source.target.account);
             if (row?.metadata.secretLocation !== 'broker' || row.credentialRevision !== pageSourceVersion) {
                 return connectedAccountBrokerFailure('source_replaced_or_missing');
             }
-            return { signer: await authority(), selected: await persistence.openBrokerCredential(row) };
+            return { signer: await authority(), selected: await persistence.openBrokerCredential(row), name: null };
         };
         let pageSourceVersion: string | null = null;
         let cursor: string | null = null;
@@ -518,9 +537,15 @@ export function createBoundUiConnectedAccountBroker(bound: Extract<ReturnType<ty
                 }];
             });
             if (recipients.length) {
-                const { signer, selected } = await (signing ??= prepareSigning());
+                const { signer, selected, name } = await (signing ??= prepareSigning());
                 const enroll = async (terms: readonly (typeof recipients)[number]['terms'][]) => {
-                    const signed = await prepareInstalledBrokerPersonPermissions(signer, { brokerId, wrappingKey, entries: [selected] }, terms);
+                    const signed = await prepareInstalledBrokerPersonPermissions(signer, { brokerId, wrappingKey, entries: [selected] },
+                        terms.map(term => ({
+                            ...term, subject: { ...term.subject, ...(source.kind === 'saved_secret' && name ? {
+                                savedSecret: { resourceId: source.resourceId, resourceRevision: source.resourceRevision,
+                                    name: projectPrivateLabelForRecipientV1({ stored: name, recipientAccountId: term.subject.accountId }) },
+                            } : {}) },
+                        })));
                     if (!signed) return connectedAccountBrokerFailure('broker_signer_unavailable');
                     const reply = BrokerPersonPermissionBatchResultV1Schema.parse(await post(HOME_BROKER_PERMISSIONS_PATH_V1, {
                         permissions: signed.map(permission => permission.enrollment),
@@ -575,12 +600,38 @@ export function createBoundUiConnectedAccountBroker(bound: Extract<ReturnType<ty
             }
             return;
         }
+        if (source.kind !== 'connected_account') return connectedAccountBrokerFailure('broker_operation_unavailable');
         if (includeAll || waiting.size) {
             await shareValue({ ...input, giveValue: input.giveValue }, pageSourceVersion, valuePermissions,
                 includeAll ? null : new Set(chosen), waiting, () => signing ??= prepareSigning());
         }
         if (waiting.size) return connectedAccountBrokerFailure('recipient_binding_changed');
     }
+    async function readTeamPermission(target: Parameters<typeof teamCredentialDirectMaterialPathV1>[0], publishOnInitialUse?: true) {
+        const path = teamCredentialDirectMaterialPathV1(target);
+        const read = await material(`${path}?view=broker-permission`).catch(async error => {
+            const code = parseActionExecuteFailure(error)?.errorCode;
+            if (code === 'resource_not_found') return null;
+            if (code !== 'broker_signer_unavailable' || !publishOnInitialUse) throw error;
+            const signer = await authority();
+            if (signer.encryptionMode !== 'plain') throw error;
+            const nomination = await publishInstalledPlainBrokerSigner(account, signer, null, signal);
+            if (nomination === 'plain_broker_signer_changed') return plainBrokerSignerOnAnotherDevice(signer);
+            if (nomination !== 'published') return connectedAccountBrokerFailure(nomination);
+            throw error;
+        });
+        if (read === null) return null;
+        const answer = TeamCredentialBrokerPermissionReadV1Schema.safeParse(read);
+        if (!answer.success) return connectedAccountBrokerFailure('broker_operation_unavailable');
+        const { stored, ownerSigningPublicKey } = answer.data;
+        const { permission } = stored;
+        const { subject } = permission;
+        if (stored.ending || subject.kind !== 'person' || subject.accountId !== account.accountId
+            || subject.teamId !== target.teamId || subject.resourceId !== target.resourceId
+            || permission.homeId !== bound.pin.homeId || permission.brokerId !== brokerId) return null;
+        return { material: answer.data, permission, subject, ownerSigningPublicKey };
+    }
+
     return {
         apiKeyPermissions: computerPermissions.apiKeyPermissions,
         computerPermissions,
@@ -646,28 +697,12 @@ export function createBoundUiConnectedAccountBroker(bound: Extract<ReturnType<ty
         },
         async readPermission(target: Parameters<typeof teamCredentialDirectMaterialPathV1>[0],
             options: Readonly<{ publishOnInitialUse?: true }> = {}) {
-            const path = teamCredentialDirectMaterialPathV1(target);
-            const read = await material(`${path}?view=broker-permission`).catch(async error => {
-                const code = parseActionExecuteFailure(error)?.errorCode;
-                if (code === 'resource_not_found') return null;
-                if (code !== 'broker_signer_unavailable') throw error;
-                if (!options.publishOnInitialUse) return null;
-                const signer = await authority();
-                if (signer.encryptionMode !== 'plain') throw error;
-                const nomination = await publishInstalledPlainBrokerSigner(account, signer, null, signal);
-                if (nomination === 'plain_broker_signer_changed') return plainBrokerSignerOnAnotherDevice(signer);
-                if (nomination !== 'published') return connectedAccountBrokerFailure(nomination);
+            const read = await readTeamPermission(target, options.publishOnInitialUse).catch(error => {
+                if (!options.publishOnInitialUse && parseActionExecuteFailure(error)?.errorCode === 'broker_signer_unavailable') return null;
                 throw error;
             });
-            if (read === null) return null;
-            const answer = TeamCredentialBrokerPermissionReadV1Schema.safeParse(read);
-            if (!answer.success) return connectedAccountBrokerFailure('broker_operation_unavailable');
-            const { account: ref, stored, ownerSigningPublicKey } = answer.data;
-            const { permission } = stored;
-            const { subject } = permission;
-            if (stored.ending || subject.kind !== 'person' || subject.accountId !== account.accountId
-                || subject.teamId !== target.teamId || subject.resourceId !== target.resourceId
-                || permission.homeId !== bound.pin.homeId || permission.brokerId !== brokerId) return null;
+            if (!read || 'kind' in read.material) return null;
+            const { permission, ownerSigningPublicKey, material: { account: ref, stored } } = read;
             return {
                 account: ref,
                 async press(input: Pick<Parameters<typeof prepareInstalledBrokerPersonPress>[1],
@@ -686,6 +721,35 @@ export function createBoundUiConnectedAccountBroker(bound: Extract<ReturnType<ty
                     } finally {
                         job.close();
                     }
+                },
+            };
+        },
+        async readSavedDeploymentPermission(teamId: string, pin: DeploymentHostedCredentialPinV1) {
+            if (!pin.teamCredentialResourceId) return null;
+            const read = await readTeamPermission({ teamId, resourceId: pin.teamCredentialResourceId }, true);
+            if (!read || !('kind' in read.material)) return null;
+            const { permission, subject, ownerSigningPublicKey, material: { stored } } = read;
+            const saved = subject.savedSecret;
+            if (!saved || saved.resourceId !== pin.resourceId || saved.resourceRevision !== pin.resourceRevision
+                || permission.entries.length !== 1 || !await verifyBrokerOwnerSignatureV1(ownerSigningPublicKey,
+                    stored.signature, createBrokerPermissionSigningInputV1(permission))) {
+                return connectedAccountBrokerFailure('broker_operation_unavailable');
+            }
+            const name = await createPrivateLabelClientForActionAccountContext(account).open({
+                binding: teamCredentialDisplayNameBinding(pin.teamCredentialResourceId), readPolicy: { kind: 'team-resource' },
+                label: saved.name, ...(signal ? { signal } : {}),
+            });
+            if (!name) return connectedAccountBrokerFailure('encryption_unavailable');
+            return {
+                name, ownerAccountId: permission.ownerAccountId, entryDigest: permission.entries[0]!.entryDigest,
+                async preparePress(input: Pick<Parameters<typeof prepareInstalledBrokerPersonPress>[1], 'input' | 'operationId' | 'sessionId'>
+                    & { actionId: DeploymentHostedEffectActionIdV1 }) {
+                    const press = await prepareInstalledBrokerPersonPress(await authority(), {
+                        ...input,
+                        enrollment: { permission, signature: stored.signature }, ownerSigningPublicKey, wrappingKey,
+                        expiresAt: Date.now() + proofLifetimeMs,
+                    });
+                    return press ?? connectedAccountBrokerFailure('broker_signer_unavailable');
                 },
             };
         },
@@ -726,8 +790,9 @@ export function createBoundUiConnectedAccountBroker(bound: Extract<ReturnType<ty
             if (firstFailure) throw firstFailure.error;
         },
         async share(input: Share, onlyIfHosted?: true) {
-            const credential = onlyIfHosted ? await persistence.readCredential(input.source.target.account) : undefined;
-            if (onlyIfHosted && credential?.metadata.secretLocation !== 'broker') return;
+            const connected = input.source.kind === 'connected_account';
+            const credential = onlyIfHosted && connected ? await persistence.readCredential(input.source.target.account) : undefined;
+            if (onlyIfHosted && connected && credential?.metadata.secretLocation !== 'broker') return;
             await share(input, await readShareConsent(), false, credential);
         },
         async begin(input: Begin) {

@@ -1254,6 +1254,7 @@ export const english = {
                 accountBorrowed: "Shared with you. People need their own access to it.",
                 accountsUnavailable: "Couldn’t read the accounts in this pool.",
                 accountsChanged: "The accounts in this pool changed. Check the list, then share again.",
+                deployKeyUse: "Team members can deploy with this key wherever it has permission at the provider, with no Project or Environment limit.",
                 copiesTitle: "Readable copies",
                 copiesAllow: "Allow copies the server can read",
                 copiesBody: ({ names }: { names: string; count: number }) =>

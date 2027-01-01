@@ -40,8 +40,9 @@ import { openDeploymentReadCursor, refuseDeploymentReadCursor, sealDeploymentRea
 import { projectDeploymentListRow, projectDeploymentSourcePresentation } from './deploymentListProjection';
 import { DEPLOYMENT_RECEIPT_HEADER_SELECT, projectDeploymentReceiptHeader, readDeploymentReceiptByRequestKeyInTx, type DeploymentReceiptHeaderRow } from './deploymentService';
 import { readLiveReferencedDeploymentIdsInTx } from './deploymentLiveReferences';
-import { admitDeploymentStoredContentInTx, admitDeploymentStoredContentReadsInTx, admitDeploymentStoredContentsInTx, deploymentContentReference, projectPlainDeploymentStoredContent } from './deploymentStoredContent';
+import { admitDeploymentStoredContentInTx, admitDeploymentStoredContentReadsInTx, admitDeploymentStoredContentsInTx, deploymentContentReference, projectPlainDeploymentStoredContent, readArtifactAuthentication } from './deploymentStoredContent';
 import { readDeploymentPendingContent } from './deploymentPendingService';
+import { isDispatchedSharedHostedDeployment, isOtherRequestersOwnHostedBrokerJob, readHostedDeploymentReceipt } from './deploymentHostedOperation';
 import type { MachineDeploymentReferencesInputV1, MachineDeploymentReferencesPageV1, MachineReferenceV1 } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
 import { MachineDeploymentReferenceRoleV1Schema } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -523,7 +524,8 @@ export async function readDeploymentEnvironmentInTx(tx: Tx, actorAccountId: stri
             : includeArtifacts
                 ? (async () => {
                     const ids = [...new Set(storedContentInputs.map(entry => entry.reference.contentArtifactId))];
-                    const headerReads = await readArtifactHeadersForCallerInTx(tx, { actorAccountId, artifactIds: ids });
+                    const headerReads = await readArtifactHeadersForCallerInTx(tx, { actorAccountId, artifactIds: ids,
+                        authentication: readArtifactAuthentication(authentication) });
                     const reads = new Map(headerReads.map(item => [item.artifactId, item.read]));
                     for (const item of headerReads) {
                         if (item.read.ok) admittedArtifactHeaders.set(item.artifactId, item.read.artifact);
@@ -532,7 +534,7 @@ export async function readDeploymentEnvironmentInTx(tx: Tx, actorAccountId: stri
                         ...entry, owner: loaded.admission.owner,
                     })));
                 })()
-                : admitDeploymentStoredContentsInTx(tx, actorAccountId, loaded.admission.owner, storedContentInputs),
+                : admitDeploymentStoredContentsInTx(tx, actorAccountId, loaded.admission.owner, storedContentInputs, authentication),
         input.includeRetainedTargetLinkCleanup && !loaded.linkGrantOnly
             ? readCompleteTeardownTargetLinkIdsInTx(tx, loaded.row.id,
                 targetRows.filter(link => link.deletedAt || link.detachedAt || loaded.row.deletedAt), loaded.row.runtimeTargetLinkId, targetLinks)
@@ -707,7 +709,8 @@ export async function readDeploymentReceiptInTx(tx: Tx, actorAccountId: string,
     authentication: DeploymentAuthentication = {},
     acceptedRead?: AcceptedDeploymentRead,
 ) {
-    const row = await tx.deployment.findUnique({ where: { id: input.deploymentId }, select: DEPLOYMENT_RECEIPT_HEADER_SELECT });
+    const row = await tx.deployment.findUnique({ where: { id: input.deploymentId },
+        select: { ...DEPLOYMENT_RECEIPT_HEADER_SELECT, acceptedHostedOperation: true } });
     if (!row || (input.environmentId !== undefined && input.environmentId !== row.environmentId)) return deploymentFailure('deployment_unavailable', { phase: 'deployment.receipt.read', causeKind: row ? 'access_denied' : 'not_found' });
     const admitted = acceptedEnvironmentRead(acceptedRead, row.environmentId, row.id);
     const loaded = await loadDeploymentEnvironmentForReadInTx(tx, actorAccountId, input.serverId, row.environmentId, authentication, {
@@ -719,14 +722,18 @@ export async function readDeploymentReceiptInTx(tx: Tx, actorAccountId: string,
         return deploymentFailure('deployment_unavailable', { phase: 'deployment.receipt.read', causeKind: 'access_denied' });
     }
     const contentFailure = !hasDeploymentReceiptContentV1(row) || admitted && acceptedRead?.contentCustody
-        ? null : await admitDeploymentStoredContentInTx(tx, actorAccountId, loaded.admission.owner, row, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, 'read');
+        ? null : await admitDeploymentStoredContentInTx(tx, actorAccountId, loaded.admission.owner, row, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, 'read',
+            undefined, undefined, authentication);
     if (contentFailure) return contentFailure;
     const deployment = projectDeploymentReceiptHeader(row);
+    const hostedReceipt = readHostedDeploymentReceipt(row.acceptedHostedOperation);
     return { ok: true, deployment,
         // Same Source admission and lifecycle rule as requestCancelDeploymentInTx.
         // This is presentation, not a second authority or an admission proof.
         cancellable: canDeployDeploymentEnvironment(loaded.admission, loaded.row)
             && deployment.cancelRequestedAtMs === undefined && canTransitionDeploymentV1(deployment.state, 'outcome_unknown')
+            && !isDispatchedSharedHostedDeployment(row.startedAt, hostedReceipt)
+            && !isOtherRequestersOwnHostedBrokerJob(hostedReceipt, actorAccountId)
     } satisfies ReturnType<typeof DeploymentReceiptGetResultV1Schema.parse>;
 }
 

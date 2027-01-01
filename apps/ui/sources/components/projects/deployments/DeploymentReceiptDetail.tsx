@@ -103,6 +103,7 @@ import {
   readDeploymentMachineOnline,
   deploymentRemovalVolumes,
   deploymentRemovalSteps,
+  isTeamPlatformWithoutMachine,
 } from './deploymentPresentation';
 import { useRelativeTime } from '@/components/sessions/agents/presentation/agentActivityClock';
 import { useDeploymentActorPresentations } from './useDeploymentActorPresentations';
@@ -445,9 +446,10 @@ export const DeploymentReceiptDetail = React.memo(
       : t('workflows.recovery.causeNotRecorded'));
     // One Machine reads as one list of steps; several Machines each get their own section, in rollout order.
     const perMachine = content.machineResults.length > 1;
+    const readLogs = isTeamPlatformWithoutMachine(environmentValue) ? null : props.readLogs;
     // Wait for the failed step's log before showing a cause or remedy that it could replace.
     const causeInLog = deployment.state === 'failed' && recovery?.nextAction.destination === 'logs' && !nativeComposeCause
-      && props.readLogs !== null && facts.steps.some(step =>
+      && readLogs !== null && facts.steps.some(step =>
         (!perMachine || step.machineId === undefined) && step.state === 'failed' && (step.stageLogs?.length ?? 0) > 0);
     const causeFromLog = causeInLog ? logCause : null;
     const { deploy, teardown, promote, environmentId } = props;
@@ -688,7 +690,7 @@ export const DeploymentReceiptDetail = React.memo(
     const showLogs = deployment.state === 'failed' || deployment.state === 'outcome_unknown'
       || deployment.state === 'cancelled';
     // With a reader, the existing viewer opens operation references even when no steps were recorded.
-    const logs = showLogs && !props.readLogs ? facts.logs.filter((log) => log.excerpt !== null) : [];
+    const logs = showLogs && !readLogs ? facts.logs.filter((log) => log.excerpt !== null) : [];
     const meta: PageHeaderMetaFact[] = [
       {
         key: 'when',
@@ -856,7 +858,7 @@ export const DeploymentReceiptDetail = React.memo(
       running,
       followLog: !platform || platformTarget !== undefined && platformTarget.logFollow !== false,
       serverId: props.serverId,
-      readLogs: props.readLogs,
+      readLogs,
       fileStem: `deploy-${deployment.id}`,
     };
     const memberIds = perMachine ? new Set(content.machineResults.map(result => result.machineId)) : null;

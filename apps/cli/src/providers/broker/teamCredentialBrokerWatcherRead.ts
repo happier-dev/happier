@@ -43,7 +43,7 @@ export function createTeamCredentialBrokerWatcherRead(input: Readonly<{
     }
     const { consumer } = authority.payload;
     const source = admitted.binding;
-    if (source.kind === 'provider_connection') return { ok: false, reasonCode: 'resource_unavailable' };
+    if (source.kind === 'provider_connection' || source.kind === 'saved_secret') return { ok: false, reasonCode: 'resource_unavailable' };
     const github = GITHUB_BROKER_WATCHER_V1;
     const service = source.target.kind === 'account' ? source.target.account.service : source.target.service;
     const purpose = consumer.purpose;

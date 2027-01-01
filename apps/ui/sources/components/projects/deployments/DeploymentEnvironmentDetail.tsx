@@ -150,6 +150,7 @@ import {
   readManagedDatabaseBackupRebind,
   deploymentCardRunWords,
   deploymentStrategyLabel,
+  isTeamPlatformWithoutMachine,
 } from './deploymentPresentation';
 import { describeDeploymentCleanupWarnings } from './deploymentCleanupWarnings';
 import { DeploymentMissingVolumesNotice, selectDeploymentWithMissingVolumes } from './DeploymentMissingVolumesNotice';
@@ -428,6 +429,8 @@ export const DeploymentEnvironmentDetail = React.memo(
           network: privateServiceExportReachLabel(entry) }))
       : undefined, [detailEnvironmentId, serviceExports]);
     const runtime = detail?.runtimeTargetLink ?? null;
+    const teamWithoutMachine = isTeamPlatformWithoutMachine(detail);
+    const readLogs = teamWithoutMachine ? null : props.readLogs ?? null;
     const activeId = runtime?.activeDeploymentId ?? null;
     // The address under the title (lab d1) and maintenance state apply to a serving Environment or the Domains tab;
     // an undeployed Overview defers the Domains read until the Domains tab is opened or a deployment is active.
@@ -606,7 +609,7 @@ export const DeploymentEnvironmentDetail = React.memo(
     const automationsReveal = useSettingReveal(tab === ENVIRONMENT_AUTOMATIONS_DESTINATION.tab
       && settingsSection === ENVIRONMENT_AUTOMATIONS_DESTINATION.section ? settingsSection : null, REVEAL_DELAY_MS);
     const buildDeploymentId = history.result.items.find(receipt => receipt.state !== DEPLOYMENT_SKIPPED_STATE_V1)?.id ?? activeId;
-    const logsOffered = detail !== null && (buildDeploymentId !== null || (machineIds.length === 1 && runtime?.source.kind === 'host'));
+    const logsOffered = detail !== null && !teamWithoutMachine && (buildDeploymentId !== null || (machineIds.length === 1 && runtime?.source.kind === 'host'));
     const navigation = useEnvironmentNavigation({ scope: navigationScope, environmentId: props.environmentId,
       companions: logsOffered ? LOGS_COMPANION : NO_COMPANION,
       destination: props.destination ?? ownDestination, phone: props.phone,
@@ -653,10 +656,10 @@ export const DeploymentEnvironmentDetail = React.memo(
     // A Machine can't use the key a platform was linked with before the Environment had one.
     const variablesNeedRelink = !hosted && runtimePrincipal?.kind === 'account' && runtimePrincipal.target.kind === 'hosted';
     // Without a linked platform nothing takes them either; the page's own notice offers one.
-    const variablesReadOnly = variablesNeedRelink || hosted && (runtime === null
+    const variablesReadOnly = variablesNeedRelink || hosted && (runtime === null || teamWithoutMachine
       || !canSendHostedDeploymentVariables(hostedVariablesPlacement, detail.hostedBrokerEntry));
     const variablesNeed = !runtime || !detail?.environment.capabilities.manageBindings ? null : variablesNeedRelink ? 'relink'
-      : hosted ? hostedDeploymentVariablesNeed(hostedVariablesPlacement, detail.hostedBrokerEntry) : null;
+      : teamWithoutMachine ? 'machine' : hosted ? hostedDeploymentVariablesNeed(hostedVariablesPlacement, detail.hostedBrokerEntry) : null;
     const bindings = useEnvironmentSecretBindingsDraft({
       environmentId: props.environmentId,
       lifetime: props.lifetime ?? null,
@@ -1098,7 +1101,7 @@ export const DeploymentEnvironmentDetail = React.memo(
         const definition = current.content?.definition;
         const branch = definition?.kind === 'repository' ? definition.ref : undefined;
         const hosted = readHostedDeploymentTarget(current, targetLinkId, { operation: 'vercel.deploy', branch }, { source: projectSource.source?.source });
-        const usesSelectedBranch = hosted?.brokerReview || hosted?.hostedBrokerEntry
+        const usesSelectedBranch = hosted?.brokerReview || hosted?.hostedBrokerEntry || hosted?.hostedCredential.teamCredentialResourceId
           || hosted?.hostedReview?.target === RAILWAY_DEPLOYMENT_TARGET_KEY_V1;
         return hosted ? { environmentId, ...hosted, requestKey, ...(usesSelectedBranch && branch ? { branch } : {}) }
           : { environmentId, targetLinkId, requestKey, ...(onFailure ? { onFailure } : {}), ...(sourceMethod ? { sourceMethod } : {}) };
@@ -1379,6 +1382,7 @@ export const DeploymentEnvironmentDetail = React.memo(
           projectSourceId: detail.environment.projectSourceId, controllerMachineId,
           definition: environmentContent.definition.kind === 'repository' ? environmentContent.definition : { kind: 'stored' } },
         ownerAccountId: props.accountId,
+        ...(detail.environment.owner.kind === 'team' ? { teamId: detail.environment.owner.teamId } : {}),
         lifetime,
         actions: platformLink,
         onApproval: review.request,
@@ -1674,7 +1678,7 @@ export const DeploymentEnvironmentDetail = React.memo(
       const band = (placement: StyleProp<ViewStyle>) => (
         <DeploymentReceiptLogBand testID="project-deployments.environment.run.log" serverId={props.serverId}
           controller={props.controller} environmentId={detail.environment.id} deploymentId={runId} demand={props.demand}
-          running={running} facts={historyFacts} readLogs={props.readLogs ?? null} lines={RUN_LOG_LINES} style={placement} />
+          running={running} facts={historyFacts} readLogs={readLogs} lines={RUN_LOG_LINES} style={placement} />
       );
       if (running) {
         return {
@@ -2398,6 +2402,11 @@ export const DeploymentEnvironmentDetail = React.memo(
               ) : null}
               </>}
               </>}
+              {/* Only the Home's own plain copy is readable there; an encrypted Team Environment stays unreadable without a Machine. */}
+              {hosted && detail.environment.owner.kind === 'team' && detail.contentStorageMode === 'plain' ? (
+                <ItemGroup testID="project-deployments.environment.homeCanRead" surface="none"
+                  description={t('projects.deployments.platformLink.homeCanRead')} />
+              ) : null}
             </>
           ) : tab === 'history' ? (
             <DeploymentHistoryPage
@@ -2436,7 +2445,7 @@ export const DeploymentEnvironmentDetail = React.memo(
               providerTargetLinkId={runtime?.source.kind === 'plugin' ? runtime.id : null}
               providerTargetKind={runtime?.source.kind === 'plugin' ? runtime.targetKind : null}
               // Only a Home that keeps the key can still read what it can't change; otherwise the notice says it once.
-              providerVariablesActive={(!variablesNeed || variablesNeed === 'machine' && hostedCustody === 'home') && props.demand.mounted && props.demand.visible && props.demand.focused}
+              providerVariablesActive={!teamWithoutMachine && (!variablesNeed || variablesNeed === 'machine' && hostedCustody === 'home') && props.demand.mounted && props.demand.visible && props.demand.focused}
               providerDatabase={props.platformLink && platforms.state.status === 'ready'
                 ? { detail, declarations: platforms.state.declarations, inspect: props.platformLink.inspectPlatformTarget } : undefined}
               secretScope={detail.secretScope}
@@ -2559,7 +2568,7 @@ export const DeploymentEnvironmentDetail = React.memo(
               controller={props.controller}
               deploymentId={buildDeploymentId}
               demand={props.demand}
-              readLogs={props.readLogs ?? null}
+              readLogs={readLogs}
               controllerMachineId={controllerMachineId ?? undefined}
               platformRuntime={platformRuntime}
               platformLogFollow={platform?.logFollow}

@@ -877,7 +877,7 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
             const [content] = await readPlainDeploymentContentsInTx(tx, actorAccountId, [{
                 owner: loaded.admission.owner, reference: loaded.row, access: 'read',
                 expectedStoredKind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, open: readDeploymentEnvironmentArtifactV1,
-            }]);
+            }], authentication);
             return content;
         }
 

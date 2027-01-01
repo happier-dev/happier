@@ -595,7 +595,7 @@ export function createCliDeploymentActionDeps(params: Readonly<{
       if (providerVariables && 'ok' in parsed.data && !parsed.data.ok && 'error' in parsed.data)
         return withProviderEffect(failure(parsed.data.error));
       if (actionId === 'deployments.environments.update' && 'ok' in parsed.data && parsed.data.ok && (preparedUpdateArtifact || secretRecipients))
-        return { ...parsed.data, ...(preparedUpdateArtifact ? { preparedArtifact: preparedUpdateArtifact } : {}),
+        return { ...(preparedUpdateArtifact ? { preparedArtifact: preparedUpdateArtifact } : {}), ...parsed.data,
           ...(secretRecipients ? { secretRecipients } : {}) };
       if (telemetrySave?.success) {
         const saved = telemetrySave.data;
@@ -608,6 +608,8 @@ export function createCliDeploymentActionDeps(params: Readonly<{
       }
       if (actionId !== 'deployments.bindings.set' || !('ok' in parsed.data) || !parsed.data.ok
         || !preparedBindingArtifact) return parsed.data;
+      const savedArtifact = 'preparedArtifact' in parsed.data
+        ? parsed.data.preparedArtifact ?? preparedBindingArtifact : preparedBindingArtifact;
       bindingsPersisted = true;
       if (completeProviderVariables) {
         context.signal?.throwIfAborted();
@@ -623,7 +625,7 @@ export function createCliDeploymentActionDeps(params: Readonly<{
           // The activation spends the same admission and exactly the candidates just accepted by Home.
           const activationBody: DeploymentBindingsSetStorageInputV1 = {
             serverId: bindingsBody.serverId, environmentId: bindingsBody.environmentId, expectedRevision: parsed.data.revision,
-            ...preparedBindingArtifact, referencedSavedSecretRevisions: bindingsBody.referencedSavedSecretRevisions,
+            ...savedArtifact, referencedSavedSecretRevisions: bindingsBody.referencedSavedSecretRevisions,
             grants: [], targetLinkContent: { ...candidate, expectedTargetLinkRevision: candidate.expectedTargetLinkRevision + 1 },
             telemetrySyncAcknowledgement: completed.telemetrySyncAcknowledgement,
           };
@@ -644,7 +646,7 @@ export function createCliDeploymentActionDeps(params: Readonly<{
             return withProviderEffect(failure('outcome_unknown'));
         }
       }
-      return { ...parsed.data, preparedArtifact: preparedBindingArtifact, ...(secretRecipients ? { secretRecipients } : {}),
+      return { ...parsed.data, preparedArtifact: savedArtifact, ...(secretRecipients ? { secretRecipients } : {}),
         ...(providerVariables ? { providerVariables: normalizeProviderVariables(providerVariables, true) } : {}) };
     } catch (caught) {
       const error = caught instanceof HomeTransportFailure ? caught.transport : caught;

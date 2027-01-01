@@ -1,6 +1,7 @@
 import * as React from 'react';
 import type { TeamCredentialResourceSummaryV1 } from '@happier-dev/protocol/teams';
 
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import type { ApprovalActionReference } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 
@@ -45,6 +46,7 @@ type ShareAgainSheetProps = Readonly<{
 /** The source as the approval card names it: an account or a Provider connection of the person's own. A Pool is named with its accounts. */
 function shareSourceReference(source: TeamCredentialResourceSummaryV1['source']): ApprovalActionReference | undefined {
     if (source === null || source.kind === 'connected_pool') return undefined;
+    if (source.kind === 'saved_secret') return { kind: 'savedSecret', id: formatSharedSavedSecretRefV1(source.resourceId) };
     if (source.kind === 'provider_connection') return { kind: 'providerConnection', id: source.connectionId };
     return { kind: 'connectedAccount', id: source.target.account.accountId, service: buildQualifiedPluginContributionKey(source.target.account.service) };
 }
@@ -148,7 +150,7 @@ export function useTeamCredentialShareAgain(input: Readonly<{
         if (!needed || !source) return { kind: 'failed', code: null, message: t('teams.errors.generic') };
         const failed = (code: string | null, message: string | null): ShareAgainResult =>
             ({ kind: 'failed', code, message: message ?? t('teams.errors.generic') });
-        const hostedCandidate = source.kind === 'connected_account' && needed.custodianAccountId === scope.accountId
+        const hostedCandidate = (source.kind === 'connected_account' || source.kind === 'saved_secret') && needed.custodianAccountId === scope.accountId
             && needed.brokerPlacement === null && needed.deliveryPolicy.preferredAllowedModes.includes('brokered') ? source : null;
         // The revision fence binds the audience shown at the press.
         const audience = hostedCandidate && needed.capabilities.manageAudience ? {
@@ -158,7 +160,7 @@ export function useTeamCredentialShareAgain(input: Readonly<{
         } : undefined;
         try {
             const selectedAccountIds: string[] = [];
-            const giveValue = needed.deliveryPolicy.preferredAllowedModes.includes('direct');
+            const giveValue = source.kind === 'connected_account' && needed.deliveryPolicy.preferredAllowedModes.includes('direct');
             const included = (routes: readonly string[]) => routes.includes('brokered') || (giveValue && routes.includes('direct'));
             if (audience && !included(audience.allMembersAllowedRoutes ?? [])
                 && !audience.groupGrants.some(grant => included(grant.allowedRoutes))) {

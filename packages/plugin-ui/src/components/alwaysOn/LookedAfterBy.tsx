@@ -142,7 +142,7 @@ export function resolveLookedAfterByOptions(
     choice: { kind: 'home' },
     label: offer.homeName,
     description: deploy
-      ? t(`${K}.deploy.home`, 'Deploys around the clock, even when your devices are off')
+      ? t(`${K}.deploy.home`, 'Always-On deploys around the clock, even when your devices are off')
       : oneOff
       ? offer.kind === 'selfHosted'
         ? t(`${K}.oneOff.selfHostedHome`, 'Your Home creates and wakes it, even when your devices are off')
@@ -164,7 +164,8 @@ export type LookedAfterByFieldProps = Readonly<{
   offer: AlwaysOnOffer;
   machines: readonly LookedAfterByMachine[];
   canControlPower: boolean;
-  value: LookedAfterByChoice;
+  /** Null until the person chooses: the field then reads "Choose…". */
+  value: LookedAfterByChoice | null;
   onChange: (choice: LookedAfterByChoice) => void;
   alreadyLookedAfterByHome?: boolean;
   disabled?: boolean;
@@ -199,7 +200,7 @@ export function LookedAfterByField(
     }),
     [props.offer, props.machines, props.canControlPower, unit, t, props.alreadyLookedAfterByHome, props.purpose],
   );
-  const selectedId = lookedAfterByChoiceId(props.value);
+  const selectedId = props.value === null ? null : lookedAfterByChoiceId(props.value);
   const chosen = useMemo(() => options.find((option) => option.id === selectedId) ?? null, [options, selectedId]);
   const label = props.label ?? t(`${K}.label`, 'Looked after by');
   const groups = useMemo<MenuGroup[]>(() => {

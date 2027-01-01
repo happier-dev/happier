@@ -98,7 +98,16 @@ export async function readCurrentOwnedDeploymentSavedSecretBrokerEntry(
     return entry && { entry, resourceRevision };
 }
 
+export async function readOwnedDeploymentSavedSecretBrokerShare(account: LazyActionAccountContext, pin: BrokerSavedSecretPin, signal?: AbortSignal) {
+    return openOwnedDeploymentSavedSecretBrokerShare(account, pin, await readSelectedDeploymentSavedSecret(account, pin, signal), signal);
+}
+
 export async function openOwnedDeploymentSavedSecretBrokerEntry(account: LazyActionAccountContext, pin: BrokerSavedSecretPin, resource: SavedSecretResourceMaterialV1 | undefined, signal?: AbortSignal,
+    admittedEncryption?: Awaited<ReturnType<LazyActionAccountContext['resolveAccountEncryption']>>) {
+    return (await openOwnedDeploymentSavedSecretBrokerShare(account, pin, resource, signal, admittedEncryption))?.entry ?? null;
+}
+
+async function openOwnedDeploymentSavedSecretBrokerShare(account: LazyActionAccountContext, pin: BrokerSavedSecretPin, resource: SavedSecretResourceMaterialV1 | undefined, signal?: AbortSignal,
     admittedEncryption?: Awaited<ReturnType<LazyActionAccountContext['resolveAccountEncryption']>>) {
     const { resourceId, resourceRevision: expectedRevision } = pin;
     signal?.throwIfAborted();
@@ -119,14 +128,14 @@ export async function openOwnedDeploymentSavedSecretBrokerEntry(account: LazyAct
             : dataKey && openSavedSecretResourceStoredContentV1({ mode, resourceId, storedContent, resourceDataKey: dataKey });
         const entry = readSavedSecretBrokerEntry(content);
         const ref = entry?.signedEntry.entry.ref;
-        if (!entry || !ref || !('savedSecret' in ref) || ref.savedSecret !== resourceId) {
+        if (!content || !entry || !ref || !('savedSecret' in ref) || ref.savedSecret !== resourceId) {
             return deploymentSavedSecretBrokerFailure('broker_signer_unavailable');
         }
         const expected = pin.consent === undefined ? HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1 : pin.consent;
         if (expected && readBrokerSavedSecretConsentV1(ref).purpose !== expected.purpose) {
             return deploymentSavedSecretBrokerFailure('hosted_worker_use_not_allowed');
         }
-        return entry;
+        return { entry, name: content.name };
     } finally { dataKey?.fill(0); }
 }
 

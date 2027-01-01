@@ -690,6 +690,12 @@ export function previewRuntimeUnavailableMessage(reason: PreviewRuntimeUnavailab
   }
 }
 
+/** A Team's platform deployed without a Machine: the Home refuses its logs and variable changes to everybody. */
+export function isTeamPlatformWithoutMachine(detail: Pick<DeploymentEnvironmentReadDetailV1, 'environment' | 'runtimeTargetLink'> | null | undefined): boolean {
+  return detail?.environment.controllerMachineId === null && detail.environment.owner.kind === 'team'
+    && detail.runtimeTargetLink?.source.kind === 'plugin';
+}
+
 export function readHostedDeploymentTarget(
   detail: Pick<DeploymentEnvironmentReadDetailV1, 'environment' | 'runtimeTargetLink' | 'targetLinks' | 'hostedBrokerEntry'> | null | undefined,
   targetLinkId = detail?.runtimeTargetLink?.id,

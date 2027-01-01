@@ -36,6 +36,7 @@ import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { BrokerSignInRequestV1Schema, createBrokerOAuthActivationSigningInputV1, sealBrokerAnswerV1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
 import { brokerDigestSchemaV1 } from '@happier-dev/protocol/broker/brokerEntryV1';
 import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
+import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, isDeploymentHostedEffectActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import {
@@ -48,7 +49,6 @@ import { WorkflowCheckReadingV1Schema } from '@happier-dev/protocol/workflows/wo
 import { isJsonObject, type JsonObject, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { TEAM_CREDENTIAL_BROKER_SHARE_VALUE_ACTION_ID_V1 } from '@happier-dev/protocol/teams/credentials/actionIdsV1';
 import { TeamCredentialBrokerShareValueInputV1Schema } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
-import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { z } from 'zod/mini';
 import { isPluginError } from '@happier-dev/protocol/plugins/errorPredicate';
 import { readHostedBrokerContributions, type HostedBrokerOperatorOptions } from '@/app/plugins/readHostedBrokerContributions';
@@ -190,7 +190,7 @@ type BrokerJobSettings = Readonly<{
     analyticsHomeId?: string;
     databaseEnv?: NodeJS.ProcessEnv;
     hostedContributions: readonly HostedBrokerContribution[];
-    webhook?: Pick<ReturnType<typeof createPrivateDeploymentPress>, 'dispatchWebhook' | 'runHostedPush' | 'supportsWebhookEvent' | 'drainWebhookEffects'>;
+    webhook?: Pick<ReturnType<typeof createPrivateDeploymentPress>, 'dispatchWebhook' | 'runHostedPush' | 'supportsWebhookEvent' | 'drainWebhookEffects' | 'personPress'>;
     slackWebhook?: Readonly<{ opaqueRouteId: string; signingSecret: string }>;
     runBuiltInPress?: (job: BrokerJobV1, request: FastifyRequest, reply: FastifyReply, fetchProvider: OutboundIdentityFetch['fetch'],
         readCredential: MaterializeBrokerPersonalSessionCredential) => Promise<unknown> | undefined;
@@ -204,9 +204,11 @@ type BrokerJobSettings = Readonly<{
 export function readBrokerSignedPressDigest(job: BrokerJobV1, signedInput?: Uint8Array): string | undefined {
     const { request, signature } = job.press;
     if (computeActionInputApprovalDigestV1(request.actionId, job.input) !== request.inputDigest) return undefined;
-    return computeCanonicalDomainSeparatedDigest('happier:broker:signed-press:v1', [
-        signedInput ?? createBrokerPressSigningInputV1(request, job.sealedInput), signature,
-    ]);
+    return computeBrokerPressSignatureDigest(signedInput ?? createBrokerPressSigningInputV1(request, job.sealedInput), signature);
+}
+
+export function computeBrokerPressSignatureDigest(signingInput: Uint8Array, signature: string): string {
+    return computeCanonicalDomainSeparatedDigest('happier:broker:signed-press:v1', [signingInput, signature]);
 }
 
 /** Admit an already parsed press before either the read or the effectful path opens an entry. */
@@ -234,6 +236,8 @@ export async function admitBrokerPress(input: Readonly<{
     const digests = request.entries.map(pin => pin.entryDigest);
     const entries = await store.readEntries(digests).catch(() => undefined);
     if (!entries || entries.length !== digests.length) return brokerUnavailable();
+    if (permission && 'answerKey' in permission && entries.some(({ scope }) => 'savedSecret' in scope.ref)
+        && (!isDeploymentHostedEffectActionIdV1(request.actionId) || entries.length !== 1)) return brokerUnavailable();
     if (entries.some(({ scope }) => scope.homeId !== request.homeId || scope.brokerId !== request.brokerId)) return signerUnavailable();
     const first = entries[0]!;
     if (entries.some(entry => entry.withdrawn && !entry.scope.ownerSigningPublicKey)) return withdrawn();
@@ -876,6 +880,10 @@ export function registerPrivateBrokerJobRoutes(
             if (loadMedia) return reply.code(403).send(brokerUnavailable());
             const result = await runBrokerAutomaticMachineRepair(store, settings, payload, closing.signal);
             return reply.code(result.ok ? 200 : 409).send(result);
+        }
+        if (delegated && isDeploymentHostedEffectActionIdV1(scope.actionId)) {
+            return settings.webhook?.personPress(payload, request, reply, outbound.fetch)
+                ?? reply.code(403).send(brokerUnavailable());
         }
         if (scheduled && scope.actionId === HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1) {
             return loadMedia ? reply.code(403).send(brokerUnavailable()) : executeDataViewDelivery(payload, request, reply);

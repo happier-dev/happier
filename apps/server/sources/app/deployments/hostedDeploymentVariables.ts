@@ -202,7 +202,7 @@ export async function setHostedDeploymentVariables(accountId: string, authentica
         if (row.revision !== expectedRevision) {
             return deploymentFailure('deployment_conflict');
         }
-        const selected = await readHostedDeploymentRoleTargetInTx(tx, accountId, loaded, targetLinkId, 'variables.sync');
+        const selected = await readHostedDeploymentRoleTargetInTx(tx, accountId, loaded, targetLinkId, 'variables.sync', authentication);
         if (!selected.ok) return selected;
         if (selected.link.revision !== expectedTargetLinkRevision) return deploymentFailure('deployment_conflict');
         const previous = await readPlainDeploymentEnvironmentContentInTx(tx, accountId, admission.owner, row);
@@ -266,7 +266,7 @@ export async function readHostedDeploymentVariables(accountId: string, authentic
         const loaded = await loadDeploymentEnvironmentInTx(tx, accountId, serverId, environmentId, authentication);
         if (!loaded.ok) return loaded;
         if (!canAdmitHostedDeployment(loaded.admission.owner, accountId, authentication)) return deploymentFailure('deployment_access_denied');
-        const selected = await readHostedDeploymentRoleTargetInTx(tx, accountId, loaded, targetLinkId, 'variables.read');
+        const selected = await readHostedDeploymentRoleTargetInTx(tx, accountId, loaded, targetLinkId, 'variables.read', authentication);
         if (!selected.ok) return selected;
         const operands = variableAddress(serverId, loaded, selected);
         if (brokerJob) {

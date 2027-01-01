@@ -110,6 +110,8 @@ export function sourceKindLabel(source: TeamCredentialSourceBindingV1 | TeamCred
             return t('teams.credentials.source.connectedAccount');
         case 'provider':
             return t('teams.credentials.source.providerConnection');
+        case 'saved_secret':
+            return t('secrets.catalog.unavailableName');
     }
 }
 
@@ -433,6 +435,7 @@ export function credentialDirectExportFailureMessage(
     support?: TeamCredentialResourceSummaryV1['directExportSupport'],
     source?: TeamCredentialSourceBindingV1 | null,
 ): string | undefined {
+    if (source?.kind === 'saved_secret') return t('teams.credentials.share.deployKeyUse');
     if (support === 'unsupported') return credentialBrokeredSourceUseMessage(source?.kind === 'connected_account'
         ? source.target.account.service : source?.kind === 'connected_pool' ? source.target.service : undefined)
         ?? t('teams.credentials.edit.directUnsupported');

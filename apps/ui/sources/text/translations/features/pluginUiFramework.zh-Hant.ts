@@ -46,7 +46,7 @@ export const pluginUiFramework = {
         alwaysOnLookedAfterByMachineOffline: "離線 · 檢查等待其恢復",
         alwaysOnLookedAfterByDeployMachine: "在線時負責部署",
         alwaysOnLookedAfterByDeployMachineOffline: "離線 · 部署等待其恢復",
-        alwaysOnLookedAfterByDeployHome: "全天候部署，即使你的裝置已關閉",
+        alwaysOnLookedAfterByDeployHome: "Always-On 全天候部署，即使你的裝置已關閉",
         alwaysOnLookedAfterByOneOffMachine: "{machine} 在線時負責建立和喚醒",
         alwaysOnLookedAfterByOneOffMachineOffline: "離線 · {machine} 恢復後建立",
         alwaysOnLookedAfterByOneOffHome: "全天候建立和喚醒，即使你的裝置已關閉",

@@ -33,7 +33,7 @@ import { DEPLOYMENT_HOSTED_TELEMETRY_SET_HTTP_PATH_V1, DeploymentHostedTelemetry
 import { MachineDeploymentReferencesInputV1Schema, MachineDeploymentReferencesPageV1Schema } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
-import { createDeploymentEnvironment, updateDeploymentEnvironmentInTx,
+import { createDeploymentEnvironment, DeploymentPreparedEnvironmentContentError, updateDeploymentEnvironmentInTx,
     setDeploymentEnvironmentBindingsInTx, setDeploymentEnvironmentTemplateInTx, setDeploymentEnvironmentBackupInTx, setDeploymentHostedTelemetryInTx,
     DeploymentEnvironmentCreationError, deploymentWriteIsolationLevel } from '@/app/deployments/deploymentEnvironmentService';
 import { linkDeploymentTargetInTx } from '@/app/deployments/deploymentTargetLinkService';
@@ -104,7 +104,8 @@ function status(result: { ok: boolean; error?: string }) {
         : result.error === 'quota_exceeded' || result.error === 'hosted_ingress_events_limit' ? 413 : 400;
 }
 
-function projectTelemetryAssignmentConflict(error: unknown) {
+function projectDeploymentEnvironmentWriteFailure(error: unknown) {
+    if (error instanceof DeploymentPreparedEnvironmentContentError) return error.failure;
     if (error instanceof DeploymentTelemetryAssignmentConflictError) {
         return { ok: false as const, error: 'telemetry_bearer_in_use' as const };
     }
@@ -339,7 +340,7 @@ export function registerDeploymentRoutes(app: Fastify, hostedAnalytics?: Pick<Re
         const execution = readDeploymentExecutionEffectFromRequest(request);
         const result = await inTx(tx => updateDeploymentEnvironmentInTx(tx, request.userId, request.body,
             readTeamOperationAuthenticationFromRequest(request), 'environment', undefined, undefined,
-            execution?.binding), { isolationLevel: deploymentWriteIsolationLevel() });
+            execution?.binding), { isolationLevel: deploymentWriteIsolationLevel() }).catch(projectDeploymentEnvironmentWriteFailure);
         return reply.code(status(result)).send(result);
     });
     app.post('/v1/deployments/environments/:environmentId/controller', {
@@ -424,7 +425,7 @@ export function registerDeploymentRoutes(app: Fastify, hostedAnalytics?: Pick<Re
         const result = await inTx(tx => setDeploymentEnvironmentBindingsInTx(tx, request.userId, input,
             authentication, readDeploymentExecutionBindingFromRequest(request) ?? undefined), {
                 isolationLevel: deploymentWriteIsolationLevel(),
-            }).catch(projectTelemetryAssignmentConflict);
+            }).catch(projectDeploymentEnvironmentWriteFailure);
         return reply.code(status(result)).send(result);
     });
     app.post('/v1/deployments/environments/:environmentId/template', {
@@ -434,7 +435,7 @@ export function registerDeploymentRoutes(app: Fastify, hostedAnalytics?: Pick<Re
     }, async (request, reply) => {
         if (request.validationError || request.params.environmentId !== request.body.environmentId) return reply.code(400).send(invalid);
         const result = await inTx(tx => setDeploymentEnvironmentTemplateInTx(tx, request.userId, request.body,
-            readTeamOperationAuthenticationFromRequest(request)), { isolationLevel: deploymentWriteIsolationLevel() });
+            readTeamOperationAuthenticationFromRequest(request)), { isolationLevel: deploymentWriteIsolationLevel() }).catch(projectDeploymentEnvironmentWriteFailure);
         return reply.code(status(result)).send(result);
     });
     app.post('/v1/deployments/environments/:environmentId/backup', {
@@ -444,7 +445,7 @@ export function registerDeploymentRoutes(app: Fastify, hostedAnalytics?: Pick<Re
     }, async (request, reply) => {
         if (request.validationError || request.params.environmentId !== request.body.environmentId) return reply.code(400).send(invalid);
         const result = await inTx(tx => setDeploymentEnvironmentBackupInTx(tx, request.userId, request.body,
-            readTeamOperationAuthenticationFromRequest(request)), { isolationLevel: deploymentWriteIsolationLevel() });
+            readTeamOperationAuthenticationFromRequest(request)), { isolationLevel: deploymentWriteIsolationLevel() }).catch(projectDeploymentEnvironmentWriteFailure);
         return reply.code(status(result)).send(result);
     });
     app.post('/v1/deployments/environments', { preHandler: [app.authenticate, deploymentNewWorkFeatureGate], config: { allowApiToken: true }, attachValidation: true,
@@ -669,7 +670,7 @@ export function registerDeploymentRoutes(app: Fastify, hostedAnalytics?: Pick<Re
                 () => { stopAccepted = true; }, app.forwardManagedPluginWebhookToMachine);
             return { result, stopAccepted };
         }, { isolationLevel: 'ReadCommitted' }).catch(error => ({
-            result: projectTelemetryAssignmentConflict(error), stopAccepted: false,
+            result: projectDeploymentEnvironmentWriteFailure(error), stopAccepted: false,
         }));
         if (binding?.actionId === DEPLOYMENT_CANCEL_ACTION_ID_V1 && stopAccepted && result.ok)
             reply.header(DEPLOYMENT_STOP_ACCEPTED_HEADER_V1, '1');

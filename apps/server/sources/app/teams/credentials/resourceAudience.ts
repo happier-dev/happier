@@ -2,7 +2,7 @@ import { readDeploymentCredentialCustody } from '@/app/deployments/privateBroker
 import { readComputeProviderSlotsInTx } from '@/app/sandboxes/homeComputeProviderStorage';
 import { withdrawTeamComputeStartPermissionsAfterCommit } from '@/app/sandboxes/teamComputeStartPermissions';
 
-import { projectTeamCredentialBrokerAccountSource } from './sourceResolution';
+import { projectTeamCredentialBrokerPersonSource } from './sourceResolution';
 import {
     brokerPermissionWithdrawalRowSelect, readStoredTeamCredentialBrokerPermission, removeTeamCredentialRecipientRowsInTx,
     type TeamCredentialBrokerWithdrawalRow,
@@ -422,7 +422,7 @@ export async function setTeamCredentialAudienceInTx(
         if (requestsDirect && currentSource.directExportFailure) {
             return { ok: false, error: currentSource.directExportFailure.code, message: currentSource.directExportFailure.message };
         }
-        hostedBroker = needsHostedSource && projectTeamCredentialBrokerAccountSource(currentSource) !== null;
+        hostedBroker = needsHostedSource && projectTeamCredentialBrokerPersonSource(currentSource) !== null;
     }
     const currentGroupGrants = await tx.teamCredentialGroupGrant.findMany({
         where: { resourceId: resource.id },

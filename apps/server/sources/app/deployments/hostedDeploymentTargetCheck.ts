@@ -33,9 +33,12 @@ export async function readHostedDeploymentTarget({ brokerJob, ...input }: Deploy
     const target = readPlatformDeploymentTarget(key);
     // The Saved Secret open records Home Activity before the provider call.
     const prepared = await inTx(async tx => {
-        const admitted = await mintDeploymentTargetCheckSecretUseInTx(tx, {
-            ...input, requesterAccountId, requestId, authentication, reportCheckSignerUnavailable: !('fieldPath' in input),
-        });
+        const scope = { ...input, requesterAccountId, authentication };
+        const admitted = brokerJob
+            ? await readHostedTargetCheckScopeInTx(tx, scope, { privateBroker: true })
+            : await mintDeploymentTargetCheckSecretUseInTx(tx, {
+                ...scope, requestId, reportCheckSignerUnavailable: !('fieldPath' in input),
+            });
         if (!admitted.ok) return admitted;
         const repository = readProjectSourceRepositoryIdentityV1(admitted.repository);
         if (!repository) return { ok: false as const, error: 'repository_required' };
@@ -69,6 +72,7 @@ export async function readHostedDeploymentTarget({ brokerJob, ...input }: Deploy
                 return result.result;
             } };
         }
+        if (!('use' in admitted)) return { ok: false as const, error: 'broker_signer_unavailable' };
         const adapter = await prepareHostedApiDeploymentTargetRead(tx, admitted.use, key, operation, signal);
         return adapter.ok ? { ...adapter, owner: admitted.owner } : adapter;
     });
@@ -114,7 +118,7 @@ export async function readBrokerHostedDeploymentTarget(input: DeploymentBrokerIn
     }
     const scope = { serverId: request.homeId, projectSourceId: request.projectSourceId,
         ...(input.environmentId === undefined ? {} : { environmentId: input.environmentId }) };
-    const metadata = await inReadSnapshot(tx => readHostedTargetCheckScopeInTx(tx, { ...scope, requesterAccountId, authentication }));
+    const metadata = await inReadSnapshot(tx => readHostedTargetCheckScopeInTx(tx, { ...scope, requesterAccountId, authentication }, { privateBroker: true }));
     if (!metadata.ok) return failure(metadata.error);
     if (!metadata.source || metadata.source.revision !== request.sourceRevision) return failure('resource_changed');
     const inspection = await submitPrivateBrokerOperation(signed, DeploymentTargetCheckResultV1Schema, signal);
@@ -138,7 +142,7 @@ async function projectHostedTargetAssociation(inspection: DeploymentTargetCheckR
         }, authentication),
         async providerIdentities(links) {
             const reads = await readPlainDeploymentContentsInTx(tx, requesterAccountId,
-                links.map(reference => plainDeploymentTargetLinkReadInput(owner, reference, 'read')));
+                links.map(reference => plainDeploymentTargetLinkReadInput(owner, reference, 'read')), authentication);
             return reads.map(read => {
                 if (!read.ok || !read.content?.providerIdentity) {
                     throw createActionExecuteFailureError(failure(read.ok ? 'deployment_content_unavailable' : read.error));

@@ -97,7 +97,7 @@ import type { createDeploymentActions, DeploymentUiInspectPlatformTargetResult }
 import { isJsonObject, projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { DeploymentSourceMethodChoice } from './DeploymentSourceMethodChoice';
 import { DeploymentPrivateVercelSheet } from './DeploymentPrivateVercelSheet';
-import { canSendHostedDeploymentVariables, deploymentNeedsMachine, useDeploymentCustody } from './useDeploymentCustody';
+import { canSendHostedDeploymentVariables, deploymentNeedsMachine, privateDeploymentCheckUnavailable, useDeploymentCustody } from './useDeploymentCustody';
 import { DeploymentPlatformInspectState } from './DeploymentPlatformInspectState';
 import {
   buildPlatformTargetDraft,
@@ -123,7 +123,6 @@ import {
 import { managedDataTargets } from './managedData';
 import { useActionFieldCreation } from '@/components/sessions/actions/useActionFieldCreation';
 
-import { readInstalledBrokerClient } from '@/sync/runtime/installedBrokerClient';
 import { DeploymentHostedCredentialField } from './DeploymentHostedCredentialField';
 
 
@@ -158,6 +157,8 @@ export type DeploymentPlatformTargetSheetInput = Readonly<{
   name: string;
   environment: PlatformLinkEnvironment & Readonly<{ id: string; revision: number }>;
   ownerAccountId: string;
+  /** The Team that owns the Environment. */
+  teamId?: string;
   lifetime: ServerAccountScopeLifetime;
   actions: DeploymentPlatformLinkActions;
   /** A held approval continues on the page's one approval handle. */
@@ -447,8 +448,10 @@ export function DeploymentPlatformTargetEditor(
   const [selectedMethod, setSourceMethod] = React.useState<DeploymentSourceMethodV1>('gitIntegration');
   const folderSource = sourceKind === 'folder';
   const desiredMethod = folderSource ? 'upload' : props.sourceMethod;
-  const hostMethod = desiredMethod !== undefined && target?.sourceMethods.includes(desiredMethod) ? desiredMethod : undefined;
-  const sourceMethod = hostMethod ?? (target?.sourceMethods.includes(selectedMethod) ? selectedMethod : target?.sourceMethods[0]);
+  const sourceMethods: readonly DeploymentSourceMethodV1[] | undefined = hosted
+    ? target?.sourceMethods.filter(method => method === 'gitIntegration') : target?.sourceMethods;
+  const hostMethod = desiredMethod !== undefined && sourceMethods?.includes(desiredMethod) ? desiredMethod : undefined;
+  const sourceMethod = hostMethod ?? (sourceMethods?.includes(selectedMethod) ? selectedMethod : sourceMethods?.[0]);
   const [platformMenuOpen, setPlatformMenuOpen] = React.useState(false);
   const [account, setAccount] =
     React.useState<QualifiedConnectedAccountRef | null>(null);
@@ -1156,8 +1159,8 @@ export function DeploymentPlatformTargetEditor(
   const awaitingNotice = (props.presentation === 'card' || needsGitInspection) && noticeKey !== null && currentNotice === null;
   const waitingOnRead = Boolean(connectionPending || firstConnection.awaitingPublication || awaitingNotice || (draft && reservedResource)
     || (autoCheck && busy === 'check'));
-  const privateCheckUnavailable = readInstalledBrokerClient() === null ? t('projects.deployments.platformLink.brokerPilot.nativeOnly')
-    : cloudHome ? t('projects.deployments.platformLink.brokerPilot.grantPinUnavailable') : null;
+  const privateCheckReason = privateDeploymentCheckUnavailable(cloudHome);
+  const privateCheckUnavailable = privateCheckReason === null ? null : t(privateCheckReason);
   const privateCheck = t('projects.deployments.platformLink.brokerPilot.check');
   const waitingFor = !onWaitingForChange || !target || (create ? createIntentReady && !awaitingNotice : ready || recoveryReady) ? null
     : privateCustody ? privateDraftRefusal ?? (brokerTarget ? privateCheckUnavailable ?? privateCheck : null)
@@ -1372,7 +1375,7 @@ export function DeploymentPlatformTargetEditor(
   ) : hosted ? (
     <DeploymentHostedCredentialField key={target.key} lifetime={props.lifetime} platform={target.title}
       value={hostedCredential} onChange={chooseHostedCredential} disabled={busy !== null || reviewingCreate}
-      brokerCustody={signedSavedSecrets} checkRefused={outcome?.kind === 'refused' || outcome?.kind === 'needsGitAccess'} />
+      teamId={props.teamId} brokerCustody={signedSavedSecrets} checkRefused={outcome?.kind === 'refused' || outcome?.kind === 'needsGitAccess'} />
   ) : (
     <ConnectedAccountPurposeTargetChooser
       key={`${target.key}:${buildQualifiedPluginContributionKey(form!.service)}`}
@@ -1548,8 +1551,8 @@ export function DeploymentPlatformTargetEditor(
           {create && !outcomeUnknown && props.environment.controllerMachineId && !card ? <Item mode="info" testID="project-deployments.platform.controller"
             title={t(provisioned ? 'projects.deployments.platformLink.finishLinkingOnMachine' : 'projects.deployments.platformLink.createOnMachine')} detail={controllerLabel ?? props.environment.controllerMachineId} /> : null}
           {card && !privateCustody ? null : accountChooser}
-          {!privateCustody && !create && !hostMethod && sourceMethod && !connectionNeeded ? <DeploymentSourceMethodChoice
-            methods={target.sourceMethods}
+          {!privateCustody && !create && !hostMethod && sourceMethods && sourceMethod && !connectionNeeded ? <DeploymentSourceMethodChoice
+            methods={sourceMethods}
             value={sourceMethod}
             disabled={busy !== null || reviewingCreate}
             testID="project-deployments.platform.sourceMethod"

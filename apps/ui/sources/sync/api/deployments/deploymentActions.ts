@@ -18,7 +18,7 @@ import { projectAccountEncryptionIdentity } from '@happier-dev/sync-client';
 import { deriveDeploymentTargetLinkIdV1, DeploymentHostedStopIntentV1Schema, projectHostedDeploymentOperationV1, projectHostedDeploymentRoleAddressV1, projectHostedDeploymentSourceIntentV1, type HostedDeploymentBrokerEntryV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import { createDeploymentSecretsSavedForRefusalV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { prepareInstalledBrokerPress, signInstalledDeploymentTargetClaim, verifyInstalledDeploymentTargetClaim, type InstalledBrokerJobAuthority, type SelectedBrokerEntry } from '@/sync/ops/actions/actionAccountAutomationArming';
-import { resolveUiDeploymentBrokerCustody } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
+import { createBoundUiConnectedAccountBroker, resolveUiDeploymentBrokerCustody } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
 import { openOwnedDeploymentSavedSecretBrokerEntry, readHostedDeploymentSavedSecretCustody, readOwnedDeploymentSavedSecretBrokerEntry } from '@/sync/ops/settings/deploymentSavedSecretBroker';
 import type { ArtifactHttpReadV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { DeploymentObservationGetInputV1Schema, DeploymentEnvironmentListInputV1Schema, DeploymentEnvironmentListResultV1Schema, DeploymentEnvironmentListWithArtifactsInputV1Schema,
@@ -81,7 +81,8 @@ import { createProjectSourceActionDeps } from '@/sync/api/projects/projectSource
 import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { preparePrivateBrokerDeploymentEffect, preparePrivateBrokerOperation, type PrivateBrokerOperationIntent, type ReviewedPrivateBrokerSource } from '@/sync/ops/actions/actionAccountAutomationArming';
-import { isPrivateBrokerCredentialResourceId } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
+import { isPrivateBrokerCredentialResourceId, type DeploymentHostedCredentialPinV1 } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
+import type { BrokerPersonJobV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { privateDeploymentEnrollmentKey, privateDeploymentEnrollments } from './privateDeploymentEnrollment';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { readInstalledBrokerClient } from '@/sync/runtime/installedBrokerClient';
@@ -444,8 +445,13 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
             ? resolveUiDeploymentBrokerCustody(account, context.signal) : undefined;
         const previewBroker = nativePreview && custody?.kind === 'bound' ? custody.broker : null;
         const includeHostedBrokerEntry = requestsBrokerEntry && custody?.kind === 'bound';
-        const usesSavedKey = hostedCredential && !isPrivateBrokerCredentialResourceId(hostedCredential.resourceId);
-        if (usesSavedKey && custody?.kind === 'unbound') return failure('broker_signer_unavailable');
+        // Another person's key is used only through their share with the Team, which the present person signs.
+        // Without one the Home says so, and its answer passes through.
+        const credentialOwner = hostedReview?.claim.credentialPrincipal;
+        const othersCredential = credentialOwner?.kind === 'account' && credentialOwner.accountId !== account.accountId;
+        const usesSavedKey = hostedCredential && !othersCredential && !isPrivateBrokerCredentialResourceId(hostedCredential.resourceId);
+        const sharedCredential = othersCredential && hostedCredential?.teamCredentialResourceId ? hostedCredential : undefined;
+        if ((usesSavedKey || sharedCredential) && custody?.kind === 'unbound') return failure('broker_signer_unavailable');
         const installedAuthority = { homeId: account.serverIdentityId, accountId: account.accountId, credentials: account.credentials,
             isCurrent: () => account.accountLifetime.isCurrent() && !context.signal?.aborted };
         const approvedTarget = pushApproval && hostedIntent && hostedCredential
@@ -488,7 +494,11 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
             }
             if (custody?.kind === 'bound' && stopCredential && !isPrivateBrokerCredentialResourceId(stopCredential.resourceId)) {
                 const { broker } = custody;
-                const entry = await readOwnedDeploymentSavedSecretBrokerEntry(account, stopCredential, context.signal);
+                const entry = await readOwnedDeploymentSavedSecretBrokerEntry(account, stopCredential, context.signal).catch(error => {
+                    // Another person's key has no proof here. The Home decides whether this deploy can still be stopped.
+                    if (parseActionExecuteFailure(error)?.errorCode === 'resource_not_found') return null;
+                    throw error;
+                });
                 if (entry) {
                     if (readInstalledBrokerClient() === null || account.credentialAuthorityKind !== 'account' || context.authority !== 'present_user') {
                         return failure('broker_signer_unavailable');
@@ -506,7 +516,46 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
             }
             body = DeploymentCancelTransitionInputV1Schema.parse({ ...receipt, kind: 'cancel', brokerJob: stopJob });
         }
-        if (hostedIntent && hostedCredential && isPrivateBrokerCredentialResourceId(hostedCredential.resourceId)) {
+        /** The exact operands the Home projects again at admission. */
+        const projectReviewedOperation = (operationId: string) => {
+            if (!hostedIntent || !hostedReview) return null;
+            const { environmentRevision, targetLinkRevision, claim, target, source, priorDeployment } = hostedReview;
+            const common = { serverId: transportInput.serverId, environmentId: hostedIntent.environmentId,
+                targetLinkId: hostedIntent.targetLinkId, actionOperationId: operationId, environmentRevision, targetLinkRevision, claim };
+            const operation = 'deploymentId' in hostedIntent
+                ? priorDeployment?.deploymentId === hostedIntent.deploymentId
+                    ? projectHostedDeploymentOperationV1({ ...common, role: 'rollback', priorDeployment })
+                    : null
+                : source && projectHostedDeploymentOperationV1({ ...common, role: 'deploy',
+                    sourceIntent: projectHostedDeploymentSourceIntentV1({
+                        source, target, preparedBranch: claim.preparedNative?.gitBranch,
+                        branch: 'branch' in hostedIntent ? hostedIntent.branch : undefined,
+                        commitSha: 'commitSha' in hostedIntent ? hostedIntent.commitSha : undefined,
+                    }),
+                });
+            return operation ? projectNativeJsonValueForTransport({ target, ...operation }) : null;
+        };
+        if (hostedIntent && othersCredential) {
+            const permission = sharedCredential && custody?.kind === 'bound'
+                ? await readSharedDeploymentPermission(custody.broker, hostedIntent, sharedCredential, context) : null;
+            if (permission && !permission.ok) return permission;
+            const operationId = hostedIntent.requestKey ?? context.actionRequestId ?? (permission ? randomUUID() : undefined);
+            let brokerJob: BrokerPersonJobV1 | undefined;
+            if (permission && operationId && (actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 || actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1)) {
+                const operands = projectReviewedOperation(operationId);
+                if (!operands) return failure('deployment_conflict');
+                const press = await permission.value.preparePress({ actionId, input: operands, operationId, sessionId: null }).catch(sharedKeyRefusal);
+                if (!('job' in press)) return press;
+                press.close();
+                account.assertCurrent();
+                brokerJob = press.job;
+            }
+            const { brokerReview: _review, hostedReview: _hostedReview, ...request } = { brokerReview: undefined, hostedReview: undefined, ...hostedIntent };
+            const admission = { ...request, serverId: transportInput.serverId, requestKey: operationId,
+                ...(brokerJob ? { brokerJob } : {}) };
+            body = actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 ? DeploymentHostedDeployAdmissionInputV1Schema.parse(admission)
+                : DeploymentHostedRollbackAdmissionInputV1Schema.parse(admission);
+        } else if (hostedIntent && hostedCredential && isPrivateBrokerCredentialResourceId(hostedCredential.resourceId)) {
             const review = 'brokerReview' in hostedIntent ? hostedIntent.brokerReview : undefined;
             if (!review || readInstalledBrokerClient() === null || context.surface !== 'ui' || context.authority !== 'present_user'
                 || context.actionCaller?.kind !== 'host' || account.credentialAuthorityKind !== 'account'
@@ -564,24 +613,11 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
             }
             if (!entry) return failure('broker_signer_unavailable');
             const operationId = hostedIntent.requestKey ?? context.actionRequestId ?? randomUUID();
-            const { environmentRevision, targetLinkRevision, claim, target, source, priorDeployment } = hostedReview;
-            const common = { serverId: transportInput.serverId, environmentId: hostedIntent.environmentId,
-                targetLinkId: hostedIntent.targetLinkId, actionOperationId: operationId, environmentRevision, targetLinkRevision, claim };
-            const operation = 'deploymentId' in hostedIntent
-                ? priorDeployment?.deploymentId === hostedIntent.deploymentId
-                    ? projectHostedDeploymentOperationV1({ ...common, role: 'rollback', priorDeployment })
-                    : null
-                : source && projectHostedDeploymentOperationV1({ ...common, role: 'deploy',
-                    sourceIntent: projectHostedDeploymentSourceIntentV1({
-                        source, target, preparedBranch: claim.preparedNative?.gitBranch,
-                        branch: 'branch' in hostedIntent ? hostedIntent.branch : undefined,
-                        commitSha: 'commitSha' in hostedIntent ? hostedIntent.commitSha : undefined,
-                    }),
-                });
-            if (!operation) return failure('deployment_conflict');
+            const operands = projectReviewedOperation(operationId);
+            if (!operands) return failure('deployment_conflict');
             const brokerJob = await prepareInstalledBrokerPress(authority, {
                 brokerId: custody.broker.pin.brokerId, proofLifetimeMs: custody.broker.pin.proofLifetimeMs, operationId,
-                entries: [entry], actionId, input: projectNativeJsonValueForTransport({ target, ...operation }),
+                entries: [entry], actionId, input: operands,
             });
             account.assertCurrent();
             if (!brokerJob) return failure('broker_signer_unavailable');
@@ -702,6 +738,30 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
             ...(response.failure.effectAttempted === undefined ? {} : { effectAttempted: response.failure.effectAttempted }),
             ...(response.failure.details === undefined ? {} : { details: response.failure.details }) };
         return response.value;
+    }
+    const sharedKeyRefusal = (error: unknown): ActionExecuteFailure => {
+        const refusal = parseActionExecuteFailure(error);
+        if (!refusal) throw error;
+        return refusal;
+    };
+    /** The Team's share of the key this Environment deploys with, held by the present person. Null leaves the cause to the Home. */
+    async function readSharedDeploymentPermission(broker: VariablesBroker, { serverId, environmentId }: Readonly<{ serverId: string; environmentId: string }>,
+        credential: DeploymentHostedCredentialPinV1, context: ActionExecutorContext) {
+        if (readInstalledBrokerClient() === null || account.credentialAuthorityKind !== 'account' || context.authority !== 'present_user') {
+            return failure('broker_signer_unavailable');
+        }
+        const read = await storage(DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, { serverId, environmentId }, context);
+        if (isDeploymentActionFailure(read)) return read;
+        const current = DeploymentEnvironmentGetResultV1Schema.parse(read);
+        if (!current.ok) return failure(current.error);
+        const { owner } = current.environment;
+        if (owner.kind !== 'team') return null;
+        const value = await createBoundUiConnectedAccountBroker(broker).readSavedDeploymentPermission(owner.teamId, credential).catch(error => {
+            const refusal = sharedKeyRefusal(error);
+            // The share no longer fits the linked key. The Home names which of the two changed.
+            return refusal.errorCode === 'broker_operation_unavailable' ? null : refusal;
+        });
+        return value && 'errorCode' in value ? value : value && { ok: true as const, value };
     }
     const readEnvironmentController = async ({ serverId, environmentId }: Readonly<{ serverId: string; environmentId: string }>, context: ActionExecutorContext,
         action?: Readonly<{ actionId: string; input: unknown }>) => {

@@ -10,7 +10,8 @@ import { AutomationTriggerIdSchema, AutomationTriggerRevisionSchema } from '../a
 import { ACCOUNT_ML_DSA_65_SIGNATURE_BYTES } from '../crypto/accountMlDsa65WireSizes.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
-import { DeploymentIdentifierV1Schema, DeploymentTimestampV1Schema } from '../deployments/deploymentIdentifiersV1.js';
+import { PrivateLabelReadV1Schema } from '../crypto/privateLabelSchemaV1.js';
+import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema, DeploymentTimestampV1Schema } from '../deployments/deploymentIdentifiersV1.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { decodeCanonicalBase64UrlFixedLength } from '../machines/peer/mediation/strictBase64Url.js';
@@ -65,6 +66,11 @@ const personSubject = () => z.strictObject({
     teamId: TeamIdSchema,
     resourceId: z.string().check(z.minLength(1)),
     accountId: BrokerPressV1Schema.shape.requester.shape.accountId,
+    savedSecret: z.optional(z.strictObject({
+        resourceId: DeploymentIdentifierV1Schema,
+        resourceRevision: DeploymentRevisionV1Schema,
+        name: PrivateLabelReadV1Schema,
+    })),
     signingPublicKey: BrokerPermissionPublicKeyV1Schema,
 });
 

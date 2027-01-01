@@ -49,6 +49,7 @@ import { TeamCredentialUsageLimitDefinitionV1Schema } from './usageV1.js';
 import { TeamCredentialAllowedRoutesV1Schema, TeamCredentialDeliveryPolicyV1Schema } from './deliveryV1.js';
 import {
   TeamCredentialConnectedAccountSourceBindingV1Schema,
+  TeamCredentialSavedSecretSourceBindingV1Schema,
   TeamCredentialSourceBindingV1Schema,
 } from './sourceBindingV1.js';
 
@@ -487,6 +488,7 @@ export const TeamCredentialResourceSourcePresentationV1Schema = lazyZodSchema(()
     /** Null for a provider the sharer set up by hand: it is current, but no plugin declares it. */
     provider: z.nullable(TeamCredentialProviderPresentationV1Schema),
   }),
+  z.strictObject({ kind: z.literal('saved_secret') }),
 ]));
 
 function teamCredentialBrokerTargetPresentationSchema() {
@@ -705,7 +707,7 @@ export const TeamCredentialResourcePageV1Schema = lazyZodSchema(() => z.strictOb
   brokerPermissionSources: z.optional(z.array(z.strictObject({
     id: z.string(),
     teamId: z.string(),
-    source: TeamCredentialConnectedAccountSourceBindingV1Schema,
+    source: z.union([TeamCredentialConnectedAccountSourceBindingV1Schema, TeamCredentialSavedSecretSourceBindingV1Schema]),
   }))),
   teamComputePermissionSources: z.optional(z.array(TeamComputePermissionSourceV1Schema)),
   viewer: TeamCredentialViewerCapabilitiesV1Schema,
@@ -780,7 +782,7 @@ export const TeamCredentialErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'team_authentication_required', 'team_seat_required', 'team_authentication_policy_unavailable',
   'feature_disabled',
   'source_owner_required', 'source_replaced_or_missing', 'invalid_audience',
-  'access_only_expiry_unavailable', 'disclosure_not_allowed', 'broker_unavailable', 'broker_operation_unavailable', 'broker_signer_unavailable', 'update_required', 'resource_corrupt',
+  'access_only_expiry_unavailable', 'disclosure_not_allowed', 'broker_unavailable', 'broker_operation_unavailable', 'broker_signer_unavailable', 'share_again_required', 'update_required', 'resource_corrupt',
   'resource_not_found', 'resource_forbidden', 'model_not_allowed',
   'member_not_eligible', 'session_policy_incompatible', 'team_context_required', 'team_visibility_required',
   'invalid_limit', 'limit_identity_immutable', 'subject_not_in_team',
@@ -826,6 +828,7 @@ export function teamCredentialErrorHttpStatusV1(code: TeamCredentialErrorCodeV1)
     case 'model_not_allowed':
     case 'member_not_eligible':
     case 'broker_signer_unavailable':
+    case 'share_again_required':
     case 'team_authentication_required':
     case 'team_seat_required':
       return 403;

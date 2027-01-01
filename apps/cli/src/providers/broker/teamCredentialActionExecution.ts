@@ -33,7 +33,7 @@ export function createTeamCredentialBrokerActionExecutor(dependencies: Readonly<
     const grant = request.authority.payload;
     const action = parseQualifiedPluginActionId(grant.consumer.actionId);
     const source = request.source.binding;
-    if (!action || source.kind === 'provider_connection') {
+    if (!action || source.kind === 'provider_connection' || source.kind === 'saved_secret') {
       throw new ProviderBrokerApplicationFailureError({ ok: false, reasonCode: 'resource_unavailable' });
     }
     return await dependencies.withRuntime(async runtime => {

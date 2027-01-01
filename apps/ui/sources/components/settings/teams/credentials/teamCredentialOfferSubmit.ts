@@ -44,7 +44,7 @@ export type TeamCredentialOfferOutcome =
 
 export async function submitTeamCredentialBrokerShare(input: Readonly<{
     scope: ServerAccountScope;
-    source: Extract<TeamCredentialSourceBindingV1, { kind: 'connected_account' }>;
+    source: Extract<TeamCredentialSourceBindingV1, { kind: 'connected_account' | 'saved_secret' }>;
     selectedAccountIds?: readonly string[];
     teamId: string;
     resourceId: string;
@@ -61,7 +61,7 @@ export async function submitTeamCredentialBrokerShare(input: Readonly<{
         const { bindUiBrokerAccount, createBoundUiConnectedAccountBroker } = await import('@/sync/ops/connectedAccounts/connectedAccountBroker');
         const binding = bindUiBrokerAccount(account);
         if (binding.kind !== 'bound') {
-            if (existingOffer) {
+            if (existingOffer && share.source.kind === 'connected_account') {
                 if (binding.kind === 'none') return null;
                 const { createUiConnectedAccountCredentialPersistence } = await import('@/sync/ops/connectedAccounts/connectedAccountCredentialPersistence');
                 const row = await createUiConnectedAccountCredentialPersistence(account).readCredential(share.source.target.account);
@@ -113,10 +113,10 @@ export async function submitTeamCredentialOffer(input: TeamCredentialOfferInput)
         attempt.preparedName = prepared;
     }
     const { source, address, scope, handlers } = input;
-    const prepareBrokerPermission = input.secretLocation === 'broker' && address && source.kind === 'connected_account'
+    const prepareBrokerPermission = input.secretLocation === 'broker' && address && (source.kind === 'connected_account' || source.kind === 'saved_secret')
         ? (resourceRevision: number) => submitTeamCredentialBrokerShare({ scope, source, teamId: address.teamId, resourceId,
             selectedAccountIds: input.selectedBrokerAccountIds,
-            ...(input.deliveryPolicy.preferredAllowedModes.includes('direct') ? { giveValue: { resourceRevision } } : {}) })
+            ...(source.kind === 'connected_account' && input.deliveryPolicy.preferredAllowedModes.includes('direct') ? { giveValue: { resourceRevision } } : {}) })
         : null;
     const outcome = await createTeamCredentialResource({
         ...(input.confirmedByPresentUser ? { confirmedByPresentUser: true } : {}),

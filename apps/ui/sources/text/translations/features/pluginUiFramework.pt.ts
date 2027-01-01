@@ -46,7 +46,7 @@ export const pluginUiFramework = {
         alwaysOnLookedAfterByMachineOffline: "Offline · as verificações esperam por ela",
         alwaysOnLookedAfterByDeployMachine: "Implanta enquanto está online",
         alwaysOnLookedAfterByDeployMachineOffline: "Offline · as implantações esperam por ela",
-        alwaysOnLookedAfterByDeployHome: "Implanta a qualquer hora, mesmo com seus dispositivos desligados",
+        alwaysOnLookedAfterByDeployHome: "O Always-On implanta a qualquer hora, mesmo com seus dispositivos desligados",
         alwaysOnLookedAfterByOneOffMachine: "Cria e acorda a máquina enquanto {machine} está online",
         alwaysOnLookedAfterByOneOffMachineOffline: "Offline · cria a máquina quando {machine} voltar",
         alwaysOnLookedAfterByOneOffHome: "Cria e acorda a máquina a qualquer hora, mesmo com seus dispositivos desligados",

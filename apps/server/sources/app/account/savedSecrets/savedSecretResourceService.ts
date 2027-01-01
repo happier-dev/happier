@@ -60,6 +60,8 @@ import { NotificationChannelCatalogMutationV1Schema, readLegacyNotificationChann
     type NotificationChannelCatalogMutationV1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { readNotificationChannelCatalogInTx, mutateNotificationChannelCatalogInTx, validateNotificationChannelReferenceCensusInTx } from '@/app/account/notifications/channelRows';
 import type { Prisma } from "@prisma/client";
+import { computeBrokerEntryDigestV1, createBrokerEntrySigningInputV1 } from '@happier-dev/protocol/broker/brokerEntryV1';
+import { verifyBrokerOwnerSignatureV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { timingSafeEqual } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -1946,6 +1948,14 @@ function readBrokerHostedDeploymentEntryDigest(row: Readonly<{ id: string; encry
         ? content.broker.entryDigest : undefined;
 }
 
+export async function listHostedDeploymentBrokerSavedSecretPinsInTx(tx: Tx, ownerAccountId: string) {
+    const rows = await tx.savedSecretResource.findMany({
+        where: { ownerAccountId }, select: { id: true, revision: true, encryptionMode: true, storedContent: true },
+    });
+    return rows.flatMap(row => readBrokerHostedDeploymentEntryDigest(row)
+        ? [{ resourceId: row.id, resourceRevision: row.revision }] : []);
+}
+
 function readHostedDeploymentCredentialPinInTx(tx: Tx, requesterAccountId: string,
     pin: Readonly<{ resourceId: string; resourceRevision: number }>,
 ) {
@@ -1953,6 +1963,43 @@ function readHostedDeploymentCredentialPinInTx(tx: Tx, requesterAccountId: strin
         where: { id: pin.resourceId, ownerAccountId: requesterAccountId, revision: pin.resourceRevision },
         select: { id: true, encryptionMode: true, storedContent: true },
     });
+}
+
+export type HostedDeploymentBrokerSavedSecretPin = Readonly<{
+    entryDigest: string;
+    plainOwner: { signingPublicKey: string; brokerId: string; homeId: string } | null;
+}>;
+
+type HostedDeploymentBrokerSavedSecretRequest = Readonly<{
+    accountId: string; resourceId: string; resourceRevision: number;
+}>;
+
+/** Resolve exact Broker-held deployment pins without opening any key. */
+export async function readHostedDeploymentBrokerSavedSecretPinsInTx(
+    tx: Tx, requests: readonly HostedDeploymentBrokerSavedSecretRequest[],
+): Promise<readonly (HostedDeploymentBrokerSavedSecretPin | null)[]> {
+    const ids = [...new Set(requests.map(request => request.resourceId))];
+    const rows = new Map<string, Prisma.SavedSecretResourceGetPayload<{ select: typeof ownDeploymentSavedSecretSelect }>>();
+    for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 0 })) {
+        for (const row of await tx.savedSecretResource.findMany({
+            where: { id: { in: [...chunk] } }, select: ownDeploymentSavedSecretSelect,
+        })) rows.set(row.id, row);
+    }
+    return Promise.all(requests.map(async request => {
+        const row = rows.get(request.resourceId);
+        if (!row || row.revision !== request.resourceRevision || row.ownerAccountId !== request.accountId) return null;
+        const entryDigest = readBrokerHostedDeploymentEntryDigest(row);
+        if (!entryDigest) return null;
+        if (row.encryptionMode === 'e2ee') return { entryDigest, plainOwner: null };
+        const content = readStoredContent(row.id, row.storedContent);
+        const signed = content?.t === 'plain' && content.v.v === 4 ? content.v.brokerEntry?.signedEntry : null;
+        if (!signed) return null;
+        const { entry, signature } = signed;
+        if (entry.accountId !== row.ownerAccountId || !('savedSecret' in entry.ref) || entry.ref.savedSecret !== row.id
+            || entry.ref.revision !== row.revision || computeBrokerEntryDigestV1(entry) !== entryDigest
+            || !await verifyBrokerOwnerSignatureV1(entry.ownerSigningPublicKey, signature, createBrokerEntrySigningInputV1(entry))) return null;
+        return { entryDigest, plainOwner: { signingPublicKey: entry.ownerSigningPublicKey, brokerId: entry.brokerId, homeId: entry.homeId } };
+    }));
 }
 
 type HostedDeploymentBrokerOwnerRefusal = Readonly<{ ok: false; error: 'broker_credential_owner_required' }>;

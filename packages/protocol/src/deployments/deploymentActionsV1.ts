@@ -2,6 +2,7 @@ import { createAnswerReadSchema, exactAnswerPart } from '../json/storedReadSchem
 import { DEPLOYMENT_VERSION_ALLOCATION_CHANGED_REASON_V1, DEPLOYMENT_VERSION_ORIGIN_UNVERIFIED_REASON_V1, DEPLOYMENT_VERSION_STEP_CHECK_UNAVAILABLE_REASON_V1, DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1 } from './deploymentVersionRefusalsV1.js';
 import { AccountEncryptionCurrentnessResponseSchema } from '../account/encryptionMode.js';
 import { SavedSecretResourceMaterialV1Schema } from '../account/settings/savedSecretCatalogV1.js';
+import { BrokerPersonJobV1Schema } from '../broker/brokerPermissionV1.js';
 import { BrokerEntrySuccessV1Schema, BrokerJobSuccessV1Schema, BrokerJobV1Schema } from '../broker/brokerJobV1.js';
 import { isLiveDeploymentContentRowV1 } from './deploymentArtifactContentReferenceV1.js';
 import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES } from '../crypto/accountMlDsa65WireSizes.js';
@@ -454,7 +455,7 @@ export const DeploymentDeployAdmissionInputV1Schema = lazyZodSchema(() => z.pipe
 export const DeploymentHostedDeployAdmissionInputV1Schema = lazyZodSchema(() => z.extend(z.omit(DeploymentHostedDeployIntentInputV1Schema, { brokerReview: true, hostedReview: true }), {
   actionOperationId: z.optional(DeploymentIdentifierV1Schema),
   brokerEffect: z.optional(SignedPrivateBrokerEffectV1Schema),
-  brokerJob: z.optional(BrokerJobV1Schema),
+  brokerJob: z.optional(z.union([BrokerJobV1Schema, BrokerPersonJobV1Schema])),
 }));
 export type DeploymentHostedDeployAdmissionInputV1 = z.infer<typeof DeploymentHostedDeployAdmissionInputV1Schema>;
 export const DeploymentDeployStorageInputV1Schema = lazyZodSchema(() => z.union([
@@ -470,7 +471,7 @@ export const DeploymentRollbackAdmissionInputV1Schema = lazyZodSchema(() => z.pi
 export const DeploymentHostedRollbackAdmissionInputV1Schema = lazyZodSchema(() => z.extend(z.omit(DeploymentHostedRollbackIntentInputV1Schema, { brokerReview: true, hostedReview: true }), {
   actionOperationId: z.optional(DeploymentIdentifierV1Schema),
   brokerEffect: z.optional(SignedPrivateBrokerEffectV1Schema),
-  brokerJob: z.optional(BrokerJobV1Schema),
+  brokerJob: z.optional(z.union([BrokerJobV1Schema, BrokerPersonJobV1Schema])),
 }));
 export type DeploymentHostedRollbackAdmissionInputV1 = z.infer<typeof DeploymentHostedRollbackAdmissionInputV1Schema>;
 export const DeploymentRollbackStorageInputV1Schema = lazyZodSchema(() => z.union([
@@ -490,6 +491,16 @@ export const DeploymentMachineUnavailableV1Schema = lazyZodSchema(() => z.strict
   diagnostic: z.optional(DeploymentMachinePlacementDiagnosticV1Schema), effectAttempted: z.optional(z.literal(false)),
 }));
 export type DeploymentMachineUnavailableV1 = z.infer<typeof DeploymentMachineUnavailableV1Schema>;
+const hostedDeploymentCredentialFailureCodes = [
+  'broker_credential_owner_required', 'broker_credential_withdrawn', 'broker_credential_replaced',
+  'share_again_required', 'access_removed', 'resource_corrupt',
+  'source_owner_required', 'team_seat_required',
+] as const;
+const HostedDeploymentCredentialFailureSchema = lazyZodSchema(() => z.strictObject({
+  ok: z.literal(false),
+  error: z.enum(hostedDeploymentCredentialFailureCodes),
+  errorCode: z.enum(hostedDeploymentCredentialFailureCodes),
+}).check(z.refine(failure => failure.error === failure.errorCode)));
 export const DeploymentActionFailureV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.extend(ArtifactQuotaExceededV1Schema, { ok: z.literal(false) }),
   DeploymentInvalidV1Schema,
@@ -508,8 +519,7 @@ export const DeploymentActionFailureV1Schema = createAnswerReadSchema(lazyZodSch
     errorCode: z.literal('deployment_conflict'), details: z.strictObject({
       branch: ScmBranchSourceRefSchema, checkedBranch: z.optional(ScmBranchSourceRefSchema),
     }) }),
-  z.strictObject({ ok: z.literal(false), error: z.literal('broker_credential_owner_required'),
-    errorCode: z.literal('broker_credential_owner_required') }),
+  HostedDeploymentCredentialFailureSchema,
   z.strictObject({ ...ActionExecuteFailureSchema.shape,
     errorCode: z.literal('unsupported_action'), error: z.literal('unsupported_action'),
     effectAttempted: z.literal(false), details: DeploymentTeardownRefusalDetailsV1Schema,

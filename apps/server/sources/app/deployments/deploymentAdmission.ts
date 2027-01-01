@@ -61,6 +61,21 @@ export function canAdmitHostedDeployment(owner: ProjectSourceOwnerV1, actorAccou
 ): boolean {
     return isHostedDeploymentOwner(owner, actorAccountId) && authentication.authenticationAuthority === 'present_user';
 }
+export function canAdmitHostedTeamDeployment(authentication: DeploymentAuthentication): boolean {
+    return authentication.authenticationAuthority === 'present_user';
+}
+
+/** A Team manager must personally request server-authored content at creation. */
+export function canCreateHostedDeploymentEnvironment(
+    admission: DeploymentSourceAdmission, actorAccountId: string, authentication: DeploymentAuthentication,
+    hasPreparedContent: boolean,
+): boolean {
+    if (!admission.canManage) return false;
+    return admission.owner.kind === 'team'
+        ? !hasPreparedContent && canAdmitHostedTeamDeployment(authentication)
+        : isHostedDeploymentOwner(admission.owner, actorAccountId);
+}
+
 /** Private diagnostics use one safe projector and sink without widening the public refusal. */
 export function deploymentFailure<TError extends Extract<DeploymentActionFailure['error'], 'deployment_invalid' | 'deployment_unavailable' | 'deployment_access_denied' | 'deployment_conflict' | 'deployment_cancel_too_late' | 'deployment_content_unavailable' | 'public_origin_unavailable' | 'deployment_teardown_required' | 'machine_unavailable' | 'unsupported_action' | 'client_required' | 'team_authentication_required'>>(
     error: TError, diagnostic?: ActionFailureDiagnosticInput,

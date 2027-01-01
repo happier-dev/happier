@@ -42,7 +42,7 @@ const TOKEN = { resourceId: 'deploy-token', resourceRevision: 2 };
 async function openEditor(controllerMachineId: string | null, { homeOrigin, hasSavedVariables = false }: { homeOrigin?: string; hasSavedVariables?: boolean } = {}) {
   await homes.reset();
   const pluginId = `com.example.home-${controllerMachineId ?? 'zero'}`;
-  const authored = createDeploymentTargetsTestPlugin(pluginId, undefined, { emptyChoices: true });
+  const authored = createDeploymentTargetsTestPlugin(pluginId, undefined, { emptyChoices: true, upload: true });
   const serverId = await homes.addHome({ name: 'Deploy Home', serverUrl: homeOrigin ?? `https://deploy-home-${controllerMachineId ?? 'zero'}.test`,
     serverIdentityId: `srv_${'d'.repeat(32)}`, accountId: 'owner', currentAccount: true });
   homes.answer(serverId, 'GET /v1/account/plan', { body: {
@@ -134,12 +134,17 @@ it('links a platform resource and sends its first saved variables from Home with
     // The Home's token replaces the Machine's connected account.
     await view.settle(() => expect(view.screen.root.findAllByType(DeploymentHostedCredentialField)).toHaveLength(1));
     expect(view.screen.root.findAllByType(ConnectedAccountPurposeTargetChooser)).toHaveLength(0);
+    expect(view.screen.findHostByTestId('project-deployments.platform.sourceMethod')).toBeNull();
     // Choices come from the Home, with the chosen token pinned at its revision.
     await view.settle(() => expect(view.optionReads.length).toBeGreaterThan(0));
     for (const read of view.optionReads) expect(read).toMatchObject({ controllerMachineId: null, hostedCredential: TOKEN, projectSourceId: 'source-app',
       environmentId: 'home-env', target: { pluginId: view.pluginId, localId: 'beta' }, fieldPath: 'beta' });
     await act(async () => fields()[0]!.props.onPatch({ providerAccountId: 'cloud' }));
     await act(async () => fields()[0]!.props.onPatch({ providerEnvironment: { kind: 'native', selection: { kind: 'production' } } }));
+    await view.settle(() => expect(
+      view.screen.findHostByTestId('project-deployments.platform.check')?.props.disabled,
+      view.screen.getTextContent(),
+    ).toBe(false));
     await view.screen.pressByTestIdAsync('project-deployments.platform.check');
     await view.settle(() => expect(view.checks).toHaveLength(1));
     const check = DeploymentTargetHostedCheckInputV1Schema.parse(view.checks[0]);
@@ -170,6 +175,7 @@ it('keeps a Machine-backed Environment on its connected account, with no Home to
   const view = await openEditor('runtime');
   try {
     await view.settle(() => expect(view.screen.root.findAllByType(ConnectedAccountPurposeTargetChooser)).toHaveLength(1));
+    await view.settle(() => expect(view.screen.findHostByTestId('project-deployments.platform.sourceMethod')).not.toBeNull());
     expect(view.screen.root.findAllByType(DeploymentHostedCredentialField)).toHaveLength(0);
     expect(homes.requests.filter(request => request.path.startsWith('/v1/account/saved-secrets/resources'))).toHaveLength(0);
     expect(view.optionReads).toHaveLength(0);

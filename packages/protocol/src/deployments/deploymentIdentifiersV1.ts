@@ -10,7 +10,10 @@ export const DeploymentTimestampV1Schema = lazyZodSchema(() => z.number().check(
 
 export const DeploymentHostedCredentialPinV1Schema = lazyZodSchema(() => z.strictObject({
   resourceId: DeploymentIdentifierV1Schema, resourceRevision: DeploymentRevisionV1Schema,
+  teamCredentialResourceId: z.optional(DeploymentIdentifierV1Schema),
 }));
+
+export type DeploymentHostedCredentialPinV1 = z.infer<typeof DeploymentHostedCredentialPinV1Schema>;
 
 /** Broker references live outside the Home Saved Secret keyspace. */
 export function isPrivateBrokerCredentialResourceId(value: string): boolean {

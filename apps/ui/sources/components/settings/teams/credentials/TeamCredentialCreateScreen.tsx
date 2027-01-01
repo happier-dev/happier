@@ -84,6 +84,7 @@ const CredentialCreator = React.memo(function CredentialCreator(props: Readonly<
     const [candidateId, setCandidateId] = React.useState<string | null>(null);
     const selected = React.useMemo(() => sources.candidates.find(candidate => candidate.selectionId === candidateId) ?? null, [candidateId, sources.candidates]);
     const hosted = selected?.candidate.secretLocation === 'broker';
+    const savedSecret = selected?.candidate.source.kind === 'saved_secret';
     const [nameEdited, setNameEdited] = React.useState(false);
     const [expanded, setExpanded] = React.useState<string | null>(null);
     // The chooser pages the directory independently of this editor, so a person
@@ -183,7 +184,7 @@ const CredentialCreator = React.memo(function CredentialCreator(props: Readonly<
             source: selectedSource,
             brokerPlacement: placement,
         },
-        enabled: featureEnabled && managesResources && selectedSource !== null,
+        enabled: featureEnabled && managesResources && selectedSource !== null && !savedSecret,
     });
     const requestPolicySupportResult = requestPolicySupport.status === 'ready'
         ? requestPolicySupport.result
@@ -240,7 +241,12 @@ const CredentialCreator = React.memo(function CredentialCreator(props: Readonly<
         setPoolChanged(false);
         setNotice(null);
         resourceDraft.setDraft(current => {
-            const next = selectTeamCredentialDraftSource(current, candidate.candidate);
+            const next = candidate.candidate.source.kind === 'saved_secret'
+                ? selectTeamCredentialDraftSource({ ...EMPTY_TEAM_CREDENTIAL_RESOURCE_DRAFT, name: current.name,
+                    deliveryPolicy: { preferredAllowedModes: ['brokered'] },
+                    audience: { ...EMPTY_TEAM_CREDENTIAL_RESOURCE_DRAFT.audience, allMembers: ['brokered'] },
+                }, candidate.candidate)
+                : selectTeamCredentialDraftSource(current, candidate.candidate);
             return nameEdited ? next : { ...next, name: candidate.candidate.label };
         });
     }, [nameEdited, resourceDraft]);
@@ -324,7 +330,7 @@ const CredentialCreator = React.memo(function CredentialCreator(props: Readonly<
         ...(poolAccounts?.accountIds.length ? { poolAccountIds: [...poolAccounts.accountIds] } : {}),
         unencryptedRecipients: readableCopyRecipients.length > 0 && resourceDraft.draft.unencryptedRecipients,
     };
-    const needsBroker = managesResources && grants.some(routes => routes.includes('brokered'));
+    const needsBroker = !savedSecret && managesResources && grants.some(routes => routes.includes('brokered'));
     const needsMachinePlacement = needsBroker && !hosted;
     const usageLimits = needsBroker ? [...savedLimits, ...(pendingLimit ? [pendingLimit] : [])] : [];
     const uniqueLimits = new Set(usageLimits.map(limitIdentity)).size === usageLimits.length;
@@ -436,8 +442,8 @@ const CredentialCreator = React.memo(function CredentialCreator(props: Readonly<
         </ItemGroup> : null}
         <TeamCredentialReadableCopiesSection title={t('teams.credentials.share.copiesTitle')} recipients={readableCopyRecipients} value={resourceDraft.draft.unencryptedRecipients} disabled={busy}
             onChange={unencryptedRecipients => patchResourceDraft({ unencryptedRecipients })} testIDPrefix="team-credential-create" />
-        {managesResources ? <ItemGroup title={t('teams.credentials.usePolicy.label')} accessibilityRole="radiogroup" accessibilityLabel={t('teams.credentials.usePolicy.label')}>{USE_POLICIES.map(value => <Item key={value} testID={`team-credential-create-use-policy:${value}`} title={sessionUsePolicyLabel(value)} accessibilityRole="radio" webRole="radio" selected={usePolicy === value} disabled={busy} onPress={() => patchResourceDraft({ sessionUsePolicy: value })} showChevron={false} />)}</ItemGroup> : null}
-        {managesResources && selectedSource !== null ? requestPolicySupportResult ? (
+        {managesResources && !savedSecret ? <ItemGroup title={t('teams.credentials.usePolicy.label')} accessibilityRole="radiogroup" accessibilityLabel={t('teams.credentials.usePolicy.label')}>{USE_POLICIES.map(value => <Item key={value} testID={`team-credential-create-use-policy:${value}`} title={sessionUsePolicyLabel(value)} accessibilityRole="radio" webRole="radio" selected={usePolicy === value} disabled={busy} onPress={() => patchResourceDraft({ sessionUsePolicy: value })} showChevron={false} />)}</ItemGroup> : null}
+        {managesResources && !savedSecret && selectedSource !== null ? requestPolicySupportResult ? (
             <TeamCredentialRequestPolicyEditorSection
                 draft={policyDraft}
                 setDraft={setPolicyDraft}
@@ -463,7 +469,7 @@ const CredentialCreator = React.memo(function CredentialCreator(props: Readonly<
                 showChevron={false}
             />
         </ItemGroup> : null}
-        {managesResources ? needsBroker ? <ItemGroup title={t('teams.credentials.limits.title')} description={hasLimit && pendingLimit === null ? t('teams.credentials.limits.maximumInvalid') : t('teams.credentials.limits.overshoot')}>
+        {managesResources && !savedSecret ? needsBroker ? <ItemGroup title={t('teams.credentials.limits.title')} description={hasLimit && pendingLimit === null ? t('teams.credentials.limits.maximumInvalid') : t('teams.credentials.limits.overshoot')}>
             {TEAM_CREDENTIAL_LIMIT_SUBJECT_KINDS.map(kind => <Item key={kind} testID={`team-credential-create-limit-subject:${kind}`} title={limitSubjectKindLabel(kind)} selected={limitDraft.subjectKind === kind} disabled={busy} onPress={() => { setLimitSubjectName(null); setLimitSubjectMembershipId(null); setLimitDraft(current => ({ ...current, subjectKind: kind, subjectId: '' })); }} showChevron={false} />)}
             {limitDraft.subjectKind === 'team_group' && limitDraft.subjectId ? <Item testID={`team-credential-create-limit-group:${limitDraft.subjectId}`} title={lockedGroupTitle(limitDraft.subjectId) ?? limitSubjectName ?? t('teams.credentials.limits.unknownSubject')} selected disabled={busy} onPress={() => { setLimitSubjectName(null); setLimitDraft(current => ({ ...current, subjectId: '' })); }} showChevron={false} /> : null}
             {limitDraft.subjectKind === 'team_group' ? <TeamCredentialAudiencePicker scope={context.scope} address={context.address} excludedGroupIds={limitDraft.subjectId ? [limitDraft.subjectId] : []} excludedMemberIds={[]} allowedKinds={['group']} label={t('teams.credentials.limits.subject.group')} disabled={busy} onChoose={principal => { if (principal.kind !== 'group') return; setLimitSubjectName(principal.name); setLimitDraft(current => ({ ...current, subjectId: principal.id })); }} testID="team-credential-create-limit-group-choose" /> : null}
@@ -481,15 +487,15 @@ const CredentialCreator = React.memo(function CredentialCreator(props: Readonly<
             <Item testID="team-credential-create-review-source" title={t('teams.credentials.detail.sourceLabel')} detail={selected ? `${nameOf(selected).label} · ${sourceKindLabel(selectedSource)}` : t('teams.credentials.create.sourceChoose')} showChevron={false} />
             <Item testID="team-credential-create-review-ceiling" title={t('teams.credentials.edit.ceilingLabel')} detail={ceiling === 'brokered_only' ? t('teams.credentials.edit.ceilingBrokeredOnly') : t('teams.credentials.edit.ceilingDirectAllowed')} showChevron={false} />
             {managesResources ? <>{!hosted ? <Item testID="team-credential-create-review-broker" title={t('teams.credentials.detail.brokerLabel')} detail={teamCredentialBrokerPlacementDraftLabel({ serverId: context.scope.serverId, placement, brokerPresentation: sources.brokerPresentation, pickerRows: machineAdministrationRows, poolDisplayNames: brokerPoolDisplayNames })} showChevron={false} /> : null}
-            <Item testID="team-credential-create-review-use-policy" title={t('teams.credentials.usePolicy.label')} detail={sessionUsePolicyLabel(usePolicy)} showChevron={false} />
+            {!savedSecret ? <Item testID="team-credential-create-review-use-policy" title={t('teams.credentials.usePolicy.label')} detail={sessionUsePolicyLabel(usePolicy)} showChevron={false} /> : null}
             <Item testID="team-credential-create-review-audience" title={t('teams.credentials.detail.access')} detail={grants.length === 0 ? t('teams.credentials.audience.none') : allMembers ? `${t('teams.credentials.audience.everyone')}: ${deliveryModeLabel(allMembers)}` : t('teams.credentials.audience.limitsNote')} showChevron={false} />
             {[...groupGrants].map(([groupId, mode]) => <Item key={`review-group:${groupId}`} title={audienceNameOf(`group:${groupId}`) ?? t('teams.credentials.limits.unknownSubject')} detail={deliveryModeLabel(mode)} showChevron={false} />)}
             {[...memberGrants].map(([membershipId, mode]) => <Item key={`review-member:${membershipId}`} title={pickedNames.get(`member:${membershipId}`) ?? t('teams.credentials.limits.unknownSubject')} detail={deliveryModeLabel(mode)} showChevron={false} />)}
-            <Item testID="team-credential-create-review-request-policy" title={t('teams.credentials.requestPolicy.title')} detail={requestPolicy === null ? t('teams.credentials.requestPolicy.protocolsAny') : requestPolicy.allowedProtocolKinds?.map(requestProtocolKindLabel).join(' · ') ?? t('teams.credentials.requestPolicy.protocolsAny')} showChevron={false} />
+            {!savedSecret ? <Item testID="team-credential-create-review-request-policy" title={t('teams.credentials.requestPolicy.title')} detail={requestPolicy === null ? t('teams.credentials.requestPolicy.protocolsAny') : requestPolicy.allowedProtocolKinds?.map(requestProtocolKindLabel).join(' · ') ?? t('teams.credentials.requestPolicy.protocolsAny')} showChevron={false} /> : null}
             {requestPolicy !== null ? <>
                 <Item testID="team-credential-create-review-models" title={t('teams.credentials.requestPolicy.modelsLabel')} detail={requestPolicy.allowedModelIds?.join(' · ') ?? t('teams.credentials.requestPolicy.modelsAny')} showChevron={false} />
             </> : null}
-            {usageLimits.length === 0 ? <Item testID="team-credential-create-review-limits" title={t('teams.credentials.limits.title')} detail={t('teams.credentials.limits.empty')} showChevron={false} /> : usageLimits.map((limit, index) => <Item key={`review-limit:${limitIdentity(limit)}:${index}`} testID={`team-credential-create-review-limit:${index}`} title={`${limitSubjectKindLabel(limit.subjectKind)} · ${limitMetricLabel(limit.metric)}`} detail={`${limit.maximum} · ${limitPeriodLabel(limit.period)}`} showChevron={false} />)}</> : null}
+            {savedSecret ? null : usageLimits.length === 0 ? <Item testID="team-credential-create-review-limits" title={t('teams.credentials.limits.title')} detail={t('teams.credentials.limits.empty')} showChevron={false} /> : usageLimits.map((limit, index) => <Item key={`review-limit:${limitIdentity(limit)}:${index}`} testID={`team-credential-create-review-limit:${index}`} title={`${limitSubjectKindLabel(limit.subjectKind)} · ${limitMetricLabel(limit.metric)}`} detail={`${limit.maximum} · ${limitPeriodLabel(limit.period)}`} showChevron={false} />)}</> : null}
         </ItemGroup>
         {/* One primary action closes the form, as every Team form does (TeamMemberAddScreen). */}
         <ItemGroup surface="none">

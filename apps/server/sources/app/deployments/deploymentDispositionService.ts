@@ -15,7 +15,8 @@ import { defaultRepeatKeyExpiresAt, deleteRepeatKeyExact, fetchRepeatKey, saveRe
 import { disableDeploymentEnvironmentAutomationsInTx } from '@/app/automations/automationDeploymentEnvironment';
 import { publishAutomationAssignmentResidencyChangesInTx } from '@/app/automations/automationChangePublisher';
 import { deploymentFailure, admitDeploymentDefinitionMachinesWithResultInTx, projectDeploymentDefinitionMachines,
-    type DeploymentAuthentication, type DeploymentFailure } from './deploymentAdmission';
+    canAdmitHostedTeamDeployment, canTeardownDeploymentEnvironment, type DeploymentAuthentication, type DeploymentFailure } from './deploymentAdmission';
+import { isTeamHostedDeploymentEnvironmentInTx } from './deploymentStoredContent';
 import { deploymentIntentDigest, environmentCreatedProjectRepeatKey, loadDeploymentEnvironmentInTx, lockDeploymentEnvironmentInTx,
     type DeploymentEnvironmentRow, type AdmittedDeploymentEnvironment } from './deploymentEnvironmentService';
 import { DEPLOYMENT_SKIPPED_STATE_V1 } from '@happier-dev/protocol/deployments/deploymentStateV1';
@@ -236,7 +237,7 @@ function installations(links: readonly Link[]) {
 }
 
 async function readRetainedManagedDataGrantKeysInTx(tx: Tx, actorAccountId: string, loaded: AdmittedDeploymentEnvironment,
-    survivingLinks: readonly Link[], admittedInstallations: ReadonlyMap<string, string | null>) {
+    survivingLinks: readonly Link[], admittedInstallations: ReadonlyMap<string, string | null>, authentication: DeploymentAuthentication) {
     const { row, admission } = loaded;
     const keys = new Set<string>();
     const controllerId = row.controllerMachineId;
@@ -247,7 +248,7 @@ async function readRetainedManagedDataGrantKeysInTx(tx: Tx, actorAccountId: stri
     let captures = readDeploymentBindingSavedSecretRevisionsV1(row.referencedSavedSecretRevisions) ?? [];
     if (captures.some(capture => !capture.requiredBindings || capture.requiredBindings.some(binding =>
         binding.purpose === 'dataRole' && binding.targetLinkId === undefined))) {
-        const opened = await readPlainDeploymentEnvironmentContentInTx(tx, actorAccountId, admission.owner, row);
+        const opened = await readPlainDeploymentEnvironmentContentInTx(tx, actorAccountId, admission.owner, row, undefined, authentication);
         if (opened.ok && opened.content) {
             captures = captureDeploymentBindingSavedSecretRevisionsV1(opened.content.bindings.filter(binding =>
                 isManagedDeploymentDataRoleBindingV1(binding) && dataLinkIds.has(binding.targetLinkId)
@@ -271,13 +272,17 @@ async function readRetainedManagedDataGrantKeysInTx(tx: Tx, actorAccountId: stri
 }
 
 async function admitDispositionInTx(tx: Tx, actorAccountId: string, input: DispositionInput,
-    authentication: DeploymentAuthentication,
+    operation: 'unlink' | 'delete', authentication: DeploymentAuthentication,
 ) {
     await lockDeploymentEnvironmentInTx(tx, input.environmentId);
     const loaded = await loadDeploymentEnvironmentInTx(tx, actorAccountId, input.serverId, input.environmentId, authentication);
     if (!loaded.ok) return loaded;
-    if (!loaded.admission.canManage) return deploymentFailure('deployment_access_denied');
-    return loaded;
+    const { row, admission } = loaded;
+    if (admission.canManage) return loaded;
+    if (operation === 'unlink' && input.detachKeepRunning === true && canAdmitHostedTeamDeployment(authentication)
+        && canTeardownDeploymentEnvironment(admission, row)
+        && await isTeamHostedDeploymentEnvironmentInTx(tx, admission.owner, row)) return loaded;
+    return deploymentFailure('deployment_access_denied');
 }
 
 async function admitDispositionMachinesInTx(tx: Tx, actorAccountId: string, loaded: AdmittedDeploymentEnvironment,
@@ -320,7 +325,7 @@ export async function unlinkDeploymentTargetInTx(tx: Tx, actorAccountId: string,
     input: DeploymentTargetUnlinkInputV1,
     authentication: DeploymentAuthentication = {},
 ): Promise<DeploymentTargetUnlinkResultV1> {
-    const loaded = await admitDispositionInTx(tx, actorAccountId, input, authentication);
+    const loaded = await admitDispositionInTx(tx, actorAccountId, input, 'unlink', authentication);
     if (!loaded.ok) return loaded;
     const now = await readTransactionDatabaseTime(tx);
     const key = `deployments.targets.unlink:${actorAccountId}:${input.environmentId}:${input.requestKey}`;
@@ -369,7 +374,7 @@ export async function unlinkDeploymentTargetInTx(tx: Tx, actorAccountId: string,
     const withdrawnInstallations = selected ? undefined : installations([link]);
     const retainedSubjectKeys = !withdrawnInstallations || withdrawnInstallations.length
         ? await readRetainedManagedDataGrantKeysInTx(tx, actorAccountId, loaded,
-            activeLinks.filter(row => row.id !== link.id), admittedMachines.installations)
+            activeLinks.filter(row => row.id !== link.id), admittedMachines.installations, authentication)
         : undefined;
     const sourceAudience = selected ? await resolveProjectSourceAudienceInTx(tx, [loaded.admission.source]) : undefined;
     const telemetryAudiences = selected && loaded.row.telemetryMachineId && loaded.row.telemetryPendingTokenHash !== null
@@ -406,7 +411,7 @@ export async function deleteDeploymentEnvironmentInTx(tx: Tx, actorAccountId: st
     authentication: DeploymentAuthentication = {},
     forwardManagedWebhook?: ForwardManagedPluginWebhookOperation,
 ): Promise<DeploymentEnvironmentDeleteResultV1> {
-    const loaded = await admitDispositionInTx(tx, actorAccountId, input, authentication);
+    const loaded = await admitDispositionInTx(tx, actorAccountId, input, 'delete', authentication);
     if (!loaded.ok) return loaded;
     const now = await readTransactionDatabaseTime(tx);
     const key = `deployments.environments.delete:${actorAccountId}:${input.environmentId}:${input.requestKey}`;

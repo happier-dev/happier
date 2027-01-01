@@ -55,7 +55,12 @@ export function RequesterDisclosureExplanation({ model }: Readonly<{ model: Requ
 }
 
 export function RequesterDisclosureLine({ machine }: Readonly<{ machine: string }>) {
-  return <host.Description>{t('machines.sharing.recipientTrustLead', { machine })}</host.Description>;
+  return <DisclosureLine>{t('machines.sharing.recipientTrustLead', { machine })}</DisclosureLine>;
+}
+
+/** One quiet sentence under the choice it is about: who else can read or reach something. */
+export function DisclosureLine(props: Readonly<{ children: string; testID?: string }>) {
+  return <Text testID={props.testID} style={styles.body}>{props.children}</Text>;
 }
 
 const host: HappierRequesterDisclosureHost = {

@@ -1,4 +1,4 @@
-import { projectTeamCredentialBrokerAccountSource } from './sourceResolution';
+import { isSavedDeploymentShareDelivery, projectTeamCredentialBrokerPersonSource } from './sourceResolution';
 import { isDeepStrictEqual } from "node:util";
 import { readTeamCredentialSourceBinding } from './sourceBindingRead';
 import { readTeamCredentialAudience, readTeamCredentialDeliveryConfiguration, serializeTeamCredentialAudience } from './resourceDeliveryRead';
@@ -88,6 +88,9 @@ export async function createTeamCredentialResourceInTx(tx: Tx, input: CreateTeam
     const parsed = TeamCredentialResourceCreateInputV1Schema.safeParse(draft);
     if (!parsed.success) return { ok: false, error: "invalid_resource_input" };
     const body = parsed.data;
+    if (body.source.kind === 'saved_secret' && !isSavedDeploymentShareDelivery(body)) {
+        return { ok: false, error: 'invalid_resource_input' };
+    }
     const recipientAccountIds = body.accountGrants?.map(grant => grant.accountId) ?? [];
     if (body.teamId === null) {
         await admitTeamCredentialAccountResourceMutationInTx(tx, {
@@ -161,7 +164,7 @@ export async function createTeamCredentialResourceInTx(tx: Tx, input: CreateTeam
         return { ok: false, error: "disclosure_not_allowed" };
     }
     if (body.teamId !== null) {
-        const audience = await validateAudience(projectTeamCredentialBrokerAccountSource(source) !== null);
+        const audience = await validateAudience(projectTeamCredentialBrokerPersonSource(source) !== null);
         if (!audience.ok) return audience;
     }
     const placement = await validateTeamCredentialBrokerPlacementForSaveInTx(tx, {

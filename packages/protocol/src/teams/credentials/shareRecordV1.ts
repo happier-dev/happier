@@ -9,7 +9,7 @@ import { ProviderConnectionIdSchema, ProviderLocalIdSchema } from '../../provide
 import { ShareStatementV1Schema, shareStatementNamesRecipientV1 } from '../shareStatementV1.js';
 import { TeamCredentialAllowedRoutesV1Schema, type TeamCredentialRouteV1 } from './deliveryV1.js';
 import { TeamCredentialResourceAccountGrantV1Schema } from './resourceV1.js';
-import type { TeamCredentialSourceBindingV1 } from './sourceBindingV1.js';
+import { TeamCredentialSavedSecretSourceBindingV1Schema, type TeamCredentialSourceBindingV1 } from './sourceBindingV1.js';
 import { editShareRecordV1, type ShareRecordTransportV1 } from '../shareRecordStoreV1.js';
 
 /** The `workspace:` namespace follows the persisted Account mode and its conversion. */
@@ -23,6 +23,7 @@ export const TeamCredentialShareSourceV1Schema = lazyZodSchema(() => z.discrimin
     providerPurpose: z.optional(QualifiedConnectedAccountPurposeV1Schema) }),
   z.strictObject({ kind: z.literal('connected_pool'), pool: QualifiedConnectedAccountPurposeBindingGroupTargetV1Schema,
     accountIds: z.array(identity) }),
+  z.omit(TeamCredentialSavedSecretSourceBindingV1Schema, { v: true }),
   z.strictObject({ kind: z.literal('provider_connection'), connectionId: ProviderConnectionIdSchema,
     credentialSlotId: ProviderLocalIdSchema }),
 ]));
@@ -53,6 +54,7 @@ export function projectTeamCredentialShareSourceV1(source: TeamCredentialSourceB
     case 'connected_account': return { kind: source.kind, account: source.target.account,
       ...(source.providerPurpose ? { providerPurpose: source.providerPurpose } : {}) };
     case 'connected_pool': return { kind: source.kind, pool: source.target, accountIds: [...new Set(poolAccountIds)] };
+    case 'saved_secret': return { kind: source.kind, resourceId: source.resourceId, resourceRevision: source.resourceRevision };
     case 'provider_connection': return { kind: source.kind, connectionId: source.connectionId,
       credentialSlotId: source.credentialSlotId };
   }

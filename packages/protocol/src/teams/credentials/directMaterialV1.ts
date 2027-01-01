@@ -287,11 +287,13 @@ export const TeamCredentialBrokerPermissionPreparationV1Schema = lazyZodSchema((
   nextCursor: z.nullable(BoundedIdentitySchema),
 }));
 
-export const TeamCredentialBrokerPermissionReadV1Schema = lazyZodSchema(() => z.strictObject({
-  account: asProtocolZod(QualifiedConnectedAccountRefSchema),
-  ownerSigningPublicKey: z.string().check(z.minLength(1)),
-  stored: TeamCredentialBrokerPermissionStoredV1Schema,
-}));
+export const TeamCredentialBrokerPermissionReadV1Schema = lazyZodSchema(() => {
+  const grant = { ownerSigningPublicKey: z.string().check(z.minLength(1)), stored: TeamCredentialBrokerPermissionStoredV1Schema };
+  return z.union([
+    z.strictObject({ ...grant, account: asProtocolZod(QualifiedConnectedAccountRefSchema) }),
+    z.strictObject({ ...grant, kind: z.literal('saved_secret') }),
+  ]);
+});
 
 export const TeamCredentialDirectMaterialConsumerV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   TeamCredentialActionOperationConsumerV1Schema,

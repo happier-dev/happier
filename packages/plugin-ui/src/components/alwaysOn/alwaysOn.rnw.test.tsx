@@ -481,7 +481,7 @@ describe('Looked after by', () => {
     expect(offline!.description).toBe('Offline · deploys wait for it');
     // A hosted deploy takes no managed-server slot and no plan, so the Home is never priced or counted here.
     expect(home).toMatchObject({ label: 'Fathom Cloud', price: null, fieldFact: null, glyph: 'cloud',
-      description: 'Deploys around the clock, even when your devices are off' });
+      description: 'Always-On deploys around the clock, even when your devices are off' });
     expect(deploy(PRO_FULL)[2]).toMatchObject({ price: null, fieldFact: null });
     expect(deploy(SELF_HOSTED)[2]).toMatchObject({ label: 'home.fathom.dev', price: null, fieldFact: null });
   });

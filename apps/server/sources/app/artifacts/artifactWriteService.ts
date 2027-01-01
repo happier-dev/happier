@@ -1,5 +1,6 @@
+import { isReservedTeamHostedDeploymentArtifactId, teamHostedDeploymentArtifactId, teamHostedDeploymentReceiptWhere, type TeamHostedDeploymentReceiptScope } from './teamHostedDeploymentArtifact';
 import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, projectApprovalProfileCredentialRulesV1, readApprovalProfileArtifactV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
-import { DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import type { ApprovalProfileRulesChangeV1 } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import { withdrawBoundApiTokenGrantsInTx, type ProfileRulesUpdate } from '@/app/auth/apiTokenProfileBindings';
 import { removeHostedDataViewsForArtifactInTx } from '@/app/dataViews/hostedDataViewRemovalService';
@@ -1183,8 +1184,9 @@ type CreateArtifactTxParams = {
     homeSealedArtifact?: true;
     /** A Home-issued sign-in notice may exceed the Account limit, but still counts toward usage. */
     allowAccountBudgetOverflow?: true;
-    /** Only the hosted deployment owner may explicitly disclose these two kinds. */
+    /** The hosted deployment service admits these explicitly readable kinds. */
     hostedDeploymentContent?: true;
+    teamHostedDeploymentReceipt?: TeamHostedDeploymentReceiptScope;
     /** A composing writer may publish its own changes to these Accounts in the same transaction. */
     additionalPublicationAccountIds?: readonly string[];
     actorUserId: string;
@@ -1221,7 +1223,8 @@ async function readArtifactCreateStateInTx(tx: Tx, params: CreateArtifactTxParam
     if (owner.kind === 'account' && owner.accountId !== params.actorUserId) {
         return { ok: false, error: 'artifact_access_forbidden' };
     }
-    const teamAdmission = owner.kind === 'team' ? await admitArtifactTeamCreationInTx(tx, {
+    const teamReceipt = params.teamHostedDeploymentReceipt;
+    const teamAdmission = owner.kind === 'team' && !teamReceipt ? await admitArtifactTeamCreationInTx(tx, {
         teamId: owner.teamId, actorAccountId: params.actorUserId, authentication: params.authentication,
     }) : null;
     if (teamAdmission && !teamAdmission.ok) return teamAdmission;
@@ -1372,6 +1375,15 @@ async function acquireArtifactCreatePublicationLocksInTx(tx: Tx, params: CreateA
 }
 
 export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): Promise<CreateArtifactResult> {
+    const teamReceipt = params.teamHostedDeploymentReceipt;
+    if (teamReceipt && (!params.hostedDeploymentContent || params.owner?.kind !== 'team'
+        || params.owner.teamId !== teamReceipt.teamId || params.artifactId !== teamHostedDeploymentArtifactId(teamReceipt)
+        || params.kind !== DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1)) {
+        return { ok: false, error: 'artifact_access_forbidden' };
+    }
+    if (!params.hostedDeploymentContent && isReservedTeamHostedDeploymentArtifactId(params.artifactId)) {
+        return { ok: false, error: 'artifact_access_forbidden' };
+    }
     let mutationGuard = params.mutationGuard;
     const reviewMetadata = params.reviewMetadata;
     // Existing ids retain their admitted audience; only a new Review chooses Team defaults.
@@ -1406,7 +1418,7 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
     const { owner, ownerDisplayName } = state;
     const teamOwned = owner.kind === 'team';
     if (params.recipientKeyEnvelopes && (!teamOwned || mode !== 'e2ee')) return { ok: false, error: 'invalid-params' };
-    if (teamOwned && (params.idScope || params.homeSealedArtifact || params.hostedDeploymentContent
+    if (teamOwned && (params.idScope || params.homeSealedArtifact
         || params.markChanged || params.memoryDecisionSource)) return { ok: false, error: 'artifact_access_forbidden' };
     // Existing owner rows above retain exact-id retry semantics. Only new
     // creates enter the reserved namespace, including opaque/ordinary kinds.
@@ -1453,6 +1465,12 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
     }
     if (teamOwned && kind.kind === DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1) return { ok: false, error: 'artifact_access_forbidden' };
     if (params.hostedDeploymentContent && !isHostedDeploymentArtifactStoredKind(kind.kind)) return { ok: false, error: 'invalid-params' };
+    if (teamOwned && params.hostedDeploymentContent
+        && (params.authentication?.authority !== 'present_user'
+            || (teamReceipt ? kind.kind !== DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1
+                : kind.kind !== DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 && kind.kind !== DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1))) {
+        return { ok: false, error: 'artifact_access_forbidden' };
+    }
     if (!await admitSessionApprovalConsentWriteInTx(tx, { actorAccountId: params.actorUserId, ownerAccountId: teamOwned ? null : params.actorUserId,
         writerAuthTokenKind: params.writerAuthTokenKind, current: null, next: kind })) return { ok: false, error: 'artifact_access_forbidden' };
     const decodedKind = decodeArtifactKindV1(kind.kind);
@@ -1799,6 +1817,7 @@ const artifactUpdateRevisionSelect = (includeBody: boolean) => ({
 type ArtifactUpdateParams = {
     reviewWorkflowLink?: ArtifactReviewWorkflowLink;
     hostedDeploymentContent?: true;
+    teamHostedDeploymentReceipt?: TeamHostedDeploymentReceiptScope;
     approvalProfileRulesChange?: ApprovalProfileRulesChangeV1;
     updateOperationKey?: string;
     transcriptVisualPublication?: ApprovalTranscriptVisualPublicationV1;
@@ -2070,6 +2089,13 @@ export function updateArtifactTx(tx: Tx, params: ArtifactUpdateParams,
 async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: ArtifactHintBatchCapture,
     expectedLinkedRevision?: ArtifactUpdateParams['expectedRevision'],
 ): Promise<UpdateArtifactResult> {
+    const teamReceipt = params.teamHostedDeploymentReceipt;
+    if (teamReceipt && (batch || !params.hostedDeploymentContent || !params.body || params.header
+        || params.artifactId !== teamHostedDeploymentArtifactId(teamReceipt)
+        || params.kind !== DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1 || params.provenance
+        || params.provenanceDataEncryptionKey || params.approvalState || params.approvalSessionId)) {
+        return { ok: false, error: 'artifact_access_forbidden' };
+    }
     const hasQueryHints = params.kind !== undefined || params.approvalState !== undefined || params.approvalSessionId !== undefined;
     const kindOnly = hasQueryHints && !params.header && !params.body;
     const contentless = kindOnly || params.reviewWorkflowLink !== undefined;
@@ -2082,7 +2108,10 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
         actorAccountId: params.actorUserId, artifactId: params.artifactId,
     }, params.mutationGuard, { additionalAccountIds: params.additionalPublicationAccountIds, admittingKindWrite: hasQueryHints || !!params.header });
     if (!publication) return { ok: false, error: 'artifact_access_forbidden' };
-    const access = batch ? batch.access.get(params.artifactId) : await resolveArtifactAccessInTx(tx, {
+    const access: ArtifactAccess | null | undefined = teamReceipt ? {
+        owner: { kind: 'team', teamId: teamReceipt.teamId }, ownerAccountId: null,
+        level: 'edit', encryptionMode: 'plain', canManageGrants: false, canDelete: false,
+    } : batch ? batch.access.get(params.artifactId) : await resolveArtifactAccessInTx(tx, {
         actorAccountId: params.actorUserId,
         artifactId: params.artifactId,
         authentication: params.authentication,
@@ -2095,12 +2124,16 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
         where: { id: owner.accountId }, select: artifactUpdateEncryptionSelect,
     });
     const stored = batch ? null : await tx.artifact.findFirst({
-        where: { id: params.artifactId, ...artifactOwnerScope(owner), ...artifactVisibleWhere },
+        where: { id: params.artifactId, ...artifactOwnerScope(owner), ...artifactVisibleWhere,
+            ...(teamReceipt ? teamHostedDeploymentReceiptWhere(teamReceipt) : {}) },
         select: { ...artifactUpdateRevisionSelect(!contentless), accountId: true, createdAt: true,
             keyEnvelopes: artifactRecipientEnvelopesSelect(params.actorUserId) },
     });
     const current = batch ? batch.revisions.get(params.artifactId) : stored;
     if (!current) return { ok: false, error: 'not-found' };
+    if (!teamReceipt && isReservedTeamHostedDeploymentArtifactId(current.id) && current.kind === DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1) {
+        return { ok: false, error: 'artifact_access_forbidden' };
+    }
     // A Version Save accepts this exact head. Different wording is a new draft and a new Save.
     if (current.kind === DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1) return { ok: false, error: 'artifact_access_forbidden' };
     if (isEditor && current.kind === DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 && !await mayManageDeploymentTargetLinkGrantsAsActorInTx(tx, {
@@ -2132,7 +2165,7 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
         }
     }
     if (params.hostedDeploymentContent && (mode !== 'plain'
-        || (owner.kind === 'account' ? access.level !== 'owner' : !access.canManageGrants)
+        || (owner.kind === 'account' ? access.level !== 'owner' : !teamReceipt && !access.canManageGrants)
         || !isHostedDeploymentArtifactStoredKind(current.kind)
         || !isPlainArtifactDataKeyBytes(current.dataEncryptionKey))) {
         return { ok: false, error: 'invalid-params' };
@@ -2578,7 +2611,7 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
         return publication ? [{ accountId: cursor.accountId, cursor, ...publication }] : [];
     }) : [];
     const cursor = recipientCursors.find((recipient) => recipient.accountId === params.actorUserId);
-    if (cursor === undefined) throw new Error("Artifact writer is missing from its authorized audience");
+    if (cursor === undefined && !teamReceipt) throw new Error("Artifact writer is missing from its authorized audience");
     if (ownerAccountId && !recipientCursors.some(recipient => recipient.accountId === ownerAccountId)) {
         throw new Error("Artifact owner is missing from its authorized audience");
     }
@@ -2743,6 +2776,32 @@ async function retireArtifactInTx(tx: Tx, params: RetireArtifactParams) {
         if (owner.kind === 'account') await markApprovalSessionsChangedInTx(tx, owner.accountId, [artifact.approvalSessionId]);
     }
     return { ok: true as const, cursor, deletedAt, artifact, owner };
+}
+
+/** Consume an unused Environment candidate by its admitted writer and exact revision. */
+export async function retirePreparedDeploymentEnvironmentArtifactInTx(tx: Tx, input: Readonly<{
+    actorUserId: string;
+    teamId: string;
+    artifactId: string;
+    expectedRevision: NonNullable<RetireArtifactParams['expectedRevision']>;
+    authentication: SessionAccessAuthentication;
+}>) {
+    const { teamId, ...params } = input;
+    const retired = await retireArtifactInTx(tx, { ...params, artifactWhereGuard: {
+        kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
+        deletedAt: null, bodyWrittenBy: params.actorUserId, blobs: { none: {} },
+        sharedFolderId: null, publicShare: null, signedInLink: null,
+        deploymentEnvironments: { none: {} }, deploymentTargetLinks: { none: {} },
+        deployments: { none: {} }, deploymentVersionContents: { none: {} },
+        deploymentDomains: { none: {} }, projectDeploymentDefaults: { none: {} },
+        OR: [
+            { accountId: null, ownerTeamId: teamId, teamEncryptionMode: 'plain', grants: { none: {} } },
+            { accountId: params.actorUserId, ownerTeamId: null, grants: { every: { principalKind: 'team', teamId } } },
+        ],
+    } });
+    if (!retired.ok) return retired;
+    await tx.artifact.delete({ where: { id: params.artifactId, deletedAt: retired.deletedAt } });
+    return { ok: true as const };
 }
 
 /** Retire a private, blobless Account notice by its exact id as part of another write. */

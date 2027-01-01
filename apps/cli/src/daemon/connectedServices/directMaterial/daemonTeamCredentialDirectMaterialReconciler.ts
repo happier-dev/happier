@@ -234,6 +234,7 @@ export function createDaemonTeamCredentialDirectMaterialReconciler(params: Reado
         const resolvedMembersByResource = await Promise.all(resources.map(async (resource) => {
           signal?.throwIfAborted();
           const source = resource.source;
+          if (source.kind === 'saved_secret') return { resource, members: [] as readonly TeamCredentialSourceMemberV1[] };
           let members: readonly TeamCredentialSourceMemberV1[];
           if (source.kind === 'connected_account') {
             members = [connectedMember(source.target.account)];

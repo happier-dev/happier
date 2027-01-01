@@ -5006,14 +5006,15 @@ describe('Project deployments page', () => {
     second.controller.retire();
   });
 
-  it('keeps the ordinary hosted Deploy request on the v0.3 wire shape', async () => {
+  it.each(['own', 'team'] as const)('sends the hosted Deploy request for a key of %s use', async use => {
     const { createDeploymentActions } = await import('./deploymentActions');
     const { DeploymentTargetLinkProviderContentV1Schema } = await import('@happier-dev/protocol/plugins/contributions/v2');
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const account = await captureLazyActionAccountContext(scope.serverId);
     const base = environmentDetailForHome();
-    const environment = { ...base.environment, id: 'ordinary-hosted-environment', controllerMachineId: null, runtimeTargetLinkId: 'ordinary-hosted-link' };
-    const hostedCredential = { resourceId: 'ordinary-hosted-token', resourceRevision: 7 };
+    const environment = { ...base.environment, id: `${use}-hosted-environment`, controllerMachineId: null, runtimeTargetLinkId: 'ordinary-hosted-link' };
+    const hostedCredential = { resourceId: 'ordinary-hosted-token', resourceRevision: 7,
+      ...(use === 'team' ? { teamCredentialResourceId: 'team-share' } : {}) };
     const contribution = { pluginId: 'happier.deploy.cloudflare', localId: 'workers' };
     const targetLink = createDeploymentTargetLinkHeaderV1({
       id: environment.runtimeTargetLinkId, environmentId: environment.id, revision: 3,
@@ -5051,6 +5052,8 @@ describe('Project deployments page', () => {
       expect(homes.requestsFor(deployPath)[0]?.input).toStrictEqual({
         serverId: account.serverIdentityId, environmentId: environment.id, targetLinkId: targetLink.id,
         hostedCredential, requestKey: expect.any(String),
+        // A signed press names the branch this Environment deploys.
+        ...(use === 'team' ? { branch: 'environment-branch' } : {}),
       });
     } finally { await screen.unmount(); controller.retire(); account.dispose(); }
   });
@@ -5684,7 +5687,7 @@ describe('Project deployments page', () => {
     } finally { finishSave.resolve(); refresh.resolve(); await screen.unmount(); controller.retire(); }
   });
 
-  async function openHostedVariables(options: Readonly<{ controllerMachineId?: string; plan?: Parameters<typeof homes.answer>[2]; keyService?: true; encrypted?: true; fixtureId?: string }> = {}) {
+  async function openHostedVariables(options: Readonly<{ controllerMachineId?: string; plan?: Parameters<typeof homes.answer>[2]; keyService?: true; encrypted?: true; fixtureId?: string; team?: 'plain' | 'e2ee' }> = {}) {
     const { createDeploymentActions } = await import('./deploymentActions');
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const { DeploymentTargetLinkProviderContentV1Schema } = await import('@happier-dev/protocol/plugins/contributions/v2');
@@ -5697,6 +5700,7 @@ describe('Project deployments page', () => {
     const base = environmentDetailForHome();
     const environment = { ...base.environment, id: options.fixtureId ?? 'hosted-variables', controllerMachineId: options.controllerMachineId ?? null,
       contentArtifactId: options.fixtureId ? `artifact-${options.fixtureId}` : base.environment.contentArtifactId,
+      ...(options.team ? { owner: { kind: 'team' as const, teamId: 'team-acme' } } : {}),
       runtimeTargetLinkId: 'hosted-variables-link', capabilities: { ...base.environment.capabilities, manageBindings: true, manage: true, delete: true } };
     const contribution = { pluginId: 'happier.deploy.vercel', localId: 'project' };
     const targetLink = createDeploymentTargetLinkHeaderV1({
@@ -5716,6 +5720,7 @@ describe('Project deployments page', () => {
     const detail = environmentDetailForHome({ environment, content: { ...base.content,
       definition: { kind: 'repository', ref: 'main' }, bindings: [runtime],
     }, targetLinks: [{ targetLink, content: provider }] });
+    if (options.team) Object.assign(detail, { contentStorageMode: options.team });
     if (options.keyService) Object.assign(detail, { hostedBrokerEntry: {
       accountCurrentness: createPlainAccountEncryptionCurrentnessFixture(),
       entryMaterial: SavedSecretResourceMaterialV1Schema.parse({ resourceId: 'variables-token', encryptionMode: 'plain',
@@ -5828,6 +5833,23 @@ describe('Project deployments page', () => {
       if (reason === 'Home without a key place') expect(homes.requestsFor('/v1/deployments/environments/hosted-variables/targets/hosted-variables-link/variables')).toEqual([]);
       await pressVariablesNotice(screen, 'machine');
       await waitForContent(screen, 'project-deployments.environment.settings.controller');
+    } finally { await screen.unmount(); controller.retire(); }
+  });
+
+  it.each(['plain', 'e2ee'] as const)('offers no variable change or logs without a Machine for a Team, and says what the Home reads only where it can (%s)', async team => {
+    // Its own Home: an Account plan stays remembered per Home for the cases after this one.
+    scope.serverId = await homes.addHome({ name: 'Team Home', serverUrl: `https://team-variables-${team}.test`,
+      accountId: scope.accountId, serverIdentityId: `srv_team_variables_${team}`, currentAccount: true });
+    const { screen, controller } = await openHostedVariables({ team, keyService: true });
+    const homeCanRead = () => screen.findAll(node => node.props.testID === 'project-deployments.environment.homeCanRead');
+    try {
+      await waitForContent(screen, variablesNotice('machine'));
+      expectVariablesReadOnly(screen);
+      expect(homes.requestsFor('/v1/deployments/environments/hosted-variables/targets/hosted-variables-link/variables')).toEqual([]);
+      expect(homeCanRead()).toEqual([]);
+      await selectEnvironmentTab(screen, 'overview');
+      if (team === 'plain') await vi.waitFor(() => expect(homeCanRead().length).toBeGreaterThan(0));
+      else expect(homeCanRead()).toEqual([]);
     } finally { await screen.unmount(); controller.retire(); }
   });
 

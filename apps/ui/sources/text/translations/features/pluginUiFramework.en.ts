@@ -47,7 +47,7 @@ export const pluginUiFramework = {
         alwaysOnLookedAfterByMachineOffline: "Offline · checks wait for it",
         alwaysOnLookedAfterByDeployMachine: "Deploys while it is online",
         alwaysOnLookedAfterByDeployMachineOffline: "Offline · deploys wait for it",
-        alwaysOnLookedAfterByDeployHome: "Deploys around the clock, even when your devices are off",
+        alwaysOnLookedAfterByDeployHome: "Always-On deploys around the clock, even when your devices are off",
         alwaysOnLookedAfterByOneOffMachine: "Creates and wakes it while {machine} is online",
         alwaysOnLookedAfterByOneOffMachineOffline: "Offline · creates it once {machine} is back",
         alwaysOnLookedAfterByOneOffHome: "Creates and wakes it around the clock, even when your devices are off",

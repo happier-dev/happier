@@ -23,6 +23,31 @@ the deployment Receipt in private Artifacts, including on encrypted Accounts.
 Previously disclosed content stays readable after a controller is assigned.
 New Machine-prepared content follows the Account's encryption mode.
 
+On a Home using Home custody, a present Team manager can also create a
+machine-free Team Environment, check and link Vercel, deploy and roll back
+with their own saved credential and the same consent and audit record.
+Other deployers must own the linked credential to use it. Home stores
+the disclosed Environment, link and receipt as Team Artifacts. Edits to the
+disclosed Environment update its existing Artifact. An encrypted Environment
+stays encrypted when its controller is removed. Restricted Teams require
+qualified sign-in for deploy, rollback and hosted receipt reads.
+
+Team managers can delete an Environment, including one that has never been
+deployed. A signed-in member with deploy access can detach the hosted link and
+keep the provider running.
+
+With private Broker custody, a Team manager checks the Vercel project with
+their own Saved Secret and can link it with that key's exact Team share. Team
+members with deploy access and current Broker permission can deploy or roll
+back with their own signed request. The sharer can also deploy or roll back
+with an own-key press. The Broker sends the key to Vercel and gives Home the
+typed result. Home publishes the receipt in its existing Team history.
+Stop cancels a queued shared operation. Once dispatched, a Stop for a
+member's shared-key press returns `deployment_cancel_too_late`. For an
+own-key press, only the original requester can sign Stop. Withdrawing the
+share refuses subsequent deploy or rollback requests and leaves the running
+deployment in service.
+
 Hosted target forms can page through provider options before checking a link.
 Send the same hosted check payload to `POST /v1/deployments/targets/check`
 with `fieldPath` and optional `query` and `cursor`. Home returns `options` and
@@ -5034,10 +5059,15 @@ installation seams are not a complete Publish or Prepare journey.
 `deployments.health.read`, `deployments.drift.read` and `deployments.logs.read`
 are safe read Actions with configurable default no-approval policy and admitted
 Environment scope. Native reads use the exact receipt, link, Machine and
-installation selectors. For a Railway Environment without a controller, the
-App and CLI read build logs from the Home when it holds the saved credential
-for a plaintext Account. The Home uses the provider deployment ID retained on
-the receipt and masks the saved credential in the returned log. Runtime logs
+installation selectors. On Vercel and Railway Environments without a controller,
+a plaintext Account can read hosted build logs with its own consented linked
+credential under Home custody. For a machine-free Team Environment, the
+requester must also be present and have deploy access. The Home sees provider
+log text in transit, masks the saved credential in the response, and stores no
+log text. An explicit refresh of an unknown hosted receipt uses the same
+credential and updates the existing receipt if the provider confirms an
+outcome. Under Broker custody, Team build logs are unavailable to Home and an
+explicit refresh returns the stored receipt. Runtime logs
 still require a Machine. Health/drift/runtime logs carry the canonical stable service identity;
 build logs select the build Machine without inventing a runtime service. Health
 and drift expose explicit unknown/stale evidence, not fresh probes or repairs.

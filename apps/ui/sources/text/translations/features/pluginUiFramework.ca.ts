@@ -46,7 +46,7 @@ export const pluginUiFramework = {
         alwaysOnLookedAfterByMachineOffline: "Sense connexió · les comprovacions l’esperen",
         alwaysOnLookedAfterByDeployMachine: "Desplega mentre està en línia",
         alwaysOnLookedAfterByDeployMachineOffline: "Sense connexió · els desplegaments l’esperen",
-        alwaysOnLookedAfterByDeployHome: "Desplega a tota hora, fins i tot amb els teus dispositius apagats",
+        alwaysOnLookedAfterByDeployHome: "Always-On desplega a tota hora, fins i tot amb els teus dispositius apagats",
         alwaysOnLookedAfterByOneOffMachine: "La crea i la desperta mentre {machine} està en línia",
         alwaysOnLookedAfterByOneOffMachineOffline: "Sense connexió · la crea quan {machine} torni",
         alwaysOnLookedAfterByOneOffHome: "La crea i la desperta a tota hora, fins i tot amb els teus dispositius apagats",

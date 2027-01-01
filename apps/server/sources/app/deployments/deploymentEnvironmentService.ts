@@ -1,3 +1,4 @@
+import { isReservedTeamHostedDeploymentArtifactId } from '@/app/artifacts/teamHostedDeploymentArtifact';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { z } from 'zod/mini';
 import { withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
@@ -42,9 +43,9 @@ import { publishAutomationAssignmentResidencyChangesInTx } from '@/app/automatio
 import type { Prisma } from '@prisma/client';
 import { canDeployDeploymentEnvironment, resolveDeploymentEnvironmentAdmissionInTx, admitDeploymentMachineInTx, admitDeploymentMachinesInTx, deploymentFailure, refuseDeploymentEnvironmentChange, projectDeploymentEnvironmentIssueAccess, canEditDeploymentEnvironmentData,
     admitDeploymentDefinitionMachinesInTx, readDeploymentDefinitionMachinesInTx, admitDeploymentCopyRestoreRecipientInTx,
-    isHostedDeploymentOwner, projectDeploymentSourceAdmissionRead, type DeploymentAuthentication, type DeploymentSourceAdmission } from './deploymentAdmission';
+    canCreateHostedDeploymentEnvironment, isHostedDeploymentOwner, projectDeploymentSourceAdmissionRead, type DeploymentAuthentication, type DeploymentSourceAdmission } from './deploymentAdmission';
 import { createArtifactBodyEnvelopeV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
-import { createHostedDeploymentStoredContentInTx, deploymentContentReference, projectDeploymentHeaderContent, plainDeploymentTargetLinkReadInput, readPlainDeploymentContentsInTx, readPlainDeploymentEnvironmentContentInTx, readPlainDeploymentTargetLinkContentInTx, admitDeploymentStoredContentsInTx, updateDeploymentStoredContentInTx, type PlainDeploymentContentReadInput } from './deploymentStoredContent';
+import { createHostedDeploymentStoredContentInTx, deploymentContentReference, projectDeploymentHeaderContent, plainDeploymentTargetLinkReadInput, readPlainDeploymentContentsInTx, readPlainDeploymentEnvironmentContentInTx, readPlainDeploymentTargetLinkContentInTx, admitDeploymentStoredContentsInTx, updateDeploymentStoredContentInTx, isTeamHostedDeploymentEnvironmentInTx, retirePreparedDeploymentEnvironmentContentInTx, type DeploymentContentReference, type PlainDeploymentContentReadInput, type PlainDeploymentContentReadResult } from './deploymentStoredContent';
 import { clearedDeploymentTelemetryPendingAssignment, publishDeploymentChangesInTx, publishDeploymentTelemetryMachinesInTx, projectDeploymentTelemetryCapabilities, readDeploymentTelemetryMachineAudiencesInTx, readWorkersTelemetryCandidate, stampDeploymentTelemetryAssignmentInTx } from './deploymentPublication';
 import { isBuildOnlyEnvironmentSavedSecretCapture, syncEnvironmentSecretGrantsInTx, readEnvironmentMachineSecretGrantsInTx, readEnvironmentCopySourceRequiredUses,
     setEnvironmentCopyRestoreSealInTx } from './environmentSecretGrantRepository';
@@ -652,10 +653,13 @@ async function createDeploymentEnvironmentForSourceInTx(tx: Tx, actorAccountId: 
     const prepared = 'contentArtifactId' in request ? request : undefined;
     const source = await resolveDeploymentEnvironmentAdmissionInTx(tx, actorAccountId, { ...request, includeDeletedSource: false }, authentication);
     if (!source.ok) return source;
-    if (!source.admission.canManage) return deploymentFailure('deployment_access_denied');
-    if (request.controllerMachineId === null && (!isHostedDeploymentOwner(source.admission.owner, actorAccountId)
-        || !source.admission.source.repository || request.purpose !== 'standard'
-        || prepared?.preview || prepared?.firstTargetLink || prepared?.buildMachineId)) {
+    if (request.controllerMachineId === null) {
+        if (!canCreateHostedDeploymentEnvironment(source.admission, actorAccountId, authentication, prepared !== undefined)
+            || !source.admission.source.repository || request.purpose !== 'standard'
+            || prepared?.preview || prepared?.firstTargetLink || prepared?.buildMachineId) {
+            return deploymentFailure('deployment_access_denied');
+        }
+    } else if (!source.admission.canManage) {
         return deploymentFailure('deployment_access_denied');
     }
     if (!await admitDeploymentEnvironmentPrincipalsInTx(tx, source.admission, request.deployerPrincipals ?? [])) {
@@ -697,7 +701,8 @@ async function createDeploymentEnvironmentForSourceInTx(tx: Tx, actorAccountId: 
                     retainPreviousDeployments: request.retainPreviousDeployments ?? DEFAULT_DEPLOYMENT_RETAIN_PREVIOUS_DEPLOYMENTS_V1,
                     definition: { kind: 'repository', ref: request.definition.ref },
                     intendedPlatform: request.intendedPlatform, bindings: [],
-                }), request.name, hostedEnvironmentId),
+                }), request.name, hostedEnvironmentId, source.admission.owner.kind === 'team'
+                    ? { owner: source.admission.owner, authentication } : undefined),
         };
     // An acknowledged intent keeps its result after the source advances. New copies capture an exact, independently writable revision.
     if (input.copyFrom && copied?.ok && (copied.row.revision !== input.copyFrom.expectedRevision
@@ -904,7 +909,7 @@ export async function updateDeploymentEnvironmentInTx(tx: Tx, actorAccountId: st
             open: readDeploymentEnvironmentArtifactV1 },
         { owner: loaded.admission.owner, reference: loaded.row, expectedStoredKind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
             open: readDeploymentEnvironmentArtifactV1 },
-    ]);
+    ], authentication);
     if (!content.ok) return content;
     let previousContent: Awaited<ReturnType<typeof readPlainDeploymentEnvironmentContentInTx>> | undefined;
     let definitionChanged = content.content === null
@@ -1007,17 +1012,22 @@ export async function updateDeploymentEnvironmentInTx(tx: Tx, actorAccountId: st
         // Zero grant rows cannot establish that for opaque or unprepared content.
         if (content.content === null || content.content.bindings.length !== 0) return deploymentFailure('client_required');
     }
-    let reference = deploymentContentReference(input);
-    if (hostedFunnel) {
+    const telemetryFunnel = hostedFunnel && content.content
+        ? applyDeploymentTelemetryFunnelPatchV1(content.content.telemetryFunnel, hostedFunnel) : undefined;
+    if (hostedFunnel && !telemetryFunnel) {
+        return deploymentFailure(content.content ? 'deployment_conflict' : 'deployment_content_unavailable');
+    }
+    const saved = await persistPreparedEnvironmentContentInTx(tx, actorAccountId, loaded, input, content,
+        authentication, publicationAccountIds, telemetryFunnel || undefined);
+    let { reference } = saved;
+    if (hostedFunnel && !saved.replacedCandidate) {
         if (content.content === null) return deploymentFailure('deployment_content_unavailable');
-        const telemetryFunnel = applyDeploymentTelemetryFunnelPatchV1(content.content.telemetryFunnel, hostedFunnel);
-        if (!telemetryFunnel) return deploymentFailure('deployment_conflict');
         const updated = await updateDeploymentStoredContentInTx(tx, actorAccountId, loaded.admission, reference, {
             expectedHeaderVersion: reference.contentHeaderVersion, expectedBodyVersion: reference.contentBodyVersion,
             body: encodePlainArtifactStoredContent(createArtifactBodyEnvelopeV1(
                 JSON.stringify({ ...content.content, telemetryFunnel })
             )),
-        }, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, [], publicationAccountIds, true);
+        }, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, [], publicationAccountIds, true, undefined, authentication);
         if (!updated.ok) return updated;
         reference = updated.reference;
     }
@@ -1042,7 +1052,8 @@ export async function updateDeploymentEnvironmentInTx(tx: Tx, actorAccountId: st
     if (!options?.skipPublish) {
         await publishDeploymentChangesInTx(tx, loaded.admission, loaded.row.id, loaded.row.revision + 1, undefined, false, publicationAccountIds);
     }
-    return { ok: true as const, environmentId: loaded.row.id, revision: loaded.row.revision + 1 };
+    return { ok: true as const, environmentId: loaded.row.id, revision: loaded.row.revision + 1,
+        ...(saved.replacedCandidate ? { preparedArtifact: saved.replacedCandidate } : {}) };
 }
 
 /** Instantiation's metadata-only admission shares the canonical Environment lock, revision CAS and publication. */
@@ -1075,6 +1086,47 @@ export async function setDeploymentEnvironmentBindingsInTx(tx: Tx, actorAccountI
     return setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx, actorAccountId, input, loaded, authentication, undefined, executionBinding);
 }
 
+export class DeploymentPreparedEnvironmentContentError extends Error {
+    constructor(readonly failure: Extract<Awaited<ReturnType<typeof updateDeploymentStoredContentInTx>>, { ok: false }>) {
+        super(failure.error);
+    }
+}
+
+/** Keep the hosted Environment head and consume the CLI candidate within the Environment CAS. */
+async function persistPreparedEnvironmentContentInTx(tx: Tx, actorAccountId: string,
+    loaded: AdmittedDeploymentEnvironment,
+    input: DeploymentContentReference,
+    candidate: Extract<PlainDeploymentContentReadResult<ReturnType<typeof DeploymentEnvironmentContentV1Schema.parse>>, { ok: true }>,
+    authentication: DeploymentAuthentication,
+    publicationAccountIds?: readonly string[],
+    telemetryFunnel?: NonNullable<ReturnType<typeof applyDeploymentTelemetryFunnelPatchV1>>,
+) {
+    const reference = deploymentContentReference(input);
+    if (loaded.row.controllerMachineId !== null) return { reference };
+    const current = deploymentContentReference(loaded.row);
+    if (!current.contentArtifactId || !isReservedTeamHostedDeploymentArtifactId(current.contentArtifactId)
+        || reference.contentArtifactId === current.contentArtifactId) return { reference };
+
+    const { owner } = loaded.admission;
+    if (owner.kind !== 'team' || !candidate.content || !reference.contentArtifactId
+        || isReservedTeamHostedDeploymentArtifactId(reference.contentArtifactId)
+        || !await isTeamHostedDeploymentEnvironmentInTx(tx, owner, loaded.row)) {
+        throw new DeploymentPreparedEnvironmentContentError(deploymentFailure('deployment_content_unavailable'));
+    }
+    const retired = await retirePreparedDeploymentEnvironmentContentInTx(tx, actorAccountId, owner.teamId, reference, authentication);
+    if (!retired.ok) throw new DeploymentPreparedEnvironmentContentError(retired);
+    const content = telemetryFunnel === undefined ? candidate.content : { ...candidate.content, telemetryFunnel };
+    const updated = await updateDeploymentStoredContentInTx(tx, actorAccountId, loaded.admission, current, {
+        expectedHeaderVersion: current.contentHeaderVersion, expectedBodyVersion: current.contentBodyVersion,
+        header: encodePlainArtifactStoredContent({
+            kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: content.name, environmentId: loaded.row.id,
+        }),
+        body: encodePlainArtifactStoredContent(createArtifactBodyEnvelopeV1(JSON.stringify(content))),
+    }, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, [], publicationAccountIds, true, undefined, authentication);
+    if (!updated.ok) throw new DeploymentPreparedEnvironmentContentError(updated);
+    return { reference: updated.reference, replacedCandidate: updated.reference };
+}
+
 /** Host the Events-only capability with the existing Environment and Artifact revision owners. */
 export async function setDeploymentHostedTelemetryInTx(tx: Tx, actorAccountId: string,
     input: DeploymentHostedTelemetrySetStorageInputV1, authentication: DeploymentAuthentication = {},
@@ -1092,7 +1144,7 @@ export async function setDeploymentHostedTelemetryInTx(tx: Tx, actorAccountId: s
         const activation = await admitHostedAnalyticsActivationInTx(tx, admission.owner, process.env);
         if (!activation.ok) return activation;
     }
-    const content = await readPlainDeploymentEnvironmentContentInTx(tx, actorAccountId, admission.owner, row);
+    const content = await readPlainDeploymentEnvironmentContentInTx(tx, actorAccountId, admission.owner, row, undefined, authentication);
     if (!content.ok) return content;
     const sealed = input.sealedContent;
     if (content.content === null && (!sealed || input.hostedEvents !== (sealed.eventsPublicKeyHash !== undefined))) {
@@ -1108,7 +1160,8 @@ export async function setDeploymentHostedTelemetryInTx(tx: Tx, actorAccountId: s
     const update = await updateDeploymentStoredContentInTx(tx, actorAccountId, admission, row, {
         // The admitted Environment revision identifies the Artifact reference used by the hosted Events preparer.
         expectedHeaderVersion: row.contentHeaderVersion, expectedBodyVersion: row.contentBodyVersion, body,
-    }, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, [], undefined, content.content ? true : undefined);
+    }, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, [], undefined,
+    content.content ? true : undefined, undefined, content.content ? authentication : undefined);
     if (!update.ok) return update;
     const changed = await tx.deploymentEnvironment.updateMany({ where: { id: row.id, revision: row.revision }, data: {
         ...update.reference, revision: { increment: 1 }, telemetryEventsEnabled: input.hostedEvents, analyticsPublicKeyHash: eventsPublicKeyHash,
@@ -1291,7 +1344,7 @@ export async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx
         owner: loaded.admission.owner, reference: loaded.row, expectedStoredKind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
         open: readDeploymentEnvironmentArtifactV1,
     }) - 1 : -1;
-    const batchResults = batchReads.length > 0 ? await readPlainDeploymentContentsInTx(tx, actorAccountId, batchReads) : [];
+    const batchResults = batchReads.length > 0 ? await readPlainDeploymentContentsInTx(tx, actorAccountId, batchReads, authentication) : [];
     if (linkCandidate && link) {
         // The Home created the target artifact in this transaction. Use its already validated content.
         const hosted = preloaded?.hostedTargetContent;
@@ -1674,7 +1727,8 @@ export async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx
                 telemetryPendingTargetLinkRevision: link.revision }
         : !workersCandidate && (telemetryChanged || syncAcknowledgement || (linkCandidate && previousWorkersCandidate))
             ? clearedDeploymentTelemetryPendingAssignment : {};
-    const data = { ...deploymentContentReference(input), ...(telemetryChanged ? { telemetryMachineId, telemetryTokenHash: null } : {}),
+    const saved = await persistPreparedEnvironmentContentInTx(tx, actorAccountId, loaded, input, preparedContent, authentication, knownAccountIds);
+    const data = { ...saved.reference, ...(telemetryChanged ? { telemetryMachineId, telemetryTokenHash: null } : {}),
         ...pendingTelemetry,
         ...(telemetryCapabilitiesChanged ? { telemetryMetricsEnabled: telemetryCapabilities.metrics,
             telemetryAppLlmCostEnabled: telemetryCapabilities.appLlmCost, telemetryExceptionsEnabled: telemetryCapabilities.exceptions,
@@ -1717,5 +1771,6 @@ export async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx
     if (!preloaded?.skipPublish) {
         await publishDeploymentChangesInTx(tx, loaded.admission, loaded.row.id, loaded.row.revision + 1, undefined, false, knownAccountIds);
     }
-    return { ok: true as const, environmentId: loaded.row.id, revision: loaded.row.revision + 1 };
+    return { ok: true as const, environmentId: loaded.row.id, revision: loaded.row.revision + 1,
+        ...(saved.replacedCandidate ? { preparedArtifact: saved.replacedCandidate } : {}) };
 }

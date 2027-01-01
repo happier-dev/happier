@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod/mini';
 
+import { HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1, readBrokerSavedSecretConsentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { APPROVAL_REQUEST_CREATE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1, SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { BrokerHomeComputeTermsV1Schema } from '@happier-dev/protocol/machines/managed/homeComputeV1';
@@ -486,6 +487,17 @@ export async function enrollPrivateBrokerPersonPermissions(store: Store, setting
             const entries = permission.entries.map(pin => byDigest.get(pin.entryDigest));
             if (permission.computerStart === true && (entries.length !== 1 || !entries[0]
                 || !teamComputePermissionsMatch([item], entries[0], teamId, subject.resourceId))) return reject();
+            const savedRefs = entries.flatMap(entry => {
+                const ref = entry?.scope.ref;
+                return ref && 'savedSecret' in ref ? [ref] : [];
+            });
+            const savedRef = savedRefs[0];
+            if (savedRef ? entries.length !== 1 || permission.computerStart
+                || subject.savedSecret?.resourceId !== savedRef.savedSecret || subject.savedSecret.resourceRevision !== savedRef.revision
+                || readBrokerSavedSecretConsentV1(savedRef).purpose !== HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1.purpose
+                : subject.savedSecret !== undefined) {
+                return reject(brokerUnavailable());
+            }
             const ownerKey = entries[0]?.scope.ownerSigningPublicKey;
             if (!ownerKey || !entries.every(entry => entry && entry.scope.homeId === scope.homeId && entry.scope.brokerId === scope.brokerId
                 && sameBrokerOwnerV1(readBrokerOwnerV1(entry.scope), { kind: 'account', accountId: scope.accountId })
@@ -1128,6 +1140,7 @@ export async function admitPrivateBrokerApiKeyPermission(
 /** Resolve the signed subject once before opening the member operand or any entry. */
 export async function admitPrivateBrokerPersonPermission(
     store: Store, job: BrokerPersonJobV1, settings: BrokerPressTimeSettings & BrokerEntryKeyring,
+    { allowWithdrawn = false }: Readonly<{ allowWithdrawn?: boolean }> = {},
 ) {
     const { press: { request, signature }, permission: ref, sealedInput } = job;
     const row = await readPermission(store, ref.permissionId);
@@ -1143,19 +1156,25 @@ export async function admitPrivateBrokerPersonPermission(
     }
     const signingInput = createBrokerPersonPressSigningInputV1(request, ref, sealedInput);
     if (!await verifyBrokerOwnerSignatureV1(subject.signingPublicKey, signature, signingInput)) return signerUnavailable();
-    if (row.withdrawn) return heldBack(row);
+    const withdrawal = row.withdrawn ? heldBack(row) : undefined;
+    if (withdrawal && !allowWithdrawn) return withdrawal;
     if (now < startsAt || !isAfterBrokerRestore(issuedAt, settings.restoredAt)
         || !hasValidBrokerPressTime(request, now, settings)) return brokerUnavailable();
-    const wrapping = readBrokerEntryWrappingKey(settings, sealedInput.keyId);
-    if (!wrapping) return brokerUnavailable();
-    const operand = await openBrokerEntrySecret(wrapping, createBrokerPersonInputContextV1(request, wrapping.keyId),
-        sealedInput, BrokerPersonJobInputV1Schema);
+    const operand = await openPrivateBrokerPersonInput(job, settings);
     const answerKey = operand && decodeCanonicalBase64UrlFixedLength(operand.answerKey, 32);
     if (!operand || !answerKey) return brokerUnavailable();
     return {
         ok: true as const, answerKey, input: operand.input, now, signingInput,
-        ownerAccountId: permission.ownerAccountId, permissionResourceId: permissionResourceId(ref.permissionId),
+        ownerAccountId: permission.ownerAccountId, permissionResourceId: permissionResourceId(ref.permissionId), withdrawal,
     };
+}
+
+/** Only call after verifying person authority or matching the exact consumed press. */
+export async function openPrivateBrokerPersonInput(job: BrokerPersonJobV1, keyring: BrokerEntryKeyring) {
+    const { press: { request }, sealedInput } = job;
+    const wrapping = readBrokerEntryWrappingKey(keyring, sealedInput.keyId);
+    return wrapping ? openBrokerEntrySecret(wrapping, createBrokerPersonInputContextV1(request, wrapping.keyId),
+        sealedInput, BrokerPersonJobInputV1Schema) : null;
 }
 
 async function readScheduledManualOperationIds(store: Store, { scope, target, signing_public_key: signingPublicKey }: PermissionRow): Promise<string[]> {

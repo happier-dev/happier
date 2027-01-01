@@ -1,5 +1,6 @@
 import { TeamCredentialSourceBindingV1Schema } from '@happier-dev/protocol/teams/credentials/sourceBindingV1';
 import { isBrokerTypedAccountModeV1 } from '@/app/deployments/privateBroker/privateBrokerTypedAccountMode';
+import { listHostedDeploymentBrokerSavedSecretPinsInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { projectConnectedPoolSourceResolution } from './sourceResolution';
 import { readTeamCredentialSourceBinding } from './sourceBindingRead';
 import { TeamCredentialSourceCandidateV1Schema, teamCredentialSourceCandidateIdV1, type TeamCredentialSourceCandidateV1 } from '@happier-dev/protocol/teams';
@@ -40,7 +41,7 @@ export type ListTeamCredentialSourceCandidatesResult =
     | Readonly<{
         ok: true;
         candidates: readonly TeamCredentialSourceCandidateV1[];
-        supportedKinds: readonly ("connected_account" | "connected_pool" | "provider_connection")[];
+        supportedKinds: readonly TeamCredentialSourceCandidateV1["source"]["kind"][];
         unencryptedMembers: readonly Readonly<{ teamMembershipId: string; displayName: string | null }>[];
     }>
     | Readonly<{ ok: false; error: "not_found_or_not_visible" | "forbidden" | "team_authentication_required" | "team_authentication_policy_unavailable" }>;
@@ -67,6 +68,7 @@ export async function listTeamCredentialSourceCandidatesInTx(
     input: Readonly<{ actorAccountId: string; teamId: string | null; brokerSources?: 'v1'; authentication: TeamOperationAuthenticationContext }>,
 ): Promise<ListTeamCredentialSourceCandidatesResult> {
     const { actorAccountId, teamId } = input;
+    let mayShareSavedSecrets = false;
     if (teamId === null) {
         if (!await admitAccountCredentialResourceCustodianInTx(tx, { actorAccountId, custodianAccountId: actorAccountId })) {
             return { ok: false, error: "forbidden" };
@@ -74,7 +76,9 @@ export async function listTeamCredentialSourceCandidatesInTx(
     } else {
         const actor = await resolveTeamActorContextInTx(tx, { teamId, actorAccountId });
         if (!actor) return { ok: false, error: "not_found_or_not_visible" };
-        if (!resolveTeamCredentialCapabilities({ ...actor, teamArchivedAt: actor.team.archivedAt }).offerOwnCredential) {
+        const capabilities = resolveTeamCredentialCapabilities({ ...actor, teamArchivedAt: actor.team.archivedAt });
+        mayShareSavedSecrets = capabilities.manageCredentials && input.brokerSources === 'v1';
+        if (!capabilities.offerOwnCredential) {
             return { ok: false, error: "forbidden" };
         }
         const qualification = await qualifyTeamCredentialOperationInTx(tx, actor, input.authentication);
@@ -116,7 +120,8 @@ export async function listTeamCredentialSourceCandidatesInTx(
         const source = readTeamCredentialSourceBinding(resource.sourceBindingJson);
         if (!source.success) continue;
         const candidateId = teamCredentialSourceCandidateIdV1(source.data);
-        if (source.data.kind === "provider_connection" && resource.custodianAccountId !== input.actorAccountId) continue;
+        if ((source.data.kind === "provider_connection" || source.data.kind === 'saved_secret')
+            && resource.custodianAccountId !== input.actorAccountId) continue;
         if (offeredByCandidateId.has(candidateId)) continue;
         offeredByCandidateId.set(candidateId, resource.id);
         // This is the existing pin. The daemon supplies the live candidate and its presentation.
@@ -209,6 +214,15 @@ export async function listTeamCredentialSourceCandidatesInTx(
         }));
     }
 
+    if (mayShareSavedSecrets) {
+        for (const pin of await listHostedDeploymentBrokerSavedSecretPinsInTx(tx, actorAccountId)) {
+            const source = TeamCredentialSourceBindingV1Schema.parse({ v: 1, kind: 'saved_secret', ...pin });
+            const candidateId = teamCredentialSourceCandidateIdV1(source);
+            candidates.push({ source, candidateId, label: 'Saved Secret', memberCount: null,
+                secretLocation: 'broker', directExportSupport: 'unsupported', offeredByResourceId: offeredByCandidateId.get(candidateId) ?? null });
+        }
+    }
+
     // A first share is offered from its declared contract. The custodian checks the
     // current credential at delivery, including expiry recorded after a prior read.
     const shareCandidates = candidates.map(candidate => {
@@ -217,7 +231,7 @@ export async function listTeamCredentialSourceCandidatesInTx(
         return offer;
     });
     const unencryptedMembers = teamId === null ? [] : await listUnencryptedMembersInTx(tx, { actorAccountId, teamId });
-    return { ok: true, candidates: shareCandidates, supportedKinds: SUPPORTED_KINDS, unencryptedMembers };
+    return { ok: true, candidates: shareCandidates, supportedKinds: mayShareSavedSecrets ? [...SUPPORTED_KINDS, 'saved_secret'] : SUPPORTED_KINDS, unencryptedMembers };
 }
 
 /** The members an encrypted sharer must be told about before allowing direct delivery to them. */

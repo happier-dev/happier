@@ -1,5 +1,5 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { ACTION_OPERATION_RPC_METHODS_V2, ActionOperationListV2RequestSchema, ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
 import { readDeploymentActionOperationRequestIdV1, DeploymentTargetLinkCreateIntentInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -45,7 +45,13 @@ import { BROKER_SAVED_SECRET_AUTHENTICATION_MODE_V1 } from '@happier-dev/protoco
 import { prepareInstalledBrokerEntry, signInstalledDeploymentTargetClaim } from '@/sync/ops/actions/actionAccountAutomationArming';
 import { plainInstalledBrokerSignerKey } from '@/sync/ops/actions/plainInstalledBrokerSigner';
 import { removeDeviceLocalStorageString } from '@/auth/storage/deviceLocalStorage';
+import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import { projectHostedDeploymentOperationV1, projectHostedDeploymentSourceIntentV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import { randomUUID } from '@/platform/randomUUID';
+import { prepareInstalledBrokerPersonPermissions } from '@/sync/ops/actions/actionBrokerSchedulePermission';
+import { BrokerPersonJobV1Schema, createBrokerPersonPressSigningInputV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
+import { teamCredentialDirectMaterialPathV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import * as appConfig from '@/sync/runtime/appConfig';
 
 // Only authenticated Home HTTP, daemon transport and device credential IO are replaced.
@@ -381,11 +387,18 @@ it('signs the native deploy of a confirmed target and refuses a substituted proj
         const requestKey = 'confirm-target';
         const { deriveDeploymentTargetLinkIdV1 } = await import('@happier-dev/protocol/deployments/deploymentDeployIntentV1');
         const targetLinkId = deriveDeploymentTargetLinkIdV1(effect.environmentId, requestKey);
+        const link = { serverId, environmentId: effect.environmentId,
+            expectedRevision: 1, requestKey, role: 'runtime', targetId: contribution.localId, targetKind: 'vercel', machines: [],
+            source: { kind: 'plugin', contribution }, hostedProvider: { t: 'plain', v: provider } };
+        // Swapping another person's link to one's own key: the Home names who can, and that cause reaches the person.
+        homes.answer(serverId, `POST ${environmentPath}/targets`, { status: 403, body: { ok: false,
+            errorCode: 'broker_credential_owner_required', error: 'broker_credential_owner_required' } });
+        const swapped = await executor.executeConfirmed('deployments.targets.link', { ...link, requestKey: 'swap-target',
+            replacesLinkId: 'another-members-link', expectedTargetLinkRevision: 4 }, { ...context, actionRequestId: 'swap-target' });
+        expect(swapped, JSON.stringify(swapped)).toMatchObject({ ok: false, errorCode: 'broker_credential_owner_required' });
         homes.answer(serverId, `POST ${environmentPath}/targets`, { body: { ok: true, environmentId: effect.environmentId,
             revision: 2, targetLinkId, targetLinkRevision: 2 } });
-        const linked = await executor.executeConfirmed('deployments.targets.link', { serverId, environmentId: effect.environmentId,
-            expectedRevision: 1, requestKey, role: 'runtime', targetId: contribution.localId, targetKind: 'vercel', machines: [],
-            source: { kind: 'plugin', contribution }, hostedProvider: { t: 'plain', v: provider } }, { ...context, actionRequestId: requestKey });
+        const linked = await executor.executeConfirmed('deployments.targets.link', link, { ...context, actionRequestId: requestKey });
         const answer = linked.ok ? DeploymentActionOutputSchemasV1['deployments.targets.link'].parse(linked.result) : null;
         if (!answer?.ok || !('targetClaim' in answer) || !answer.targetClaim) throw new Error(`Expected a signed target: ${JSON.stringify(linked)}`);
         const input = { serverId, environmentId: effect.environmentId, targetLinkId, branch: effect.branch, hostedCredential,
@@ -403,6 +416,182 @@ it('signs the native deploy of a confirmed target and refuses a substituted proj
         await expect(verifyAccountMlDsa65(createBrokerEffectSigningInputV1(captured.request),
             decodeBase64(captured.signature, 'base64url'), signingKey)).resolves.toBe(true);
     } finally { privateDeploymentEnrollments.remove(enrollmentKey); }
+});
+
+it.each([
+    ['deploy', 'a key the private service holds', 'broker:vercel'],
+    ['rollback', 'a key the private service holds', 'broker:vercel'],
+    ['deploy', 'a saved key', 'hosted-provider-token'],
+] as const)('asks the Home for a %s with %s that another person linked, and passes its cause on', async (operation, _key, resourceId) => {
+    const writer = requireAccount();
+    const environmentId = 'team-env';
+    const targetLinkId = 'team-link';
+    const hostedCredential = { resourceId, resourceRevision: 1 };
+    const contribution = { pluginId: 'happier.deploy.vercel', localId: 'runtime' };
+    const providerEnvironment = { kind: 'native', selection: { kind: 'production' } } as const;
+    const repository = { kind: 'github', deployment: 'https://github.com', repository: 'example/app' } as const;
+    const claim = DeploymentTargetLinkProviderContentV1Schema.parse({
+        credentialPrincipal: { kind: 'account', accountId: 'another-member',
+            purpose: { consumer: { ...contribution, localId: 'targets-inspect-v1' }, purpose: 'deploy.manage' },
+            target: { kind: 'hosted', hostedCredential } },
+        providerIdentity: { providerAccountId: 'team_bound', providerResourceId: 'prj_bound', providerEnvironment: 'production' },
+        providerEnvironment, repositoryAccess: { status: 'ready', repository },
+    });
+    const priorDeploymentId = '00000000-0000-4000-8000-000000000207';
+    const press = operation === 'deploy' ? { branch: 'main' } : { deploymentId: priorDeploymentId };
+    const effect = { environmentId, targetLinkId, expectedTargetLinkRevision: 2, ...(operation === 'deploy'
+        ? { operation: 'vercel.deploy', branch: 'main' } : { operation: 'vercel.rollback', priorDeploymentId }) };
+    const input = { serverId, environmentId, targetLinkId, hostedCredential, ...press,
+        ...(resourceId === 'broker:vercel' ? { brokerReview: { effect, target: { projectSourceId: 'source', repository,
+            providerAccountId: 'team_bound', providerProjectId: 'prj_bound', providerEnvironment } } } : {}),
+        hostedReview: { environmentRevision: 2, targetLinkRevision: 2, target: `${contribution.pluginId}/vercel`,
+            targetLocalId: contribution.localId, claim } };
+    const environmentPath = `/v1/deployments/environments/${environmentId}`;
+    const detail = createDeploymentEnvironmentDetailV1();
+    homes.answer(serverId, `GET ${environmentPath}`, { body: { ok: true,
+        environment: { ...detail.environment, id: environmentId, controllerMachineId: null },
+        targetLinks: detail.targetLinks.map(item => item.targetLink) } });
+    homes.answer(serverId, `POST ${environmentPath}/${operation}`, { select: payload => {
+        expect(payload).toEqual({ serverId: writer.serverIdentityId, environmentId, targetLinkId, hostedCredential, ...press, requestKey: 'member-press' });
+        return { status: 403, body: { ok: false, errorCode: 'broker_credential_owner_required', error: 'broker_credential_owner_required' } };
+    } });
+    const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+    const result = await createDefaultActionExecutor().executeConfirmed(`deployments.${operation}`, input, {
+        ...uiHost, serverId, expectedAccountId: writer.accountId, actionRequestId: 'member-press' });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'broker_credential_owner_required' });
+    expect(homes.requestsFor(`${environmentPath}/${operation}`)).toHaveLength(1);
+});
+
+describe('a provider key another person shares with the Team', () => {
+    const environmentId = 'team-env';
+    const targetLinkId = 'team-link';
+    const teamId = 'team-a';
+    const hostedCredential = { resourceId: 'sharers-token', resourceRevision: 1, teamCredentialResourceId: 'team-share' };
+    const priorDeploymentId = '00000000-0000-4000-8000-000000000208';
+    const environmentPath = `/v1/deployments/environments/${environmentId}`;
+
+    /** The person's phone at a private service's Home, and one share another member signed for them. */
+    async function seedSharedKey() {
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
+        account?.dispose();
+        const homeId = 'srv_team_key';
+        const homeOrigin = 'https://team-key.test';
+        const secret = new Uint8Array(32).fill(41);
+        serverId = await homes.addHome({ name: 'Team key', serverUrl: homeOrigin, serverIdentityId: homeId, accountId: 'owner',
+            currentAccount: true, active: false, accountEncryptionMode: 'e2ee',
+            credentials: { token: createAccountTokenForTests('owner', { currentAccount: true }), secret: encodeBase64(secret, 'base64url') } });
+        homes.answer(serverId, 'GET /v1/account/encryption/currentness', { body: createLegacyAccountEncryptionCurrentnessFixture({ secret }) });
+        const { publicKey, secretKey } = await createXWingDraft11Recipient(new Uint8Array(32).fill(43));
+        secretKey.fill(0);
+        const wrappingKey = { keyId: 'team-key', publicKey: encodeBase64(publicKey, 'base64url') };
+        const brokerId = 'team-broker';
+        const config = vi.spyOn(appConfig, 'loadAppConfig').mockReturnValue({ ...appConfig.loadAppConfig(), happierCloudBrokerPin: {
+            v: 1, homeOrigin, homeId, brokerId, wrappingKey, proofLifetimeMs: 55_000,
+            callbackUrl: 'https://broker.example.test/v1/broker/oauth/callback', appCallbackUrl: 'https://app.example.test/oauth/connected-account/callback' } });
+        onTestFinished(() => { config.mockRestore(); });
+        const sharerSecret = new Uint8Array(32).fill(47);
+        const sharer = { homeId, accountId: 'another-member', encryptionMode: 'e2ee' as const, isCurrent: () => true,
+            credentials: { token: createAccountTokenForTests('another-member', { currentAccount: true }), secret: encodeBase64(sharerSecret, 'base64url') } };
+        const entry = await prepareInstalledBrokerEntry(sharer, { brokerId, wrappingKey, secret: 'sharers-provider-token',
+            entry: { entryVersion: 1, entryId: randomUUID(), ref: { savedSecret: hostedCredential.resourceId, revision: 1 },
+                authenticationModeId: BROKER_SAVED_SECRET_AUTHENTICATION_MODE_V1, settings: {}, destination: null } });
+        if (!entry) throw new Error('Expected the sharer to enroll the key');
+        const signingKey = encodeBase64(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(secret)), 'base64url');
+        const signed = await prepareInstalledBrokerPersonPermissions(sharer, { brokerId, wrappingKey, entries: [entry] }, [{
+            subject: { kind: 'person', teamId, resourceId: hostedCredential.teamCredentialResourceId, accountId: 'owner', signingPublicKey: signingKey,
+                savedSecret: { resourceId: hostedCredential.resourceId, resourceRevision: 1,
+                    name: { content: { t: 'plain', v: 'Team Vercel' }, recipientEnvelope: null } } } }]);
+        const enrollment = signed?.[0]?.enrollment;
+        if (!enrollment) throw new Error('Expected the sharer to sign the share');
+        account = await captureLazyActionAccountContext(serverId);
+        const detail = createDeploymentEnvironmentDetailV1();
+        homes.answer(serverId, `GET ${environmentPath}`, { body: { ok: true,
+            environment: { ...detail.environment, id: environmentId, controllerMachineId: null, owner: { kind: 'team', teamId } },
+            targetLinks: detail.targetLinks.map(item => item.targetLink) } });
+        const permissionPath = `${teamCredentialDirectMaterialPathV1({ teamId, resourceId: hostedCredential.teamCredentialResourceId })}?view=broker-permission`;
+        return { permissionPath, entry, signingKey, permission: { kind: 'saved_secret', ownerSigningPublicKey: entry.signedEntry.entry.ownerSigningPublicKey,
+            stored: { t: 'broker_permission', permission: enrollment.permission, signature: enrollment.signature } } };
+    }
+
+    function press(operation: 'deploy' | 'rollback') {
+        const contribution = { pluginId: 'happier.deploy.vercel', localId: 'runtime' };
+        const claim = DeploymentTargetLinkProviderContentV1Schema.parse({ sourceMethod: 'gitIntegration',
+            credentialPrincipal: { kind: 'account', accountId: 'another-member',
+                purpose: { consumer: { ...contribution, localId: 'targets-inspect-v1' }, purpose: 'deploy.manage' }, target: { kind: 'hosted', hostedCredential } },
+            providerIdentity: { providerAccountId: 'team_bound', providerResourceId: 'prj_bound', providerEnvironment: 'production' },
+            providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
+            repositoryAccess: { status: 'ready', repository: { kind: 'github', deployment: 'https://github.com', repository: 'example/app' } } });
+        return { serverId, environmentId, targetLinkId, hostedCredential,
+            ...(operation === 'deploy' ? { branch: 'main' } : { deploymentId: priorDeploymentId }),
+            hostedReview: { environmentRevision: 2, targetLinkRevision: 4, target: `${contribution.pluginId}/vercel`, targetLocalId: contribution.localId, claim,
+                ...(operation === 'deploy' ? { source: { id: 'source', revision: 3 } }
+                    : { priorDeployment: { environmentId, deploymentId: priorDeploymentId, expectedRevision: 5, providerDeploymentId: 'dpl_prior' } }) } };
+    }
+
+    async function send(operation: 'deploy' | 'rollback', actionRequestId: string) {
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        return createDefaultActionExecutor().executeConfirmed(`deployments.${operation}`, press(operation), {
+            ...uiHost, serverId, expectedAccountId: 'owner', actionRequestId });
+    }
+
+    it.each(['deploy', 'rollback'] as const)('signs %s as the person who presses it, with no key of their own', async operation => {
+        const shared = await seedSharedKey();
+        homes.answer(serverId, `GET ${shared.permissionPath}`, { body: shared.permission });
+        const operationId = randomUUID();
+        let job: ReturnType<typeof BrokerPersonJobV1Schema.parse> | undefined;
+        homes.answer(serverId, `POST ${environmentPath}/${operation}`, { select: payload => {
+            const { brokerJob, ...request } = payload as Record<string, unknown>;
+            job = BrokerPersonJobV1Schema.parse(brokerJob);
+            expect(request).toEqual({ serverId: 'srv_team_key', environmentId, targetLinkId, hostedCredential, requestKey: operationId,
+                ...(operation === 'deploy' ? { branch: 'main' } : { deploymentId: priorDeploymentId }) });
+            return { body: { ok: true, environmentId, revision: 3, deploymentId: operationId, deploymentRevision: 1, state: 'queued' } };
+        } });
+        const result = await send(operation, operationId);
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+        expect(job).toMatchObject({ teamId, resourceId: hostedCredential.teamCredentialResourceId,
+            press: { request: { actionId: `deployments.${operation}`, operationId, homeId: 'srv_team_key',
+                requester: { accountId: 'owner', sessionId: null }, entries: [{ entryDigest: shared.entry.entryDigest }] } } });
+        await expect(verifyAccountMlDsa65(createBrokerPersonPressSigningInputV1(job!.press.request, job!.permission, job!.sealedInput),
+            decodeBase64(job!.press.signature, 'base64url'), decodeBase64(shared.signingKey, 'base64url'))).resolves.toBe(true);
+        // The Home digests its own projection of the current Environment, link and receipt: both must be the same operands.
+        const { hostedReview } = press(operation);
+        const common = { serverId: 'srv_team_key', environmentId, targetLinkId, actionOperationId: operationId,
+            environmentRevision: 2, targetLinkRevision: 4, claim: hostedReview.claim };
+        const operands = operation === 'rollback'
+            ? projectHostedDeploymentOperationV1({ ...common, role: 'rollback', priorDeployment: hostedReview.priorDeployment! })
+            : projectHostedDeploymentOperationV1({ ...common, role: 'deploy', sourceIntent: projectHostedDeploymentSourceIntentV1({
+                source: hostedReview.source!, target: hostedReview.target, preparedBranch: undefined, branch: 'main', commitSha: undefined }) });
+        expect(job!.press.request.inputDigest).toBe(computeActionInputApprovalDigestV1(`deployments.${operation}`,
+            projectNativeJsonValueForTransport({ target: hostedReview.target, ...operands })));
+    });
+
+    it.each(['broker_credential_withdrawn', 'broker_credential_replaced', 'share_again_required', 'access_removed'] as const)(
+        'asks the Home when the person holds no share, and passes %s on', async errorCode => {
+            const shared = await seedSharedKey();
+            homes.answer(serverId, `GET ${shared.permissionPath}`, { status: 404, body: { error: 'resource_not_found' } });
+            homes.answer(serverId, `POST ${environmentPath}/deploy`, { select: payload => {
+                expect(payload).not.toHaveProperty('brokerJob');
+                return { status: 403, body: { ok: false, errorCode, error: errorCode } };
+            } });
+            const result = await send('deploy', 'shared-press');
+            expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode });
+        });
+
+    it('stops a waiting deploy for a person who holds no key', async () => {
+        await seedSharedKey();
+        homes.answer(serverId, `GET /v1/account/saved-secrets/resources/materials?resourceId=${hostedCredential.resourceId}&expectedRevision=1`,
+            { status: 404, body: { error: 'resource_not_found' } });
+        const path = `${environmentPath}/deployments/receipt/transitions`;
+        homes.answer(serverId, `POST ${path}`, { select: payload => {
+            expect(payload).not.toHaveProperty('brokerJob');
+            return { body: { ok: true, environmentId, revision: 4, deploymentId: 'receipt', deploymentRevision: 4, state: 'cancelled' } };
+        } });
+        const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+        const stopped = await createFrontDoorActionExecute()('deployments.cancel', { serverId, environmentId, deploymentId: 'receipt',
+            expectedReceiptRevision: 3, hostedCredential }, { ...uiHost, serverId, expectedAccountId: 'owner', actionRequestId: 'stop-shared' });
+        expect(stopped, JSON.stringify(stopped)).toMatchObject({ ok: true, result: { state: 'cancelled' } });
+        expect(homes.requestsFor(path)).toHaveLength(1);
+    });
 });
 
 it('reads structured target options from the signed-in Home without a Machine', async () => {

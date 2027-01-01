@@ -46,7 +46,7 @@ export const pluginUiFramework = {
         alwaysOnLookedAfterByMachineOffline: "Не в сети · проверки ждут её",
         alwaysOnLookedAfterByDeployMachine: "Развёртывает, пока она в сети",
         alwaysOnLookedAfterByDeployMachineOffline: "Не в сети · развёртывания ждут её",
-        alwaysOnLookedAfterByDeployHome: "Развёртывает круглосуточно, даже когда ваши устройства выключены",
+        alwaysOnLookedAfterByDeployHome: "Always-On развёртывает круглосуточно, даже когда ваши устройства выключены",
         alwaysOnLookedAfterByOneOffMachine: "Создаёт и пробуждает её, пока {machine} в сети",
         alwaysOnLookedAfterByOneOffMachineOffline: "Не в сети · создаст её, когда {machine} вернётся",
         alwaysOnLookedAfterByOneOffHome: "Создаёт и пробуждает её круглосуточно, даже когда ваши устройства выключены",

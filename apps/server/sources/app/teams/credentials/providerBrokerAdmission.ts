@@ -36,7 +36,7 @@ import { admitTeamCredentialOperationBindingInTx, type ExecutionRunCredentialCon
 import { admitTeamCredentialUsageInTx } from './teamCredentialUsageAdmission';
 import { TEAM_CREDENTIAL_ADMISSION_USAGE_SOURCE } from '@/app/usage/usageSourceClassifier';
 import { signProviderBrokerRouteGrantV1 } from '@/app/machines/peer/mediation/signProviderBrokerRouteGrantV1';
-import { isTeamCredentialModelAllowed, projectTeamCredentialProviderModels } from './providerModelProjection';
+import { isTeamCredentialModelAllowed, projectTeamCredentialProviderModels, type TeamCredentialProviderSource } from './providerModelProjection';
 import type { MachinePoolCandidateSnapshot } from '@/app/machines/pools/machinePoolService';
 import { verifyRunnerBrokerOpenSelectionInTx } from '@/app/ephemeralRunner/runnerBrokerOpenSelection';
 import { acquireProviderBrokerConsumerAdmissionInTx, admitProviderBrokerConsumerInTx, admitProviderBrokerTopology, classifyProviderBrokerSessionPresence, readProviderBrokerInitiatorEndpointInTx } from '@/app/providers/brokerConsumerAdmission';
@@ -46,7 +46,7 @@ type ProviderProjectionReader = (input: Readonly<{
     resourceId: string;
     custodianAccountId: string;
     brokerMachineId: string;
-    source: TeamCredentialSourceBindingV1;
+    source: TeamCredentialProviderSource;
     agentTargetKey: string;
     application: ProviderBrokerOpenRequestV1['application'];
     modelId: string;
@@ -372,7 +372,7 @@ type BrokerOpenPreparation = Readonly<{
         brokerPoolId: string | null;
         revision: number;
     }>;
-    source: TeamCredentialSourceBindingV1;
+    source: TeamCredentialProviderSource;
     allowedModelIds: readonly string[] | null;
     initiatorEndpoint: Readonly<{ endpointId: string; revision: number; machineKind: string; custodianAccountId: string }>;
     poolSnapshot: MachinePoolCandidateSnapshot | null;
@@ -391,7 +391,7 @@ type BrokerOpenDurableAuthorization = Readonly<{
     sessionId: string | null;
     executionRunOccurrenceId: string | null;
     resource: BrokerOpenPreparation['resource'];
-    source: TeamCredentialSourceBindingV1;
+    source: TeamCredentialProviderSource;
     allowedModelIds: readonly string[] | null;
     initiatorEndpoint: BrokerOpenPreparation['initiatorEndpoint'];
     pinnedMachineId: string | null;

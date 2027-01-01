@@ -519,6 +519,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
   const readAdmittedSourceModelCatalogs: RuntimeProviderModelManagementServices['readSourceModelCatalogs'] = async (request, signal) => {
     signal?.throwIfAborted();
     if (request.machineId !== input.machineId) return { status: 'error', error: createProviderErrorV1('provider_not_enabled_on_machine') };
+    if (request.source.kind === 'saved_secret') return { status: 'error', error: createProviderErrorV1('provider_catalog_unavailable') };
     const lifetime = createProviderOperationLifetime({ signal });
     const pendingLease = input.acquireRuntimeLease ? input.acquireRuntimeLease()
       : acquireAuthoritativePluginRuntimeRegistryLease({ happyHomeDir: input.happyHomeDir ?? configuration.happyHomeDir });
@@ -1885,6 +1886,8 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
     if (!input.featureGate.isEnabled('providers') || request.machineId !== input.machineId) {
       return { status: 'unavailable', reason: 'source_unavailable' };
     }
+    const source = request.source;
+    if (source.kind === 'saved_secret') return { status: 'unavailable', reason: 'source_unavailable' };
     // Readiness describes the share over whichever routes it has; each use admits its own route.
     const share = await admitShareForSourceRead(request, null);
     if (typeof share === 'string') return { status: 'unavailable', reason: share };
@@ -1911,10 +1914,10 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
                 : { status: 'unavailable' as const, reason: 'source_unavailable' as const };
             }
             if (request.scope === 'action_purpose') {
-              if (request.source.kind === 'provider_connection' || !sourceSelection) {
+              if (source.kind === 'provider_connection' || !sourceSelection) {
                 return { status: 'unavailable' as const, reason: 'source_unavailable' as const };
               }
-              const target = request.source.target;
+              const target = source.target;
               const service = target.kind === 'account' ? target.account.service : target.service;
               const selection = await sourceSelection({ purpose: request.purpose, target,
                 serviceRefs: [service], signal: signal ?? new AbortController().signal, pickPoolAccount })
@@ -1926,17 +1929,17 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
                 ? { status: 'eligible' as const }
                 : { status: 'unavailable' as const, reason: 'source_unavailable' as const };
             }
-            const snapshot = request.source.kind === 'provider_connection' ? await observeSnapshot(signal) : null;
-            if (request.source.kind === 'provider_connection' && !snapshot) {
+            const snapshot = source.kind === 'provider_connection' ? await observeSnapshot(signal) : null;
+            if (source.kind === 'provider_connection' && !snapshot) {
               return { status: 'unavailable' as const, reason: 'source_unavailable' as const };
             }
             lease = await (input.acquireRuntimeLease ? input.acquireRuntimeLease()
               : acquireAuthoritativePluginRuntimeRegistryLease({ happyHomeDir: input.happyHomeDir ?? configuration.happyHomeDir }));
             if (typeof lease.registry.generation !== 'number') return { status: 'unavailable' as const, reason: 'source_unavailable' as const };
             const registry = resolveProviderContributionRegistryView(lease.registry.contributes, lease.registry.generation, lease.registry.readPluginOccurrenceId);
-            if (request.source.kind === 'provider_connection') {
+            if (source.kind === 'provider_connection') {
               const observation = await readProviderConnectionSourceCatalog({ machineId: request.machineId,
-                source: { connectionId: request.source.connectionId, expectedConnectionSecurityFingerprint: request.source.connectionSecurityFingerprint },
+                source: { connectionId: source.connectionId, expectedConnectionSecurityFingerprint: source.connectionSecurityFingerprint },
                 snapshot: snapshot!, registry, runtime: sourceRuntime, lifetime: createProviderOperationLifetime({ signal }),
                 resolveAddresses: input.resolveAddresses, refreshPolicy: 'current_only' });
               const refusal = readSharedConnectionRefusal(observation)?.code;
@@ -1946,13 +1949,13 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
                 : { status: 'unavailable' as const, reason: 'source_unavailable' as const };
             }
             if (!sourceSelection) return { status: 'unavailable' as const, reason: 'source_unavailable' as const };
-            const purpose = request.source.kind === 'connected_account' ? request.source.providerPurpose : undefined;
-            const accountProvider = resolveTeamCredentialAccountProvider({ registry, target: request.source.target, purpose });
+            const purpose = source.kind === 'connected_account' ? source.providerPurpose : undefined;
+            const accountProvider = resolveTeamCredentialAccountProvider({ registry, target: source.target, purpose });
             const provider = accountProvider?.provider ?? (purpose ? null : readProviderConnectionBrokerImplementation(registry));
             if (!provider) return { status: 'unavailable' as const, reason: 'source_unavailable' as const };
             const sources = await readConnectedAccountCatalogSources({
               registry, provider, purpose: accountProvider?.purpose.purpose,
-              target: request.source.target, resolveSelection: sourceSelection, signal, pickPoolAccount,
+              target: source.target, resolveSelection: sourceSelection, signal, pickPoolAccount,
             });
             return sources.length > 0 && (await Promise.all([...new Set(sources.map(source => source.selection))].map(selection => selection.isCurrent(signal)))).every(Boolean)
               ? { status: 'eligible' as const }

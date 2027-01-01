@@ -4,7 +4,7 @@ import { DeploymentRevisionV1Schema } from '@happier-dev/protocol/deployments/de
 import { bindPlatformDeploymentReceipt } from '@happier-dev/deployments/platform';
 
 import {
-    DEPLOYMENT_CANCEL_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1,
+    DEPLOYMENT_CANCEL_ACTION_ID_V1, isDeploymentHostedEffectActionIdV1,
 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import {
     DeploymentTargetDeployInputV1Schema, DeploymentTargetRollbackInputV1Schema, DeploymentTargetRoleResultV1Schema,
@@ -26,17 +26,13 @@ export const brokerDeploymentEffectInputV1 = z.discriminatedUnion('role', [
     z.extend(deploy, { target: hostedDeploymentTargetKeyV1 }),
     z.extend(rollback, { target: hostedDeploymentTargetKeyV1 }),
 ]);
-export const brokerDeploymentEffectAction = {
-    deploy: DEPLOYMENT_DEPLOY_ACTION_ID_V1,
-    rollback: DEPLOYMENT_ROLLBACK_ACTION_ID_V1,
-} as const;
+export { deploymentHostedEffectActionIdV1 as brokerDeploymentEffectAction } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 export const brokerDeploymentCancelRequestV1 = z.strictObject({
     job: BrokerJobV1Schema, original: BrokerJobV1Schema,
 });
 
 export function isDurableBrokerDeploymentAction(actionId: string): boolean {
-    return actionId === brokerDeploymentEffectAction.deploy || actionId === brokerDeploymentEffectAction.rollback
-        || actionId === DEPLOYMENT_CANCEL_ACTION_ID_V1;
+    return isDeploymentHostedEffectActionIdV1(actionId) || actionId === DEPLOYMENT_CANCEL_ACTION_ID_V1;
 }
 
 export const brokerDeploymentEffectResultV1 = z.strictObject({ ok: z.literal(true), result: DeploymentTargetRoleResultV1Schema });

@@ -1,7 +1,7 @@
 import { hasDeploymentArtifactContentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
-import { readHostedDeploymentGitTargetInTx } from './deploymentHostedOperation';
+import { projectHostedDeploymentCredentialRefusal, readHostedDeploymentGitTargetInTx, refuseLegacyHostedDeploymentPrincipal } from './deploymentHostedOperation';
 import { readDeploymentTargetLinkSelectionConflictV1 } from '@happier-dev/protocol/deployments/targetLinkInput';
-import { admitHostedDeploymentCredentialPinInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
+import { readHostedDeploymentCredentialUseInTx } from '@/app/teams/credentials/privateBrokerRecipient';
 import type { DeploymentHostedTargetLinkInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { requiresPrivateBrokerDeploymentCustodyV1 } from '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1';
 import { brokerFailure } from './privateBroker/runPrivateBrokerOperation';
@@ -18,8 +18,8 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { getActivePrismaRuntime } from '@/storage/prisma';
 import { defaultRepeatKeyExpiresAt, fetchRepeatKey, saveRepeatKey } from '@/storage/queue/repeatKey';
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
-import { admitDeploymentDefinitionMachinesInTx, projectDeploymentDefinitionMachines, deploymentFailure, refuseDeploymentEnvironmentChange, isHostedDeploymentOwner, type DeploymentAuthentication, type DeploymentSourceAdmission } from './deploymentAdmission';
-import { admitDeploymentStoredContentInTx, createHostedDeploymentStoredContentInTx, deploymentContentReference, projectDeploymentHeaderContent } from './deploymentStoredContent';
+import { admitDeploymentDefinitionMachinesInTx, projectDeploymentDefinitionMachines, deploymentFailure, canAdmitHostedTeamDeployment, refuseDeploymentEnvironmentChange, isHostedDeploymentOwner, type DeploymentAuthentication, type DeploymentSourceAdmission } from './deploymentAdmission';
+import { admitDeploymentStoredContentInTx, createHostedDeploymentStoredContentInTx, deploymentContentReference, isTeamHostedDeploymentEnvironmentInTx, projectDeploymentHeaderContent } from './deploymentStoredContent';
 import { deploymentIntentDigest, loadDeploymentEnvironmentInTx, lockDeploymentEnvironmentInTx, type AdmittedDeploymentEnvironment } from './deploymentEnvironmentService';
 import type { DeploymentContentReference } from './deploymentStoredContent';
 import { clearedDeploymentTelemetryPendingAssignment, publishDeploymentChangesInTx, publishDeploymentTelemetryMachinesInTx, readDeploymentTelemetryMachineAudiencesInTx } from './deploymentPublication';
@@ -399,25 +399,40 @@ export async function linkDeploymentTargetForAdmittedEnvironmentInTx(tx: Tx, act
     const authored = 'hostedProvider' in input ? input : null;
     const targetClaim = authored?.hostedProvider.v.targetClaim;
     if (loaded.row.controllerMachineId && authored) return deploymentFailure('unsupported_action');
+    const owner = loaded.admission.owner;
     if (!loaded.row.controllerMachineId) {
-        if (!isHostedDeploymentOwner(loaded.admission.owner, actorAccountId)) return deploymentFailure('deployment_access_denied');
+        if (owner.kind === 'team') {
+            if (!authored || !loaded.admission.canManage || !canAdmitHostedTeamDeployment(authentication)
+                || !await isTeamHostedDeploymentEnvironmentInTx(tx, owner, loaded.row)) {
+                return deploymentFailure('deployment_access_denied');
+            }
+        } else if (!isHostedDeploymentOwner(owner, actorAccountId)) return deploymentFailure('deployment_access_denied');
         if (!plugin || !input.targetKind) return deploymentFailure('unsupported_action');
         const placement = await readHostedDeploymentGitTargetInTx(tx, actorAccountId, loaded, {
             ...input, pluginId: plugin.contribution.pluginId, targetKind: input.targetKind,
-        });
+        }, authentication);
         if (!placement.ok) return placement;
-        if (authored) {
-            if (placement.principal.target.kind !== 'hosted') return deploymentFailure('deployment_access_denied');
-            const credential = placement.principal.target.hostedCredential;
-            // A broker reference associates only public metadata with this Link. The broker owns credential admission.
-            const privateCustody = requiresPrivateBrokerDeploymentCustodyV1(plugin.contribution.pluginId, input.targetKind);
-            const available = isPrivateBrokerCredentialResourceId(credential.resourceId)
-                ? privateCustody
-                : await admitHostedDeploymentCredentialPinInTx(tx, actorAccountId, credential, authentication);
-            if (!available) return deploymentFailure('deployment_access_denied');
-            if (typeof available !== 'boolean' && 'error' in available) return brokerFailure(available.error);
-            if (typeof available !== 'boolean' && available.custody === 'home'
-                && privateCustody && readDeploymentCredentialCustody() !== 'home') {
+        const { principal } = placement;
+        const credential = principal.target.kind === 'hosted' ? principal.target.hostedCredential : null;
+        const privateCustody = requiresPrivateBrokerDeploymentCustodyV1(plugin.contribution.pluginId, input.targetKind);
+        if (authored && (!credential || owner.kind === 'team' && !privateCustody)) {
+            return deploymentFailure('deployment_access_denied');
+        }
+        if (!authored || !credential || isPrivateBrokerCredentialResourceId(credential.resourceId)) {
+            const refusal = refuseLegacyHostedDeploymentPrincipal(owner, actorAccountId, principal);
+            if (refusal) return refusal;
+            // A legacy Broker reference associates public metadata only. The Broker owns later credential admission.
+            if (authored && !privateCustody) return deploymentFailure('deployment_access_denied');
+        } else {
+            const available = await readHostedDeploymentCredentialUseInTx(tx, {
+                homeId: input.serverId, requesterAccountId: actorAccountId, authentication,
+                environment: { id: loaded.row.id, owner }, credential,
+            });
+            if (!available.ok) return projectHostedDeploymentCredentialRefusal(available,
+                owner.kind === 'team' && principal.accountId === actorAccountId && readDeploymentCredentialCustody() === 'home');
+            if (available.kind === 'shared') return brokerFailure('broker_credential_owner_required');
+            if (principal.accountId !== actorAccountId
+                || available.custody === 'home' && privateCustody && readDeploymentCredentialCustody() !== 'home') {
                 return deploymentFailure('deployment_access_denied');
             }
         }
@@ -509,16 +524,19 @@ export async function linkDeploymentTargetForAdmittedEnvironmentInTx(tx: Tx, act
     const predecessorForLineage = previous ?? unlinkedPredecessor;
     const predecessorArtifactId = predecessorForLineage?.contentArtifactId;
     const retainsRuntimePlacement = retainsOwnServer && previous.machines.length > 0;
+    const targetLinkId = targetClaim || (authored && owner.kind === 'team')
+        ? deriveDeploymentTargetLinkIdV1(input.environmentId, input.requestKey) : undefined;
     const content = 'hostedProvider' in input
         ? await createHostedDeploymentStoredContentInTx(tx, actorAccountId, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
-            input.hostedProvider.v, input.title ?? input.targetId, input.environmentId)
+            input.hostedProvider.v, input.title ?? input.targetId, input.environmentId,
+            owner.kind === 'team' ? { owner, authentication, targetLinkId } : undefined)
         : deploymentContentReference(input);
     const link = replacesPreviewData && previous
         ? await tx.deploymentTargetLink.update({ where: { id: previous.id }, data: {
             ...content, revision: { increment: 1 },
         } })
         : await tx.deploymentTargetLink.create({ data: {
-        ...(targetClaim ? { id: deriveDeploymentTargetLinkIdV1(input.environmentId, input.requestKey) } : {}),
+        ...(targetLinkId ? { id: targetLinkId } : {}),
         environmentId: input.environmentId, role: input.role,
         ...(plugin ? { sourceKind: 'plugin', pluginId: plugin.contribution.pluginId, contributionLocalId: plugin.contribution.localId,
             machineId: input.machineId, installationId: input.installationId }

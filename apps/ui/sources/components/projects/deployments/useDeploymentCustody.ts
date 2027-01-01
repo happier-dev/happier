@@ -88,6 +88,12 @@ export function useDeploymentCustody(serverId: string, enabled: boolean, variabl
     legacyBrokerOnly: !signedSavedSecrets && (cloudHome || custody === 'broker') };
 }
 
+/** Why this device can't check or link a platform with a key only the private Broker holds; null when it can. */
+export function privateDeploymentCheckUnavailable(missingPin: boolean) {
+  return readInstalledBrokerClient() === null ? 'projects.deployments.platformLink.brokerPilot.nativeOnly' as const
+    : missingPin ? 'projects.deployments.platformLink.brokerPilot.grantPinUnavailable' as const : null;
+}
+
 /** The legacy Broker pilot supports Vercel. */
 export function deploymentNeedsMachine(legacyBrokerOnly: boolean, target: Readonly<{ pluginId: string; targetKind: string }> | null): boolean {
   return legacyBrokerOnly && target !== null && !requiresPrivateBrokerDeploymentCustodyV1(target.pluginId, target.targetKind);

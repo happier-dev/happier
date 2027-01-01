@@ -46,7 +46,7 @@ export const pluginUiFramework = {
         alwaysOnLookedAfterByMachineOffline: "Offline · sprawdzenia na nią czekają",
         alwaysOnLookedAfterByDeployMachine: "Wdraża, gdy jest online",
         alwaysOnLookedAfterByDeployMachineOffline: "Offline · wdrożenia na nią czekają",
-        alwaysOnLookedAfterByDeployHome: "Wdraża przez całą dobę, nawet gdy Twoje urządzenia są wyłączone",
+        alwaysOnLookedAfterByDeployHome: "Always-On wdraża przez całą dobę, nawet gdy Twoje urządzenia są wyłączone",
         alwaysOnLookedAfterByOneOffMachine: "Tworzy ją i wybudza, gdy {machine} jest online",
         alwaysOnLookedAfterByOneOffMachineOffline: "Offline · utworzy ją, gdy {machine} wróci",
         alwaysOnLookedAfterByOneOffHome: "Tworzy ją i wybudza przez całą dobę, nawet gdy Twoje urządzenia są wyłączone",

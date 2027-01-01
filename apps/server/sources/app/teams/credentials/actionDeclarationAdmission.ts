@@ -70,7 +70,7 @@ async function readCurrentPreparedDeclaration(tx: Tx, input: TeamCredentialDecla
 }
 
 function readConnectedService(source: TeamCredentialSourceBindingV1) {
-    if (source.kind === 'provider_connection') return null;
+    if (source.kind === 'provider_connection' || source.kind === 'saved_secret') return null;
     return source.kind === 'connected_account' ? source.target.account.service : source.target.service;
 }
 

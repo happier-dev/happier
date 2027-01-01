@@ -1,5 +1,5 @@
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
-import { projectTeamCredentialBrokerAccountSource } from './sourceResolution';
+import { projectTeamCredentialBrokerPersonSource } from './sourceResolution';
 import {
     teamCredentialBrokerRecipientKeySelect,
     brokerPermissionWithdrawalRowSelect, readTeamCredentialBrokerPermissionForSource, readStoredTeamCredentialBrokerPermission, readTeamCredentialBrokerRecipientKey,
@@ -160,7 +160,7 @@ async function readTeamCredentialCensusBasisInTx(tx: Tx, input: TeamCredentialCe
     if (resolution.status !== "current") return { ok: false as const, reason: "source_changed" as const };
     const sourceVersions = new Map(projectTeamCredentialDirectSourceCurrentnesses(source, resolution)
         .map(member => [computeTeamCredentialSourceMemberKeyV1(member.sourceMember), member] as const));
-    return { ok: true as const, resource, published, sourceVersions, brokerSource: projectTeamCredentialBrokerAccountSource(resolution) };
+    return { ok: true as const, resource, published, sourceVersions, brokerSource: projectTeamCredentialBrokerPersonSource(resolution) };
 }
 
 async function readCredentialRecipientCandidatesInTx(
@@ -956,13 +956,13 @@ export async function upsertTeamCredentialRecipientMaterialsBatchInTx(
         const resolution = source ? await resolveTeamCredentialResourceSourceInTx(tx, {
             custodianAccountId: resource.custodianAccountId, source,
         }) : null;
-        const brokerSource = resolution && projectTeamCredentialBrokerAccountSource(resolution);
-        if (source?.kind !== 'connected_account' || !resource.teamId || !brokerSource || !input.homeId) return {
+        const brokerSource = resolution && projectTeamCredentialBrokerPersonSource(resolution);
+        if ((source?.kind !== 'connected_account' && source?.kind !== 'saved_secret') || !resource.teamId || !brokerSource || !input.homeId) return {
             ok: true, changedAnyTuple: false, results: input.items.map(() => ({ ok: false, reason: 'source_changed' })),
         };
         const results = await writeTeamCredentialBrokerPermissionsInTx(tx, {
             homeId: input.homeId, resource: { ...resource, teamId: resource.teamId },
-            source: brokerSource, ref: source.target.account, items: input.items, entitlements,
+            source: brokerSource, binding: source, items: input.items, entitlements,
         });
         return { ok: true, results, changedAnyTuple: results.some(result => result.ok && result.changed) };
     }

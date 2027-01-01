@@ -46,7 +46,7 @@ export const pluginUiFramework = {
         alwaysOnLookedAfterByMachineOffline: "オフライン · 確認は復帰を待ちます",
         alwaysOnLookedAfterByDeployMachine: "オンラインの間、デプロイします",
         alwaysOnLookedAfterByDeployMachineOffline: "オフライン · デプロイは復帰を待ちます",
-        alwaysOnLookedAfterByDeployHome: "デバイスの電源が切れていても、24 時間いつでもデプロイします",
+        alwaysOnLookedAfterByDeployHome: "デバイスの電源が切れていても、Always-On が 24 時間いつでもデプロイします",
         alwaysOnLookedAfterByOneOffMachine: "{machine} がオンラインの間、作成とスリープ解除を行います",
         alwaysOnLookedAfterByOneOffMachineOffline: "オフライン · {machine} が復帰したら作成します",
         alwaysOnLookedAfterByOneOffHome: "デバイスの電源が切れていても、24 時間いつでも作成とスリープ解除を行います",

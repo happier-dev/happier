@@ -165,7 +165,7 @@ describe('retained stored deployment source', () => {
         environmentId={deployment.environmentId} deploymentId={deployment.id} environmentName="Staging"
         demand={{ mounted: true, visible: true, focused: true }} accountId={scope.accountId} serverId={serverId}
         readLogs={null} onBack={() => {}} rollback={null} cancel={actions.cancel} deploy={null} phone={false} linkPath={null}
-        review={{ pendingId: null, request() {}, open() {} }} onOpenReceipt={() => {}} />);
+        review={{ pendingId: null, request() {}, open() {}, openRecovery() {} }} onOpenReceipt={() => {}} />);
       await waitForReceipt(screen);
       await screen.pressByTestIdAsync('project-deployments.receipt.cancel');
       await waitForHomeGovernance(async () => {

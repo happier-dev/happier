@@ -10,7 +10,7 @@ import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/action
 import { BROKER_JOBS_PATH_V1, BrokerJobV1Schema, createBrokerPressSigningInputV1, type BrokerPressV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '../../../../ui/sources/dev/testkit/fixtures/accountEncryptionCurrentness';
-import { isPlainArtifactDataKeyBytes, openArtifactStoredContentBytes } from '@/app/artifacts/artifactStoredContent';
+import { isPlainArtifactDataKeyBytes, openArtifactStoredContentBytes, storePlainArtifactDbBytes } from '@/app/artifacts/artifactStoredContent';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '../../../../ui/sources/dev/testkit/harness/homeGovernanceHarness';
 import { allowRealServerSocketBoundary, configureConnectedServerSocketBoundary, restoreServerAccountForTest } from '../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness';
@@ -93,6 +93,7 @@ import { createCliApprovalsArtifactStore } from '../../../../cli/src/session/act
 import { createCliDeploymentActionDeps } from '../../../../cli/src/deployments/createCliDeploymentActionDeps';
 import { createUnavailableActionTransportDeps } from '../../../../cli/src/testkit/actionTransportDeps';
 import { readDeploymentReceipt } from './deploymentReadService';
+import { claimHostedDeploymentInTx, settleHostedDeploymentInTx } from './deploymentService';
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
 import { registerHomeBrokerRoutes } from '@/app/api/routes/deployments/registerHomeBrokerRoutes';
 import { registerAccountErasureRoute } from '@/app/api/routes/auth/registerAccountErasureRoute';
@@ -134,7 +135,7 @@ import { createDaemonApprovalExecutionAuthorizationPreparer } from '../../../../
 import { createDaemonApprovalExecutionOriginCurrentness } from '../../../../cli/src/daemon/externalActions/daemonExternalActionTargetResolver';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { readArtifactForCallerInTx } from '@/app/artifacts/artifactAccessService';
-import { claimHostedDeploymentInTx, recordAdmittedBrokerHostedPush } from '@/app/deployments/deploymentService';
+import { recordAdmittedBrokerHostedPush } from '@/app/deployments/deploymentService';
 import { createHostedDeploymentStoredContentInTx } from '@/app/deployments/deploymentStoredContent';
 import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensitiveContentAtRestStorage';
@@ -790,6 +791,9 @@ describe('hosted deployment admission', () => {
                     const body = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : '';
                     expect(origin).toBe(target.origin);
                     expect(new Headers(init?.headers).get('authorization')).toBe('Bearer provider-fixture-token');
+                    if (target.kind === 'vercel' && pathname === '/v3/deployments/provider-receipt/events') {
+                        return Response.json([{ type: 'stdout', payload: { text: 'built with provider-fixture-token' } }]);
+                    }
                     if (target.kind === 'vercel' && pathname === '/v13/deployments') {
                         expect(JSON.parse(body)).toMatchObject({ project: 'prj_exact', gitSource: { ref: 'main' } });
                         servingDeploymentId = 'provider-receipt';
@@ -895,6 +899,15 @@ describe('hosted deployment admission', () => {
                                 ['POST', '/v13/deployments', 'team_exact', null],
                                 ['GET', '/v9/projects/prj_exact', 'team_exact', 'true'],
                             ]);
+                            if (mode === 'plain' && brokerAddress === 'absent') {
+                                const logs = await post(`${path}/receipts/${accepted.deploymentId}/logs`, {
+                                    serverId, environmentId: env.environmentId, deploymentId: accepted.deploymentId, kind: 'build',
+                                });
+                                expect(logs.statusCode, logs.body).toBe(200);
+                                expect(logs.json()).toMatchObject({ logs: { page: { sourceRevision: 'provider-receipt',
+                                    text: expect.stringContaining('built with') } } });
+                                expect(logs.body).not.toContain('provider-fixture-token');
+                            }
                         } else {
                             expect(provider).toHaveBeenCalledTimes(target.calls + 1);
                         }
@@ -904,6 +917,371 @@ describe('hosted deployment admission', () => {
             }, mode);
         },
     );
+
+    it.each([
+        ['deploys, reads and detaches a Team Vercel Environment using the manager’s Home-held key', 'open'],
+        ['deploys, reads and rolls back a restricted Team Vercel Environment with qualified sign-in', 'restricted'],
+        ['turns off hosted Events for a readable restricted Team with qualified sign-in', 'restricted telemetry'],
+        ['checks status on a restricted Team hosted receipt', 'observe'],
+        ['refuses a Team member deleting a hosted Environment even with detach', 'member delete'],
+        ['lets a Team manager delete a never-deployed hosted Environment', 'manager delete'],
+        ['keeps the hosted Environment Artifact through two CLI-style edits and deploys', 'edit'],
+        ['reports a replaced own Home-held key on the next deploy and link', 'replaced key'],
+        ['reports a removed own Home-held key on the next deploy and link', 'removed key'],
+    ] as const)('%s', async (_title, scenario) => {
+        vi.stubEnv('HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY', 'home');
+        await withHostedDeploymentFixture(async ({ account, source, app, person, post: send }) => {
+            const team = await db.team.create({ data: { name: 'Self-hosted deployment Team' } });
+            const member = await db.account.create({ data: { encryptionMode: 'plain' } });
+            await db.teamMembership.createMany({ data: [
+                { teamId: team.id, accountId: account.id, role: 'owner' },
+                { teamId: team.id, accountId: member.id, role: 'member' },
+            ] });
+            const memberToken = await createAccountTokenForTests(member.id, { kind: 'account', authority: 'present_user' });
+            const project = await inTx(tx => createProjectSourceInTx(tx, account.id, {
+                serverId, requestKey: randomUUID(), name: 'Self-hosted Team Project', audience: [],
+                owner: { kind: 'team', teamId: team.id }, repository: source.source.repository,
+            }));
+            if (!project.ok) throw new Error(project.error);
+            const qualifiedToken = async (accountId: string) => {
+                vi.stubEnv('HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED', '1');
+                await db.account.update({ where: { id: accountId }, data: { publicKey: Buffer.from(nacl.sign.keyPair().publicKey).toString('hex') } });
+                const signIn = await db.accountSignIn.create({ data: { accountId, kind: 'account', method: 'qr' } });
+                return auth.createToken(accountId, undefined, { kind: 'account', authority: 'present_user',
+                    signIn: { existing: signIn.id }, authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }] });
+            };
+            const restricted = scenario === 'restricted' || scenario === 'restricted telemetry' || scenario === 'observe';
+            const manager = restricted ? await qualifiedToken(account.id) : person;
+            const memberWithAccess = restricted ? await qualifiedToken(member.id) : memberToken;
+            if (restricted) await db.team.update({ where: { id: team.id }, data: {
+                authenticationPolicy: { v: 1, mode: 'restricted', accepted: [{ kind: 'home_method', methodId: 'key_challenge' }] },
+            } });
+            const post = (url: string, payload: object, bearer = manager) => send(url, payload, bearer);
+            const secret = 'fixture-team-home-consented-token';
+            const saveKey = async () => {
+                const saved = await post('/v1/account/saved-secrets/resources', {
+                    resourceId: randomUUID(), displayName: 'Team deployment key', kind: 'token', encryptionMode: 'plain',
+                    storedContent: { t: 'plain', v: { v: 1, name: 'Team deployment key', kind: 'token', value: secret,
+                        hostedWorkerConsents: [{ service: 'always_on', purpose: 'api_deploy' }] } },
+                });
+                expect(saved.statusCode, saved.body).toBe(200);
+                const { resourceId, revision: resourceRevision } = saved.json<{ resourceId: string; revision: number }>();
+                return { resourceId, resourceRevision };
+            };
+            const hostedCredential = await saveKey();
+            let activeResourceId = hostedCredential.resourceId;
+            const created = await post('/v1/deployments/environments', {
+                serverId, projectSourceId: project.source.id, requestKey: randomUUID(), controllerMachineId: null,
+                name: 'Team production', purpose: 'standard', protection: 'production', deployerMode: 'members',
+                definition: { from: 'repository', ref: 'main' },
+            });
+            expect(created.statusCode, created.body).toBe(200);
+            const { environmentId, revision } = created.json<{ environmentId: string; revision: number }>();
+            const path = `/v1/deployments/environments/${environmentId}`;
+            const readEnvironment = () => db.deploymentEnvironment.findUniqueOrThrow({ where: { id: environmentId } });
+            if (scenario === 'restricted telemetry') {
+                await db.deploymentEnvironment.update({
+                    where: { id: environmentId }, data: { telemetryEventsEnabled: true },
+                });
+                const saved = await post(`${path}/telemetry`, {
+                    serverId, environmentId, expectedRevision: revision, hostedEvents: false,
+                });
+                expect(saved.statusCode, saved.body).toBe(200);
+                expect(saved.json()).toMatchObject({ ok: true, state: 'saved', revision: revision + 1 });
+                expect((await readEnvironment()).telemetryEventsEnabled).toBe(false);
+                return;
+            }
+            if (scenario === 'manager delete' || scenario === 'member delete') {
+                const request = { serverId, environmentId, expectedRevision: revision, requestKey: randomUUID() };
+                const removed = scenario === 'member delete'
+                    ? await post(`${path}/delete`, { ...request, detachKeepRunning: true }, memberToken)
+                    : await post(`${path}/delete`, { ...request, teardownDeploymentIds: [] });
+                if (scenario === 'member delete') {
+                    expect.soft(removed.statusCode, removed.body).toBe(403);
+                    expect((await readEnvironment()).deletedAt).toBeNull();
+                } else {
+                    expect(removed.statusCode, removed.body).toBe(200);
+                    expect((await readEnvironment()).deletedAt).toBeInstanceOf(Date);
+                }
+                return;
+            }
+            let servingDeploymentId: string | undefined;
+            let rollbackObservation: 'inactive' | 'pending' | 'denied' | 'confirmed' = 'inactive';
+            const nativeId = 'dpl_team_home';
+            const audit = () => db.homeAdministrationEvent.findMany({
+                where: { actorAccountId: account.id, action: 'hosted_worker.secret_used' },
+            });
+            const provider = vi.fn<typeof fetch>(async (url, init) => {
+                const { origin, pathname, searchParams } = new URL(String(url));
+                expect(origin).toBe(apiTargets[0].origin);
+                expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${secret}`);
+                expect(await audit()).toEqual(expect.arrayContaining([expect.objectContaining({
+                    summary: expect.objectContaining({ resourceId: activeResourceId, service: 'always_on', purpose: 'api_deploy' }),
+                })]));
+                if (pathname === '/v13/deployments' && init?.method === 'POST') {
+                    servingDeploymentId = nativeId;
+                    return Response.json({ id: nativeId, projectId: 'prj_exact', name: 'backend', target: 'production',
+                        readyState: 'READY', aliasAssigned: true, alias: ['backend.vercel.app'] });
+                }
+                if (pathname === `/v1/projects/prj_exact/rollback/${nativeId}` && init?.method === 'POST') {
+                    rollbackObservation = 'pending';
+                    return new Response(null, { status: 201 });
+                }
+                if (pathname === '/v9/projects/prj_exact' && searchParams.get('rollbackInfo') === 'true') {
+                    if (rollbackObservation === 'pending') {
+                        rollbackObservation = 'denied';
+                        return Response.json({ ...apiTargets[0].respond(pathname),
+                            lastAliasRequest: { type: 'rollback', jobStatus: 'pending', toDeploymentId: nativeId } });
+                    }
+                    if (rollbackObservation === 'denied') return new Response(null, { status: 403 });
+                }
+                if (pathname === `/v3/deployments/${nativeId}/events`) {
+                    return Response.json([{ type: 'stdout', payload: { text: `building with ${secret}` } }]);
+                }
+                return Response.json({ ...apiTargets[0].respond(pathname), ...vercelProjectServingTarget(servingDeploymentId) });
+            });
+            vi.stubGlobal('fetch', provider);
+            const checked = await post(DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, {
+                serverId, projectSourceId: project.source.id, environmentId, controllerMachineId: null,
+                target: vercel.target, fields: vercel.fields, hostedCredential,
+            });
+            expect(checked.statusCode, checked.body).toBe(200);
+            const inspection = DeploymentTargetCheckResultV1Schema.parse(checked.json());
+            if (inspection.kind !== 'ready') throw new Error(checked.body);
+            const replacementCredential = scenario === 'open' ? await saveKey() : undefined;
+            let replacementProvider: typeof inspection.provider | undefined;
+            if (replacementCredential) {
+                activeResourceId = replacementCredential.resourceId;
+                const rechecked = await post(DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, {
+                    serverId, projectSourceId: project.source.id, environmentId, controllerMachineId: null,
+                    target: vercel.target, fields: vercel.fields, hostedCredential: replacementCredential,
+                });
+                expect(rechecked.statusCode, rechecked.body).toBe(200);
+                const replacement = DeploymentTargetCheckResultV1Schema.parse(rechecked.json());
+                if (replacement.kind !== 'ready') throw new Error(rechecked.body);
+                replacementProvider = replacement.provider;
+            }
+            const linked = await post(`${path}/targets`, {
+                serverId, environmentId, expectedRevision: revision, requestKey: randomUUID(),
+                role: 'runtime', targetId: 'runtime', targetKind: 'vercel', machines: [],
+                source: { kind: 'plugin', contribution: vercel.target }, hostedProvider: { t: 'plain', v: inspection.provider },
+            });
+            expect(linked.statusCode, linked.body).toBe(200);
+            const { targetLinkId, targetLinkRevision } = linked.json<{ targetLinkId: string; targetLinkRevision: number }>();
+            let intent = { serverId, environmentId, targetLinkId, hostedCredential };
+            const deploy = (token?: string) => post(`${path}/deploy`, { ...intent, requestKey: randomUUID() }, token);
+            if (scenario === 'replaced key' || scenario === 'removed key') {
+                const { resourceId, resourceRevision: expectedRevision } = hostedCredential;
+                const changed = scenario === 'replaced key'
+                    ? await post('/v1/account/saved-secrets/resources/update', {
+                        resourceId, expectedRevision, displayName: 'Current deployment key', kind: 'token',
+                        storedContent: { t: 'plain', v: { v: 1, name: 'Current deployment key', kind: 'token', value: 'current-team-token',
+                            hostedWorkerConsents: [{ service: 'always_on', purpose: 'api_deploy' }] } },
+                    })
+                    : await post('/v1/account/saved-secrets/resources/delete', { resourceId, expectedRevision, expectedSettingsVersion: 0,
+                        referenceCensus: { accountMode: 'plain', profiles: { referenceGuardRevision: 'absent', rows: [] } },
+                    });
+                expect(changed.statusCode, changed.body).toBe(200);
+                provider.mockClear();
+                const refused = await deploy();
+                expect.soft(refused.json(), refused.body).toMatchObject({ ok: false, errorCode: 'broker_credential_replaced' });
+                const relinked = await post(`${path}/targets`, {
+                    serverId, environmentId, expectedRevision: (await readEnvironment()).revision, requestKey: randomUUID(),
+                    role: 'runtime', targetId: 'runtime', targetKind: 'vercel', machines: [],
+                    replacesLinkId: targetLinkId, expectedTargetLinkRevision: targetLinkRevision,
+                    source: { kind: 'plugin', contribution: vercel.target }, hostedProvider: { t: 'plain', v: inspection.provider },
+                });
+                expect.soft(relinked.json(), relinked.body).toMatchObject({ ok: false, errorCode: 'broker_credential_replaced' });
+                expect(provider).not.toHaveBeenCalled();
+                return;
+            }
+            const read = (deploymentId: string, token: string) => app.inject({ method: 'GET',
+                url: `/v1/deployments/receipts/${deploymentId}?serverId=${serverId}`, headers: { authorization: `Bearer ${token}` } });
+            if (replacementProvider && replacementCredential) {
+                const relinked = await post(`${path}/targets`, {
+                    serverId, environmentId, expectedRevision: (await readEnvironment()).revision, requestKey: randomUUID(),
+                    role: 'runtime', targetId: 'runtime', targetKind: 'vercel', machines: [],
+                    replacesLinkId: targetLinkId, expectedTargetLinkRevision: targetLinkRevision,
+                    source: { kind: 'plugin', contribution: vercel.target }, hostedProvider: { t: 'plain', v: replacementProvider },
+                });
+                expect(relinked.statusCode, relinked.body).toBe(200);
+                intent = { ...intent, hostedCredential: replacementCredential, targetLinkId: relinked.json<{ targetLinkId: string }>().targetLinkId };
+            }
+            const callsBeforeDeploy = provider.mock.calls.length;
+            const auditsBeforeDeploy = (await audit()).length;
+            expect.soft((await deploy(memberWithAccess)).json()).toMatchObject({ errorCode: 'broker_credential_owner_required' });
+            if (restricted) expect((await deploy(person)).json()).toMatchObject({ error: 'team_authentication_required', signInTeamId: team.id });
+            expect(await audit()).toHaveLength(auditsBeforeDeploy);
+            vi.stubEnv('HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY', 'broker');
+            expect((await deploy()).json()).toMatchObject({ errorCode: 'broker_signer_unavailable' });
+            expect.soft((await deploy(memberWithAccess)).json()).toMatchObject({ errorCode: 'broker_credential_owner_required' });
+            expect(provider).toHaveBeenCalledTimes(callsBeforeDeploy);
+            vi.stubEnv('HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY', 'home');
+            const worker = startDeploymentWorker();
+            try {
+                const deployed = await deploy();
+                expect(deployed.statusCode, deployed.body).toBe(200);
+                const { deploymentId } = deployed.json<{ deploymentId: string }>();
+                await worker.settled();
+                expect((await read(deploymentId, memberWithAccess)).json()).toMatchObject({ deployment: { state: 'succeeded' } });
+                const deployment = await db.deployment.findUniqueOrThrow({ where: { id: deploymentId } });
+                expect(await audit()).toEqual(expect.arrayContaining([expect.objectContaining({
+                    summary: expect.objectContaining({ resourceId: intent.hostedCredential.resourceId, jobId: deployment.actionOperationId }),
+                })]));
+                if (scenario === 'edit') {
+                    const initial = await readEnvironment();
+                    const open = async (id: string) => {
+                        const response = await app.inject({ method: 'GET', url: `/v1/artifacts/${id}`,
+                            headers: { authorization: `Bearer ${manager}` } });
+                        expect(response.statusCode, response.body).toBe(200);
+                        return response.json<{ body: string }>();
+                    };
+                    const id = initial.contentArtifactId;
+                    if (!id) throw new Error('Expected the hosted Environment Artifact');
+                    for (const name of ['First CLI edit', 'Second CLI edit']) {
+                        const before = await readEnvironment();
+                        const body = ArtifactBodyEnvelopeV1StoredSchema.parse(decodePlainArtifactStoredContent((await open(id)).body));
+                        const content = DeploymentEnvironmentContentV1Schema.parse(JSON.parse(body.body));
+                        const donorId = randomUUID();
+                        const prepared = await post('/v1/artifacts', {
+                            id: donorId, ...(name === 'Second CLI edit' ? { owner: { kind: 'team', teamId: team.id } } : {}),
+                            kind: 'v1:other:deployment-environment.v1',
+                            header: encodePlainArtifactStoredContent({ kind: 'deployment-environment.v1', title: name }),
+                            body: encodePlainArtifactStoredContent({ body: JSON.stringify({ ...content, name }) }),
+                            dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                        });
+                        expect(prepared.statusCode, prepared.body).toBe(200);
+                        const update = (contentBodyVersion: number) => app.inject({ method: 'PATCH', url: path,
+                            headers: { authorization: `Bearer ${manager}` },
+                            payload: { serverId, environmentId, expectedRevision: before.revision,
+                                contentArtifactId: donorId, contentHeaderVersion: 1, contentBodyVersion, patch: {} } });
+                        if (name === 'First CLI edit') {
+                            const inaccessible = await update(1);
+                            expect(inaccessible.json()).toMatchObject({ ok: false, error: 'deployment_content_unavailable' });
+                            expect(await readEnvironment()).toEqual(before);
+                            const granted = await app.inject({ method: 'PUT', url: `/v1/artifacts/${donorId}/access/grants`,
+                                headers: { authorization: `Bearer ${manager}` },
+                                payload: { artifactId: donorId, principal: { kind: 'team', teamId: team.id }, accessLevel: 'admin' } });
+                            expect(granted.statusCode, granted.body).toBe(200);
+                            expect((await update(2)).json()).toMatchObject({ ok: false, error: 'deployment_conflict' });
+                            expect(await readEnvironment()).toEqual(before);
+                        }
+                        const updated = await update(1);
+                        expect(updated.statusCode, updated.body).toBe(200);
+                        expect.soft(updated.json()).toMatchObject({ preparedArtifact: {
+                            contentArtifactId: id, contentHeaderVersion: before.contentHeaderVersion + 1,
+                            contentBodyVersion: before.contentBodyVersion + 1,
+                        } });
+                        expect.soft((await readEnvironment()).contentArtifactId).toBe(id);
+                        const redeployed = await deploy();
+                        expect(redeployed.statusCode, redeployed.body).toBe(200);
+                        await worker.settled();
+                        await expect(db.deployment.findUniqueOrThrow({ where: { id: redeployed.json().deploymentId } }))
+                            .resolves.toMatchObject({ state: 'succeeded' });
+                        expect(JSON.parse(ArtifactBodyEnvelopeV1StoredSchema.parse(
+                            decodePlainArtifactStoredContent((await open(id)).body)).body)).toMatchObject({ name });
+                        const consumed = await app.inject({ method: 'GET', url: `/v1/artifacts/${donorId}`,
+                            headers: { authorization: `Bearer ${manager}` } });
+                        expect(consumed.statusCode, consumed.body).toBe(404);
+                    }
+                    return;
+                }
+                const logPath = `${path}/receipts/${deploymentId}/logs`;
+                const logInput = { serverId, environmentId, deploymentId, kind: 'build' };
+                if (restricted) {
+                    const refused = await post(logPath, logInput, person);
+                    expect(refused.statusCode, refused.body).toBe(403);
+                    expect(refused.json()).toMatchObject({ error: 'team_authentication_required', signInTeamId: team.id });
+                }
+                const logs = await post(logPath, logInput);
+                expect(logs.statusCode, logs.body).toBe(200);
+                expect(logs.json()).toMatchObject({ logs: { page: { sourceRevision: nativeId, text: expect.stringContaining('building with') } } });
+                expect(logs.body).not.toContain(secret);
+                expect(await db.deployment.findUniqueOrThrow({ where: { id: deploymentId } })).toEqual(deployment);
+                const callsBeforeRefusals = provider.mock.calls.length;
+                expect((await post(logPath, logInput, memberWithAccess)).json()).toMatchObject({ errorCode: 'broker_credential_owner_required' });
+                vi.stubEnv('HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY', 'broker');
+                expect((await post(logPath, logInput)).json()).toMatchObject({ error: 'unsupported_action' });
+                expect(provider).toHaveBeenCalledTimes(callsBeforeRefusals);
+                vi.stubEnv('HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY', 'home');
+
+                const rolled = await post(`${path}/rollback`, { ...intent, deploymentId, requestKey: randomUUID() });
+                expect(rolled.statusCode, rolled.body).toBe(200);
+                const { deploymentId: rollbackId } = rolled.json<{ deploymentId: string }>();
+                await worker.settled();
+                await vi.waitFor(async () => {
+                    await expect(db.deployment.findUniqueOrThrow({ where: { id: rollbackId } }))
+                        .resolves.toMatchObject({ state: 'outcome_unknown',
+                            acceptedHostedOperation: { outcome: { error: 'deployment_access_denied', providerDeploymentId: nativeId } } });
+                }, { timeout: 15_000 });
+                rollbackObservation = 'confirmed';
+                if (scenario === 'observe') {
+                    const readReceipt = () => db.deployment.findUniqueOrThrow({ where: { id: rollbackId },
+                        select: { state: true, revision: true } });
+                    const unknown = await readReceipt();
+                    const observe = (token: string) => post(`${path}/receipts/${rollbackId}/observe`, {
+                        serverId, environmentId, deploymentId: rollbackId,
+                    }, token);
+                    const brokerOrigin = 'https://private-broker.invalid';
+                    const broker = vi.fn<typeof fetch>(async () => Response.json({ ok: false }, { status: 500 }));
+                    vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', brokerOrigin);
+                    vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', 'fixture-submit-token');
+                    vi.stubGlobal('fetch', (url: Parameters<typeof fetch>[0], init?: RequestInit) =>
+                        (new URL(String(url)).origin === brokerOrigin ? broker : provider)(url, init));
+                    provider.mockClear();
+
+                    const expectRefused = async (label: string, token: string, failure: object) => {
+                        const reply = await observe(token);
+                        expect.soft(reply.statusCode, `${label}: ${reply.body}`).toBe(403);
+                        expect.soft(reply.json(), label).toMatchObject({ ok: false, ...failure });
+                        expect.soft(provider, label).not.toHaveBeenCalled();
+                        expect.soft(broker, label).not.toHaveBeenCalled();
+                        expect.soft(await readReceipt(), label).toEqual(unknown);
+                    };
+                    await db.deploymentEnvironment.update({ where: { id: environmentId }, data: { deployerMode: 'managers' } });
+                    await expectRefused('member without deploy rights', memberWithAccess, { error: 'deployment_access_denied' });
+                    await db.deploymentEnvironment.update({ where: { id: environmentId }, data: { deployerMode: 'members' } });
+                    await expectRefused('member without qualified sign-in', memberToken,
+                        { error: 'team_authentication_required', signInTeamId: team.id });
+                    vi.stubEnv('HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY', 'broker');
+                    await expectRefused('Team Check status with private service custody', manager, { error: 'deployment_access_denied' });
+
+                    vi.stubEnv('HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY', 'home');
+                    await expectRefused('member using the manager’s key', memberWithAccess, { errorCode: 'broker_credential_owner_required' });
+                    const settled = await observe(manager);
+                    expect.soft(settled.statusCode, `key owner with Home custody: ${settled.body}`).toBe(200);
+                    expect.soft(settled.json()).toMatchObject({ ok: true, deploymentId: rollbackId, state: 'succeeded' });
+                    expect.soft(await readReceipt()).toEqual({ state: 'succeeded', revision: unknown.revision + 1 });
+                    expect(broker).not.toHaveBeenCalled();
+                    return;
+                }
+                const callsBeforeRefresh = provider.mock.calls.length;
+                expect((await read(rollbackId, memberWithAccess)).json()).toMatchObject({ deployment: { state: 'outcome_unknown' } });
+                vi.stubEnv('HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY', 'broker');
+                expect((await read(rollbackId, manager)).json()).toMatchObject({ deployment: { state: 'outcome_unknown' } });
+                expect(provider).toHaveBeenCalledTimes(callsBeforeRefresh);
+                vi.stubEnv('HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY', 'home');
+                expect((await read(rollbackId, manager)).json()).toMatchObject({ deployment: { state: 'outcome_unknown' } });
+                expect(provider).toHaveBeenCalledTimes(callsBeforeRefresh);
+                const checked = await post(`${path}/receipts/${rollbackId}/observe`, {
+                    serverId, environmentId, deploymentId: rollbackId,
+                }, manager);
+                expect(checked.json(), checked.body).toMatchObject({ ok: true, state: 'succeeded' });
+                expect((await read(rollbackId, manager)).json()).toMatchObject({ deployment: { state: 'succeeded' } });
+                expect((await read(rollbackId, memberWithAccess)).json()).toMatchObject({ deployment: { state: 'succeeded' } });
+                const environment = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: environmentId } });
+                const link = await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: intent.targetLinkId } });
+                expect(link.activeDeploymentId).toBe(rollbackId);
+                const detached = await post(`${path}/teardown`, { serverId, environmentId, targetLinkId: intent.targetLinkId,
+                    expectedTargetLinkRevision: link.revision, expectedRevision: environment.revision,
+                    requestKey: randomUUID(), detachKeepRunning: true, reason: 'manual' });
+                expect(detached.statusCode, detached.body).toBe(200);
+                expect(detached.json()).toMatchObject({ detached: true });
+                expect(servingDeploymentId).toBe(nativeId);
+                expect(await db.machine.count()).toBe(0);
+            } finally { await worker.stop(); }
+        }, 'plain');
+    });
 
     it('saves and checks a Vercel key in the installed sheet, then links the checked target', async () => {
         await withHostedDeploymentFixture(async ({ account, source, app, person, agent, post, createEnvironment }) => {
@@ -3322,6 +3700,201 @@ describe('hosted deployment admission', () => {
         }, mode, recoverySecret, true);
     });
 
+    it('lets a different Team manager create a hosted Git Environment and link with all Machines off', async () => {
+        await withHostedDeploymentFixture(async ({ account, stranger, source, app, post, other, foreignAgent, targetContent }) => {
+            const team = await db.team.create({ data: { name: 'Hosted Git deployment Team' } });
+            const member = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const memberToken = await createAccountTokenForTests(member.id, { kind: 'account', authority: 'present_user' });
+            const outsiderToken = await createAccountTokenForTests(outsider.id, { kind: 'account', authority: 'present_user' });
+            await db.teamMembership.createMany({ data: [
+                { teamId: team.id, accountId: account.id, role: 'owner' },
+                { teamId: team.id, accountId: stranger.id, role: 'admin' },
+                { teamId: team.id, accountId: member.id, role: 'member' },
+            ] });
+            const teamSource = await inTx(tx => createProjectSourceInTx(tx, account.id, {
+                serverId, requestKey: randomUUID(), name: 'Team hosted Git deployment', audience: [],
+                owner: { kind: 'team', teamId: team.id }, repository: source.source.repository,
+            }));
+            expect(teamSource).toMatchObject({ ok: true });
+            if (!teamSource.ok) throw new Error(teamSource.error);
+            expect(await db.machine.count()).toBe(0);
+
+            const path = '/v1/deployments/environments';
+            const request = {
+                serverId, projectSourceId: teamSource.source.id, requestKey: randomUUID(), controllerMachineId: null,
+                name: 'Team production', purpose: 'standard', protection: 'production',
+                deployerMode: 'managers', definition: { from: 'repository', ref: 'main' },
+            };
+            const response = await post(path, request, other);
+            expect(response.statusCode, response.body).toBe(200);
+            const { environmentId } = response.json<{ environmentId: string }>();
+            const environment = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: environmentId } });
+            expect(environment).toMatchObject({
+                projectSourceId: teamSource.source.id, createdByAccountId: stranger.id, controllerMachineId: null,
+            });
+            expect(await db.artifact.findUniqueOrThrow({ where: { id: environment.contentArtifactId } })).toMatchObject({
+                accountId: null, ownerTeamId: team.id, teamEncryptionMode: 'plain',
+            });
+            const readMemberContent = (actorAccountId: string) => inTx(tx => readArtifactForCallerInTx(tx, {
+                actorAccountId, artifactId: environment.contentArtifactId,
+            }));
+            const content = await readMemberContent(member.id);
+            expect(content).toMatchObject({ ok: true, artifact: { encryptionMode: 'plain' } });
+            if (!content.ok) throw new Error(content.error);
+            const { body } = ArtifactBodyEnvelopeV1StoredSchema.parse(decodePlainArtifactStoredContent(content.artifact.body));
+            expect(JSON.parse(body)).toMatchObject({ name: 'Team production', definition: { kind: 'repository', ref: 'main' } });
+            const query = new URLSearchParams({ serverId, projectSourceId: teamSource.source.id, includeArtifacts: 'true' });
+            const read = (url: string, token: string) => app.inject({ method: 'GET', url,
+                headers: { authorization: `Bearer ${token}` } });
+            const detailUrl = `${path}/${environmentId}?serverId=${serverId}&includeArtifacts=true`;
+            const detail = await read(detailUrl, memberToken);
+            expect(detail.statusCode, detail.body).toBe(200);
+            expect(detail.json()).toMatchObject({ environment: { id: environmentId },
+                artifacts: [{ id: environment.contentArtifactId }] });
+            const list = await read(`${path}?${query}`, memberToken);
+            expect(list.statusCode, list.body).toBe(200);
+            expect(list.json()).toMatchObject({ items: [{ id: environmentId }],
+                artifacts: [{ id: environment.contentArtifactId }] });
+            expect((await read(detailUrl, outsiderToken)).statusCode).toBe(404);
+            expect(await readMemberContent(outsider.id)).toMatchObject({ ok: false });
+            expect((await post(path, { ...request, requestKey: randomUUID() }, memberToken)).json()).toMatchObject({
+                ok: false, error: 'deployment_access_denied',
+            });
+            expect((await post(path, { ...request, requestKey: randomUUID() }, foreignAgent, 'account_automation')).json())
+                .toMatchObject({ ok: false });
+            expect((await post(path, request, other)).json()).toMatchObject({ environmentId, replayed: true });
+            const linkInput = { serverId, environmentId, expectedRevision: environment.revision,
+                requestKey: randomUUID(), role: 'runtime', targetId: 'runtime', targetKind: 'vercel', machines: [],
+                source: { kind: 'plugin', contribution: { pluginId, localId: 'runtime' } },
+                hostedProvider: { t: 'plain', v: { ...targetContent, sourceMethod: 'gitIntegration',
+                    credentialPrincipal: { ...targetContent.credentialPrincipal, accountId: stranger.id,
+                        target: { kind: 'hosted', hostedCredential: { resourceId: 'broker:vercel', resourceRevision: 1 } } },
+                } },
+            };
+            const linkPath = `${path}/${environmentId}/targets`;
+            const foreignTeam = await db.team.create({ data: { name: 'Other Team' } });
+            await db.teamMembership.create({ data: { teamId: foreignTeam.id, accountId: outsider.id, role: 'owner' } });
+            const acrossTeams = await post(linkPath, linkInput, outsiderToken);
+            expect(acrossTeams.statusCode, acrossTeams.body).toBe(404);
+            const namingMachine = await post(linkPath, { ...linkInput, machineId: randomUUID() }, other);
+            expect(namingMachine.statusCode, namingMachine.body).toBe(400);
+            const machine = await db.machine.create({ data: { id: randomUUID(), accountId: stranger.id,
+                metadata: '{}', installationId: randomUUID() } });
+            try {
+                await db.deploymentEnvironment.update({ where: { id: environmentId }, data: { controllerMachineId: machine.id } });
+                const withController = await post(linkPath, linkInput, other);
+                expect(withController.json()).toMatchObject({ ok: false, error: 'machine_unavailable' });
+            } finally {
+                await db.deploymentEnvironment.update({ where: { id: environmentId }, data: { controllerMachineId: null } });
+                await db.machine.delete({ where: { id: machine.id } });
+            }
+            const linked = await post(linkPath, linkInput, other);
+            expect(linked.statusCode, linked.body).toBe(200);
+            const environmentPath = `${path}/${environmentId}`;
+            const editedContent = DeploymentEnvironmentContentV1Schema.parse(JSON.parse(body));
+            const editContent = async (expectedRevision: number, name: string) => {
+                const artifactId = randomUUID();
+                const prepared = await post('/v1/artifacts', {
+                    id: artifactId, owner: { kind: 'team', teamId: team.id },
+                    kind: 'v1:other:deployment-environment.v1',
+                    header: encodePlainArtifactStoredContent({ kind: 'deployment-environment.v1', title: name }),
+                    body: encodePlainArtifactStoredContent({ body: JSON.stringify({ ...editedContent, name }) }),
+                    dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                }, other);
+                expect(prepared.statusCode, prepared.body).toBe(200);
+                const edited = await app.inject({ method: 'PATCH', url: environmentPath,
+                    headers: { authorization: `Bearer ${other}` },
+                    payload: { serverId, environmentId, expectedRevision,
+                        contentArtifactId: artifactId, contentHeaderVersion: 1, contentBodyVersion: 1, patch: {} } });
+                expect(edited.statusCode, edited.body).toBe(200);
+                return artifactId;
+            };
+            const afterLink = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: environmentId } });
+            await editContent(afterLink.revision, 'CLI edit before assigning a computer');
+            expect(await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: environmentId } }))
+                .toMatchObject({ contentArtifactId: environment.contentArtifactId });
+            const assignedMachineKeys = installationKeyPairFixture();
+            const assignedMachine = await db.machine.create({ data: {
+                id: randomUUID(), accountId: stranger.id, installationId: randomUUID(),
+                installationPublicKey: assignedMachineKeys.ed25519PublicKey,
+                installationMlDsa65PublicKey: assignedMachineKeys.publicKey,
+                installationXWingPublicKey: installationXWingPublicKeyFixture(assignedMachineKeys.publicKey),
+                metadata: encodePlainMachineStoredContent({ host: 'fixture', platform: 'linux', happyCliVersion: 'test',
+                    homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier' }),
+                dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+            } });
+            onTestFinished(async () => {
+                await db.deploymentEnvironment.update({ where: { id: environmentId }, data: { controllerMachineId: null } });
+                await db.machine.delete({ where: { id: assignedMachine.id } });
+            });
+            await db.machineGrant.create({ data: {
+                machineId: assignedMachine.id, principalKind: 'team', teamId: team.id,
+                accessLevel: 'admin', createdByAccountId: stranger.id,
+            } });
+            const current = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: environmentId } });
+            const assigned = await post(`${environmentPath}/controller`, { serverId, environmentId,
+                expectedRevision: current.revision, controllerMachineId: assignedMachine.id }, other);
+            expect(assigned.statusCode, assigned.body).toBe(200);
+            const donorId = await editContent(assigned.json().revision, 'CLI edit after assigning a computer');
+            expect(await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: environmentId } }))
+                .toMatchObject({ controllerMachineId: assignedMachine.id, contentArtifactId: donorId });
+            await db.teamMembership.deleteMany({ where: { teamId: team.id, accountId: stranger.id } });
+            expect((await post(path, request, other)).json()).toMatchObject({ ok: false });
+        });
+    });
+
+    it('keeps an encrypted Team Environment sealed after its controller is removed', async () => {
+        const recoverySecret = randomBytes(32);
+        await withHostedDeploymentFixture(async ({ account, source, post, targetContent }) => {
+            const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+            const { enrollE2eeFixtureAccount } = await import('@/testkit/accountEncryption');
+            await enrollE2eeFixtureAccount(account.id, recoverySecret);
+            const recipient = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [account.id]))).get(account.id);
+            if (!recipient) throw new Error('Expected the enrolled Account recipient');
+            const team = await db.team.create({ data: { name: 'Encrypted deployment Team' } });
+            await db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: 'owner' } });
+            const teamSource = await inTx(tx => createProjectSourceInTx(tx, account.id, {
+                serverId, requestKey: randomUUID(), name: 'Encrypted Team deployment', audience: [],
+                owner: { kind: 'team', teamId: team.id }, repository: source.source.repository,
+            }));
+            if (!teamSource.ok) throw new Error(teamSource.error);
+            // Seed an existing Team Artifact containing ciphertext, then exercise the live link route.
+            const reference = await storeArtifact(account.id, 'deployment-environment.v1', createDeploymentEnvironmentDetailV1().content, {
+                contentRoot: deriveAccountContentRootV2(recoverySecret), bindingFingerprint: recipient.recipient.bindingFingerprint,
+            });
+            const artifact = await db.artifact.update({ where: { id: reference.contentArtifactId },
+                data: { accountId: null, ownerTeamId: team.id, teamEncryptionMode: 'e2ee' } });
+            const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id,
+                metadata: '{}', installationId: randomUUID() } });
+            const environment = await db.deploymentEnvironment.create({ data: {
+                projectSourceId: teamSource.source.id, createdByAccountId: account.id, controllerMachineId: machine.id,
+                protection: 'production', purpose: 'standard', deployerMode: 'managers', ...reference,
+            } });
+            const path = `/v1/deployments/environments/${environment.id}`;
+            // The controller setter requires a replacement Machine. Seed the detached storage state directly.
+            const { revision } = await db.deploymentEnvironment.update({ where: { id: environment.id },
+                data: { controllerMachineId: null, revision: { increment: 1 } }, select: { revision: true } });
+            await db.machine.delete({ where: { id: machine.id } });
+            const linked = await post(`${path}/targets`, { serverId, environmentId: environment.id, expectedRevision: revision,
+                requestKey: randomUUID(), role: 'runtime', targetId: 'runtime', targetKind: 'vercel', machines: [],
+                source: { kind: 'plugin', contribution: { pluginId, localId: 'runtime' } },
+                hostedProvider: { t: 'plain', v: { ...targetContent, sourceMethod: 'gitIntegration',
+                    credentialPrincipal: { ...targetContent.credentialPrincipal,
+                        target: { kind: 'hosted', hostedCredential: { resourceId: 'broker:vercel', resourceRevision: 1 } } },
+                } },
+            });
+            expect(linked.statusCode, linked.body).toBe(403);
+            expect(linked.json()).toMatchObject({ ok: false, error: 'deployment_access_denied' });
+            expect(await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: environment.id } })).toMatchObject({
+                ...reference, controllerMachineId: null, runtimeTargetLinkId: null,
+            });
+            expect(await db.artifact.findUniqueOrThrow({ where: { id: artifact.id } })).toMatchObject({
+                teamEncryptionMode: 'e2ee', header: artifact.header, body: artifact.body,
+            });
+        }, 'e2ee', recoverySecret);
+    });
+
     it.each(['plain', 'e2ee'] as const)('creates a Home Environment without a prepared Artifact on a %s Account', async mode => {
         await withHostedDeploymentFixture(async ({ source, account, post, other }) => {
             const path = '/v1/deployments/environments';
@@ -3499,8 +4072,19 @@ describe('hosted deployment admission', () => {
         ['relays signed inspection, deploy and rollback through Home and settles pending withdrawal', 'withdrawal'],
         ['relays signed inspection, deploy and rollback through Home and settles pending Project deletion', 'Project deletion'],
         ['stops a pending private Broker deployment and records the reconciled provider outcome on Home', 'Stop'],
+        ['deploys, rolls back and detaches a Team hosted Git Environment with all Machines off', 'Team'],
     ] as const)('%s', async (_title, outcome) => {
-        await withHostedDeploymentFixture(async ({ source, account, other, agent, post, linkTarget }) => {
+        await withHostedDeploymentFixture(async ({ source: personalSource, account, stranger, other, agent, post, app, linkTarget }) => {
+            const team = outcome === 'Team' ? await db.team.create({ data: { name: 'Hosted private Broker Team' } }) : null;
+            if (team) await db.teamMembership.createMany({ data: [
+                { teamId: team.id, accountId: stranger.id, role: 'owner' },
+                { teamId: team.id, accountId: account.id, role: 'admin' },
+            ] });
+            const source = team ? await inTx(tx => createProjectSourceInTx(tx, stranger.id, {
+                serverId, requestKey: randomUUID(), name: 'Team private Broker project', audience: [],
+                owner: { kind: 'team', teamId: team.id }, repository: personalSource.source.repository,
+            })) : personalSource;
+            if (!source.ok) throw new Error(source.error);
             const { createPrivateDeploymentBroker, registerPrivateBrokerCredential } = await import('./privateBroker/privateDeploymentBroker');
             const privateOrigin = 'https://private-broker.invalid';
             const submissionToken = randomBytes(32).toString('base64url');
@@ -3543,7 +4127,10 @@ describe('hosted deployment admission', () => {
                     if (mutationResponseLost) throw new TypeError('provider mutation response lost');
                     const ready = outcome !== 'Stop' && nativeDeploys === 1;
                     const deploymentId = `dpl_exact_${nativeDeploys}`;
-                    if (ready) servingDeploymentId = deploymentId;
+                    if (ready) {
+                        servingDeploymentId = deploymentId;
+                        if (team) nativeStatus.set(deploymentId, 'READY');
+                    }
                     return Response.json({ id: deploymentId, projectId: 'prj_exact', name: 'backend',
                         target: 'production', readyState: ready ? 'READY' : 'QUEUED', aliasAssigned: ready,
                         alias: ['backend.vercel.app'] });
@@ -3556,11 +4143,13 @@ describe('hosted deployment admission', () => {
                     expect(targetUrl.pathname).toBe('/v12/deployments/dpl_exact_2/cancel');
                     return Response.json({ id: 'dpl_exact_2', target: 'production' });
                 }
-                if (targetUrl.pathname === '/v1/projects/prj_exact/rollback/dpl_exact_2') {
+                const rollbackDeploymentId = team ? 'dpl_exact_1' : 'dpl_exact_2';
+                if (targetUrl.pathname === `/v1/projects/prj_exact/rollback/${rollbackDeploymentId}`) {
                     nativeRollbacks += 1;
                     expect(init?.method).toBe('POST');
                     if (!rollbackSourceReady) return new Response(null, { status: 409 });
-                    servingDeploymentId = 'dpl_exact_2';
+                    if (team) await db.teamMembership.deleteMany({ where: { teamId: team.id, accountId: account.id } });
+                    servingDeploymentId = rollbackDeploymentId;
                     return new Response(null, { status: 201 });
                 }
                 expect(init?.method).toBe('GET');
@@ -3588,7 +4177,7 @@ describe('hosted deployment admission', () => {
                 if (responseLost) throw new TypeError('provider response lost');
                 if (targetUrl.pathname === '/v9/projects/prj_exact') return Response.json({ id: 'prj_exact', accountId: 'team_exact', name: 'backend',
                     ...vercelProjectServingTarget(servingDeploymentId),
-                    ...(nativeRollbacks && rollbackSourceReady ? { lastAliasRequest: { type: 'rollback', toDeploymentId: 'dpl_exact_2', jobStatus: 'succeeded' } } : {}),
+                    ...(nativeRollbacks && rollbackSourceReady ? { lastAliasRequest: { type: 'rollback', toDeploymentId: rollbackDeploymentId, jobStatus: 'succeeded' } } : {}),
                     link: { type: 'github', org: 'example', repo: 'backend', repoId: 123, productionBranch: 'main' } });
                 expect(targetUrl.pathname).toBe('/v1/integrations/search-repo');
                 return Response.json({ repos: [{ id: 123, provider: 'github', namespace: 'example', slug: 'backend' }] });
@@ -3638,6 +4227,155 @@ describe('hosted deployment admission', () => {
                     const credential = await post(DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, await sign({ ...scope, operation: 'enroll', envelope }));
                     expect(credential.statusCode, credential.body).toBe(200);
                     const checkPath = DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1;
+                    if (team) {
+                        const member = await db.account.create({ data: { encryptionMode: 'plain' } });
+                        const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+                        await db.teamMembership.create({ data: { teamId: team.id, accountId: member.id, role: 'member' } });
+                        const memberToken = await createAccountTokenForTests(member.id, { kind: 'account', authority: 'present_user' });
+                        const outsiderToken = await createAccountTokenForTests(outsider.id, { kind: 'account', authority: 'present_user' });
+                        expect(await db.machine.count()).toBe(0);
+                        const environments = '/v1/deployments/environments';
+                        const created = await post(environments, {
+                            serverId, projectSourceId: source.source.id, requestKey: randomUUID(), controllerMachineId: null,
+                            name: 'Team private Broker production', purpose: 'standard', protection: 'production',
+                            deployerMode: 'members', definition: { from: 'repository', ref: 'main' },
+                        });
+                        expect(created.statusCode, created.body).toBe(200);
+                        const { environmentId, revision } = created.json<{ environmentId: string; revision: number }>();
+                        const path = `${environments}/${environmentId}`;
+                        const ready = await post(checkPath, { environmentId,
+                            brokerInspection: await sign({ ...scope, operation: 'vercel.inspect', operationId: randomUUID() }) });
+                        expect(ready.statusCode, ready.body).toBe(200);
+                        const inspection = DeploymentTargetCheckResultV1Schema.parse(ready.json());
+                        if (inspection.kind !== 'ready') throw new Error(ready.body);
+                        const link = { serverId, environmentId, expectedRevision: revision, requestKey: randomUUID(),
+                            role: 'runtime', targetId: 'runtime', targetKind: 'vercel', machines: [],
+                            source: { kind: 'plugin', contribution: { pluginId, localId: 'runtime' } },
+                            hostedProvider: { t: 'plain', v: inspection.provider },
+                        };
+                        const linked = await post(`${path}/targets`, link);
+                        expect(linked.statusCode, linked.body).toBe(200);
+                        const { targetLinkId, targetLinkRevision } = linked.json<{ targetLinkId: string; targetLinkRevision: number }>();
+                        const readEnvironment = () => db.deploymentEnvironment.findUniqueOrThrow({ where: { id: environmentId } });
+                        const readLink = () => db.deploymentTargetLink.findUniqueOrThrow({ where: { id: targetLinkId } });
+                        const replace = await post(`${path}/targets`, { ...link, requestKey: randomUUID(),
+                            replacesLinkId: targetLinkId, expectedTargetLinkRevision: targetLinkRevision,
+                            expectedRevision: (await readEnvironment()).revision }, memberToken);
+                        expect(replace.statusCode, replace.body).toBe(403);
+                        const pin = { resourceId: binding.resourceId, resourceRevision: binding.resourceRevision };
+                        const intent = { serverId, environmentId, targetLinkId, hostedCredential: pin };
+                        const noKey = await post(`${path}/deploy`, { ...intent, commitSha: sha }, memberToken);
+                        expect(noKey.statusCode, noKey.body).toBe(403);
+                        expect(noKey.json()).toMatchObject({ errorCode: 'broker_credential_owner_required' });
+
+                        const effect = { ...scope, environmentId, targetLinkId, expectedTargetLinkRevision: targetLinkRevision };
+                        const signDeploy = (providerProjectId: string = effect.providerProjectId) => signEffect({
+                            ...effect, providerProjectId, operation: 'vercel.deploy', operationId: randomUUID(), commitSha: sha,
+                        });
+                        const readReceipt = (id: string) => db.deployment.findUniqueOrThrow({ where: { id } });
+                        const deploy = (brokerEffect: Awaited<ReturnType<typeof signDeploy>>) =>
+                            post(`${path}/deploy`, { ...intent, commitSha: sha, brokerEffect });
+                        const linkArtifact = await db.artifact.findUniqueOrThrow({ where: { id: (await readLink()).contentArtifactId } });
+                        const altered = { ...inspection.provider,
+                            providerIdentity: { ...inspection.provider.providerIdentity, providerResourceId: 'prj_substituted' } };
+                        const alteredBody = storePlainArtifactDbBytes({
+                            owner: { kind: 'team', teamId: team.id }, artifactId: linkArtifact.id, field: 'body',
+                            content: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify(altered) })),
+                        });
+                        if (!alteredBody) throw new Error('Expected sealed Team link');
+                        const worker = startDeploymentWorker();
+                        let wrongReceiptId: string;
+                        try {
+                            await db.artifact.update({ where: { id: linkArtifact.id }, data: { body: alteredBody } });
+                            const original = await deploy(await signDeploy());
+                            expect(original.json()).toMatchObject({ ok: false, error: 'deployment_conflict' });
+                            const substituted = await signDeploy('prj_substituted');
+                            wrongReceiptId = substituted.request.operationId;
+                            const accepted = await deploy(substituted);
+                            expect(accepted.statusCode, accepted.body).toBe(200);
+                            await worker.settled();
+                            expect(await readReceipt(wrongReceiptId)).toMatchObject({ state: 'failed',
+                                acceptedHostedOperation: { outcome: { error: 'broker_operation_unavailable' } } });
+                            expect(nativeDeploys).toBe(0);
+                        } finally {
+                            await worker.stop();
+                            await db.artifact.update({ where: { id: linkArtifact.id }, data: { body: linkArtifact.body } });
+                        }
+
+                        const proof = await signDeploy();
+                        const deployed = await deploy(proof);
+                        expect(deployed.statusCode, deployed.body).toBe(200);
+                        const deploymentId = proof.request.operationId;
+                        const running = startDeploymentWorker();
+                        try {
+                            await running.settled();
+                            const receipt = await readReceipt(deploymentId);
+                            expect(receipt).toMatchObject({ state: 'succeeded', requestedByAccountId: account.id });
+                            const receiptUrl = `/v1/deployments/receipts/${deploymentId}?serverId=${serverId}`;
+                            const read = (url: string, token: string) => app.inject({ method: 'GET', url,
+                                headers: { authorization: `Bearer ${token}` } });
+                            const memberReceipt = await read(receiptUrl, memberToken);
+                            expect(memberReceipt.statusCode, memberReceipt.body).toBe(200);
+                            expect(memberReceipt.json()).toMatchObject({ deployment: { state: 'succeeded', contentArtifactId: receipt.contentArtifactId } });
+                            const opened = await inTx(tx => readArtifactForCallerInTx(tx, {
+                                actorAccountId: member.id, artifactId: receipt.contentArtifactId,
+                            }));
+                            if (!opened.ok) throw new Error(opened.error);
+                            const body = ArtifactBodyEnvelopeV1StoredSchema.parse(decodePlainArtifactStoredContent(opened.artifact.body));
+                            if (typeof body.body !== 'string') throw new Error('Expected receipt content');
+                            const content = DeploymentContentV1Schema.parse(JSON.parse(body.body));
+                            expect(content.platform?.observation).toMatchObject({ state: 'succeeded', providerDeploymentId: 'dpl_exact_1' });
+                            expect((await read(receiptUrl, outsiderToken)).statusCode).toBe(404);
+
+                            await db.teamMembership.updateMany({ where: { teamId: team.id, accountId: account.id }, data: { role: 'member' } });
+                            rollbackSourceReady = true;
+                            const rollback = await signEffect({ ...effect, operation: 'vercel.rollback', operationId: randomUUID(),
+                                priorDeploymentId: deploymentId, expectedTargetLinkRevision: (await readLink()).revision });
+                            const rolled = await post(`${path}/rollback`, { ...intent, deploymentId, brokerEffect: rollback });
+                            expect(rolled.statusCode, rolled.body).toBe(200);
+                            await running.settled();
+                            // The provider removed the manager while the admitted worker was running.
+                            const rollbackReceipt = await readReceipt(rollback.request.operationId);
+                            expect(rollbackReceipt).toMatchObject({ state: 'succeeded' });
+                            expect((await deploy(await signDeploy())).statusCode).toBe(404);
+                            expect((await read(receiptUrl, outsiderToken)).statusCode).toBe(404);
+                        } finally { await running.stop(); }
+
+                        // Queue an effect as the current manager, using the original signed requester after rejoining.
+                        await db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: 'admin' } });
+                        const extra = await signEffect({ ...effect, operation: 'vercel.deploy', operationId: randomUUID(),
+                            expectedTargetLinkRevision: (await readLink()).revision, commitSha: sha });
+                        const queued = await deploy(extra);
+                        expect(queued.statusCode, queued.body).toBe(200);
+                        const extraId = extra.request.operationId;
+                        const execution = await inTx(tx => claimHostedDeploymentInTx(tx, { environmentId, deploymentId: extraId }));
+                        if (!execution) throw new Error('Expected admitted deployment');
+                        const [extraReceipt, otherReceipt] = await Promise.all([readReceipt(extraId), readReceipt(wrongReceiptId)]);
+                        const reference = ({ contentArtifactId, contentHeaderVersion, contentBodyVersion }: typeof extraReceipt) =>
+                            ({ contentArtifactId, contentHeaderVersion, contentBodyVersion });
+                        await db.deployment.update({ where: { id: extraId }, data: reference(otherReceipt) });
+                        await expect(inTx(tx => settleHostedDeploymentInTx(tx, execution, { error: 'fixture_failure' }, 'failed')))
+                            .rejects.toThrow('Hosted deployment receipt transition refused');
+                        expect(await readReceipt(extraId)).toMatchObject({ state: 'running' });
+                        expect(await readReceipt(wrongReceiptId)).toMatchObject(reference(otherReceipt));
+                        await db.deployment.update({ where: { id: extraId }, data: reference(extraReceipt) });
+                        await inTx(tx => settleHostedDeploymentInTx(tx, execution, { error: 'fixture_failure' }, 'failed'));
+                        expect(await readReceipt(extraId)).toMatchObject({ state: 'failed' });
+
+                        const disposition = { serverId, environmentId, targetLinkId, requestKey: randomUUID(), expectedRevision: (await readEnvironment()).revision,
+                            expectedTargetLinkRevision: (await readLink()).revision };
+                        const unlinkPath = `${path}/targets/${targetLinkId}/unlink`;
+                        const removal = await post(unlinkPath, disposition, memberToken);
+                        expect(removal.statusCode, removal.body).toBe(403);
+                        const detached = await post(`${path}/teardown`, { ...disposition, detachKeepRunning: true, reason: 'manual' }, memberToken);
+                        expect(detached.statusCode, detached.body).toBe(200);
+                        expect(detached.json()).toMatchObject({ detached: true });
+                        expect(servingDeploymentId).toBe('dpl_exact_1');
+                        expect(nativeDeploys).toBe(1);
+                        expect(nativeRollbacks).toBe(1);
+                        expect(await db.machine.count()).toBe(0);
+                        return;
+                    }
                     const inspectionId = randomUUID();
                     const signed = await sign({ ...scope, operation: 'vercel.inspect', operationId: inspectionId });
                     expect((await post(checkPath, { brokerCredential: binding, fieldPath: 'projectId' })).json())
@@ -3951,8 +4689,11 @@ describe('hosted deployment admission', () => {
                         nativeStatus.set('dpl_exact_7', 'READY');
                         // Reuse the single-socket PGlite broker fixture's serialized concurrency bound for concurrent observations.
                         worker = startDeploymentWorker({ concurrency: 1 });
-                        await vi.waitFor(async () => expect(await readReceipt(neighborId)).toMatchObject({ state: 'succeeded' }),
-                            { timeout: 5000 });
+                        // One worker settles both receipts, in either order.
+                        await vi.waitFor(async () => {
+                            expect(await readReceipt(neighborId)).toMatchObject({ state: 'succeeded' });
+                            expect(await readReceipt(staleId)).toMatchObject({ state: 'running_unverified' });
+                        }, { timeout: 15_000 });
                         const live = await readReceipt(staleId);
                         expect(live).toMatchObject({ state: 'running_unverified', settledAt: expect.any(Date),
                             acceptedHostedOperation: { outcome: { result: { state: 'succeeded', providerDeploymentId: 'dpl_exact_6' } } } });

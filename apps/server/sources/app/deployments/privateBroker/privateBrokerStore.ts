@@ -125,7 +125,7 @@ const credentialFailure = `CASE
     WHEN live.withdrawn AND live.scope->'ref' ? 'savedSecret' AND live.replaced_by_digest IS NOT NULL THEN 'broker_credential_replaced'
     WHEN live.withdrawn THEN 'broker_credential_withdrawn'
     WHEN live.target->>'oauth' = 'replaced' THEN 'broker_credential_replaced'
-    END AS credential_failure`;
+    END`;
 
 type CredentialMutation = Extract<PrivateBrokerOperationRequestV1, { operation: 'enroll' | 'rotate' | 'withdraw' }>;
 export function isRentalEntrySuccessor(previous: BrokerEntryHeaderV1, next: BrokerEntryHeaderV1): boolean {
@@ -221,20 +221,22 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
         } = {},
     ): Promise<BrokerEntryConsumeResult> {
         const entry = standingRental ? 'pin' : 'live';
-        const { rows } = await database.query<BrokerPinnedEntryRow & { consumed: boolean }>(`WITH pinned AS (
+        const { rows } = await database.query<BrokerPinnedEntryRow & { consumed: boolean }>(`WITH grant_state AS MATERIALIZED (
+            SELECT withdrawn FROM broker_credential_binding WHERE resource_id = $5::text FOR UPDATE
+        ), pinned AS (
             SELECT ${entry}.resource_id, ${entry}.revision, ${entry}.scope, ${entry}.entry_digest, ${entry}.envelope,
                 live.withdrawn, ${entry}.storage_version, ${entry}.reauth_required, ${entry}.target->'installation' AS installation,
-                pin.entry_digest AS pinned_digest, ${entry}.target->>'oauth' = 'connected' AS oauth_completed, ${credentialFailure}
+                pin.entry_digest AS pinned_digest, ${entry}.target->>'oauth' = 'connected' AS oauth_completed,
+                CASE WHEN EXISTS (SELECT 1 FROM grant_state WHERE withdrawn) THEN 'broker_credential_withdrawn'
+                    ELSE (${credentialFailure}) END AS credential_failure
             ${resolvedBrokerEntry(standingRental, exactEntry)}
-            WHERE pin.entry_digest = ANY($1::text[]) AND ($5::text IS NULL OR EXISTS (
-                SELECT 1 FROM broker_credential_binding AS permission
-                WHERE permission.resource_id = $5 AND NOT permission.withdrawn FOR UPDATE
-            ))
+            WHERE pin.entry_digest = ANY($1::text[]) AND ($5::text IS NULL OR EXISTS (SELECT 1 FROM grant_state))
             ORDER BY live.entry_digest COLLATE "C" FOR UPDATE OF live
         ), consumed AS (
             INSERT INTO broker_operation (operation_id, resource_id, credential_revision, digest, result, cloud_start)
             SELECT $2, resource_id, revision, $3, $4::jsonb, $7::jsonb FROM pinned
             WHERE (SELECT COUNT(*) FROM pinned) = cardinality($1::text[])
+                AND NOT EXISTS (SELECT 1 FROM grant_state WHERE withdrawn)
                 AND ($6::boolean OR NOT EXISTS (
                     SELECT 1 FROM pinned
                     WHERE (withdrawn OR envelope IS NULL OR credential_failure IS NOT NULL)
@@ -668,7 +670,7 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
                 pin.replaced_by_digest,
                 live.withdrawn OR live.target->>'oauth' IS NOT DISTINCT FROM 'replaced' AS withdrawn,
                 live.target ? 'accountCloseWithdrawal' AS account_close_withdrawal,
-                ${entry}.storage_version, ${entry}.reauth_required, ${entry}.target->>'oauth' = 'connected' AS oauth_completed, ${entry}.target->'installation' AS installation, ${credentialFailure},
+                ${entry}.storage_version, ${entry}.reauth_required, ${entry}.target->>'oauth' = 'connected' AS oauth_completed, ${entry}.target->'installation' AS installation, ${credentialFailure} AS credential_failure,
                 ARRAY(SELECT key FROM jsonb_each(live.target->'pins') WHERE value <> 'null'::jsonb) AS active_scope_keys
                 ${resolvedBrokerEntry(standingRental, exactEntry)} WHERE pin.entry_digest = ANY($1::text[]) ORDER BY pin.entry_digest COLLATE "C"`, [digests]);
             return rows;

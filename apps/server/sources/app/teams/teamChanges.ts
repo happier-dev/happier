@@ -324,7 +324,7 @@ async function readAccountCredentialSourcePublicationAudienceInTx(
         // that lets current admission withdraw any previously issued material.
         if (!parsed.success) return true;
         const source = parsed.data;
-        if (source.kind === 'provider_connection') return false;
+        if (source.kind !== 'connected_account' && source.kind !== 'connected_pool') return false;
         const sourceService = source.kind === 'connected_account' ? source.target.account.service : source.target.service;
         return sourceService.pluginId === service.pluginId && sourceService.localId === service.localId;
     }) : resources;

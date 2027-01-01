@@ -53,7 +53,8 @@ export async function readTeamCredentialResourceCandidatesInTx(tx: Tx, input: Re
             ? `"connectionId":${JSON.stringify(source.connectionId)}`
             : source.kind === 'connected_pool'
                 ? `"groupId":${JSON.stringify(source.target.groupId)}`
-                : `"accountId":${JSON.stringify(source.target.account.accountId)}`;
+                : source.kind === 'saved_secret' ? `"resourceId":${JSON.stringify(source.resourceId)}`
+                    : `"accountId":${JSON.stringify(source.target.account.accountId)}`;
         return tx.teamCredentialResource.findMany({
             where: {
                 custodianAccountId: selection.accountId,

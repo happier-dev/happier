@@ -10,6 +10,7 @@ export const appHarnessSpecs = [
     'sources/app/deployments/privateBroker/privateBrokerChannelApps.sqlite.composed.integration.spec.ts',
     'sources/app/deployments/privateBroker/privateBrokerSocialAccount.sqlite.composed.integration.spec.ts',
     'sources/app/deployments/privateBroker/privateBrokerTeamPermissions.sqlite.composed.integration.spec.ts',
+    'sources/app/deployments/privateBroker/privateBrokerSavedSecret.sqlite.composed.integration.spec.ts',
     'sources/app/deployments/privateBroker/privateBrokerCloudSession.sqlite.composed.integration.spec.ts',
     'sources/app/integrations/workos/workosApp.sqlite.composed.integration.spec.ts',
     'sources/app/integrations/oidc/managedOidcApp.sqlite.composed.integration.spec.ts',

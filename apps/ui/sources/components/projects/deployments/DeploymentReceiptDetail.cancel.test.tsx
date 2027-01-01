@@ -72,6 +72,7 @@ async function renderRunning(
     | null,
   state: 'running' | 'outcome_unknown' = 'running',
   receiptRead: 'answers' | 'pending' = 'answers',
+  stop: Readonly<{ cancellable?: boolean; answer?: () => Promise<unknown> }> = {},
 ) {
   const receiptHeader = createDeploymentReceiptHeaderV1({
     state,
@@ -81,7 +82,7 @@ async function renderRunning(
     ...createDeploymentReceiptDetailV1({
       deployment: { ...receiptHeader, contentArtifactId: receiptHeader.contentArtifactId ?? 'artifact-receipt' },
     }),
-    cancellable: true,
+    cancellable: stop.cancellable ?? true,
     ...(consequence ? { cancellationConsequence: { kind: consequence } } : {}),
   };
   const detail = createDeploymentEnvironmentDetailV1();
@@ -101,7 +102,7 @@ async function renderRunning(
     },
   });
   // The Action owner's Cancel is the boundary this page calls.
-  const cancel = vi.fn(async () => ({ ok: true as const }));
+  const cancel = vi.fn(stop.answer ?? (async () => ({ ok: true as const })));
   const screen = await renderScreen(
     <AccountNoticeInvestigationBoundary>
       <DeploymentReceiptDetail
@@ -189,6 +190,27 @@ describe('Receipt → Cancel after the previous version stopped (d3d/cancelask)'
       await screen.unmount();
       controller.retire();
     }
+  });
+});
+
+describe('Receipt → Stop follows what the Home says', () => {
+  it('goes away once the deploy was sent, while it still runs', async () => {
+    const { screen, controller } = await renderRunning(null, 'running', 'answers', { cancellable: false });
+    try {
+      expect(screen.findByTestId('project-deployments.receipt.header')).not.toBeNull();
+      expect(screen.findByTestId('project-deployments.receipt.cancel')).toBeNull();
+    } finally { await screen.unmount(); controller.retire(); }
+  });
+
+  it('says why a Stop that came too late was refused', async () => {
+    const { screen, controller, cancel } = await renderRunning(null, 'running', 'answers', {
+      answer: async () => ({ ok: false, error: 'deployment_cancel_too_late', errorCode: 'deployment_cancel_too_late' }) });
+    try {
+      await screen.pressByTestIdAsync('project-deployments.receipt.cancel');
+      await act(async () => { await vi.waitFor(() => expect(cancel).toHaveBeenCalledTimes(1)); });
+      await act(async () => {});
+      expect(screen.getTextContent()).toContain('This deploy can no longer be stopped.');
+    } finally { await screen.unmount(); controller.retire(); }
   });
 });
 

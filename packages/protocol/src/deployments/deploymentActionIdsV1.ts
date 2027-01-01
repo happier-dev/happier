@@ -58,6 +58,14 @@ export const DEPLOYMENT_PREPARE_ACTION_ID_V1 = 'deployments.prepare';
 export const DEPLOYMENT_PREPARE_SESSION_CHILD_ROLE_V1 = 'prepare-session';
 export const DEPLOYMENT_DEPLOY_ACTION_ID_V1 = 'deployments.deploy' as const;
 export const DEPLOYMENT_ROLLBACK_ACTION_ID_V1 = 'deployments.rollback';
+export const deploymentHostedEffectActionIdV1 = {
+  deploy: DEPLOYMENT_DEPLOY_ACTION_ID_V1,
+  rollback: DEPLOYMENT_ROLLBACK_ACTION_ID_V1,
+} as const;
+export type DeploymentHostedEffectActionIdV1 = typeof deploymentHostedEffectActionIdV1[keyof typeof deploymentHostedEffectActionIdV1];
+export function isDeploymentHostedEffectActionIdV1(value: string): value is DeploymentHostedEffectActionIdV1 {
+  return value === deploymentHostedEffectActionIdV1.deploy || value === deploymentHostedEffectActionIdV1.rollback;
+}
 export const DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1 = 'rollout.recovery';
 export function isDeploymentRolloutActionIdV1(value: string): value is
   typeof DEPLOYMENT_DEPLOY_ACTION_ID_V1 | typeof DEPLOYMENT_ROLLBACK_ACTION_ID_V1 | 'deployments.promote' {
