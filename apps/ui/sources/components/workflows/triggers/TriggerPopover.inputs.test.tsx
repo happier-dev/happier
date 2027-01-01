@@ -2059,7 +2059,7 @@ describe('Run a workflow trigger inputs', () => {
         });
     it('says that steps run without asking only where the trigger runs steps', async () => {
         const { createDefaultWhen } = await import('./sessionTriggerForm');
-        const render = (then: TriggerFormValue['then']) => renderScreen(<TriggerPopover testID="asks" anchorRef={React.createRef()}
+        const render = (then: NonNullable<TriggerFormValue['then']>) => renderScreen(<TriggerPopover testID="asks" anchorRef={React.createRef()}
             onRequestClose={vi.fn()} whenKinds={['schedule']} sessionId={null} initial={{ when: createDefaultWhen('schedule'), enabled: true, then }}
             workflowOptions={[]} onSubmit={vi.fn<ExistingTriggerSubmit>(async () => {})} />);
         const workflow = await render({ kind: 'runWorkflow', ref: null, inputs: {} });

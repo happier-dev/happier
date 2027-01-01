@@ -6967,12 +6967,13 @@ describe('WorkflowRunScreen', () => {
         detailActions.getInvocation.mockResolvedValue({ invocation: { index: step, parentRevision: 1, progress } });
         keyInvocationReads([root, step], new Map([[step.id, progress]]));
         await renderRunScreen({ invocations: [root, step], run: createWorkflowRunSummaryFixture({ state: 'failed', ownerAccountId }) });
+        const { ConnectedServiceAuthGroupPolicyV2Schema } = await import('@happier-dev/protocol/connect/connected-service-schemas');
         await act(async () => {
             const { profileScope, profile, applyProfileForScope } = getStorage().getState();
             const scope = requireDefined(profileScope ?? undefined, 'Account scope');
             applyProfileForScope(scope, { ...profile, id: scope.accountId, connectedAccountGroupsV4: [{
                 v: 1, ref: { service, groupId: 'own-pool' }, incarnation: 'own-pool-row', displayName: 'Night shift',
-                policy: { v: 2 }, activeConnectedAccountId: null, generation: 1, runtimeStateRevision: 1, state: { v: 1 },
+                policy: ConnectedServiceAuthGroupPolicyV2Schema.parse({}), activeConnectedAccountId: null, generation: 1, runtimeStateRevision: 1, state: { v: 1 },
                 createdAt: 1, updatedAt: 1, members: [],
             }] });
         });
