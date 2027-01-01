@@ -1,5 +1,5 @@
 import { resolveWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
-import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { projectExternalActionWorkflowSessionLeafContextV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ActionExecuteResult, ActionExecutorContext, ActionId } from '@happier-dev/protocol';
 import { ACTION_ID_FAMILIES_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -362,7 +362,13 @@ export function buildActionExecutorContextForRpc(
             externalActionTarget: originalHandoffAuthorization.binding.target,
         } : {}),
         ...(requesterAuthorization ? {
-            actionRequestId: requesterAuthorization.binding.requestId,
+            // The local Review start already selected the Run's replay key.
+            // The Run receiver verifies that key against the signed Review root.
+            actionRequestId: params.actionId === EXECUTION_RUN_START_ACTION_ID_V1
+                && requesterAuthorization.binding.actionId === REVIEW_START_ACTION_ID_V1
+                && localActionContext?.externalActionExecutionAuthorization === requesterAuthorization
+                ? localActionContext.actionRequestId ?? requesterAuthorization.binding.requestId
+                : requesterAuthorization.binding.requestId,
             serverId: requesterAuthorization.requesterAccountProjection!.serverId,
             serverIdentityId: requesterAuthorization.binding.serverIdentityId,
             externalActionTarget: admittedStopChild && movePacket

@@ -228,6 +228,7 @@ type ReviewRequest = Readonly<{
   /** After the reply was lost, the person stops the Run. */
   stopAfterCancel?: true;
   replayAfterLostReply?: boolean;
+  replayFinishedProjectReview?: true;
   /** 'left': the first caller is gone by the time the held write goes on. */
   replayDuringPreparation?: 'waiting' | 'left';
   /** The repeat arrives the moment the first caller leaves, while its start is still ending. */
@@ -313,6 +314,7 @@ async function startReview(request: ReviewRequest = {}) {
       [HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY]: undefined } }, async ({ homeDir }) => {
     resetServerFeaturesClientForTests();
     const cwd = join(homeDir, 'review-repository');
+    const actionTarget = request.replayFinishedProjectReview ? { ...target, project: { machineId, directory: cwd } } : target;
     if (request.useAppDefaultFolder) {
       vi.stubEnv('HOME', cwd);
       vi.stubEnv('USERPROFILE', cwd);
@@ -381,7 +383,7 @@ async function startReview(request: ReviewRequest = {}) {
     const tryStep = request.tryApp ? { steps: [{ kind: 'try', instructions: 'Try the saved filter.',
       reviewers: review.reviewers, tryIt: { app: { url: 'https://ledger.example.test' },
         targets: [{ targetId: 'ledger-browser', kind: 'browser' }] } }] } : {};
-    const plainEnvelope = { v: 1 as const, requestId: 'review-request', target,
+    const plainEnvelope = { v: 1 as const, requestId: 'review-request', target: actionTarget,
       ...(!request.encrypted && !request.restrictedInstallation && request.provider ? { workflowRunProviderSignIns: request.provider.signIns } : {}),
       input: request.newRoundOf ? { runId: retainedRunId,
         ...(request.newRoundOf.sessionId ? { sessionId: request.newRoundOf.sessionId } : { target: { kind: 'detached' as const } }) }
@@ -426,7 +428,7 @@ async function startReview(request: ReviewRequest = {}) {
     const rootAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'review-root', binding: {
       accountId: requesterId, custodianAccountId, authentication,
       accountEncryptionMode: mode, serverIdentityId: homeId, machineId, installationId: installation.installationId,
-      actionId, requestId: envelope.requestId, target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+      actionId, requestId: envelope.requestId, target: actionTarget, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
       ...(request.agentSession ? { sessionActionOrigin,
         sessionActionSource: { machineId, installationId: installation.installationId } } : {}),
     } });
@@ -446,7 +448,7 @@ async function startReview(request: ReviewRequest = {}) {
           defaultSessionId: otherSessionId,
         } : { caller: { kind: 'host' as const }, surface: 'ui' as const, authority: 'present_user' as const } }) });
 
-    const invocation = projectExternalActionRequesterInvocationV1({ actionId, target,
+    const invocation = projectExternalActionRequesterInvocationV1({ actionId, target: actionTarget,
       account: { accountId: requesterId, serverId: homeId }, context: request.agentSession
         ? { actionCaller: sessionActionOrigin.caller, surface: 'agent', authority: 'account_automation',
           callerPermissionMode: 'default', defaultSessionId: sessionId }
@@ -1143,7 +1145,17 @@ async function startReview(request: ReviewRequest = {}) {
               // An encrypted start asks nothing more between its round and its Run.
               if (request.cancelReviewAt === 'readiness' && request.encrypted && method === SESSION_RPC_METHODS.EXECUTION_RUN_START) cancelOuter();
               if (request.hostStopped && beforeCut) throw new Error('Machine went offline');
-              const answer = await runRpc.invokeLocal(method, input, options);
+              // This daemon transport carries the verified root as receiving ingress
+              // and the Run's admitted start key in its private local context.
+              const callerInputAuthorization = options?.localActionContext?.externalActionExecutionAuthorization;
+              if (request.replayFinishedProjectReview && method === SESSION_RPC_METHODS.EXECUTION_RUN_START) {
+                expect(callerInputAuthorization?.requesterAccountProjection).toBeDefined();
+              }
+              const answer = await runRpc.invokeLocal(method, input,
+                request.replayFinishedProjectReview && callerInputAuthorization
+                  ? { ...options, rpcContext: { ...options?.rpcContext, callerInputAuthorization,
+                    machineAdmission, verifyMachineAdmissionCurrent: async () => true } }
+                  : options);
               if ((request.cancelReviewAt === 'started' || request.cancelReviewAt === 'answer lost') && method === SESSION_RPC_METHODS.EXECUTION_RUN_START) cancelOuter();
               if (request.cancelReviewAt === 'answer lost' && method === SESSION_RPC_METHODS.EXECUTION_RUN_START) throw createSocketRpcAbortError();
               receiverStages.push(`${method} returned`);
@@ -1456,6 +1468,11 @@ async function startReview(request: ReviewRequest = {}) {
       expect(executionRuns!.listPublic()).toHaveLength(1);
     }
     receiverStages.push('signed action returned');
+    if (request.replayFinishedProjectReview) {
+      const [run] = executionRuns!.listPublic();
+      expect(run, JSON.stringify(openReply(raw))).toBeDefined();
+      await executionRuns!.waitForTerminal(run!.runId);
+    }
     if (request.replayAfterLostReply) {
       // The first caller never saw its result. Resend the same Action envelope using a fresh transport ID.
       const early = request.cancelReviewAt === 'readiness' ? openReply(await repeated!) : undefined;
@@ -2179,6 +2196,11 @@ describe('a Review with a model reviewer sent to the Machine that holds its Sess
   it('returns the same Review and Run when Start is replayed after its reply was lost', async () => {
     await startReview({ detachedEngine: true, installedAccountId: 'machine-custodian',
       cancelReviewAt: 'started', replayAfterLostReply: true });
+  });
+
+  it('returns the completed Project Review Run after a lost reply on the requester’s own computer', async () => {
+    await startReview({ detachedEngine: true, replayFinishedProjectReview: true, replayAfterLostReply: true });
+    expect(reviewRuntimeOptions).toHaveLength(1);
   });
 
   it.each([undefined, 'machine-custodian'])('returns the same attached Review and Run after a lost reply (installed by %s)', async installedAccountId => {
